@@ -323,6 +323,69 @@ def _add_key_window_method(lib, target) -> None:
         pass
 
 
+def _restore_panel_class(qwindow) -> bool:
+    """Put a constrain-free panel back on QNSPanel. True when it was one.
+
+    AppKit registers an observer for ``_windowLayerContext`` on every window
+    as it is created, filed under the class the window has at that moment
+    (QNSPanel). ``-[NSWindow dealloc]`` takes it out again through the class
+    the window has THEN: on the runtime subclass the entry is not found and
+    AppKit throws NSRangeException ("Cannot remove an observer ... because it
+    is not registered as an observer"). Inside the event loop that was
+    swallowed and left "-[NSAutoreleasePool drain]: This pool has already been
+    drained" in the log, once per freed strip; at quit it ended the process
+    with a crash report (live, macOS 26.5, 2026-11-21). A panel that is
+    QNSPanel again when it is freed cannot hit this.
+
+    Called from the teardown filter while the native window still exists.
+    Class checks and the change go through libobjc, never the PyObjC proxy.
+    Never raises."""
+    try:
+        import objc
+        lib = _libobjc()
+        if lib is None:
+            return False
+        view = objc.objc_object(c_void_p=int(qwindow.winId()))
+        win = view.window()
+        if win is None:
+            return False
+        win_ptr = _objc_ptr(win)
+        if lib.object_getClassName(win_ptr) != _FREE_PANEL_CLASS_NAME.encode():
+            return False
+        base = lib.objc_getClass(b"QNSPanel")
+        if not base:
+            return False
+        _KEY_SESSION_WINDOWS.discard(win_ptr)
+        lib.object_setClass(win_ptr, base)
+        overlay_trace("macos constrain-exempt: class restored before teardown")
+        return True
+    except Exception:
+        return False
+
+
+def _make_teardown_filter():
+    """An event filter that restores a panel's class when Qt is about to
+    destroy its native window. Qt sends SurfaceAboutToBeDestroyed before
+    every such destruction (a deleted surface, a recreated native window,
+    the windows closed at quit), so no freed panel is left on the subclass.
+    Built on first use: this module imports without Qt."""
+    from PySide6.QtCore import QEvent, QObject
+    from PySide6.QtGui import QPlatformSurfaceEvent
+
+    class _TeardownFilter(QObject):
+        def eventFilter(self, obj, event):
+            try:
+                if (event.type() == QEvent.PlatformSurface
+                        and event.surfaceEventType()
+                        == QPlatformSurfaceEvent.SurfaceAboutToBeDestroyed):
+                    _restore_panel_class(obj)
+            except Exception:
+                pass
+            return False
+
+    return _TeardownFilter()
+
+
 class MacOSOverlayBackend(OverlayBackend):
     """OverlayBackend for macOS: NSWindow hardening + the cursor arbiter."""
 
@@ -333,6 +396,7 @@ class MacOSOverlayBackend(OverlayBackend):
             apply_transparent=self._set_ignores_mouse,
         )
         self._timer = None  # lazy QTimer, GUI thread, runs only while needed
+        self._teardown_filter = None  # lazy, see _watch_teardown
         self._pyobjc_ok: bool | None = None  # lazy import check, cached
         if self.is_available():
             overlay_trace("MacOSOverlayBackend: available (cursor arbiter ready)")
@@ -450,6 +514,8 @@ class MacOSOverlayBackend(OverlayBackend):
             return
         panel = self._apply_nonactivating(win)
         free = self._exempt_frame_constrain(win)
+        if free:
+            self._watch_teardown(window)
         self._disable_window_shadow(win)
         overlay_trace(
             f"macos set_initial_state: pre-map level={level} "
@@ -527,6 +593,22 @@ class MacOSOverlayBackend(OverlayBackend):
         except Exception:
             return False
 
+    def _watch_teardown(self, window) -> None:
+        """Have *window*'s panel put back on QNSPanel before Qt frees it (see
+        _restore_panel_class). Idempotent per native window handle; a window
+        without one is left alone. Never raises."""
+        try:
+            handle = window.windowHandle()
+            if handle is None:
+                return
+            if self._teardown_filter is None:
+                self._teardown_filter = _make_teardown_filter()
+            # Qt keeps one entry per (object, filter): a repeat is a no-op
+            # that only moves the filter to the front.
+            handle.installEventFilter(self._teardown_filter)
+        except Exception:
+            pass
+
     def set_above(self, window) -> None:
         """Re-assert level+behavior per show (parity with the EWMH re-send).
 
@@ -582,6 +664,7 @@ class MacOSOverlayBackend(OverlayBackend):
             overlay_trace("macos key-session BEGIN refused: "
                           f"swizzle/method unavailable (method_ok={_KEY_METHOD_OK})")
             return False
+        self._watch_teardown(window)
         try:
             # BOTH halves of the delivery path must open: the WINDOW must be
             # allowed to become key AND its content VIEW must accept first

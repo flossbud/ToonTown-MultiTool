@@ -317,3 +317,150 @@ def test_harden_overlay_window_accepts_level_override_and_fails_closed():
     ok, reason = harden_overlay_window(object(), level=5)
     assert ok is False
     assert reason
+
+
+# ---------------------------------------------------------------------------
+# A constrain-free panel is QNSPanel again before Qt frees it
+#
+# AppKit files an observer under the class a window has when it is created and
+# removes it through the class the window has when it is freed. A panel still
+# on the runtime subclass at that point makes AppKit throw (live crash at quit,
+# macOS 26.5, 2026-11-21).
+# ---------------------------------------------------------------------------
+
+class _FakeLib:
+    """libobjc reduced to the three calls _restore_panel_class makes."""
+
+    def __init__(self, class_names):
+        self.names = dict(class_names)        # pointer -> class name
+        self.set_calls = []
+
+    def object_getClassName(self, ptr):
+        return self.names[ptr]
+
+    def objc_getClass(self, name):
+        return 0xBA5E if name == b"QNSPanel" else 0
+
+    def object_setClass(self, ptr, cls):
+        self.set_calls.append((ptr, cls))
+        self.names[ptr] = b"QNSPanel"
+
+
+class _FakeNSWindow:
+    pass
+
+
+def _restore_rig(monkeypatch, class_name):
+    """A QWindow stand-in whose native window reports *class_name*."""
+    import types
+    from utils.overlay import macos_backend as mb
+
+    win = _FakeNSWindow()
+    view = types.SimpleNamespace(window=lambda: win)
+    fake_objc = types.SimpleNamespace(objc_object=lambda c_void_p: view)
+    monkeypatch.setitem(sys.modules, "objc", fake_objc)
+    lib = _FakeLib({id(win): class_name})
+    monkeypatch.setattr(mb, "_libobjc", lambda: lib)
+    monkeypatch.setattr(mb, "_objc_ptr", id)
+    qwindow = types.SimpleNamespace(winId=lambda: 1234)
+    return mb, lib, win, qwindow
+
+
+def test_restore_puts_a_constrain_free_panel_back_on_qnspanel(monkeypatch):
+    mb, lib, win, qwindow = _restore_rig(monkeypatch, b"TTMTConstrainFreePanel")
+    monkeypatch.setattr(mb, "_KEY_SESSION_WINDOWS", {id(win)})
+    assert mb._restore_panel_class(qwindow) is True
+    assert lib.set_calls == [(id(win), 0xBA5E)]
+    assert id(win) not in mb._KEY_SESSION_WINDOWS
+
+
+@pytest.mark.parametrize("name", [b"QNSPanel", b"QNSWindow",
+                                  b"NSKVONotifying_TTMTConstrainFreePanel"])
+def test_restore_leaves_every_other_class_alone(monkeypatch, name):
+    mb, lib, _win, qwindow = _restore_rig(monkeypatch, name)
+    assert mb._restore_panel_class(qwindow) is False
+    assert lib.set_calls == []
+
+
+def test_restore_never_raises_without_a_native_window(monkeypatch):
+    import types
+    from utils.overlay import macos_backend as mb
+
+    def boom():
+        raise RuntimeError("no handle")
+
+    assert mb._restore_panel_class(types.SimpleNamespace(winId=boom)) is False
+
+
+def test_teardown_filter_restores_only_when_the_surface_is_destroyed(qapp, monkeypatch):
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from PySide6.QtGui import QWindow
+    from utils.overlay import macos_backend as mb
+
+    seen = []
+    monkeypatch.setattr(mb, "_restore_panel_class",
+                        lambda qwindow: seen.append(qwindow is window))
+    filt = mb._make_teardown_filter()
+    window = QWindow()
+    window.installEventFilter(filt)
+
+    window.create()                            # SurfaceCreated
+    QCoreApplication.sendEvent(window, QEvent(QEvent.UpdateRequest))
+    qapp.processEvents()
+    assert seen == []
+    window.destroy()                           # SurfaceAboutToBeDestroyed
+    assert seen == [True]
+
+
+def test_watched_surface_is_restored_when_qt_frees_its_native_window(qapp, monkeypatch):
+    """The real path: a surface that is hidden and deleted, as a strip is
+    when its toon goes away."""
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from utils.overlay import macos_backend as mb
+
+    seen = []
+    monkeypatch.setattr(mb, "_restore_panel_class",
+                        lambda qwindow: seen.append("restored"))
+    backend = MacOSOverlayBackend()
+    surface = QWidget()
+    surface.setWindowFlags(Qt.Tool | Qt.FramelessWindowHint)
+    surface.winId()
+    backend._watch_teardown(surface)
+    backend._watch_teardown(surface)          # a repeat adds nothing
+    surface.show()
+    qapp.processEvents()
+    assert seen == []
+
+    surface.hide()
+    surface.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+    qapp.processEvents()
+    assert seen == ["restored"]
+
+
+def test_initial_state_watches_only_a_panel_it_swapped(qapp, monkeypatch):
+    backend = MacOSOverlayBackend()
+    monkeypatch.setattr(backend, "is_available", lambda: True)
+    native = type("Native", (), {
+        "setLevel_": lambda self, level: None,
+        "setCollectionBehavior_": lambda self, bits: None,
+        "setHasShadow_": lambda self, on: None})()
+    monkeypatch.setattr(backend, "_nswindow", lambda w: native)
+    monkeypatch.setattr(backend, "_apply_nonactivating", lambda win: True)
+    watched = []
+    monkeypatch.setattr(backend, "_watch_teardown", watched.append)
+    surface = QWidget()
+
+    monkeypatch.setattr(backend, "_exempt_frame_constrain", lambda win: False)
+    backend.set_initial_state(surface)
+    assert watched == []
+
+    monkeypatch.setattr(backend, "_exempt_frame_constrain", lambda win: True)
+    backend.set_initial_state(surface)
+    assert watched == [surface]
+
+
+def test_watch_teardown_ignores_a_window_without_a_native_handle():
+    backend = MacOSOverlayBackend()
+    backend._watch_teardown(object())         # no windowHandle(): no error
+    assert backend._teardown_filter is None
