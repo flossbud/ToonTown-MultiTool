@@ -104,6 +104,37 @@ def test_individual_zero_or_negative_dimension_skipped():
     assert identify_game_windows([_w(1, 1, "Toontown Rewritten", w=-5, h=10)]) == []
 
 
+def test_fullscreen_helper_windows_are_not_game_windows():
+    # What a native-fullscreen TTR engine owns on macOS 26.5 (2026-11-21): a
+    # menu-bar-level strip and the slide-down title bar, both alpha 0, beside
+    # the game itself. Only the game is a toon.
+    menu_strip = dict(_w(7, 45221, "Toontown Rewritten", y=0, w=1470, h=33),
+                      kCGWindowLayer=26, kCGWindowAlpha=0.0)
+    title_bar = dict(_w(7, 45216, "Toontown Rewritten", y=33, w=1470, h=44),
+                     kCGWindowLayer=0, kCGWindowAlpha=0.0)
+    game = dict(_w(7, 44041, "Toontown Rewritten", y=33, w=1470, h=923),
+                kCGWindowLayer=0, kCGWindowAlpha=1.0)
+    recs = identify_game_windows([menu_strip, title_bar, game])
+    assert [r.window_id for r in recs] == [44041]
+
+
+def test_window_on_another_layer_is_not_a_game_window():
+    floating = dict(_w(7, 1, "Toontown Rewritten"), kCGWindowLayer=3, kCGWindowAlpha=1.0)
+    assert identify_game_windows([floating]) == []
+
+
+def test_translucent_game_window_is_still_a_game_window():
+    faded = dict(_w(7, 1, "Toontown Rewritten"), kCGWindowLayer=0, kCGWindowAlpha=0.4)
+    assert [r.window_id for r in identify_game_windows([faded])] == [1]
+
+
+def test_malformed_layer_or_alpha_skips_only_that_record():
+    bad = dict(_w(7, 1, "Toontown Rewritten"), kCGWindowLayer="x")
+    worse = dict(_w(7, 2, "Toontown Rewritten"), kCGWindowAlpha="y")
+    good = _w(7, 3, "Toontown Rewritten")
+    assert [r.window_id for r in identify_game_windows([bad, worse, good])] == [3]
+
+
 def _gw(pid, wid, game, owner, bounds=(0, 0, 800, 600), bundle_id=None):
     return GameWindow(
         pid=pid, window_id=wid, game=game, owner=owner, bounds=bounds, bundle_id=bundle_id
