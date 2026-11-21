@@ -112,6 +112,25 @@ class GameWindow:
     bundle_id: str | None = None
 
 
+def _is_player_visible(entry) -> bool:
+    """False for the helper windows AppKit gives an app in native fullscreen.
+
+    A fullscreen TTR engine owns two more on-screen windows than the game: the
+    title bar that slides down from the top edge (layer 0, alpha 0, full width,
+    44 pt tall) and a strip at menu bar level (layer 26, alpha 0). Seen on macOS
+    26.5 on 2026-11-21, where each one became a toon of its own. The game window
+    is on the normal layer and opaque. A record without either key counts as
+    visible, so a missing field never hides the real game.
+    """
+    layer = entry.get("kCGWindowLayer")
+    if layer is not None and int(layer) != 0:
+        return False
+    alpha = entry.get("kCGWindowAlpha")
+    if alpha is not None and float(alpha) <= 0.0:
+        return False
+    return True
+
+
 def identify_game_windows(window_info) -> list:
     """Filter a CGWindowListCopyWindowInfo-shaped list down to game windows."""
     games = []
@@ -130,6 +149,9 @@ def identify_game_windows(window_info) -> list:
             pid = entry.get("kCGWindowOwnerPID")
             number = entry.get("kCGWindowNumber")
             if pid is None or number is None:
+                continue
+
+            if not _is_player_visible(entry):
                 continue
 
             bounds = entry.get("kCGWindowBounds") or {}
