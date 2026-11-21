@@ -169,7 +169,7 @@ def _refresh_darwin_snapshot():
     front-to-back). Rects are GLOBAL points - identity with Qt logical space
     on this backend (dpr-1.0 logical regions, D2), so the shared region math
     runs unconverted. Reads ONLY kCGWindowNumber / kCGWindowOwnerPID /
-    kCGWindowBounds / kCGWindowLayer: kCGWindowName can demand the Screen
+    kCGWindowBounds / kCGWindowLayer / kCGWindowAlpha: kCGWindowName can demand the Screen
     Recording TCC prompt and must never be touched here. On failure the previous
     snapshot stays in place (a transient window-server error must not blank the
     mask basis); returns the stored snapshot or None.
@@ -191,6 +191,14 @@ def _refresh_darwin_snapshot():
                 # layers). Real CGWindowList always sets kCGWindowLayer, so the
                 # default-0 only affects test fakes (never drops a real window).
                 if info.get("kCGWindowLayer", 0) != 0:
+                    continue
+                # A fully transparent window covers nothing. A game in native
+                # fullscreen owns one, on layer 0 and above the game: the
+                # title bar that slides down from the top edge (full width,
+                # 44 pt tall). Counted as an occluder it cut every strip and
+                # glove out of the top 44 pt of the game (live, macOS 26.5,
+                # 2026-11-21). Absent on test fakes, hence the default.
+                if float(info.get("kCGWindowAlpha", 1.0)) <= 0.0:
                     continue
                 num = info.get("kCGWindowNumber")
                 pid = info.get("kCGWindowOwnerPID")
