@@ -307,6 +307,30 @@ def test_darwin_refresh_excludes_system_chrome_layers(monkeypatch):
                     (FOREIGN, (10, 20, 110, 70), 555)]
 
 
+def test_darwin_refresh_excludes_fully_transparent_windows(monkeypatch):
+    """A window with alpha 0 covers nothing. A game in native fullscreen owns
+    one above itself on layer 0 (the slide-down title bar, 44 pt tall): kept
+    in the snapshot it cut strips and gloves out of the top of the game
+    (live, macOS 26.5, 2026-11-21). A translucent window still occludes."""
+    from utils import ghost_cursors as gc
+    from utils import macos_discovery as md
+
+    def _info(num, pid, x, y, w, h, alpha):
+        return {"kCGWindowNumber": num, "kCGWindowOwnerPID": pid,
+                "kCGWindowLayer": 0, "kCGWindowAlpha": alpha,
+                "kCGWindowBounds": {"X": x, "Y": y, "Width": w, "Height": h}}
+
+    infos = [
+        _info(45216, 777, 0, 33, 1470, 44, 0.0),     # the game's title bar helper
+        _info(FOREIGN, 555, 10, 20, 100, 50, 0.5),   # translucent: still covers
+        _info(GAME, 777, 0, 33, 1470, 923, 1.0),
+    ]
+    monkeypatch.setattr(md, "_raw_window_info", lambda: infos)
+    snap = gc._refresh_darwin_snapshot()
+    assert snap == [(FOREIGN, (10, 20, 110, 70), 555),
+                    (GAME, (0, 33, 1470, 956), 777)]
+
+
 def test_darwin_refresh_error_keeps_previous_snapshot(monkeypatch):
     """A transient window-server error must not blank the mask basis: the
     previous snapshot stays in place (stale beats blank; the next sweep or
