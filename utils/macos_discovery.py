@@ -21,6 +21,13 @@ _ENUM_TTL = 0.5
 _enum_lock = threading.Lock()
 _enum_cache = {"t": -1.0, "recs": []}
 
+# Game windows seen on screen at least once, by window id, oldest sighting
+# first. A window stays here for as long as the window server still knows its
+# id, so a game on another Space, minimized, or behind the lock screen is still
+# a toon (see _enumerate_game_windows_uncached).
+_known_lock = threading.Lock()
+_known: dict = {}
+
 # Owner-name startswith markers mapped to a game tag. Window titles are NOT
 # used for matching because reading them may require Screen Recording
 # permission; owner (application) names are available without it.
@@ -110,6 +117,9 @@ class GameWindow:
     owner: str
     bounds: tuple  # (x, y, w, h)
     bundle_id: str | None = None
+    # False for a window that exists but is not on the active Space right now
+    # (another Space, minimized, hidden app). Nothing may be drawn over it.
+    on_screen: bool = True
 
 
 def _is_player_visible(entry) -> bool:
@@ -131,8 +141,11 @@ def _is_player_visible(entry) -> bool:
     return True
 
 
-def identify_game_windows(window_info) -> list:
-    """Filter a CGWindowListCopyWindowInfo-shaped list down to game windows."""
+def identify_game_windows(window_info, *, visible_only: bool = True) -> list:
+    """Filter a CGWindowListCopyWindowInfo-shaped list down to game windows.
+
+    `visible_only=False` skips the layer and alpha test, for a record of a
+    window that already passed it while it was on screen."""
     games = []
     for entry in window_info:
         # A single malformed record (null/non-numeric values, missing Bounds)
@@ -151,7 +164,7 @@ def identify_game_windows(window_info) -> list:
             if pid is None or number is None:
                 continue
 
-            if not _is_player_visible(entry):
+            if visible_only and not _is_player_visible(entry):
                 continue
 
             bounds = entry.get("kCGWindowBounds") or {}
@@ -201,6 +214,8 @@ def _reset_enum_cache() -> None:
     with _enum_lock:
         _enum_cache["t"] = -1.0
         _enum_cache["recs"] = []
+    with _known_lock:
+        _known.clear()
 
 
 def _raw_window_info() -> list:
@@ -215,23 +230,86 @@ def _raw_window_info() -> list:
         return list(Q.CGWindowListCopyWindowInfo(opts, Q.kCGNullWindowID) or [])
 
 
-def _enumerate_game_windows_uncached() -> list:
-    """Live GameWindow records (bundle-id refined) from the on-screen window list.
+def _window_info_by_id(window_ids) -> list:
+    """Raw records for exactly these window ids, wherever the windows are.
 
-    Owner-name candidates from identify_game_windows() are refined by bundle id so
+    CGWindowListCreateDescriptionFromArray answers for a window on another
+    Space and for a minimized one, and leaves out an id that no longer exists
+    (checked on macOS 26.5, 2026-11-21). The full window list is no substitute:
+    every app owns several never-shown windows on the normal layer in it."""
+    Q = _quartz()
+    import objc
+    with objc.autorelease_pool():
+        ids = [int(w) for w in window_ids]
+        return list(Q.CGWindowListCreateDescriptionFromArray(ids) or [])
+
+
+def _remembered_off_screen(on_screen) -> list:
+    """Game windows seen before that are off screen now and still exist.
+
+    A window is dropped when the window server no longer knows its id, when the
+    id now belongs to another process, or when its process has a game window on
+    screen again (one engine shows one game window, so the older id is stale).
+    Any failure of the lookup drops them too: a window that cannot be confirmed
+    is not kept alive."""
+    on_ids = {r.window_id for r in on_screen}
+    on_pids = {r.pid for r in on_screen}
+    with _known_lock:
+        missing = [r for wid, r in _known.items()
+                   if wid not in on_ids and r.pid not in on_pids]
+    if not missing:
+        return []
+    try:
+        entries = _window_info_by_id([r.window_id for r in missing])
+    except Exception:
+        return []
+    now = {r.window_id: r
+           for r in identify_game_windows(entries, visible_only=False)}
+    kept = []
+    for r in missing:
+        current = now.get(r.window_id)
+        if current is None or current.pid != r.pid:
+            continue
+        kept.append(dataclasses.replace(r, bounds=current.bounds, on_screen=False))
+    return kept
+
+
+def _remember(records) -> list:
+    """Store these as the known game windows and return them oldest sighting
+    first. The window server lists windows front to back, so without this the
+    order (and with it which toon is which) would change with every click and
+    every Space switch."""
+    by_id = {r.window_id: r for r in records}
+    with _known_lock:
+        ordered = [by_id.pop(wid) for wid in list(_known) if wid in by_id]
+        ordered.extend(by_id.values())
+        _known.clear()
+        _known.update((r.window_id, r) for r in ordered)
+    return ordered
+
+
+def _enumerate_game_windows_uncached() -> list:
+    """Live GameWindow records (bundle-id refined) for every game window that
+    exists, oldest sighting first.
+
+    A window becomes a game window by being seen ON SCREEN: owner-name
+    candidates from identify_game_windows() are refined by bundle id so
     launchers/updaters (which share a game's owner name) are excluded; see
-    _refine_game. Returns [] on any error. This honors the same contract as
-    x11_discovery: discovery query functions never raise, so callers like
-    window_manager's poll/refresh_geometry loop and game_registry are crash-safe."""
+    _refine_game. From then on it stays one until its window id is gone, with
+    on_screen False while it is on another Space or minimized. Returns [] on
+    any error. This honors the same contract as x11_discovery: discovery query
+    functions never raise, so callers like window_manager's poll/refresh_geometry
+    loop and game_registry are crash-safe."""
     try:
         info = _raw_window_info()
-        return _refine_records(identify_game_windows(info), process_bundle_id)
+        on_screen = _refine_records(identify_game_windows(info), process_bundle_id)
+        return _remember(on_screen + _remembered_off_screen(on_screen))
     except Exception:
         return []
 
 
 def _enumerate_game_windows() -> list:
-    """Cached snapshot of the on-screen game windows (see _ENUM_TTL).
+    """Cached snapshot of the game windows (see _ENUM_TTL).
 
     The lock guards only the fast cache dict ops; the slow enumeration runs
     OUTSIDE the lock so the pynput tap thread never blocks on the poll thread's
@@ -254,7 +332,7 @@ def _enumerate_game_windows() -> list:
 
 
 def find_game_windows() -> list:
-    """[(window_id_str, game)] for every on-screen TTR/CC window (matches x11_discovery.find_game_windows())."""
+    """[(window_id_str, game)] for every TTR/CC window, on this Space or not (matches x11_discovery.find_game_windows())."""
     return [(str(r.window_id), r.game) for r in _enumerate_game_windows()]
 
 
