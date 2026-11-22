@@ -413,3 +413,159 @@ def test_frontmost_is_self_false_on_appkit_error(monkeypatch):
     mod.NSWorkspace = types.SimpleNamespace(sharedWorkspace=_boom)
     monkeypatch.setitem(_sys.modules, "AppKit", mod)
     assert md.frontmost_is_self() is False
+
+
+# ── A game window stays a toon while it exists, on screen or not ─────────────
+
+class _WindowServer:
+    """Stand-in for the two window-server queries: what is on screen, and which
+    of some window ids still exist."""
+
+    def __init__(self, monkeypatch):
+        self.on_screen = []
+        self.existing = {}
+        self.lookups = []
+        monkeypatch.setattr(md, "_raw_window_info", lambda: list(self.on_screen))
+        monkeypatch.setattr(md, "_window_info_by_id", self._by_id)
+        monkeypatch.setattr(md, "process_bundle_id",
+                            lambda pid: "com.toontownrewritten.engine")
+
+    def _by_id(self, ids):
+        self.lookups.append(list(ids))
+        return [self.existing[i] for i in ids if i in self.existing]
+
+    def show(self, *windows):
+        self.on_screen = list(windows)
+        for window in windows:
+            self.existing[window["kCGWindowNumber"]] = window
+
+
+def _seen(records):
+    return [(r.window_id, r.on_screen) for r in records]
+
+
+def test_game_on_another_space_is_still_a_game_window(monkeypatch):
+    server = _WindowServer(monkeypatch)
+    game = _w(101, 11, "Toontown Rewritten", 0, 33, 1470, 923)
+    server.show(game)
+    assert _seen(md._enumerate_game_windows_uncached()) == [(11, True)]
+
+    server.on_screen = []                      # the user went to another Space
+    records = md._enumerate_game_windows_uncached()
+    assert _seen(records) == [(11, False)]
+    assert records[0].bounds == (0, 33, 1470, 923)
+    assert records[0].game == "ttr" and records[0].pid == 101
+
+    server.show(game)                          # and came back
+    assert _seen(md._enumerate_game_windows_uncached()) == [(11, True)]
+
+
+def test_two_fullscreen_games_on_two_spaces_are_two_toons_in_a_fixed_order(monkeypatch):
+    server = _WindowServer(monkeypatch)
+    first = _w(101, 11, "Toontown Rewritten", 0, 33, 1470, 923)
+    second = _w(202, 22, "Toontown Rewritten", 0, 33, 1470, 923)
+    server.show(first)
+    md._enumerate_game_windows_uncached()
+    server.show(second)                        # Space two: only the second shows
+    assert _seen(md._enumerate_game_windows_uncached()) == [(11, False), (22, True)]
+    server.show(first)                         # back on Space one
+    assert _seen(md._enumerate_game_windows_uncached()) == [(11, True), (22, False)]
+
+
+def test_order_does_not_follow_which_window_is_in_front(monkeypatch):
+    server = _WindowServer(monkeypatch)
+    first = _w(101, 11, "Toontown Rewritten")
+    second = _w(202, 22, "Toontown Rewritten", x=900)
+    server.show(first, second)
+    assert _seen(md._enumerate_game_windows_uncached()) == [(11, True), (22, True)]
+    server.show(second, first)                 # the second one was clicked
+    assert _seen(md._enumerate_game_windows_uncached()) == [(11, True), (22, True)]
+
+
+def test_closed_game_window_is_dropped(monkeypatch):
+    server = _WindowServer(monkeypatch)
+    server.show(_w(101, 11, "Toontown Rewritten"))
+    md._enumerate_game_windows_uncached()
+    server.on_screen = []
+    del server.existing[11]                    # the game quit
+    assert md._enumerate_game_windows_uncached() == []
+    assert server.lookups == [[11]]
+    assert md._enumerate_game_windows_uncached() == []
+    assert server.lookups == [[11]]            # forgotten: not asked about again
+
+
+def test_window_id_reused_by_another_process_is_dropped(monkeypatch):
+    server = _WindowServer(monkeypatch)
+    server.show(_w(101, 11, "Toontown Rewritten"))
+    md._enumerate_game_windows_uncached()
+    server.on_screen = []
+    server.existing[11] = _w(999, 11, "Toontown Rewritten")
+    assert md._enumerate_game_windows_uncached() == []
+    server.existing[11] = _w(999, 11, "Finder")
+    assert md._enumerate_game_windows_uncached() == []
+
+
+def test_a_window_never_seen_on_screen_is_never_a_game_window(monkeypatch):
+    """The by-id lookup only keeps what was sighted; it finds nothing new. So
+    the never-shown windows every app owns cannot become toons."""
+    server = _WindowServer(monkeypatch)
+    server.existing[77] = _w(101, 77, "Toontown Rewritten", 0, 456, 500, 500)
+    assert md._enumerate_game_windows_uncached() == []
+    assert server.lookups == []
+
+
+def test_off_screen_window_gives_way_to_its_process_new_window(monkeypatch):
+    server = _WindowServer(monkeypatch)
+    server.show(_w(101, 11, "Toontown Rewritten"))
+    md._enumerate_game_windows_uncached()
+    server.on_screen = [_w(101, 12, "Toontown Rewritten")]   # 11 still exists
+    assert _seen(md._enumerate_game_windows_uncached()) == [(12, True)]
+
+
+def test_off_screen_window_keeps_following_its_bounds(monkeypatch):
+    server = _WindowServer(monkeypatch)
+    server.show(_w(101, 11, "Toontown Rewritten", 10, 20, 800, 600))
+    md._enumerate_game_windows_uncached()
+    server.on_screen = []
+    server.existing[11] = _w(101, 11, "Toontown Rewritten", 0, 33, 1470, 923)
+    assert md._enumerate_game_windows_uncached()[0].bounds == (0, 33, 1470, 923)
+
+
+def test_failed_lookup_drops_the_off_screen_windows_without_raising(monkeypatch):
+    server = _WindowServer(monkeypatch)
+    game = _w(101, 11, "Toontown Rewritten")
+    server.show(game)
+    md._enumerate_game_windows_uncached()
+    server.on_screen = []
+
+    def _boom(_ids):
+        raise RuntimeError("window server gone")
+
+    monkeypatch.setattr(md, "_window_info_by_id", _boom)
+    assert md._enumerate_game_windows_uncached() == []
+
+
+def test_failed_on_screen_query_does_not_forget_the_windows(monkeypatch):
+    server = _WindowServer(monkeypatch)
+    game = _w(101, 11, "Toontown Rewritten")
+    server.show(game)
+    md._enumerate_game_windows_uncached()
+
+    def _boom():
+        raise RuntimeError("window server gone")
+
+    monkeypatch.setattr(md, "_raw_window_info", _boom)
+    assert md._enumerate_game_windows_uncached() == []
+    monkeypatch.setattr(md, "_raw_window_info", lambda: [])
+    assert _seen(md._enumerate_game_windows_uncached()) == [(11, False)]
+
+
+def test_strip_follower_gets_no_rectangle_for_an_off_screen_window(monkeypatch):
+    from utils.strips import follow
+    records = [
+        GameWindow(101, 11, "ttr", "Toontown Rewritten", (0, 33, 1470, 923)),
+        GameWindow(202, 22, "ttr", "Toontown Rewritten", (0, 33, 1470, 923),
+                   on_screen=False),
+    ]
+    monkeypatch.setattr(md, "_enumerate_game_windows_uncached", lambda: records)
+    assert follow._darwin_batch(("11", "22")) == {"11": (0, 33, 1470, 923)}

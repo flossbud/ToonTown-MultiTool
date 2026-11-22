@@ -29,13 +29,16 @@ def _platform_geometry(wid: str):
 
 
 def _darwin_batch(wids: tuple) -> dict:
-    """Every tracked window's content rectangle from ONE window-list query."""
+    """Every tracked window's content rectangle from ONE window-list query.
+
+    A window that is not on the active Space has no rectangle here, which
+    hides its strip: strips are on every Space, the game is on one."""
     from utils import macos_discovery
     wanted = {str(w) for w in wids}
     out = {}
     for record in macos_discovery._enumerate_game_windows_uncached():
         wid = str(record.window_id)
-        if wid in wanted:
+        if wid in wanted and record.on_screen:
             out[wid] = record.bounds
     return out
 
