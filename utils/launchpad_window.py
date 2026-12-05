@@ -208,6 +208,10 @@ class LaunchpadWindow(QMainWindow):
         # The launcher as the strips' compact launcher sees it.
         from utils.launcher_port import LauncherPort
         self.launcher_port = LauncherPort(self.launch_tab, parent=self)
+        # ToonHQ / TTR Tracker on the strips and in Settings. No engine ships
+        # yet, so the group is not drawn; TTMT_WEB_PANELS_FAKE=1 fakes one.
+        from utils.webpanels.panels import create_web_panels
+        self.web_panels = create_web_panels(self.settings_manager, parent=self)
         self.strips = self._build_strips()
 
         # ── Layout: header, banners, the launcher ─────────────────────────
@@ -275,6 +279,7 @@ class LaunchpadWindow(QMainWindow):
 
         if self.strips is not None:
             self.strips.start()
+        self.web_panels.start()
 
         self._build_lifecycle_and_tray()
 
@@ -440,8 +445,11 @@ class LaunchpadWindow(QMainWindow):
             from utils.strips.controller import StripController
             kwargs = {"keymap_manager": self.keymap_manager,
                       "settings_manager": self.settings_manager, "parent": self}
-            if "launcher" in inspect.signature(StripController.__init__).parameters:
+            params = inspect.signature(StripController.__init__).parameters
+            if "launcher" in params:
                 kwargs["launcher"] = self.launcher_port
+            if "web_panels" in params:
+                kwargs["web_panels"] = getattr(self, "web_panels", None)
             strips = StripController(self.session, **kwargs)
         except Exception as e:  # noqa: BLE001
             print(f"[NextUI] float strips unavailable: {e!r}")
@@ -638,7 +646,8 @@ class LaunchpadWindow(QMainWindow):
             self.settings_manager, self.keymap_manager,
             self.launch_tab.cred_manager,
             logs_widget=getattr(self.debug_tab, "card", None),
-            is_dark=self._is_dark())
+            is_dark=self._is_dark(),
+            web_panels=getattr(self, "web_panels", None))
         self.settings_sheet = sheet
         rows = sheet.rows
         # main.py reaches the settings rows through this name (the Corporate
@@ -1348,6 +1357,7 @@ class LaunchpadWindow(QMainWindow):
         # partway through.
         for label, attribute, method in (
             ("strips", "strips", "shutdown"),
+            ("web_panels", "web_panels", "shutdown"),
             ("tray", "tray", "shutdown"),
             ("hotkeys", "hotkeys", "stop"),
             ("launch_tab", "launch_tab", "shutdown"),
