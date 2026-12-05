@@ -1,0 +1,199 @@
+"""What MultiTool knows about each site, and the button it makes.
+
+Web panels handoff, section 8. Pure: no Qt, no web engine. The persisted
+part goes through the SettingsManager (get / set), one dict per site under
+WEB_PANELS_SITES; the runtime part (load, presentation) lives only in the
+controller.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+
+from utils import settings_keys as sk
+from utils.webpanels.sites import SITE_IDS, site
+
+# load: where the site's page is.
+UNLOADED = "unloaded"
+LOADING = "loading"
+READY = "ready"
+SIGNED_OUT = "signed_out"
+NEEDS_ALLOW = "needs_allow"        # TTR Tracker: the game's Allow prompt is pending
+ERROR = "error"
+LOADS = (UNLOADED, LOADING, READY, SIGNED_OUT, NEEDS_ALLOW, ERROR)
+NEEDS_YOU_LOADS = (SIGNED_OUT, NEEDS_ALLOW, ERROR)
+
+# presentation: where the page is shown.
+BACKGROUND = "background"
+DOCKED = "docked"                  # under one strip's emblem (see SiteState.strip)
+WINDOW = "window"                  # popped out into its own window
+PRESENTATIONS = (BACKGROUND, DOCKED, WINDOW)
+
+# The emblem's state on one strip (section 1, "Button states").
+B_READY = "ready"
+B_OPEN = "open"
+B_NOT_CONNECTED = "not_connected"
+B_NEEDS_YOU = "needs_you"
+B_LOADING = "loading"
+B_POPPED_OUT = "popped_out"
+BUTTON_STATES = (B_READY, B_OPEN, B_NOT_CONNECTED, B_NEEDS_YOU, B_LOADING,
+                 B_POPPED_OUT)
+
+# Page area of the window, in logical px (section 2).
+PANEL_SIZE_DEFAULT = (380, 500)
+PANEL_SIZE_MIN = (320, 320)
+PANEL_SIZE_MAX = (720, 900)
+
+
+@dataclass(frozen=True)
+class SiteState:
+    # Persisted.
+    show_on_strips: bool = True
+    connected: bool = False
+    account: str | None = None
+    panel_size: tuple[int, int] = PANEL_SIZE_DEFAULT
+    window_geometry: tuple[int, int, int, int] | None = None
+    # Runtime only.
+    load: str = UNLOADED
+    presentation: str = BACKGROUND
+    strip: str | None = None       # the window id it is docked under
+
+    def with_(self, **changes) -> "SiteState":
+        return replace(self, **changes)
+
+    def docked_on(self, strip) -> bool:
+        return self.presentation == DOCKED and self.strip == str(strip)
+
+
+PERSISTED = ("show_on_strips", "connected", "account", "panel_size",
+             "window_geometry")
+
+
+def button_state(state: SiteState, strip) -> str:
+    """Section 8: f(connected, load, presentation), in this order. It also
+    gives the badge priority of section 1: popped out > needs you >
+    loading, at most one at a time."""
+    if not state.connected:
+        return B_NOT_CONNECTED
+    if state.presentation == WINDOW:
+        return B_POPPED_OUT
+    if state.load in NEEDS_YOU_LOADS:
+        return B_NEEDS_YOU
+    if state.load == LOADING:
+        return B_LOADING
+    if state.docked_on(strip):
+        return B_OPEN
+    return B_READY
+
+
+_TIP_SUFFIX = {
+    B_NOT_CONNECTED: "not connected",
+    B_NEEDS_YOU: "needs you",
+    B_LOADING: "loading",
+    B_POPPED_OUT: "in its own window",
+}
+
+
+def tooltip(site_id: str, button: str) -> str:
+    """`ToonHQ`, or `ToonHQ · not connected` and the like."""
+    name = site(site_id).name
+    suffix = _TIP_SUFFIX.get(button)
+    return f"{name} · {suffix}" if suffix else name
+
+
+# What an emblem click does (section 2 "Behaviour", section 3).
+RAISE = "raise"       # popped out: raise and focus that window
+CLOSE = "close"       # docked under this very emblem: close it
+DOCK = "dock"         # anything else: dock under this emblem (moving it here)
+
+
+def click_action(state: SiteState, strip) -> str:
+    if state.presentation == WINDOW:
+        return RAISE
+    if state.docked_on(strip):
+        return CLOSE
+    return DOCK
+
+
+def clamp_panel_size(width, height) -> tuple[int, int]:
+    (lo_w, lo_h), (hi_w, hi_h) = PANEL_SIZE_MIN, PANEL_SIZE_MAX
+    return (max(lo_w, min(hi_w, int(width))), max(lo_h, min(hi_h, int(height))))
+
+
+# -- persistence ------------------------------------------------------------
+
+def _ints(value, count: int):
+    if not isinstance(value, (list, tuple)) or len(value) != count:
+        return None
+    try:
+        return tuple(int(v) for v in value)
+    except (TypeError, ValueError):
+        return None
+
+
+def from_saved(raw) -> SiteState:
+    """A SiteState from what settings.json holds for one site. Anything
+    missing or malformed falls back to its default."""
+    raw = raw if isinstance(raw, dict) else {}
+    account = raw.get("account")
+    account = account.strip() if isinstance(account, str) and account.strip() else None
+    size = _ints(raw.get("panel_size"), 2)
+    geometry = _ints(raw.get("window_geometry"), 4)
+    connected = raw.get("connected") is True
+    return SiteState(
+        show_on_strips=raw.get("show_on_strips", True) is not False,
+        connected=connected,
+        account=account if connected else None,
+        panel_size=clamp_panel_size(*size) if size else PANEL_SIZE_DEFAULT,
+        window_geometry=geometry if geometry and geometry[2] > 0 and geometry[3] > 0 else None,
+    )
+
+
+def to_saved(state: SiteState) -> dict:
+    return {
+        "show_on_strips": bool(state.show_on_strips),
+        "connected": bool(state.connected),
+        "account": state.account if state.connected else None,
+        "panel_size": list(state.panel_size),
+        "window_geometry": (list(state.window_geometry)
+                            if state.window_geometry is not None else None),
+    }
+
+
+def load_sites(settings) -> dict[str, SiteState]:
+    raw = _get(settings, sk.WEB_PANELS_SITES, None)
+    raw = raw if isinstance(raw, dict) else {}
+    return {sid: from_saved(raw.get(sid)) for sid in SITE_IDS}
+
+
+def save_site(settings, site_id: str, state: SiteState) -> None:
+    """Write one site's persisted part, leaving the other sites' as saved."""
+    if settings is None:
+        return
+    raw = _get(settings, sk.WEB_PANELS_SITES, None)
+    out = {k: dict(v) for k, v in raw.items() if isinstance(v, dict)} if isinstance(raw, dict) else {}
+    saved = to_saved(state)
+    if out.get(site_id) == saved:
+        return
+    out[site_id] = saved
+    try:
+        settings.set(sk.WEB_PANELS_SITES, out)
+    except Exception as exc:  # noqa: BLE001 (a settings write never breaks a click)
+        print(f"[WebPanels] could not save {site_id}: {exc}")
+
+
+def preload(settings) -> bool:
+    return _get(settings, sk.WEB_PANELS_PRELOAD, sk.WEB_PANELS_PRELOAD_DEFAULT) is not False
+
+
+def close_on_click_away(settings) -> bool:
+    return _get(settings, sk.WEB_PANELS_CLOSE_ON_CLICK_AWAY,
+                sk.WEB_PANELS_CLOSE_ON_CLICK_AWAY_DEFAULT) is not False
+
+
+def _get(settings, key, default):
+    if settings is None:
+        return default
+    try:
+        return settings.get(key, default)
+    except Exception:  # noqa: BLE001
+        return default

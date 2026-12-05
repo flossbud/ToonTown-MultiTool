@@ -166,6 +166,17 @@ KEYSET_EDITOR_LAYOUT_KEYS = "keys"
 KEYSET_EDITOR_LAYOUT_VALUES = (KEYSET_EDITOR_LAYOUT_LIST, KEYSET_EDITOR_LAYOUT_KEYS)
 KEYSET_EDITOR_LAYOUT_DEFAULT = KEYSET_EDITOR_LAYOUT_LIST
 
+# Web panels (ToonHQ, TTR Tracker on the strips). Per site, keyed by site id:
+# {"show_on_strips", "connected", "account", "panel_size": [w, h],
+#  "window_geometry": [x, y, w, h] | None}; see utils/webpanels/state.py.
+WEB_PANELS_SITES = "web_panels_sites"
+# Load every connected site in the background once a game starts.
+WEB_PANELS_PRELOAD = "web_panels_preload"
+WEB_PANELS_PRELOAD_DEFAULT = True
+# A click outside the docked window closes it.
+WEB_PANELS_CLOSE_ON_CLICK_AWAY = "web_panels_close_on_click_away"
+WEB_PANELS_CLOSE_ON_CLICK_AWAY_DEFAULT = True
+
 
 def normalize_float_strip_style(raw) -> str:
     """A stored strip style, or the default for anything unknown."""
