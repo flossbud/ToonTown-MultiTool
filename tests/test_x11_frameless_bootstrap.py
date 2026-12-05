@@ -1,3 +1,5 @@
+import pytest
+
 from utils import x11_frameless_bootstrap as fb
 
 
@@ -212,16 +214,37 @@ class _XDisplay:
         pass
 
 
+class _Timers:
+    """QTimer.singleShot with a clock the test turns: shortest delay first,
+    as a real event loop would run them."""
+
+    def __init__(self):
+        self.now, self.seq, self.pending = 0, 0, []
+
+    def single_shot(self, ms, fn):
+        self.seq += 1
+        self.pending.append((self.now + ms, self.seq, fn))
+
+    def run(self):
+        while self.pending:
+            self.pending.sort(key=lambda timer: timer[:2])
+            self.now, _seq, fn = self.pending.pop(0)
+            fn()
+
+
 class _SelfPlacingWindow:
     """A window that corrects its own position while it is shown, the way
-    the launchpad window does in showEvent."""
+    the launchpad window does in showEvent. Like Qt, it drops a
+    setGeometry() equal to the geometry it has."""
 
     def __init__(self):
         self.geom = [100, 100, 880, 860]
-        self.set_geometry_calls = []
+        self.sent = []               # the setGeometry calls that reached X
 
-    def x(self): return self.geom[0]
-    def y(self): return self.geom[1]
+    def geometry(self):
+        from PySide6.QtCore import QRect
+        return QRect(*self.geom)
+
     def width(self): return self.geom[2]
     def height(self): return self.geom[3]
     def winId(self): return 7
@@ -230,27 +253,72 @@ class _SelfPlacingWindow:
         self.geom[0], self.geom[1] = 100, 1080
 
     def setGeometry(self, x, y, w, h):
-        self.set_geometry_calls.append((x, y, w, h))
+        if [x, y, w, h] == self.geom:
+            return
+        self.sent.append((x, y, w, h))
         self.geom = [x, y, w, h]
 
 
-def test_frame_then_strip_puts_back_the_position_the_window_chose_in_show(monkeypatch):
-    """Seen on GNOME with a monitor layout where (100, 100) is on no screen:
-    the window moved itself onto its screen during show(), and the bootstrap
-    then put back the geometry it had read before show(), off every screen."""
+@pytest.fixture
+def bootstrap(monkeypatch):
+    """The live runner on a stand-in X display and a stand-in clock."""
     import Xlib.display
     from PySide6 import QtCore
 
-    monkeypatch.setattr(Xlib.display, "Display", _XDisplay)
-    pending = []
+    xdisplay, timers = _XDisplay(), _Timers()
+    monkeypatch.setattr(Xlib.display, "Display", lambda: xdisplay)
     monkeypatch.setattr(QtCore.QTimer, "singleShot",
-                        staticmethod(lambda ms, fn: pending.append((ms, fn))))
+                        staticmethod(timers.single_shot))
+    return xdisplay, timers
+
+
+def test_frame_then_strip_keeps_the_position_the_window_chose_in_show(bootstrap):
+    """Seen on GNOME with a monitor layout where (100, 100) is on no screen:
+    the window moved itself onto its screen during show(), and the bootstrap
+    then put back the geometry it had read before show(), off every screen."""
+    xdisplay, timers = bootstrap
     win = _SelfPlacingWindow()
 
     fb.run_frame_then_strip(win, settings=_DictSettings())
-    while pending:                       # shortest delay first, as a real loop would
-        pending.sort(key=lambda timer: timer[0])
-        pending.pop(0)[1]()
+    timers.run()
 
-    assert win.set_geometry_calls == [(100, 1080, 880, 860)]
-    assert (win.x(), win.y()) == (100, 1080)
+    assert win.geom == [100, 1080, 880, 860]
+    assert (100, 100, 880, 860) not in win.sent
+    assert "_NET_WM_WINDOW_OPACITY" not in xdisplay.props      # revealed
+
+
+def test_frame_then_strip_undoes_what_the_window_manager_does_after_the_strip(bootstrap):
+    """Mutter answers the strip a moment later by giving the client the
+    frame's whole rectangle. The geometry is put back after that, not only
+    before it (where Qt drops the call: nothing has changed yet)."""
+    xdisplay, timers = bootstrap
+    win = _SelfPlacingWindow()
+
+    def mutter_hands_over_the_frame_rect():
+        win.geom = [100, 1043, 880, 897]
+    timers.single_shot(25, mutter_hands_over_the_frame_rect)
+
+    fb.run_frame_then_strip(win, settings=_DictSettings())
+    timers.run()
+
+    assert win.geom == [100, 1080, 880, 860]
+    assert win.sent == [(100, 1080, 880, 860)]
+    assert "_NET_WM_WINDOW_OPACITY" not in xdisplay.props
+
+
+def test_frame_then_strip_does_not_fight_a_window_manager_that_refuses(bootstrap):
+    xdisplay, timers = bootstrap
+    win = _SelfPlacingWindow()
+    put = win.setGeometry
+
+    def refused(x, y, w, h):
+        put(x, y, w, h)
+        win.geom = [300, 300, 880, 860]
+    win.setGeometry = refused
+    timers.single_shot(25, lambda: win.geom.__setitem__(slice(0, 2), [300, 300]))
+
+    fb.run_frame_then_strip(win, settings=_DictSettings())
+    timers.run()
+
+    assert len(win.sent) == fb.SETTLE_MAX_ASSERTS
+    assert "_NET_WM_WINDOW_OPACITY" not in xdisplay.props      # still revealed

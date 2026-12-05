@@ -105,6 +105,13 @@ def cache_resolved_mode(settings, signature, mode):
 # Strip timeout from the Task 1 spike (frame-extents appeared at ~10ms; 500ms is safe).
 FRAME_EXTENTS_TIMEOUT_MS = 500
 WATCHDOG_MS = 1500
+# After the frame is removed the geometry is put back until it has stayed
+# put for SETTLE_QUIET_MS (see run_frame_then_strip). Measured on GNOME 51:
+# Mutter's own move and resize arrive about 10 ms after the frame goes.
+SETTLE_POLL_MS = 10
+SETTLE_QUIET_MS = 150
+SETTLE_MAX_MS = 800
+SETTLE_MAX_ASSERTS = 6       # a window manager that refuses is not fought
 _STAGE_OPACITY = 1  # near-invisible; avoids 'exactly 0 optimized away'
 
 
@@ -141,7 +148,8 @@ def show_with_bootstrap(window, *, settings, env, _run_frame_then_strip=None):
 def run_frame_then_strip(window, *, settings, border_only=False):
     """Live frame-then-strip on the realized window. Stages near-invisible,
     forces a server frame, strips it once Mutter creates the frame (keeps the
-    border when border_only=True), reasserts geometry, then reveals. On a
+    border when border_only=True), puts the geometry back until it stays
+    (see _settle), then reveals. On a
     frame-extents timeout, persists the native title bar for the next launch.
     Imports Qt/Xlib lazily so the module stays import-pure off X; any X setup or
     staging error falls back to a plain show() so the app is never left hidden."""
@@ -201,12 +209,48 @@ def run_frame_then_strip(window, *, settings, border_only=False):
         window.show()
         return
     window.show()
+
+    def _client_geometry():
+        g = window.geometry()
+        return (g.x(), g.y(), g.width(), g.height())
+
     # Read after show(): a window may correct its own position in showEvent
     # (the launchpad window moves itself onto a screen there), and the
     # geometry put back below must be that one, not the one from before.
-    geom = (window.x(), window.y(), window.width(), window.height())
+    geom = _client_geometry()
 
     done = {"v": False}
+    settle = {"quiet": 0, "elapsed": 0, "asserts": 0}
+
+    def _settle():
+        """Put the geometry back until it stays, then reveal. Removing the
+        frame makes the window manager move and resize the window a moment
+        LATER (Mutter hands the client the frame's whole rectangle: taller by
+        the title bar and moved up by it), and Qt drops a setGeometry() equal
+        to the geometry it believes it has. One call made right after the
+        strip, before those events arrive, is therefore dropped whenever the
+        window is where it was when shown, and the window keeps the frame's
+        rectangle. So: look again every SETTLE_POLL_MS and put the geometry
+        back whenever it has left."""
+        try:
+            if (_client_geometry() != geom
+                    and settle["asserts"] < SETTLE_MAX_ASSERTS):
+                window.setGeometry(*geom)
+                settle["asserts"] += 1
+                settle["quiet"] = 0
+            else:
+                settle["quiet"] += SETTLE_POLL_MS
+            settle["elapsed"] += SETTLE_POLL_MS
+            if (settle["quiet"] < SETTLE_QUIET_MS
+                    and settle["elapsed"] < SETTLE_MAX_MS):
+                QTimer.singleShot(SETTLE_POLL_MS, _settle)
+                return
+        except Exception:
+            pass                      # the window went away: reveal and stop
+        print(f"[Frameless] frame-then-strip settled: geometry {geom} put "
+              f"back {settle['asserts']}x in {settle['elapsed']} ms")
+        _reveal()
+        _close()
 
     def _finish_strip():
         if done["v"]:
@@ -214,9 +258,7 @@ def run_frame_then_strip(window, *, settings, border_only=False):
         done["v"] = True
         if not border_only:
             _set_motif(DECOR_NONE)
-        window.setGeometry(*geom)
-        _reveal()
-        _close()
+        _settle()
 
     elapsed = {"t": 0}
 
