@@ -174,3 +174,83 @@ def test_show_with_bootstrap_invokes_runner_on_mutter():
         _run_frame_then_strip=lambda *a, **k: calls.__setitem__("boot", calls["boot"] + 1),
     )
     assert calls["boot"] == 1 and calls["show"] == 0  # runner owns the show
+
+
+class _XWin:
+    def __init__(self, props):
+        self._props = props
+
+    def change_property(self, prop, _type, _fmt, value):
+        self._props[prop] = list(value)
+
+    def delete_property(self, prop):
+        self._props.pop(prop, None)
+
+    def get_full_property(self, prop, _type):
+        if prop == "_NET_FRAME_EXTENTS":
+            # The window manager has framed the window.
+            return type("P", (), {"value": [1, 1, 37, 1]})()
+        return None
+
+
+class _XDisplay:
+    """The few X calls the bootstrap makes, with atoms as their names."""
+
+    def __init__(self):
+        self.props = {}
+
+    def intern_atom(self, name):
+        return name
+
+    def create_resource_object(self, _kind, _xid):
+        return _XWin(self.props)
+
+    def sync(self):
+        pass
+
+    def close(self):
+        pass
+
+
+class _SelfPlacingWindow:
+    """A window that corrects its own position while it is shown, the way
+    the launchpad window does in showEvent."""
+
+    def __init__(self):
+        self.geom = [100, 100, 880, 860]
+        self.set_geometry_calls = []
+
+    def x(self): return self.geom[0]
+    def y(self): return self.geom[1]
+    def width(self): return self.geom[2]
+    def height(self): return self.geom[3]
+    def winId(self): return 7
+
+    def show(self):
+        self.geom[0], self.geom[1] = 100, 1080
+
+    def setGeometry(self, x, y, w, h):
+        self.set_geometry_calls.append((x, y, w, h))
+        self.geom = [x, y, w, h]
+
+
+def test_frame_then_strip_puts_back_the_position_the_window_chose_in_show(monkeypatch):
+    """Seen on GNOME with a monitor layout where (100, 100) is on no screen:
+    the window moved itself onto its screen during show(), and the bootstrap
+    then put back the geometry it had read before show(), off every screen."""
+    import Xlib.display
+    from PySide6 import QtCore
+
+    monkeypatch.setattr(Xlib.display, "Display", _XDisplay)
+    pending = []
+    monkeypatch.setattr(QtCore.QTimer, "singleShot",
+                        staticmethod(lambda ms, fn: pending.append((ms, fn))))
+    win = _SelfPlacingWindow()
+
+    fb.run_frame_then_strip(win, settings=_DictSettings())
+    while pending:                       # shortest delay first, as a real loop would
+        pending.sort(key=lambda timer: timer[0])
+        pending.pop(0)[1]()
+
+    assert win.set_geometry_calls == [(100, 1080, 880, 860)]
+    assert (win.x(), win.y()) == (100, 1080)
