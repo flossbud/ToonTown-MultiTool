@@ -9,6 +9,8 @@ page uses (utils/widgets/settings_rows.SettingsRows) and regrouped:
   Chat handling.
 - Float strips: strip style, strip size, hide this window once toons are up,
   tray icon.
+- Integrations: the web panel sites (utils/widgets/launchpad/integrations.py),
+  only while the web panels controller has an engine.
 - Toontown Rewritten / Corporate Clash: the game rows that exist today.
 - App: appearance, reduce motion, system title bar, updates, verbose logging,
   input backend, storage, macOS permissions.
@@ -228,9 +230,10 @@ class SettingsSheet(QWidget):
 
     def __init__(self, settings_manager, keymap_manager=None, credentials_manager=None,
                  logs_widget: QWidget | None = None, is_dark: bool | None = None,
-                 parent=None):
+                 parent=None, web_panels=None):
         super().__init__(parent)
         self._sm = settings_manager
+        self._web_panels = web_panels
         self._is_dark = is_dark_palette() if is_dark is None else bool(is_dark)
         self._tab = "settings"
         self._sinks: dict[str, _CardSink] = {}
@@ -460,6 +463,14 @@ class SettingsSheet(QWidget):
             strips.add_row(row)
         lay.addWidget(strips)
         self._cards["strips"] = strips
+
+        # Integrations: the web panel sites, after Float strips. Hidden
+        # while there is no engine to show them.
+        if self._web_panels is not None:
+            from utils.widgets.launchpad.integrations import IntegrationsCard
+            integrations = IntegrationsCard(self._web_panels, is_dark=self._is_dark)
+            lay.addWidget(integrations)
+            self._cards["integrations"] = integrations
 
         # Games: one card per game, as the Accounts sheet does.
         from utils.asset_paths import asset_path
