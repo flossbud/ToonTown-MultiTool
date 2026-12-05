@@ -157,6 +157,25 @@ def xft_dpi_from_resources(resources: str) -> float | None:
     return None
 
 
+def usable_device_size(monitor: tuple[int, int, int, int] | None, size: tuple[int, int],
+                       gtk_areas, net_workarea) -> tuple[int, int]:
+    """Usable size of the primary monitor in device pixels. ``size`` is the
+    monitor's (the whole X screen's when RandR could not say). The window
+    manager's own work area for that monitor (_GTK_WORKAREAS, Mutter) wins;
+    otherwise _NET_WORKAREA, x, y, w, h for the whole X screen, can only
+    ever shrink it, since it cannot say which monitor a panel is on."""
+    from utils.usable_area import workarea_inside
+    if monitor is not None:
+        area = workarea_inside(monitor, gtk_areas or [])
+        if area is not None:
+            return area[2], area[3]
+    w_px, h_px = size
+    if net_workarea is not None and len(net_workarea) >= 4:
+        w_px = min(w_px, int(net_workarea[2]))
+        h_px = min(h_px, int(net_workarea[3]))
+    return w_px, h_px
+
+
 def _probe_x11() -> tuple[float, float] | None:
     from Xlib import X, Xatom, display
     d = display.Display()
@@ -166,6 +185,7 @@ def _probe_x11() -> tuple[float, float] | None:
         w_px, h_px = screen.width_in_pixels, screen.height_in_pixels
 
         # Primary monitor, when RandR can tell us; the X screen spans them all.
+        monitor = None
         try:
             primary = root.xrandr_get_output_primary().output
             res = root.xrandr_get_screen_resources()
@@ -175,18 +195,24 @@ def _probe_x11() -> tuple[float, float] | None:
                     crtc = d.xrandr_get_crtc_info(info.crtc, res.config_timestamp)
                     if crtc.width and crtc.height:
                         w_px, h_px = crtc.width, crtc.height
+                        monitor = (crtc.x, crtc.y, crtc.width, crtc.height)
         except Exception:
             pass
 
-        # Panels: _NET_WORKAREA is x, y, w, h per desktop for the whole X
-        # screen, so it can only ever shrink the primary monitor's size.
+        # Panels (utils/usable_area.py).
+        gtk_areas, net_workarea = [], None
         try:
-            prop = root.get_full_property(d.intern_atom("_NET_WORKAREA"), Xatom.CARDINAL)
-            if prop is not None and len(prop.value) >= 4:
-                w_px = min(w_px, int(prop.value[2]))
-                h_px = min(h_px, int(prop.value[3]))
+            from utils.usable_area import gtk_workareas
+            gtk_areas = gtk_workareas(d)
         except Exception:
             pass
+        try:
+            prop = root.get_full_property(d.intern_atom("_NET_WORKAREA"), Xatom.CARDINAL)
+            if prop is not None:
+                net_workarea = list(prop.value)
+        except Exception:
+            pass
+        w_px, h_px = usable_device_size(monitor, (w_px, h_px), gtk_areas, net_workarea)
 
         # Qt's xcb plugin scales by Xft.dpi / 96.
         dpr = 1.0

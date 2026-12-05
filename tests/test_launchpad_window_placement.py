@@ -116,3 +116,55 @@ def test_a_maximized_window_is_not_moved(placed, qapp, capsys):
     qapp.processEvents()
     assert win.isMaximized()
     assert KEPT not in capsys.readouterr().out
+
+
+# ── GNOME with several monitors ────────────────────────────────────────────
+# The user's desktop (2026-12-05): the primary monitor is 2560x1440 at
+# 0,1080 with GNOME's top bar on it. Qt's xcb plugin reports that monitor
+# whole; Mutter's own work area for it (_GTK_WORKAREAS_D0) starts 29 px lower.
+
+GNOME_AREAS = [(1771, 0, 1920, 1080), (0, 1109, 2560, 1411), (2560, 1080, 2560, 1440)]
+
+
+class _Monitor(_Screen):
+    """A stand-in with the QScreen calls the usable area makes on xcb."""
+
+    def __init__(self, geometry, ratio=1.0):
+        super().__init__(geometry)
+        self.geo = QRect(geometry)
+        self.ratio = ratio
+
+    def geometry(self):
+        return QRect(self.geo)
+
+    def devicePixelRatio(self):
+        return self.ratio
+
+
+@pytest.fixture
+def gnome(placed, monkeypatch):
+    from utils import usable_area
+    win, _laptop = placed
+    screen = _Monitor(QRect(0, 1080, 2560, 1440))
+    monkeypatch.setattr(win, "screen", lambda: screen)
+    monkeypatch.setattr(usable_area, "_platform_name", lambda: "xcb")
+    areas = list(GNOME_AREAS)
+    monkeypatch.setattr(usable_area, "_read_from_x", lambda: areas)
+    return win, areas
+
+
+def test_on_gnome_the_window_opens_below_the_top_bar(gnome, qapp, capsys):
+    win, _areas = gnome
+    win.show()
+    qapp.processEvents()
+    assert win.frameGeometry().topLeft() == QPoint(100, 1109)
+    assert "(usable 0,1109 2560x1411)" in capsys.readouterr().out
+
+
+def test_without_the_window_managers_areas_the_window_opens_as_before(gnome, qapp):
+    # KWin publishes none: Qt's whole monitor, exactly as before.
+    win, areas = gnome
+    areas.clear()
+    win.show()
+    qapp.processEvents()
+    assert win.frameGeometry().topLeft() == QPoint(100, 1080)
