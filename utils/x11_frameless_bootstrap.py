@@ -149,7 +149,6 @@ def run_frame_then_strip(window, *, settings, border_only=False):
 
     try:
         from Xlib import display as _xd, Xatom
-        geom = (window.x(), window.y(), window.width(), window.height())
         d = _xd.Display()
         mwh = d.intern_atom("_MOTIF_WM_HINTS")
         opacity = d.intern_atom("_NET_WM_WINDOW_OPACITY")
@@ -202,6 +201,10 @@ def run_frame_then_strip(window, *, settings, border_only=False):
         window.show()
         return
     window.show()
+    # Read after show(): a window may correct its own position in showEvent
+    # (the launchpad window moves itself onto a screen there), and the
+    # geometry put back below must be that one, not the one from before.
+    geom = (window.x(), window.y(), window.width(), window.height())
 
     done = {"v": False}
 
