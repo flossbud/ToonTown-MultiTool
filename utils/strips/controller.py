@@ -15,7 +15,7 @@ from utils import cartoonival, logical_actions, settings_keys
 from utils.strips import layout as L
 from utils.strips import tokens
 from utils.strips.follow import StripFollower
-from utils.strips.model import StripModel
+from utils.strips.model import StripModel, WebEmblem
 from utils.strips.popovers import editor as editor_mod
 from utils.strips.popovers.counters import CountersModel
 from utils.strips.launcher_port import read_accounts
@@ -93,8 +93,10 @@ def build_model(toon, *, home: bool, running: bool,
                 keysets: KeysetView, portrait=None,
                 home_open: bool = False, click_sync_state: str = "",
                 click_sync_error: str = "",
-                portrait_frame: tuple = (1.0, 0.0, 0.0, 0.0)) -> StripModel:
-    """What one toon's strip shows. Pure: same inputs, same model."""
+                portrait_frame: tuple = (1.0, 0.0, 0.0, 0.0),
+                web: tuple = ()) -> StripModel:
+    """What one toon's strip shows. Pure: same inputs, same model. `web` is
+    the web panel emblems, (site id, button state) pairs in strip order."""
     hidden = keysets.hidden_numbers(toon.game)
     return StripModel(
         name=toon.name or f"Toon {toon.slot + 1}",
@@ -119,6 +121,7 @@ def build_model(toon, *, home: bool, running: bool,
         hidden_sets=bool(hidden),
         home=home,
         home_open=home and home_open,
+        web=tuple(WebEmblem(site_id, button) for site_id, button in web),
     )
 
 
@@ -212,10 +215,13 @@ class StripController(QObject):
                  popovers: StripPopovers | None = None,
                  today_fn: Callable | None = None,
                  launcher=None,
+                 web_panels=None,
                  parent: QObject | None = None) -> None:
         """`launcher` is the compact launcher's source (see
         utils/strips/launcher_port.py); without one "Launch accounts" asks
-        the shell for the full launcher instead."""
+        the shell for the full launcher instead. `web_panels` is the web
+        panels controller (utils/webpanels/panels.py); without one, or
+        while it has no engine, no strip draws the web group."""
         super().__init__(parent)
         self._connections = []
         self._closed = False
@@ -254,6 +260,10 @@ class StripController(QObject):
                 self._connect(launcher.changed, self._refresh_home_panel)
             except Exception:
                 pass
+        self._web = web_panels
+        if web_panels is not None:
+            self._connect(web_panels.changed, lambda _site: self._refresh_all())
+            web_panels.set_anchor_provider(self._web_anchor)
         self._connect(self._popovers.opened, self._popover_opened)
         self._connect(self._popovers.closed, self._popover_closed)
         self._connect(self._popovers.lock_toggled, self._toggle_lock)
@@ -341,6 +351,12 @@ class StripController(QObject):
         self._popovers.shutdown()
         self._follower.shutdown()
         self._ghost_clicks.shutdown()
+        if self._web is not None:
+            try:
+                self._web.release_anchor_provider(self._web_anchor)
+            except RuntimeError:
+                pass
+            self._web = None
         if self._portraits is not None:
             self._portraits.shutdown()
         for connection in self._connections:
@@ -446,6 +462,8 @@ class StripController(QObject):
                 self._popovers.detach_strip(wid)
                 self._follower.remove(wid)
                 self._wired.discard(wid)
+                if self._web is not None:
+                    self._web.strip_removed(wid)      # its game window closed
         for toon in toons:
             surface = self._follower.add(toon.window_id)
             surface.set_user_hidden(self._user_hidden)
@@ -503,7 +521,26 @@ class StripController(QObject):
             keysets=self._keysets,
             portrait=portrait,
             home_open=self._home_open,
+            web=self._web_buttons(toon.game, window_id),
         )
+
+    def _web_buttons(self, game: str, window_id: str) -> tuple:
+        """(site id, button state) for each web emblem this strip draws."""
+        web = self._web
+        if web is None:
+            return ()
+        try:
+            return tuple((site_id, web.button_state(site_id, window_id))
+                         for site_id in web.strip_sites(game))
+        except Exception as exc:  # noqa: BLE001 (a strip never fails over this)
+            print(f"[Strips] web panels unavailable: {exc!r}")
+            return ()
+
+    def _web_anchor(self, site_id: str, window_id: str):
+        """A web emblem's global rectangle, for docking a window under it."""
+        if self._closed:
+            return None
+        return self._popovers.anchor_rect(window_id, L.web_kind(site_id))
 
     def _refresh_one(self, window_id: str) -> None:
         if self._closed:
@@ -580,6 +617,10 @@ class StripController(QObject):
                 self._keymap_manager.add_set(toon.game)
         elif kind == L.HOME:
             self.toggle_home_panel(wid)
+        elif L.web_site(kind) and self._web is not None:
+            # The web window counts as the strip's one open popover.
+            self._popovers.close(wid)
+            self._web.toggle(L.web_site(kind), wid)
 
     # -- home block: quick menu and compact launcher -----------------------------
 
@@ -657,6 +698,10 @@ class StripController(QObject):
     def _popover_opened(self, wid: str, tag: str) -> None:
         if tag == "home":
             self.set_home_open(True)
+        if self._web is not None:
+            # One open popover per strip: a menu, editor or panel opening
+            # here closes a web window docked here.
+            self._web.close_docked(wid)
 
     def _popover_closed(self, wid: str, tag: str) -> None:
         if tag.startswith("edit:"):

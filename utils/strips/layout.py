@@ -11,6 +11,7 @@ from utils.strips.model import StripModel
 from utils.strips.tokens import StripStyle, snap, snap_up
 from utils import settings_keys
 from utils.strips.tokens import snapped_style, style_for
+from utils.webpanels.sites import SITE_IDS
 
 HOME = "home"
 PORTRAIT = "portrait"
@@ -21,14 +22,31 @@ SEPARATOR = "sep"
 KEYSET = "keyset"
 ADD = "add"
 ENABLE = "enable"
+# A web panel emblem: "web:" plus the site id (utils/webpanels/sites.py).
+WEB_PREFIX = "web:"
+WEB_SITES = SITE_IDS
+
+
+def web_kind(site: str) -> str:
+    return WEB_PREFIX + site
+
+
+def web_site(kind: str) -> str | None:
+    """The site id of a web emblem's kind; None for any other block."""
+    return kind[len(WEB_PREFIX):] if kind.startswith(WEB_PREFIX) else None
+
+
+WEB_KINDS = tuple(web_kind(s) for s in WEB_SITES)
 
 # Kinds that take the pointer. Separators are decoration.
-INTERACTIVE = (HOME, PORTRAIT, NAME, KEEP_ALIVE, CLICK_SYNC, KEYSET, ADD, ENABLE)
+INTERACTIVE = (HOME, PORTRAIT, NAME, KEEP_ALIVE, CLICK_SYNC, KEYSET, ADD,
+               *WEB_KINDS, ENABLE)
 
 # Narrow-window collapse, in the order it is applied.
 FULL = 0
 NO_NAME = 1          # portrait only; the name moves into the counters
-ACTIVE_SET_ONLY = 2  # and only the active keyset number plus the +
+NO_WEB = 2           # and the web panel group is dropped
+ACTIVE_SET_ONLY = 3  # and only the active keyset number plus the +
 
 # A strip must leave this much of the client width free (12 px each side).
 CLIENT_MARGIN = 24.0
@@ -183,6 +201,14 @@ def layout_strip(model: StripModel, style: StripStyle,
         advance(style.block)
 
     separator()
+    # The web panel group, between the keysets and Enable with a separator
+    # of its own; with nothing in it, neither is drawn.
+    web = model.web if collapse < NO_WEB else ()
+    for emblem in web:
+        blocks.append(Block(web_kind(emblem.site), centred(style.block, style.block)))
+        advance(style.block)
+    if web:
+        separator()
     blocks.append(Block(ENABLE, centred(style.block, style.block)))
     x += style.block
 
@@ -199,7 +225,7 @@ def fit_strip(model: StripModel, style: StripStyle,
     if client_width is None:
         return result
     limit = client_width - CLIENT_MARGIN
-    for collapse in (NO_NAME, ACTIVE_SET_ONLY):
+    for collapse in (NO_NAME, NO_WEB, ACTIVE_SET_ONLY):
         if result.width <= limit:
             break
         result = layout_strip(model, style, measure_name, collapse, device_scale)

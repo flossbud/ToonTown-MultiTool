@@ -273,9 +273,14 @@ def paint_drop_shadow(p: QPainter, rect: QRectF, radius: float,
     p.restore()
 
 
+def _round_kind(kind: str) -> bool:
+    """Blocks that are circles: the portrait, the home block, the emblems."""
+    return kind in ("portrait", "home") or kind.startswith("web:")
+
+
 def block_path(style: StripStyle, kind: str, rect: QRectF) -> QPainterPath:
     """The outline a strip block is filled to."""
-    if kind in ("portrait", "home"):
+    if _round_kind(kind):
         path = QPainterPath()
         path.addEllipse(rect)
         return path
@@ -287,7 +292,7 @@ def block_path(style: StripStyle, kind: str, rect: QRectF) -> QPainterPath:
 
 
 def block_radius(style: StripStyle, kind: str, rect: QRectF) -> float:
-    if kind in ("portrait", "home"):
+    if _round_kind(kind):
         return rect.width() / 2.0
     return 1.0 if kind == "sep" else style.radius
 
@@ -486,6 +491,89 @@ class StripPainter:
             p.drawPixmap(rect, icon, QRectF(icon.rect()))
         p.restore()
 
+    # -- web panel emblems (web panels handoff, section 1) --
+
+    def glow_emblem(self, p, rect, is_open): ...
+
+    def emblem_ring(self, p: QPainter, rect: QRectF) -> None:
+        """The Open ring: 2 px outside the circle (a box-shadow spread)."""
+
+    def emblem(self, p: QPainter, rect: QRectF, icon: QPixmap | None,
+               state: str, hover: bool = False, spin: float = 0.0) -> None:
+        """A site's emblem clipped to a circle, no border and no backing
+        fill, in one of the six button states (utils/webpanels/state.py).
+        `spin` is the loading spinner's angle in degrees."""
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        circle = QPainterPath()
+        circle.addEllipse(rect)
+        if icon is not None and not icon.isNull():
+            if state == "not_connected":
+                icon = dimmed_pixmap(icon, 0.0, 0.62)      # grayscale(1) brightness(.62)
+            elif state == "loading":
+                icon = dimmed_pixmap(icon, 1.0, 0.5)       # brightness(.5)
+            p.save()
+            p.setClipPath(circle, Qt.IntersectClip)
+            p.drawPixmap(rect, icon, QRectF(icon.rect()))
+            p.restore()
+        else:
+            p.fillPath(circle, QColor("#2e2e2e"))          # no image: still a button
+        self._veil(p, circle, hover)
+        if state == "open":
+            self.emblem_ring(p, rect)
+        elif state == "loading":
+            self._spinner(p, rect, spin)
+        elif state == "needs_you":
+            # 9 px amber dot, 2 px dark ring, 2 px past the top right.
+            self._badge(p, QRectF(rect.right() + 2.0 - 9.0, rect.top() - 2.0, 9.0, 9.0),
+                        QColor(tokens.WARNING))
+        elif state == "popped_out":
+            # 13 px brand-blue disc with an 8 px up-right arrow, 4 px past.
+            badge = QRectF(rect.right() + 4.0 - 13.0, rect.top() - 4.0, 13.0, 13.0)
+            self._badge(p, badge, QColor(tokens.BRAND_BLUE))
+            self._out_arrow(p, glyphs.centred_square(badge, 8.0))
+        p.restore()
+
+    @staticmethod
+    def _spinner(p: QPainter, rect: QRectF, angle: float) -> None:
+        """A 2 px ring just inside the circle, white at 25 %, its top
+        quarter solid white, turned `angle` degrees clockwise."""
+        ring = rect.adjusted(1.0, 1.0, -1.0, -1.0)
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(tokens.rgba(255, 255, 255, 0.25), 2.0))
+        p.drawEllipse(ring)
+        pen = QPen(WHITE, 2.0)
+        pen.setCapStyle(Qt.FlatCap)
+        p.setPen(pen)
+        # Qt counts sixteenths of a degree, anticlockwise from three o'clock.
+        p.drawArc(ring, int(round((45.0 - angle) * 16)), 90 * 16)
+
+    @staticmethod
+    def _badge(p: QPainter, dot: QRectF, colour: QColor) -> None:
+        p.setPen(Qt.NoPen)
+        p.setBrush(tokens.rgba(0, 0, 0, 0.75))
+        p.drawEllipse(dot.adjusted(-2.0, -2.0, 2.0, 2.0))
+        p.setBrush(colour)
+        p.drawEllipse(dot)
+
+    @staticmethod
+    def _out_arrow(p: QPainter, box: QRectF) -> None:
+        """The arrow leaving up and to the right: M9 5h10v10, 19,5 to 6,18
+        in a 24 box, 2.3 stroke."""
+        k = box.width() / 24.0
+        pen = QPen(WHITE, 2.3 * k)
+        pen.setCapStyle(Qt.RoundCap)
+        pen.setJoinStyle(Qt.RoundJoin)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+
+        def at(x, y):
+            return QPointF(box.x() + x * k, box.y() + y * k)
+
+        p.drawPolyline(QPolygonF([at(9, 5), at(19, 5), at(19, 15)]))
+        p.drawLine(at(19, 5), at(6, 18))
+
     @staticmethod
     def tool_colour(kind: str, on: bool) -> str:
         if kind == "keep_alive":
@@ -522,6 +610,16 @@ class NeonPainter(StripPainter):
             paint_glow(p, rect, r, tr(tokens.BRAND_BLUE, 55), 10.0)
         else:
             paint_glow(p, rect, r, tr(tokens.BRAND_BLUE, 45), 8.0)
+
+    def glow_emblem(self, p, rect, is_open):
+        # Open: `0 0 10px rgba(0,119,255,.55)` under the ring. Idle: none.
+        if is_open:
+            paint_glow(p, rect, rect.width() / 2.0, tr(tokens.BRAND_BLUE, 55), 10.0)
+
+    def emblem_ring(self, p, rect):
+        p.setPen(QPen(QColor(lt(tokens.BRAND_BLUE, 62)), 2.0))   # #61abff
+        p.setBrush(Qt.NoBrush)
+        p.drawEllipse(rect.adjusted(-1.0, -1.0, 1.0, 1.0))
 
     # -- blocks --
 
@@ -630,6 +728,14 @@ class FlatPainter(StripPainter):
 
     def glow_home(self, p, rect, is_open):
         return
+
+    def glow_emblem(self, p, rect, is_open):
+        return
+
+    def emblem_ring(self, p, rect):
+        p.setPen(QPen(WHITE, 2.0))
+        p.setBrush(Qt.NoBrush)
+        p.drawEllipse(rect.adjusted(-1.0, -1.0, 1.0, 1.0))
 
     def tool(self, p, rect, kind, on, tone=identity, hover=False):
         c = self.tool_colour(kind, on)
