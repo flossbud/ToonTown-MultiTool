@@ -68,16 +68,16 @@ if os.environ.get("TTMT_TRACE_XLIB") == "1":
     _install_xlib_tracer()
     del _install_xlib_tracer
 
-# Upper bound was previously (3, 14) to mirror the PySide6 6.8.x wheel
-# ceiling for pip-installed source runs. Bumped to (3, 15) once
-# archlinux:latest started shipping Python 3.14 by default: the AUR
-# install path uses the system pyside6 (currently 6.10+) which is built
-# for whichever Python Arch ships, so the cap was overly defensive there.
-# Self-check verified on 3.14 + PySide6 6.10.2. Source-from-git pip users
-# on 3.14 may still need to upgrade the PySide6 pin in requirements.txt.
-if not (3, 9) <= sys.version_info[:2] < (3, 15):
+# The newest Python the app is known to run on: every dependency in
+# requirements.txt installs on it and self-check passes. PySide6's abi3
+# wheels still carry a Requires-Python cap (6.11 stops below 3.15; 6.12 is
+# the first to allow it), so check PyPI before raising this. 3.14: Arch,
+# PySide6 6.10.2. 3.15: Fedora 45's system Python 3.15.2 (2026-12-05), with
+# PySide6 6.12.1 from PyPI and with Fedora's own 6.11.2 build; CI runs the
+# fedora:45 image in test-linux.yml. Raise install.sh and README with it.
+if not (3, 9) <= sys.version_info[:2] < (3, 16):
     sys.stderr.write(
-        "ToonTown MultiTool requires Python 3.9-3.14. "
+        "ToonTown MultiTool requires Python 3.9-3.15. "
         f"Detected {sys.version.split()[0]}. "
         "See the 'Run from source' section in README.md for setup.\n"
     )
