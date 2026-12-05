@@ -7,6 +7,14 @@ from PySide6.QtGui import QPixmap
 
 
 @dataclass(frozen=True)
+class WebEmblem:
+    """One web panel button: a site id (utils/webpanels/sites.py) and its
+    button state on this strip (utils/webpanels/state.py B_*)."""
+    site: str
+    state: str = "ready"
+
+
+@dataclass(frozen=True)
 class StripModel:
     name: str = ""
     accent: str = "#4a8fe7"
@@ -28,6 +36,9 @@ class StripModel:
     hidden_sets: bool = False           # dot on the + when sets are hidden
     home: bool = False                  # toon 1's strip carries the home block
     home_open: bool = False
+    # The web panel group, in strip order; empty: no group, no separator.
+    # App-level, like the home block: it never dims with the toon.
+    web: tuple[WebEmblem, ...] = ()
 
     @property
     def click_sync_lit(self) -> bool:

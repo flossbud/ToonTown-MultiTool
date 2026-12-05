@@ -6,8 +6,8 @@ sit in a translucent, click-through surface.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import (QEvent, QPointF, QRect, QRectF, QSize, Qt, Signal,
-                            QVariantAnimation)
+from PySide6.QtCore import (QAbstractAnimation, QEvent, QPointF, QRect, QRectF,
+                            QSize, Qt, Signal, QVariantAnimation)
 from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import QSizePolicy, QToolTip, QWidget
 
@@ -29,6 +29,9 @@ _DIMMING = (L.PORTRAIT, L.NAME, L.KEEP_ALIVE, L.CLICK_SYNC, L.KEYSET, L.ADD)
 # layout itself changes; and nothing at all under reduced motion.
 FADE_MS = 140
 DIM_FADE_MS = 200
+# A loading emblem's spinner turns once in 900 ms; it stands still under
+# reduced motion.
+SPIN_MS = 900
 
 
 def _motion_reduced() -> bool:
@@ -54,6 +57,30 @@ def _home_icon(device_px: int) -> QPixmap | None:
     pm = source.scaled(device_px, device_px, Qt.KeepAspectRatioByExpanding,
                        Qt.SmoothTransformation)
     _home_icons[device_px] = pm
+    return pm
+
+
+_emblems: dict[tuple[str, int], QPixmap] = {}
+
+
+def _emblem_icon(site_id: str, device_px: int) -> QPixmap | None:
+    """A web panel site's emblem, smooth-scaled once per device size."""
+    from utils.webpanels.sites import is_site, site
+    device_px = max(1, int(device_px))
+    key = (site_id, device_px)
+    hit = _emblems.get(key)
+    if hit is not None:
+        return hit
+    if not is_site(site_id):
+        return None
+    source = QPixmap(asset_path(site(site_id).emblem))
+    if source.isNull():
+        return None
+    pm = source.scaled(device_px, device_px, Qt.KeepAspectRatioByExpanding,
+                       Qt.SmoothTransformation)
+    if len(_emblems) > 32:
+        _emblems.clear()
+    _emblems[key] = pm
     return pm
 
 
@@ -83,6 +110,12 @@ class StripWidget(QWidget):
         self._fade.setEndValue(1.0)
         self._fade.valueChanged.connect(lambda _v: self.update())
         self._fade.finished.connect(self._end_fade)
+        self._spin = QVariantAnimation(self)
+        self._spin.setStartValue(0.0)
+        self._spin.setEndValue(360.0)
+        self._spin.setDuration(SPIN_MS)
+        self._spin.setLoopCount(-1)
+        self._spin.valueChanged.connect(lambda _v: self._repaint_spinners())
         self.setAttribute(Qt.WA_NoSystemBackground, True)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setAutoFillBackground(False)
@@ -111,6 +144,7 @@ class StripWidget(QWidget):
             self._fade.start()
         else:
             self._end_fade()
+        self._sync_spinner()
 
     def set_reduced_motion_fn(self, fn) -> None:
         """Replace the reduced-motion test (tests; a host with its own rule)."""
@@ -200,6 +234,7 @@ class StripWidget(QWidget):
         if self.size() != hint:
             self.setFixedSize(hint)
         self.update()
+        self._sync_spinner()
 
     def sizeHint(self) -> QSize:
         k = self._scale
@@ -244,13 +279,31 @@ class StripWidget(QWidget):
     def shape_region(self):
         """What the strip paints solid, widget-local: used as the window's
         shape where there is no compositor to make the rest transparent."""
-        from PySide6.QtGui import QRegion
+        from PySide6.QtGui import QPainterPath, QRegion
         region = QRegion()
         k, m = self._scale, self._margin
         for b in self._layout.blocks:
-            path = paint.block_path(self._grid, b.kind, b.rect.translated(m, m))
+            rect = b.rect.translated(m, m)
+            path = paint.block_path(self._grid, b.kind, rect)
+            state = self.web_state(L.web_site(b.kind) or "")
+            if state == "open":
+                path = QPainterPath()
+                path.addEllipse(rect.adjusted(-2.0, -2.0, 2.0, 2.0))
+            elif state in ("needs_you", "popped_out"):
+                # The badge and its dark ring hang past the circle.
+                d, out = (9.0, 2.0) if state == "needs_you" else (13.0, 4.0)
+                badge = QRectF(rect.right() + out - d, rect.top() - out, d, d)
+                path.addEllipse(badge.adjusted(-2.0, -2.0, 2.0, 2.0))
             region = region.united(paint.path_region(path, k))
         return region
+
+    def web_state(self, site_id: str) -> str | None:
+        """The button state of a site's emblem on this strip, or None when
+        the model has no such emblem."""
+        for emblem in self._model.web:
+            if emblem.site == site_id:
+                return emblem.state
+        return None
 
     def _hit(self, pos) -> L.Block | None:
         k = self._scale
@@ -331,6 +384,8 @@ class StripWidget(QWidget):
                              b.number == m.active, tone)
             elif b.kind == L.ENABLE:
                 pt.glow_tool(p, b.rect, pt.tool_colour(b.kind, m.enabled), m.enabled)
+            elif L.web_site(b.kind):
+                pt.glow_emblem(p, b.rect, self.web_state(L.web_site(b.kind)) == "open")
         pt.glow_identity(p, portrait.rect, name.rect if name else None,
                          m.accent, dim)
 
@@ -357,7 +412,59 @@ class StripWidget(QWidget):
                 size = int(round(b.rect.width() * paint._device_scale(p)))
                 pt.home(p, self._nudged(b), _home_icon(size), m.home_open,
                         not m.running)
+            elif L.web_site(b.kind):
+                # App-level, like the home block: a disabled toon never dims it.
+                site_id = L.web_site(b.kind)
+                size = int(round(b.rect.width() * paint._device_scale(p)))
+                pt.emblem(p, self._nudged(b), _emblem_icon(site_id, size),
+                          self.web_state(site_id) or "ready",
+                          hover=self._hover == b.key, spin=self._spin_angle())
         p.restore()
+
+    # -- the loading spinner -------------------------------------------------
+
+    def _spinning_blocks(self) -> list:
+        return [b for b in self._layout.blocks
+                if L.web_site(b.kind) and self.web_state(L.web_site(b.kind)) == "loading"]
+
+    def _sync_spinner(self) -> None:
+        """Turn while an emblem is loading and the strip is on screen;
+        under reduced motion the spinner is drawn standing still."""
+        spin = getattr(self, "_spin", None)
+        if spin is None:
+            return
+        want = bool(self._spinning_blocks()) and self.isVisible()
+        if want:
+            try:
+                want = not self._reduced_fn()
+            except Exception:
+                pass
+        running = spin.state() == QAbstractAnimation.Running
+        if want and not running:
+            spin.start()
+        elif not want and running:
+            spin.stop()
+            self.update()
+
+    def is_spinning(self) -> bool:
+        return self._spin.state() == QAbstractAnimation.Running
+
+    def _spin_angle(self) -> float:
+        if self._spin.state() != QAbstractAnimation.Running:
+            return 0.0
+        return float(self._spin.currentValue() or 0.0)
+
+    def _repaint_spinners(self) -> None:
+        for b in self._spinning_blocks():
+            self.update(self._to_widget(b.rect).toAlignedRect().adjusted(-2, -2, 2, 2))
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._sync_spinner()
+
+    def hideEvent(self, event) -> None:
+        super().hideEvent(event)
+        self._sync_spinner()
 
     def _nudged(self, block: L.Block) -> QRectF:
         """A pressed block sits one pixel lower (a whole device pixel)."""
@@ -478,4 +585,8 @@ class StripWidget(QWidget):
             return "Disable toon" if m.enabled else "Enable toon"
         if block.kind == L.HOME:
             return "MultiTool"
+        site_id = L.web_site(block.kind)
+        if site_id:
+            from utils.webpanels.state import tooltip
+            return tooltip(site_id, self.web_state(site_id) or "ready")
         return ""
