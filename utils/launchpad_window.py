@@ -139,9 +139,10 @@ class LaunchpadWindow(QMainWindow):
 
         self.setWindowTitle(window_title())
         self.setObjectName("MultiToonToolMainWindow")
+        from utils.usable_area import usable_geometry
         from utils.window_layout import clamp_window_height
         screen = self.screen() or QGuiApplication.primaryScreen()
-        avail_h = screen.availableGeometry().height() if screen else 0
+        avail_h = usable_geometry(screen).height() if screen else 0
         self.setGeometry(QRect(100, 100, 880, clamp_window_height(avail_h, target=860)))
         self.setMinimumWidth(820)
         # Where _keep_on_screen last put the window (its client top-left);
@@ -1076,7 +1077,9 @@ class LaunchpadWindow(QMainWindow):
     def _keep_on_screen(self) -> None:
         """A show from hidden (the first one, or the lifecycle bringing the
         window back) keeps the whole window inside the usable area of the
-        screen it opens on, so its bottom edge never sits under the taskbar.
+        screen it opens on, so its bottom edge never sits under the taskbar
+        and its top never under GNOME's top bar (utils/usable_area.py: with
+        several monitors Qt reports each one whole there).
         A window that already fits stays exactly where it is, and only a
         position this method chose is ever changed: once the user has moved
         the window, it stays where they put it. Wayland gives a client no say
@@ -1092,8 +1095,9 @@ class LaunchpadWindow(QMainWindow):
             return
         screen = self.screen() or QGuiApplication.primaryScreen()
         if screen is not None:
+            from utils.usable_area import usable_geometry
             from utils.window_layout import position_inside
-            frame, area = self.frameGeometry(), screen.availableGeometry()
+            frame, area = self.frameGeometry(), usable_geometry(screen)
             x, y = position_inside(
                 (frame.x(), frame.y(), frame.width(), frame.height()),
                 (area.x(), area.y(), area.width(), area.height()))

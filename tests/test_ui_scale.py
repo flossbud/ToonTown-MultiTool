@@ -8,7 +8,7 @@ from utils import ui_scale
 from utils.ui_scale import (
     DESIGN_H, DESIGN_W, ENV_ACTIVE, ENV_OVERRIDE, MARGIN, MIN_SCALE,
     apply_startup_ui_scale, compute_ui_scale, logical_size_win32,
-    release_qt_env, xft_dpi_from_resources,
+    release_qt_env, usable_device_size, xft_dpi_from_resources,
 )
 
 
@@ -65,6 +65,31 @@ class TestWin32LogicalSize:
 
     def test_missing_monitor_info_uses_the_full_screen(self):
         assert logical_size_win32(1920, 1080, 125, monitor_h=0, work_h=0) == (1536.0, 864.0)
+
+
+class TestX11UsableSize:
+    """The panel step of the X11 probe. The numbers are the user's GNOME 51
+    desktop (2026-12-05): primary monitor 2560x1440 at 0,1080 with the top
+    bar on it, in a 5120x2520 X screen of three monitors."""
+    GNOME_AREAS = [(1771, 0, 1920, 1080), (0, 1109, 2560, 1411), (2560, 1080, 2560, 1440)]
+    NET_WORKAREA = [0, 0, 5120, 2520, 0, 0, 5120, 2520]
+
+    def test_mutters_own_area_for_the_primary_monitor_wins(self):
+        assert usable_device_size((0, 1080, 2560, 1440), (2560, 1440),
+                                  self.GNOME_AREAS, self.NET_WORKAREA) == (2560, 1411)
+
+    def test_without_it_the_whole_screen_work_area_can_only_shrink(self):
+        # Before: the bounding work area of every monitor left 2560x1440.
+        assert usable_device_size((0, 1080, 2560, 1440), (2560, 1440),
+                                  [], self.NET_WORKAREA) == (2560, 1440)
+        # One monitor (KWin): _NET_WORKAREA is that monitor less its panel.
+        assert usable_device_size((0, 0, 1920, 1080), (1920, 1080),
+                                  [], [0, 0, 1920, 1036]) == (1920, 1036)
+
+    def test_an_unknown_primary_monitor_never_takes_another_monitors_area(self):
+        assert usable_device_size(None, (5120, 2520), self.GNOME_AREAS,
+                                  self.NET_WORKAREA) == (5120, 2520)
+        assert usable_device_size(None, (1920, 1080), [], None) == (1920, 1080)
 
 
 class TestXftDpi:
