@@ -8,8 +8,9 @@
 #   Keep the >= floors at the lowest version that ships Python 3.9 wheels AND
 #   has the APIs this app uses. Add an upper cap ONLY when a known newer
 #   release breaks Python 3.9 — always behind a python_version marker, never
-#   a blanket pin. The portability CI matrix (.github/workflows/portability.yml)
-#   is the source of truth: it runs pip install across Python 3.9–3.12.
+#   a blanket pin. The from-source CI matrix (test-linux-source in
+#   .github/workflows/test-linux.yml) is the source of truth: it runs pip
+#   install and self-check on each distro's own Python, 3.9 to 3.15.
 
 # Core — required on all platforms
 # Pin (legacy Python): PySide6 6.9.x bundles a Qt6.9 build with a font-engine
@@ -19,7 +20,7 @@
 # metadata caps at <3.13, so this pin only applies to Python 3.9-3.12.
 PySide6>=6.8,<6.9; python_version < "3.13"
 
-# Pin (modern Python): PySide6 6.10+ is required for Python 3.13/3.14 (6.8 wheels
+# Pin (modern Python): PySide6 6.10+ is required for Python 3.13 and later (6.8 wheels
 # aren't built for those Pythons per their Requires-Python metadata). Skipping
 # 6.9.x for the same NULL-pointer bug as above. Broad <7 range matches the
 # existing major-version policy.

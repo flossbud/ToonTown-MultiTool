@@ -2,7 +2,7 @@
 #
 # install.sh - ToonTown MultiTool dependency installer for Linux
 #
-# Detects your distro, installs system dependencies (Python 3.9 to 3.14
+# Detects your distro, installs system dependencies (Python 3.9 to 3.15
 # and Qt6 runtime libraries) via sudo, creates a venv at ./venv, and
 # installs the Python dependencies from requirements.txt.
 #
@@ -95,7 +95,7 @@ venv_python_in_range() {
     local v
     v="$(venv_python_version)"
     case "$v" in
-        3.9|3.10|3.11|3.12|3.13|3.14) return 0 ;;
+        3.9|3.10|3.11|3.12|3.13|3.14|3.15) return 0 ;;
         *) return 1 ;;
     esac
 }
@@ -174,10 +174,10 @@ esac
 
 echo "Detected: $DISTRO_PRETTY"
 
-# Supported Python detection: search PATH for python3.14 down to python3.9
+# Supported Python detection: search PATH for python3.15 down to python3.9
 find_supported_python() {
     local candidate
-    for candidate in python3.14 python3.13 python3.12 python3.11 python3.10 python3.9; do
+    for candidate in python3.15 python3.14 python3.13 python3.12 python3.11 python3.10 python3.9; do
         if command -v "$candidate" >/dev/null 2>&1; then
             echo "$candidate"
             return 0
@@ -245,10 +245,11 @@ missing_python_packages() {
             echo "python3.12 python3.12-venv python3.12-dev"
             ;;
         fedora)
-            # Fedora ships python3.10 through python3.14 simultaneously
-            # in the official repos; 3.13 is the newest in our supported
-            # window. Asymmetric with Debian above by design: Debian apt
-            # doesn't ship 3.13 on the supported releases.
+            # Fedora ships several minors side by side in the official
+            # repos (Fedora 45: python3.13, python3.14, and 3.15 as
+            # python3), so a supported one is normally found on PATH and
+            # this is only the fallback. Asymmetric with Debian above by
+            # design: Debian apt doesn't ship 3.13 on the supported releases.
             echo "python3.13 python3.13-devel"
             ;;
         arch)
@@ -313,12 +314,16 @@ missing_build_packages() {
             fi
             ;;
         fedora)
-            # python3.13-devel ships the headers regardless of which minor was installed
-            local needed=""
-            if ! rpm -q python3.13-devel >/dev/null 2>&1; then
-                needed="python3.13-devel"
+            # python3.X-devel ships the headers for that one minor only, so
+            # ask for the resolved Python's. Fedora's default python3-devel
+            # provides it under that name too (python3.15-devel on Fedora 45).
+            local pyver=""
+            if [ -n "${PYTHON_BIN:-}" ]; then
+                pyver="$("$PYTHON_BIN" -c 'import sys; print(f"{sys.version_info[0]}.{sys.version_info[1]}")' 2>/dev/null || true)"
             fi
-            echo "$needed"
+            if [ -n "$pyver" ] && ! rpm -q --whatprovides "python${pyver}-devel" >/dev/null 2>&1; then
+                echo "python${pyver}-devel"
+            fi
             ;;
         arch)
             # Arch ships devel headers in the base python package; nothing extra needed
@@ -347,7 +352,7 @@ Detected unsupported distro: $DISTRO_PRETTY
 This installer does not have a package-manager mapping for your distro
 yet. Please install dependencies manually using your distro's package
 manager:
-  - A Python interpreter in the 3.9 to 3.13 range
+  - A Python interpreter in the 3.9 to 3.15 range
   - The Qt6 base runtime libraries (libxcb-*, libxkbcommon-x11, libegl1,
     libglib2.0-0 equivalents)
 
@@ -365,7 +370,7 @@ EOF
         py_pkgs="$(missing_python_packages)"
         if [ -n "$py_pkgs" ]; then
             echo ""
-            echo "No supported Python (3.9 to 3.13) found."
+            echo "No supported Python (3.9 to 3.15) found."
             run_sudo "$(install_packages_cmd $py_pkgs)"
             # Re-detect Python after install
             PYTHON_BIN="$(find_supported_python || true)"
@@ -398,7 +403,7 @@ fi
 # If --skip-system-deps was passed but no supported Python was found, give a
 # clear user-facing error rather than falling through to the internal-error guard.
 if [ "$SKIP_SYSTEM_DEPS" -eq 1 ] && [ -z "${PYTHON_BIN:-}" ]; then
-    echo "install.sh: --skip-system-deps was passed but no supported Python (3.9-3.13) was found on PATH." >&2
+    echo "install.sh: --skip-system-deps was passed but no supported Python (3.9-3.15) was found on PATH." >&2
     echo "Install a Python in that range manually, then re-run ./install.sh --skip-system-deps." >&2
     exit 1
 fi

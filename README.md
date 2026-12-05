@@ -181,9 +181,9 @@ source venv/bin/activate           # use activate.fish if your shell is fish
 python main.py
 ```
 
-`install.sh` detects your distro, installs a supported Python and the Qt6 runtime libraries if they're missing, and sets up a local Python environment. Python 3.9 through 3.14 are supported. It asks before each `sudo` command; pass `--yes` to skip the prompts.
+`install.sh` detects your distro, installs a supported Python and the Qt6 runtime libraries if they're missing, and sets up a local Python environment. Python 3.9 through 3.15 are supported. It asks before each `sudo` command; pass `--yes` to skip the prompts.
 
-For unsupported distros (openSUSE, Gentoo, NixOS), or if you already have Python 3.9 to 3.14 and Qt6 installed:
+For unsupported distros (openSUSE, Gentoo, NixOS), or if you already have Python 3.9 to 3.15 and Qt6 installed:
 
 ```bash
 ./install.sh --skip-system-deps
@@ -197,6 +197,7 @@ For unsupported distros (openSUSE, Gentoo, NixOS), or if you already have Python
 - Ubuntu 22.04 LTS (Python 3.10)
 - Ubuntu 24.04 LTS (Python 3.12)
 - Arch Linux rolling (Python 3.14)
+- Fedora 45 (Python 3.15)
 
 **AppImage tested on every push:**
 - Fedora latest

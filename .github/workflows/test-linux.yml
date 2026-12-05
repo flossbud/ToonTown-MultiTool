@@ -38,6 +38,9 @@ jobs:
           - ubuntu:22.04
           - ubuntu:24.04
           - archlinux:latest
+          # Pinned, not :latest: Fedora 45's own python3 is 3.15, the newest
+          # Python main.py accepts. Move it on when the bound moves.
+          - fedora:45
     container:
       image: ${{ matrix.image }}
     steps:
@@ -85,6 +88,17 @@ jobs:
             libxi libsm libice libxcb xcb-util-cursor xcb-util-image \
             xcb-util-keysyms xcb-util-renderutil xcb-util-wm libxkbcommon \
             libxkbcommon-x11
+
+      - name: Install system + Qt runtime dependencies (dnf)
+        if: ${{ startsWith(matrix.image, 'fedora') }}
+        run: |
+          # python3-devel and gcc: evdev (via pynput) ships no wheels and is
+          # built from source on every Python.
+          dnf install -y python3 python3-devel gcc xorg-x11-server-Xvfb \
+            glib2 mesa-libGL mesa-libEGL dbus-libs fontconfig freetype \
+            libX11 libX11-xcb libXext libXrender libXi libSM libICE libxcb \
+            xcb-util-cursor xcb-util-image xcb-util-keysyms \
+            xcb-util-renderutil xcb-util-wm libxkbcommon libxkbcommon-x11
 
       - name: Create venv and install Python dependencies
         run: |
