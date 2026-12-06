@@ -27,7 +27,11 @@ from utils.strips.model import StripModel
 MARGIN = 14.0
 
 # The blocks that dim with a disabled toon: their shadows weaken with them.
-_DIMMING = (L.PORTRAIT, L.NAME, L.KEEP_ALIVE, L.CLICK_SYNC, L.KEYSET, L.ADD)
+_DIMMING = (L.PORTRAIT, L.NAME, L.KEEP_ALIVE, L.CLICK_SYNC, L.INSTANT_ACTION,
+            L.KEYSET, L.ADD)
+
+INSTANT_ACTION_TIP = ("Instant action: the Perform Action key is sent as a "
+                      "quick tap, never held.")
 
 # State changes cross-fade: fills and glows in 140 ms, the dim of a disabled
 # toon in 200 ms. Nothing moves, so there is nothing to animate when the
@@ -709,8 +713,8 @@ class StripWidget(QWidget):
                 pt.glow_home(p, b.rect, m.home_open)
             elif b.kind == L.SEPARATOR:
                 pt.glow_separator(p, b.rect)
-            elif b.kind in (L.KEEP_ALIVE, L.CLICK_SYNC):
-                on = bool(m.keep_alive) if b.kind == L.KEEP_ALIVE else m.click_sync_lit
+            elif b.kind in (L.KEEP_ALIVE, L.CLICK_SYNC, L.INSTANT_ACTION):
+                on = self._tool_on(b.kind)
                 pt.glow_tool(p, b.rect, pt.tool_colour(b.kind, on), on, tone)
             elif b.kind == L.KEYSET:
                 pt.glow_tool(p, b.rect, tokens.set_color(b.number),
@@ -833,8 +837,8 @@ class StripWidget(QWidget):
         m, pt = self._model, self._painter
         for b in self._layout.blocks:
             hover = self._hover == b.key
-            if b.kind == L.KEEP_ALIVE:
-                pt.tool(p, self._nudged(b), b.kind, bool(m.keep_alive), tone, hover)
+            if b.kind in (L.KEEP_ALIVE, L.INSTANT_ACTION):
+                pt.tool(p, self._nudged(b), b.kind, self._tool_on(b.kind), tone, hover)
             elif b.kind == L.CLICK_SYNC:
                 pt.tool(p, self._nudged(b), b.kind, m.click_sync_lit, tone, hover)
                 if m.click_sync_failed:
@@ -1160,10 +1164,22 @@ class StripWidget(QWidget):
             self.resize_started.emit(QPointF(self._handle_press))
         self.resize_moved.emit(QPointF(event.globalPosition()))
 
+    def _tool_on(self, kind: str) -> bool:
+        """Whether a tool block is drawn lit."""
+        m = self._model
+        if kind == L.KEEP_ALIVE:
+            return bool(m.keep_alive)
+        if kind == L.INSTANT_ACTION:
+            return bool(m.instant_action)
+        return m.click_sync_lit
+
     def tooltip_for(self, block: L.Block) -> str:
         m = self._model
         if block.kind == L.KEEP_ALIVE:
             return "Keep-Alive"
+        if block.kind == L.INSTANT_ACTION:
+            note = m.instant_action_note
+            return f"{INSTANT_ACTION_TIP} {note}" if note else INSTANT_ACTION_TIP
         if block.kind == L.CLICK_SYNC:
             if m.click_sync_state == "error":
                 return f"Click Sync: {m.click_sync_error or 'not working'}"

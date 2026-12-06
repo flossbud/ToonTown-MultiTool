@@ -499,6 +499,8 @@ class StripPainter:
                                    colour)
         elif kind == "click_sync":
             glyphs.paint_mouse(p, glyphs.centred_square(rect, s.glyph_mouse), colour)
+        elif kind == "instant_action":
+            glyphs.paint_bolt(p, glyphs.centred_square(rect, s.glyph_bolt), colour)
         elif kind == "enable":
             glyphs.paint_power(p, glyphs.centred_square(rect, s.glyph_power), colour)
         elif kind == "add":
@@ -688,6 +690,8 @@ class StripPainter:
             return tokens.KEEP_ALIVE
         if kind == "click_sync":
             return tokens.CLICK_SYNC
+        if kind == "instant_action":
+            return tokens.INSTANT_ACTION
         return tokens.ENABLE_ON if on else tokens.ENABLE_OFF
 
 

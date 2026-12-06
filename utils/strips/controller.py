@@ -116,6 +116,11 @@ def build_model(toon, *, home: bool, running: bool,
                     else None),
         click_sync_state=click_sync_state,
         click_sync_error=click_sync_error if click_sync_state == "error" else "",
+        # Instant action is TTR's: a Corporate Clash strip has no block.
+        instant_action=(bool(getattr(toon, "instant_action", False))
+                        if toon.game == "ttr" else None),
+        instant_action_note=(getattr(toon, "instant_action_note", "") or ""
+                             if toon.game == "ttr" else ""),
         keysets=keysets.visible_numbers(toon.game),
         active=keysets.number_for(toon.game, toon.keyset_id),
         show_add=keysets.can_add(toon.game) or bool(hidden),
@@ -790,6 +795,8 @@ class StripController(QObject):
             self._session.set_keep_alive(wid, not toon.keep_alive)
         elif kind == L.CLICK_SYNC:
             self._session.set_click_sync(wid, not toon.click_sync)
+        elif kind == L.INSTANT_ACTION:
+            self._session.set_instant_action(wid, not toon.instant_action)
         elif kind == L.ADD:
             hidden = self._keysets.hidden_numbers(toon.game)
             if hidden:

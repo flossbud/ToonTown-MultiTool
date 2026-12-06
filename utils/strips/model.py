@@ -33,6 +33,12 @@ class StripModel:
     click_sync: bool | None = True      # None: feature off or unsupported, block omitted
     click_sync_state: str = ""          # session's off | armed | active | error
     click_sync_error: str = ""          # why, when the state is "error"
+    # Instant action (TTR only): the toon's Perform Action key goes out as a
+    # tap. None: block omitted (a Corporate Clash toon, or a strip built
+    # without it). The note is the focused-window caveat for its tooltip,
+    # empty where the focused toon taps too.
+    instant_action: bool | None = None
+    instant_action_note: str = ""
     keysets: tuple[int, ...] = (1, 2, 3)   # visible keyset numbers, ascending
     active: int = 1
     show_add: bool = True               # False at the maximum with none hidden

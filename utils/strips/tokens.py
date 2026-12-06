@@ -22,6 +22,10 @@ SET_COLORS = ("#4A8FE7", "#E05252", "#DAA520", "#4CB960",
               "#E08640", "#C4A46C", "#9B6BE0", "#8B6948")
 KEEP_ALIVE = "#ff9500"
 CLICK_SYNC = "#d4548a"
+# Instant action's own accent: a cyan-teal, ΔE2000 25.6 / 27.5 / 29.5 from its
+# nearest strip colours (keyset 4 green, Enable green, keyset 1 blue), and
+# far from Keep-Alive's orange, whose bolt it now draws.
+INSTANT_ACTION = "#2ec4c6"
 ENABLE_ON = "#4fc95c"
 ENABLE_OFF = "#888888"
 BRAND_BLUE = "#0077ff"
