@@ -13,7 +13,7 @@ from PySide6.QtCore import QObject, Signal
 
 from utils import cartoonival, logical_actions, settings_keys
 from utils.strips import layout as L
-from utils.strips import tokens
+from utils.strips import backdrop, tokens
 from utils.strips.follow import StripFollower
 from utils.strips.model import StripModel, WebEmblem
 from utils.strips.popovers import editor as editor_mod
@@ -207,6 +207,7 @@ class StripController(QObject):
     _keymaps_changed = Signal()
     _style_changed = Signal(str)
     _size_changed = Signal(str)
+    _backdrop_changed = Signal(str, int)
 
     def __init__(self, session, follower: StripFollower | None = None,
                  keymap_manager=None, settings_manager=None,
@@ -248,6 +249,7 @@ class StripController(QObject):
             style=style, size=size, parent=self)
         self._follower.set_style(style)
         self._follower.set_size(size)
+        self._follower.set_backdrop(*self._backdrop_from_settings())
         self._today_fn = today_fn
         self._popovers = popovers if popovers is not None else StripPopovers(
             self._follower, parent=self)
@@ -294,6 +296,7 @@ class StripController(QObject):
             keymap_manager.on_change(self._weak_callback("_notify_keymaps_changed"))
         self._connect(self._style_changed, self.set_style)
         self._connect(self._size_changed, self.set_size)
+        self._connect(self._backdrop_changed, self.set_backdrop)
         if settings_manager is not None:
             settings_manager.on_change(self._weak_callback("_on_setting"))
 
@@ -415,17 +418,47 @@ class StripController(QObject):
         except Exception:
             return settings_keys.FLOAT_STRIP_SIZE_DEFAULT
 
+    def _backdrop_from_settings(self) -> tuple[str, int]:
+        """(background, solid bar opacity in percent), each read safely."""
+        kind = backdrop.NONE
+        opacity = settings_keys.FLOAT_STRIP_BACKDROP_OPACITY_DEFAULT
+        if self._settings is None:
+            return kind, opacity
+        try:
+            kind = backdrop.normalize(self._settings.get(
+                settings_keys.FLOAT_STRIP_BACKDROP,
+                settings_keys.FLOAT_STRIP_BACKDROP_DEFAULT))
+        except Exception:
+            pass
+        try:
+            opacity = settings_keys.normalize_float_strip_backdrop_opacity(
+                self._settings.get(settings_keys.FLOAT_STRIP_BACKDROP_OPACITY,
+                                   settings_keys.FLOAT_STRIP_BACKDROP_OPACITY_DEFAULT))
+        except Exception:
+            pass
+        return kind, opacity
+
     def _on_setting(self, key, value) -> None:
         if key == settings_keys.FLOAT_STRIP_STYLE:
             self._style_changed.emit(tokens.style_for(value).name)
         elif key == settings_keys.FLOAT_STRIP_SIZE:
             self._size_changed.emit(settings_keys.normalize_float_strip_size(value))
+        elif key in (settings_keys.FLOAT_STRIP_BACKDROP,
+                     settings_keys.FLOAT_STRIP_BACKDROP_OPACITY):
+            # Either key: read both back, so the pair always agrees.
+            self._backdrop_changed.emit(*self._backdrop_from_settings())
 
     def set_style(self, name: str) -> None:
         if self._closed:
             return
         self._follower.set_style(name)
         self._popovers.set_style(tokens.style_for(name).name)
+
+    def set_backdrop(self, kind: str, opacity_percent: int) -> None:
+        """What is drawn behind every strip's row, live."""
+        if self._closed:
+            return
+        self._follower.set_backdrop(kind, opacity_percent)
 
     def set_size(self, name: str) -> None:
         """Every strip, and whatever hangs off it, at a new size. Open menus

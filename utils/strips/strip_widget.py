@@ -14,8 +14,10 @@ from PySide6.QtCore import (QAbstractAnimation, QEvent, QObject, QPointF, QRect,
 from PySide6.QtGui import QColor, QCursor, QPainter, QPixmap
 from PySide6.QtWidgets import QSizePolicy, QToolTip, QWidget
 
+from utils import settings_keys as sk
 from utils.asset_paths import asset_path
 from utils.strips import layout as L
+from utils.strips import backdrop as B
 from utils.strips import paint, tokens
 from utils.strips.model import StripModel
 
@@ -179,6 +181,10 @@ class StripWidget(QWidget):
         self._grid = self._style
         self._painter = paint.painter_for(self._style)
         self._margin = MARGIN
+        # What is drawn behind the row (backdrop.py) and the solid bar's
+        # opacity, 0..1.
+        self._backdrop = B.NONE
+        self._backdrop_opacity = sk.FLOAT_STRIP_BACKDROP_OPACITY_DEFAULT / 100.0
         self._client_width: float | None = None
         self._layout = None
         self._hover: tuple[str, int] | None = None
@@ -290,6 +296,26 @@ class StripWidget(QWidget):
         self._style = style
         self._relayout()
 
+    def backdrop(self) -> str:
+        return self._backdrop
+
+    def backdrop_opacity(self) -> float:
+        return self._backdrop_opacity
+
+    def set_backdrop(self, kind: str, opacity_percent=None) -> bool:
+        """What is drawn behind the row, and the solid bar's opacity in
+        percent (None keeps it). True when anything changed: a solid bar
+        changes what takes input, so the surface presents again."""
+        kind = B.normalize(kind)
+        opacity = self._backdrop_opacity
+        if opacity_percent is not None:
+            opacity = sk.normalize_float_strip_backdrop_opacity(opacity_percent) / 100.0
+        if kind == self._backdrop and abs(opacity - self._backdrop_opacity) < 1e-6:
+            return False
+        self._backdrop, self._backdrop_opacity = kind, opacity
+        self.update()
+        return True
+
     def scale(self) -> float:
         return self._scale
 
@@ -393,6 +419,18 @@ class StripWidget(QWidget):
         r = GRIP_REACH * self._scale
         return self._box_rect().adjusted(-r, -r, r, r)
 
+    def _box_row_rect(self) -> QRectF:
+        """The row and the grip's room, row-local design px."""
+        return QRectF(0.0, 0.0, self._layout.width + self.grip_extra(),
+                      self._layout.height)
+
+    def backdrop_rect(self) -> QRectF | None:
+        """The solid bar in widget coordinates, or None with any other
+        background."""
+        if self._backdrop != B.SOLID:
+            return None
+        return self._to_widget(B.solid_rect(self._box_row_rect(), self.device_scale()))
+
     def _to_widget(self, rect: QRectF) -> QRectF:
         k, m = self._scale, self._margin
         return QRectF((rect.x() + m) * k, (rect.y() + m) * k,
@@ -415,6 +453,11 @@ class StripWidget(QWidget):
                 out.append(self._to_widget(b.rect).toAlignedRect())
         if self._grip_present:
             out.append(self.grip_rect().toAlignedRect())
+        if B.takes_input(self._backdrop):
+            # The solid bar takes the click (and nothing comes of it): the
+            # player cannot see what is under it. Its corners are rounded
+            # by a few px; the rectangle is close enough to point at.
+            out.append(self.backdrop_rect().toAlignedRect())
         return out
 
     def shape_region(self):
@@ -439,6 +482,11 @@ class StripWidget(QWidget):
             region = region.united(paint.path_region(path, k))
         if self._grip_present:
             path = paint.rounded(self._grip_row_rect().translated(m, m), self._grid.radius)
+            region = region.united(paint.path_region(path, k))
+        if self._backdrop == B.SOLID:
+            ds = self.device_scale()
+            bar = B.solid_rect(self._box_row_rect(), ds).translated(m, m)
+            path = paint.rounded(bar, B.solid_radius(self._grid, ds))
             region = region.united(paint.path_region(path, k))
         return region
 
@@ -516,6 +564,13 @@ class StripWidget(QWidget):
                 if dim and s.is_neon else paint.identity)
         portrait = lay.find(L.PORTRAIT)
         name = lay.find(L.NAME)
+
+        # The background behind the whole row (none by default), under
+        # everything else: blocks, halos, badges and rings all go over it.
+        if self._backdrop != B.NONE:
+            B.paint_backdrop(p, self._backdrop, self._backdrop_opacity, self._grid,
+                             QRectF(0.0, 0.0, lay.width, lay.height),
+                             self._box_row_rect(), self._grip_opacity)
 
         # Pass 0: the drop shadow of every block, under everything, so the
         # row reads over a bright game scene. The halos go over it.
@@ -868,7 +923,10 @@ class StripWidget(QWidget):
 
     def _grip_fade_step(self, value) -> None:
         self._grip_opacity = float(value)
-        self.update(self.grip_rect().toAlignedRect().adjusted(-14, -14, 14, 14))
+        if self._backdrop == B.SHADOW:
+            self.update()       # the row's shadow reaches over the grip's room
+        else:
+            self.update(self.grip_rect().toAlignedRect().adjusted(-14, -14, 14, 14))
 
     def _grip_fade_done(self) -> None:
         if self._grip_opacity <= 0.0 and self._grip_present and not self._dragging:

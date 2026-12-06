@@ -142,6 +142,14 @@ class StripSurface(QWidget):
         self.strip.set_style(name)
         self._fit()
 
+    def set_backdrop(self, kind: str, opacity_percent=None) -> None:
+        """What is drawn behind the row. The solid bar takes input where it
+        is (and is part of the window's shape with no compositor), so the
+        surface presents again: the input region and shape are rebuilt from
+        the strip on every attach strategy."""
+        if self.strip.set_backdrop(kind, opacity_percent):
+            self._present()
+
     def set_scale(self, scale: float) -> None:
         """A new strip size: same place on the game window, larger or
         smaller around the row's centre."""
