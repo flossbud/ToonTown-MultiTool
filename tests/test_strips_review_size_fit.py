@@ -54,15 +54,25 @@ def test_fallback_is_per_strip_closes_capture_first_and_rescales_counters(rig):
     assert first.strip.scale() == 1.5
 
 
+def _large_fits_from(model):
+    """The narrowest client that keeps a Large strip Large."""
+    return next(w for w in range(200, 1200)
+                if L.fitted_size(model, 'neon', 'large', 'large', w, 1.0, 1.0) == 'large')
+
+
 def test_repeated_samples_at_boundary_do_not_flap_or_repeat_logs(rig, capsys):
     _, controller, _ = rig(keymaps=Keymaps(), size='large')
     surface = controller.follower.surface('101')
+    # Toon 101 is a TTR toon: its row carries the Instant action block, one
+    # block and gap (51 px at Large) past the bare model's 436 above.
+    edge = _large_fits_from(surface.strip.model())
+    assert edge == _large_fits_from(StripModel(home=True)) + 51
     capsys.readouterr()
-    for width in (435, 436, 439, 435, 439):
+    for width in (edge - 1, edge, edge + 3, edge - 1, edge + 3):
         surface.place((100, 50, width, 600))
         assert surface.strip.scale() == 1.25
     lines = [s for s in capsys.readouterr().out.splitlines() if 'size ' in s]
     assert len(lines) == 1
-    surface.place((100, 50, 440, 600))
+    surface.place((100, 50, edge + 4, 600))
     assert surface.strip.scale() == 1.5
     assert 'medium -> large' in capsys.readouterr().out

@@ -243,6 +243,7 @@ def log_session(session, keysets) -> None:
         who = new.name or wid
         for field, text in (("enabled", "enabled"), ("keep_alive", "keep-alive"),
                             ("click_sync", "click sync"),
+                            ("instant_action", "instant action"),
                             ("counters_locked", "counters locked")):
             if getattr(new, field) != getattr(old, field):
                 act(f"{who}: {text} {'ON' if getattr(new, field) else 'OFF'}")

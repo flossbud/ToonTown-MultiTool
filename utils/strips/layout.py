@@ -18,6 +18,7 @@ PORTRAIT = "portrait"
 NAME = "name"
 KEEP_ALIVE = "keep_alive"
 CLICK_SYNC = "click_sync"
+INSTANT_ACTION = "instant_action"
 SEPARATOR = "sep"
 KEYSET = "keyset"
 ADD = "add"
@@ -39,8 +40,17 @@ def web_site(kind: str) -> str | None:
 WEB_KINDS = tuple(web_kind(s) for s in WEB_SITES)
 
 # Kinds that take the pointer. Separators are decoration.
-INTERACTIVE = (HOME, PORTRAIT, NAME, KEEP_ALIVE, CLICK_SYNC, KEYSET, ADD,
-               *WEB_KINDS, ENABLE)
+INTERACTIVE = (HOME, PORTRAIT, NAME, KEEP_ALIVE, CLICK_SYNC, INSTANT_ACTION,
+               KEYSET, ADD, *WEB_KINDS, ENABLE)
+
+
+def tool_kinds(model: StripModel) -> list[str]:
+    """The tool group's blocks in strip order; a tool that is None in the
+    model has no block."""
+    return [k for k, on in ((KEEP_ALIVE, model.keep_alive),
+                            (CLICK_SYNC, model.click_sync),
+                            (INSTANT_ACTION, model.instant_action))
+            if on is not None]
 
 # Narrow-window collapse, in the order it is applied.
 FULL = 0
@@ -259,8 +269,7 @@ def layout_strip(model: StripModel, style: StripStyle,
         identity_w = style.portrait - style.name_tuck + plate_w
     advance(identity_w)
 
-    tools = [k for k, on in ((KEEP_ALIVE, model.keep_alive),
-                             (CLICK_SYNC, model.click_sync)) if on is not None]
+    tools = tool_kinds(model)
     for kind in tools:
         blocks.append(Block(kind, centred(style.block, style.block)))
         advance(style.block)
@@ -326,8 +335,7 @@ def layout_column(model: StripModel, style: StripStyle, collapse: int = FULL,
     blocks.append(Block(PORTRAIT, centred(style.portrait, style.portrait)))
     advance(style.portrait)
 
-    tools = [k for k, on in ((KEEP_ALIVE, model.keep_alive),
-                             (CLICK_SYNC, model.click_sync)) if on is not None]
+    tools = tool_kinds(model)
     for kind in tools:
         blocks.append(Block(kind, centred(style.block, style.block)))
         advance(style.block)
