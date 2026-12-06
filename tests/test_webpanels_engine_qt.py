@@ -34,6 +34,24 @@ assert create_engine() is None
     subprocess.run([sys.executable, '-c', code], check=True, timeout=15)
 
 
+@pytest.mark.parametrize('platform,euid,env,refused', [
+    ('linux', 0, {}, True),
+    ('linux', 1000, {}, False),
+    ('linux', 0, {'QTWEBENGINE_DISABLE_SANDBOX': '1'}, False),
+    ('linux', 0, {'QTWEBENGINE_CHROMIUM_FLAGS': '--no-sandbox'}, False),
+    ('win32', 0, {}, False),
+    ('darwin', 0, {}, False),
+])
+def test_root_on_linux_gets_no_engine_instead_of_a_dead_app(monkeypatch, platform, euid, env, refused):
+    monkeypatch.setattr(sys, 'platform', platform)
+    monkeypatch.setattr(os, 'geteuid', lambda: euid, raising=False)
+    assert bool(engine.refused_here(env)) is refused
+    if refused:
+        for name in ('QTWEBENGINE_DISABLE_SANDBOX', 'QTWEBENGINE_CHROMIUM_FLAGS'):
+            monkeypatch.delenv(name, raising=False)
+        assert engine.create_engine() is None
+
+
 class Permission(Enum):
     LoopbackNetworkAccess = auto()
     LocalNetworkAccess = auto()

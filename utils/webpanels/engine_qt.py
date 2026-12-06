@@ -15,8 +15,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import partial
+import os
 from pathlib import Path
 import shutil
+import sys
 
 from PySide6.QtCore import Qt, QUrl, qVersion
 from PySide6.QtGui import QDesktopServices
@@ -230,8 +232,28 @@ class QtWebPanels(WebPanels):
             self._release(sid)
 
 
+def refused_here(environ=None):
+    """Why the engine must not be started in this process, or None.
+
+    As root on Linux, Chromium ends the whole process the moment it starts
+    ("Running as root without --no-sandbox is not supported"), and that
+    process is MultiTool. Seen with Qt 6.11; with the sandbox switched off by
+    the environment the same run loads its page."""
+    environ = os.environ if environ is None else environ
+    if (sys.platform.startswith("linux") and os.geteuid() == 0
+            and not environ.get("QTWEBENGINE_DISABLE_SANDBOX")
+            and "--no-sandbox" not in environ.get("QTWEBENGINE_CHROMIUM_FLAGS", "")):
+        return "Chromium does not start as root"
+    return None
+
+
 def create_engine(settings=None, parent=None):
-    """Return the real controller, or None if the optional bindings cannot load."""
+    """Return the real controller, or None if the optional bindings cannot load
+    or the engine must not be started here (refused_here)."""
+    reason = refused_here()
+    if reason:
+        print(f"[WebPanels] no engine: {reason}")
+        return None
     try:
         from PySide6 import QtWebEngineCore as core
         from PySide6.QtWebEngineWidgets import QWebEngineView
