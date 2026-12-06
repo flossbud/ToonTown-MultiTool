@@ -59,6 +59,72 @@ a = Analysis(
     noarchive=False,
     optimize=0,
 )
+# --- Qt WebEngine, the web panels' browser engine -----------------------------
+# utils/webpanels/engine_qt.py imports QtWebEngineCore and QtWebEngineWidgets,
+# and PyInstaller's hooks then collect far more than a QWebEngineView loads:
+# the whole QML tree with every Qt library its plugins link (Quick 3D, Charts,
+# Multimedia, Quick Controls, ...), the engine's 53 language packs and its
+# developer tools. The app shows widgets only, never opens devtools, and
+# Chromium falls back to en-US for its own few strings (context menu, error
+# page). What the engine itself links is kept: Core, Gui, Widgets, Network,
+# DBus, OpenGL, Qml, QmlModels, QmlMeta, QmlWorkerScript, Quick, QuickWidgets,
+# WebChannel, Positioning, PrintSupport, WebEngineCore and WebEngineWidgets.
+# Nothing a build without the engine already carries is on the list (Qt's
+# virtual keyboard, for one, is linked by an input plugin).
+# Measured on Linux with Qt 6.8.3 (2026-12-06, one-file binary): 93 MB
+# without the engine, 242 MB with everything the hooks collect, 195 MB with
+# this list applied; both sites load in the trimmed build under a German
+# locale.
+# TTMT_WEB_ENGINE_FULL=1 keeps everything, for telling a trimming mistake
+# from an engine problem. main.py --self-check-web is the oracle for the
+# result.
+import os as _os
+import re as _re
+
+_WEB_UNUSED = _re.compile(
+    r"""^PySide6[/\\](?:.*[/\\])?(?:
+          (?:lib)?Qt6?(?:
+              3D\w* | Charts\w* | DataVisualization\w* | Graphs\w* | Labs\w+
+            | Location | Multimedia\w* | PdfQuick | PositioningQuick | QmlCore
+            | QmlLocalStorage | QmlNetwork | QmlXmlListModel | Quick3D\w*
+            | QuickControls2\w* | QuickDialogs2\w* | QuickEffects | QuickLayouts
+            | QuickParticles | QuickShapes | QuickTemplates2 | QuickTest
+            | QuickTimeline\w* | QuickVectorImage\w* | RemoteObjects\w*
+            | Scxml\w* | Sensors\w* | SerialPort | ShaderTools | SpatialAudio
+            | StateMachine\w* | Test | TextToSpeech
+            | WaylandCompositor\w* | WebChannelQuick | WebEngineQuick\w*
+            | WebSockets | WebView\w*
+          )(?=[./\\]|$)
+        | qml[/\\]
+        | plugins[/\\]qmltooling[/\\]
+        | qtwebengine_locales[/\\](?!en-US\.pak$)[^/\\]+$
+        | qtwebengine_devtools_resources\.pak$
+        )""",
+    _re.VERBOSE,
+)
+
+
+def _without_unused_web_engine_files(toc, label):
+    if _os.environ.get("TTMT_WEB_ENGINE_FULL") == "1":
+        return toc
+    kept, dropped, size = [], 0, 0
+    for entry in toc:
+        if _WEB_UNUSED.search(entry[0]):
+            dropped += 1
+            try:
+                size += _os.path.getsize(entry[1])
+            except OSError:
+                pass
+        else:
+            kept.append(entry)
+    print(f"[spec] web engine trim: {label}: left out {dropped} files, "
+          f"{size / 1048576:.1f} MB")
+    return kept
+
+
+a.binaries = _without_unused_web_engine_files(a.binaries, "binaries")
+a.datas = _without_unused_web_engine_files(a.datas, "datas")
+
 pyz = PYZ(a.pure)
 
 if sys.platform == "win32":

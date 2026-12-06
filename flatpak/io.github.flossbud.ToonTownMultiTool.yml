@@ -33,6 +33,32 @@ modules:
         url: https://github.com/jordansissel/xdotool/releases/download/v3.20211022.1/xdotool-3.20211022.1.tar.gz
         sha256: 96f0facfde6d78eacad35b91b0f46fecd0b35e474c03e00e30da3fdd345f9ada
 
+  # Qt WebEngine (the web panels' browser engine; it comes with the PySide6
+  # wheels below) links libgssapi_krb5.so.2, and org.kde.Platform 6.7 has no
+  # Kerberos libraries. Without this module `import PySide6.QtWebEngineCore`
+  # fails inside the sandbox and the app runs without its web panels.
+  # Looked at on an installed 6.7 build, 2026-12-06: it is the only library
+  # the engine misses, and with one supplied the engine starts and renders
+  # inside the Flatpak sandbox. `main.py --self-check-web` is the oracle.
+  - name: krb5
+    subdir: src
+    config-opts:
+      - --localstatedir=/var/lib
+      - --sbindir=${FLATPAK_DEST}/bin
+      - --disable-rpath
+      - --disable-static
+    cleanup:
+      - /bin
+      - /include
+      - /lib/pkgconfig
+      - /lib/krb5
+      - /share
+      - /var
+    sources:
+      - type: archive
+        url: https://kerberos.org/dist/krb5/1.21/krb5-1.21.3.tar.gz
+        sha256: b7a4cd5ead67fb08b980b21abd150ff7217e85ea320c9ed0c6dadd304840ad35
+
   - name: python-deps
     buildsystem: simple
     build-options:
