@@ -521,6 +521,37 @@ def test_window_only_chrome_watches_its_window_not_the_application(qapp):
         assert sees(chrome, elsewhere) is app_wide
         assert sees(chrome, header)
         if not app_wide:
+            assert win.windowHandle() is None        # not made early
+            win.winId()
             assert sees(chrome, win.windowHandle())
         if app_wide:
             qapp.removeEventFilter(chrome)
+
+
+def test_window_only_chrome_follows_a_new_native_window(qapp):
+    """Qt makes a new native window when a widget is destroyed and shown
+    again; the window-only filter must be on the new one."""
+    from PySide6.QtCore import QEvent, QPoint
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QVBoxLayout, QWidget
+    from utils.widgets.window_chrome import WindowChromeController
+    win = QWidget()
+    header = QWidget(win)
+    header.setFixedHeight(40)
+    lay = QVBoxLayout(win)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.addWidget(header)
+    lay.addStretch(1)
+    win.resize(400, 300)
+    chrome = WindowChromeController(win, header, app_wide=False)
+    win.show()
+    QTest.qWait(10)
+    win.destroy()
+    win.show()
+    QTest.qWait(10)
+    handle = win.windowHandle()
+    moves = []
+    handle.startSystemMove = lambda: moves.append(1) or True
+    QTest.mouseClick(handle, Qt.LeftButton, Qt.NoModifier, QPoint(200, 20))
+    assert moves == [1]
+    win.close()
