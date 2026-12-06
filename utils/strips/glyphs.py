@@ -63,6 +63,21 @@ def paint_bolt(p: QPainter, rect: QRectF, color) -> None:
     p.restore()
 
 
+def paint_stopwatch(p: QPainter, rect: QRectF, color) -> None:
+    """Keep-Alive: a stopwatch, the same mark as the classic window's toggle
+    (utils/icon_factory.make_stopwatch_icon): a ring centred on (12, 14), the
+    crown on top touching it, one hand towards half past one."""
+    _begin(p, rect)
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(color))
+    p.drawRoundedRect(QRectF(9.0, 1.4, 6.0, 3.8), 1.1, 1.1)
+    p.setPen(_stroke(color, 2.5))
+    p.setBrush(Qt.NoBrush)
+    p.drawEllipse(QPointF(12.0, 14.0), 7.8, 7.8)
+    p.drawLine(QPointF(12.0, 14.0), QPointF(15.4, 10.6))
+    p.restore()
+
+
 def paint_plus(p: QPainter, rect: QRectF, color) -> None:
     _begin(p, rect)
     p.setPen(_stroke(color, 3.0))
