@@ -1,6 +1,7 @@
 """A pill menu: a caret pointing up at its anchor, then a centred stack of
 outlined pills. Used for a keyset's right-click, the + block's hidden sets
-and the toon menu."""
+and the toon menu. Beside its anchor (a strip turned into a column) the
+caret points sideways and the pills line up on that side."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -45,8 +46,8 @@ class PillMenu(QWidget):
         self._colour = colour
         self._style = tokens.style_for(style_name)
         self._scale = float(scale) if scale and scale > 0 else 1.0
-        self._caret_x: float | None = None     # design px from the left edge
-        self._flipped = False
+        self._caret_at: float | None = None    # design px along the caret's edge
+        self._side = paint.CARD_BELOW
         self._hover = -1
         self._pressed = -1
         self._pills: list[QRectF] = []
@@ -72,17 +73,34 @@ class PillMenu(QWidget):
                 w += CHECK_W + CHECK_GAP
             widths.append(w)
         widest = max(widths) if widths else 0.0
+        reach = CARET_H + CARET_TO_PILL
+        side = self._side
+        if side in paint.CARD_BESIDE:
+            # Beside it, the caret is on the near side and every pill starts
+            # (or ends) next to it.
+            full = reach + widest + MARGIN
+            y = MARGIN
+            self._pills = []
+            for w in widths:
+                x = reach if side == paint.CARD_RIGHT_OF else full - reach - w
+                self._pills.append(QRectF(x, y, w, height))
+                y += height + PILL_GAP
+            stack = y - PILL_GAP
+            self._design = QSize(int(round(full)), int(round(max(stack + MARGIN, CARET_W + 2.0))))
+            self.setFixedSize(self.sizeHint())
+            self.update()
+            return
         full = max(widest, CARET_W) + 2 * MARGIN
         # Dropped below its anchor the caret is on top; flipped above it,
         # the stack is mirrored and the caret hangs underneath.
-        y = MARGIN if self._flipped else CARET_H + CARET_TO_PILL
+        y = MARGIN if self._flipped else reach
         self._pills = []
         for w in widths:
             self._pills.append(QRectF((full - w) / 2.0, y, w, height))
             y += height + PILL_GAP
         stack = y - PILL_GAP
         self._design = QSize(int(round(full)), int(round(
-            stack + (CARET_TO_PILL + CARET_H if self._flipped else MARGIN))))
+            stack + (reach if self._flipped else MARGIN))))
         self.setFixedSize(self.sizeHint())
         self.update()
 
@@ -92,15 +110,48 @@ class PillMenu(QWidget):
                      int(round(self._design.height() * k)))
 
     def set_caret_x(self, widget_x: float) -> None:
-        """Where the caret points, in widget px (the anchor's centre)."""
-        self._caret_x = widget_x / self._scale
+        """Where the caret points along its edge, in widget px (the anchor's
+        centre): across for a menu below or above, down for one beside."""
+        self._caret_at = widget_x / self._scale
         self.update()
+
+    set_caret_y = set_caret_x
+
+    def side(self) -> str:
+        return self._side
+
+    def set_side(self, side: str) -> None:
+        """BELOW, ABOVE, RIGHT_OF or LEFT_OF its anchor."""
+        if side != self._side:
+            self._side = side
+            self._relayout()
 
     def set_flipped(self, flipped: bool) -> None:
         """Opened above its anchor (no room below): the caret points down."""
-        if bool(flipped) != self._flipped:
-            self._flipped = bool(flipped)
-            self._relayout()
+        self.set_side(paint.card_side(flipped))
+
+    @property
+    def _flipped(self) -> bool:
+        return self._side == paint.CARD_ABOVE
+
+    def _caret(self) -> QPolygonF:
+        """The caret triangle in design px, its tip at the widget's edge."""
+        w, h = float(self._design.width()), float(self._design.height())
+        half = CARET_W / 2.0
+        if self._side in paint.CARD_BESIDE:
+            cy = self._caret_at if self._caret_at is not None else h / 2.0
+            cy = max(half, min(cy, h - half))
+            if self._side == paint.CARD_RIGHT_OF:
+                return QPolygonF([QPointF(0.0, cy), QPointF(CARET_H, cy - half),
+                                  QPointF(CARET_H, cy + half)])
+            return QPolygonF([QPointF(w, cy), QPointF(w - CARET_H, cy + half),
+                              QPointF(w - CARET_H, cy - half)])
+        cx = self._caret_at if self._caret_at is not None else w / 2.0
+        if self._flipped:
+            return QPolygonF([QPointF(cx, h), QPointF(cx + half, h - CARET_H),
+                              QPointF(cx - half, h - CARET_H)])
+        return QPolygonF([QPointF(cx, 0.0), QPointF(cx + half, CARET_H),
+                          QPointF(cx - half, CARET_H)])
 
     def pill_rect(self, index: int) -> QRectF:
         r, k = self._pills[index], self._scale
@@ -113,17 +164,8 @@ class PillMenu(QWidget):
         for rect in self._pills:
             region = region.united(paint.path_region(
                 paint.rounded(rect, rect.height() / 2.0), self._scale))
-        cx = self._caret_x if self._caret_x is not None else self._design.width() / 2.0
         caret = QPainterPath()
-        if self._flipped:
-            tip = float(self._design.height())
-            caret.addPolygon(QPolygonF([QPointF(cx, tip),
-                                        QPointF(cx + CARET_W / 2.0, tip - CARET_H),
-                                        QPointF(cx - CARET_W / 2.0, tip - CARET_H)]))
-        else:
-            caret.addPolygon(QPolygonF([QPointF(cx, 0.0),
-                                        QPointF(cx + CARET_W / 2.0, CARET_H),
-                                        QPointF(cx - CARET_W / 2.0, CARET_H)]))
+        caret.addPolygon(self._caret())
         caret.closeSubpath()
         region = region.united(paint.path_region(caret, self._scale))
         return region
@@ -142,18 +184,9 @@ class PillMenu(QWidget):
         p.setRenderHint(QPainter.Antialiasing, True)
         p.setRenderHint(QPainter.TextAntialiasing, True)
         p.scale(self._scale, self._scale)
-        cx = self._caret_x if self._caret_x is not None else self._design.width() / 2.0
         p.setPen(Qt.NoPen)
         p.setBrush(QColor(c))
-        if self._flipped:
-            tip = float(self._design.height())
-            p.drawPolygon(QPolygonF([QPointF(cx, tip),
-                                     QPointF(cx + CARET_W / 2.0, tip - CARET_H),
-                                     QPointF(cx - CARET_W / 2.0, tip - CARET_H)]))
-        else:
-            p.drawPolygon(QPolygonF([QPointF(cx, 0.0),
-                                     QPointF(cx + CARET_W / 2.0, CARET_H),
-                                     QPointF(cx - CARET_W / 2.0, CARET_H)]))
+        p.drawPolygon(self._caret())
         font = self._font()
         for i, (item, rect) in enumerate(zip(self._items, self._pills)):
             p.save()

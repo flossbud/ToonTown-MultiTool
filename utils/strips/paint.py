@@ -108,26 +108,74 @@ def _border(p: QPainter, shape: Callable[[QRectF, float], QPainterPath],
     p.drawPath(shape(rect.adjusted(half, half, -half, -half), radius - half))
 
 
-def paint_card_caret(p, card: QRectF, cx: float, colour, fill, size: float,
-                     border: float, flipped: bool) -> None:
-    """The little rotated square that points from a card at its anchor: up
-    from the top edge, or down from the bottom edge when the card had to
-    open above."""
-    half = size * 0.7071
-    if flipped:
-        edge, tip_y, base = card.bottom(), card.bottom() + half - border * 0.5, -border
+# Where a card sits against its anchor (popovers/placement.py has the same
+# names); the caret is on the edge that faces the anchor.
+CARD_BELOW, CARD_ABOVE, CARD_RIGHT_OF, CARD_LEFT_OF = "below", "above", "right-of", "left-of"
+CARD_BESIDE = (CARD_RIGHT_OF, CARD_LEFT_OF)
+
+
+def card_side(flipped: bool) -> str:
+    return CARD_ABOVE if flipped else CARD_BELOW
+
+
+def card_pads(side: str, margin: float, rise: float) -> tuple[float, float, float, float]:
+    """(left, top, right, bottom) room around a card: `rise` (the caret's)
+    on the edge facing the anchor, `margin` (the halo's) everywhere else."""
+    return (rise if side == CARD_RIGHT_OF else margin,
+            rise if side == CARD_BELOW else margin,
+            rise if side == CARD_LEFT_OF else margin,
+            rise if side == CARD_ABOVE else margin)
+
+
+def caret_along(card: QRectF, at: float | None, side: str, inset: float,
+                start_default: float | None = None) -> float:
+    """Where along its edge the caret sits: `at` (the anchor's centre, from
+    the widget's top-left) kept `inset` inside the card's corners; with no
+    anchor yet, the edge's middle (or `start_default` px from its start)."""
+    beside = side in CARD_BESIDE
+    lo, hi = (card.top(), card.bottom()) if beside else (card.left(), card.right())
+    if at is None:
+        at = lo + start_default if start_default is not None else (lo + hi) / 2.0
+    return max(lo + inset, min(at, hi - inset))
+
+
+def caret_triangle(card: QRectF, at: float, half: float, side: str,
+                   tip_in: float = 0.0, base_in: float = 0.0) -> QPolygonF:
+    """The caret's outline, [tip, base end, base start]: the tip `half -
+    tip_in` out from the card's edge at `at`, the base `base_in` inside
+    the edge."""
+    if side == CARD_ABOVE:
+        e, d = card.bottom(), 1.0
+    elif side == CARD_RIGHT_OF:
+        e, d = card.left(), -1.0
+    elif side == CARD_LEFT_OF:
+        e, d = card.right(), 1.0
     else:
-        edge, tip_y, base = card.top(), card.top() - half + border * 0.5, border
-    tip = QPointF(cx, tip_y)
+        e, d = card.top(), -1.0
+    tip, base = e + d * (half - tip_in), e - d * base_in
+    if side in CARD_BESIDE:
+        return QPolygonF([QPointF(tip, at), QPointF(base, at + half), QPointF(base, at - half)])
+    return QPolygonF([QPointF(at, tip), QPointF(at + half, base), QPointF(at - half, base)])
+
+
+def paint_card_caret(p, card: QRectF, cx: float, colour, fill, size: float,
+                     border: float, flipped) -> None:
+    """The little rotated square that points from a card at its anchor: up
+    from the top edge, down from the bottom edge when the card had to open
+    above, or sideways from a side edge when it opened beside (`flipped` may
+    be a side name; `cx` is then the caret's place along that edge)."""
+    side = flipped if isinstance(flipped, str) else card_side(bool(flipped))
+    half = size * 0.7071
     p.setPen(Qt.NoPen)
     p.setBrush(fill)
-    p.drawPolygon(QPolygonF([tip, QPointF(cx + half, edge + base),
-                             QPointF(cx - half, edge + base)]))
+    p.drawPolygon(caret_triangle(card, cx, half, side, border * 0.5, border))
+    ends = caret_triangle(card, cx, half, side, border * 0.5, border * 0.25)
+    tip = ends[0]
     pen = QPen(QColor(colour), border)
     pen.setJoinStyle(Qt.MiterJoin)
     p.setPen(pen)
-    p.drawLine(QPointF(cx - half, edge + base * 0.25), tip)
-    p.drawLine(tip, QPointF(cx + half, edge + base * 0.25))
+    p.drawLine(ends[2], tip)
+    p.drawLine(tip, ends[1])
 
 
 def path_region(path: QPainterPath, scale: float = 1.0):

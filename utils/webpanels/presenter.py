@@ -34,7 +34,8 @@ from PySide6.QtWidgets import QWidget
 
 from utils.widgets.native_window_filter import filter_native_window
 from utils.strips.attach import pick_attach_strategy
-from utils.strips.popovers.placement import CENTER, place_popover
+from utils.strips.popovers.placement import (CENTER, START, inward_side, place_beside,
+                                             place_popover)
 from utils.strips.popovers.pointer_watch import PointerWatch
 from utils.strips.popovers.surface import PopoverSurface
 from utils.webpanels import state as S
@@ -399,6 +400,22 @@ class WebPanelsPresenter(QObject):
         gap = int(round(DockedCard.ANCHOR_GAP))
         client = getattr(strip_surface, "client_logical", None)
         within = client() if callable(client) else None
+        vertical = getattr(strip_surface, "is_vertical", None)
+        if callable(vertical) and vertical():
+            # A column: beside the emblem, facing the middle of the game
+            # window, the header level with the emblem (so the card grows
+            # downward from there when the player resizes it), kept inside.
+            d.card.set_side(inward_side(anchor, within, d.screen))
+            card = d.card.card_rect().toAlignedRect()
+            halo = (card.top(), d.card.sizeHint().height() - 1 - card.bottom())
+            spot = place_beside(anchor, d.card.sizeHint(), d.screen, gap=gap, within=within,
+                                align=START, start=int(round(d.card.header_middle())),
+                                halo=halo)
+            d.card.set_side(spot.side)
+            d.card.set_caret_y(spot.caret_y)
+            self._gate_before_present(d, spot.pos)
+            d.surface.present(spot.pos, int(strip_surface.winId()))
+            return
         d.card.set_flipped(False)
         spot = place_popover(anchor, d.card.sizeHint(), d.screen, gap=gap, align=CENTER,
                              within=within)
@@ -490,7 +507,7 @@ class WebPanelsPresenter(QObject):
         if not self._docked:
             return True
         for d in self._docked.values():
-            card = d.card.card_rect().toAlignedRect().adjusted(0, -8, 0, 8)   # and its caret
+            card = d.card.card_rect().toAlignedRect().adjusted(-8, -8, 8, 8)  # and its caret
             if QRect(d.surface.mapToGlobal(card.topLeft()), card.size()).contains(point):
                 return True
             # The move grip of the strip it hangs from: a drag hides the

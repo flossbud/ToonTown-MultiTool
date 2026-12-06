@@ -57,8 +57,8 @@ class HomePanel(QWidget):
         self._accounts = tuple(accounts)
         self._can_launch = bool(can_launch)   # False: no launcher to drive
         self._view = MENU
-        self._caret_x: float | None = None
-        self._flipped = False
+        self._caret_at: float | None = None   # design px along the caret's edge
+        self._side = paint.CARD_BELOW
         self._available_height: float | None = None
         self._scroll_offset = 0.0
         self._scroll_max = 0.0
@@ -106,14 +106,30 @@ class HomePanel(QWidget):
         return sum(1 for a in self._accounts if a.state == RUNNING)
 
     def set_caret_x(self, widget_x: float) -> None:
-        self._caret_x = widget_x / self._scale
+        """Where the caret points along its edge, in widget px (the anchor's
+        centre): across for a card below or above, down for one beside."""
+        self._caret_at = widget_x / self._scale
         self.update()
 
-    def set_flipped(self, flipped: bool) -> None:
-        """Opened above the block: the caret points down from the bottom."""
-        if bool(flipped) != self._flipped:
-            self._flipped = bool(flipped)
+    set_caret_y = set_caret_x
+
+    def side(self) -> str:
+        return self._side
+
+    def set_side(self, side: str) -> None:
+        """BELOW, ABOVE, RIGHT_OF or LEFT_OF its anchor (popovers.placement):
+        the caret is on the edge that faces it."""
+        if side != self._side:
+            self._side = side
             self._relayout()
+
+    def set_flipped(self, flipped: bool) -> None:
+        """Opened above its anchor: the caret points down from the bottom."""
+        self.set_side(paint.card_side(flipped))
+
+    @property
+    def _flipped(self) -> bool:
+        return self._side == paint.CARD_ABOVE
 
     def set_available_height(self, height: float | None) -> None:
         """Maximum outer height in widget px, supplied by the anchor's screen."""
@@ -153,7 +169,7 @@ class HomePanel(QWidget):
 
     def _relayout(self) -> None:
         zones: list[tuple[tuple, QRectF]] = []
-        left, top = MARGIN, (MARGIN if self._flipped else CARET_RISE)
+        left, top, right_pad, bottom_pad = paint.card_pads(self._side, MARGIN, CARET_RISE)
         width = MENU_W if self._view == MENU else LAUNCH_W
         x0 = left + BORDER + PAD
         inner = width - 2 * (BORDER + PAD)
@@ -193,7 +209,7 @@ class HomePanel(QWidget):
                     y += ACCOUNT_H
             content_height = y - list_top
             footer_h = QFontMetricsF(self._fonts()["footer"]).height() + 12.0
-            outer_tail = (CARET_RISE if self._flipped else MARGIN)
+            outer_tail = bottom_pad
             natural_height = y + 13.0 + footer_h + PAD + BORDER + outer_tail
             viewport_height = content_height
             if self._available_height is not None:
@@ -216,8 +232,7 @@ class HomePanel(QWidget):
         y += PAD + BORDER
         self._card = QRectF(left, top, width, y - top)
         self._zones = zones
-        self._design = QSize(int(round(width + 2 * MARGIN)), int(round(
-            y + (CARET_RISE if self._flipped else MARGIN))))
+        self._design = QSize(int(round(left + width + right_pad)), int(round(y + bottom_pad)))
         self.setFixedSize(self.sizeHint())
         self.update()
 
@@ -245,17 +260,17 @@ class HomePanel(QWidget):
         from PySide6.QtGui import QRegion
         radius = 10.0 if self._style.is_neon else 5.0
         region = paint.path_region(paint.rounded(self._card, radius), self._scale)
-        k = self._scale
-        cx = self._caret_x if self._caret_x is not None else self._card.left() + 13.0
-        half = CARET * 0.7071
-        cx = max(self._card.left() + radius + 4.0, min(cx, self._card.right() - radius - 4.0))
-        edge = self._card.bottom() if self._flipped else self._card.top()
-        tip = edge + half if self._flipped else edge - half
+        at = self._caret_along(self._card, radius + 4.0)
         caret = QPainterPath()
-        caret.addPolygon(QPolygonF([QPointF(cx, tip), QPointF(cx + half, edge),
-                                    QPointF(cx - half, edge)]))
+        caret.addPolygon(paint.caret_triangle(self._card, at, CARET * 0.7071, self._side))
         caret.closeSubpath()
-        return region.united(paint.path_region(caret, k))
+        return region.united(paint.path_region(caret, self._scale))
+
+    def _caret_along(self, card: QRectF, inset: float) -> float:
+        # With no anchor yet: near the left end of the top edge (the card
+        # lines up with the block), or the middle of a side edge.
+        start = None if self._side in paint.CARD_BESIDE else 13.0
+        return paint.caret_along(card, self._caret_at, self._side, inset, start)
 
     def input_rects(self) -> list[QRect]:
         return [self.card_rect().toAlignedRect()]
@@ -329,9 +344,8 @@ class HomePanel(QWidget):
             caret_fill = QColor(tokens.POPOVER_BASE)
         p.fillPath(paint.rounded(card, radius), fill)
         paint._border(p, paint.rounded, card, radius, BORDER, QColor(BLUE))
-        cx = self._caret_x if self._caret_x is not None else card.left() + 13.0
-        cx = max(card.left() + radius + 4.0, min(cx, card.right() - radius - 4.0))
-        paint.paint_card_caret(p, card, cx, BLUE, caret_fill, CARET, BORDER, self._flipped)
+        paint.paint_card_caret(p, card, self._caret_along(card, radius + 4.0), BLUE,
+                               caret_fill, CARET, BORDER, self._side)
         inner_l = card.left() + BORDER + PAD
         inner_r = card.right() - BORDER - PAD
         for y in self._dividers:
