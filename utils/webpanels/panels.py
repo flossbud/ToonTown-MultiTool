@@ -2,7 +2,8 @@
 windows talk to.
 
 Each toon has its own instance of each site (utils/webpanels/sites.py): its
-own page, sign-in and window, keyed "toonhq@0" for Toon 1's ToonHQ. A
+own page and window, keyed "toonhq@0" for Toon 1's ToonHQ. The instances of
+a site are tabs of one browser: one sign-in serves them all. A
 strip's emblem shows and opens its own toon's instance. At most one docked
 window hangs under a strip (the other emblem on that strip swaps), any
 number across strips, and any instance can be popped out on its own.
@@ -521,10 +522,10 @@ class WebPanels(QObject):
 
         A strip takes a seat when it appears and keeps it while its game
         lives. Session slots do not do: they move up when an earlier game
-        closes, and a toon's open pages would then turn into the sign-in of
-        the toon that left. A new strip sits at its session slot when that
-        seat is free, else at the lowest free one, so games started in the
-        usual order find their own sign-ins again."""
+        closes, and a toon's open windows would then close and its emblem
+        open the page of the toon that left. A new strip sits at its session
+        slot when that seat is free, else at the lowest free one, so games
+        started in the usual order find their own window places again."""
         if self._host is None:
             return []
         try:
@@ -728,8 +729,8 @@ class WebPanels(QObject):
         focus). Report through _update(key, load=...)."""
 
     def _unload(self, key: str) -> None:
-        """Free the instance's page, view and renderer; keep its stored
-        sign-in. page_widget(key) is None afterwards."""
+        """Free the instance's page, view and renderer; the site's stored
+        sign-in stays. page_widget(key) is None afterwards."""
 
     def _clear_session(self, site_id: str) -> None:
         """Every instance of the site: unload it and delete its stored

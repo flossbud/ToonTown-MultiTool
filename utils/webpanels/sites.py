@@ -46,7 +46,8 @@ def is_site(site_id) -> bool:
 
 
 # -- instances ----------------------------------------------------------------
-# Every toon has its own copy of a site: its own page, sign-in and storage.
+# Every toon has its own copy of a site: its own page, as a tab of one
+# browser. The sign-in and storage are the site's, shared by every copy.
 # An instance is (site, session slot) and travels as one string, "toonhq@0".
 # A bare site id reads as that site's first instance.
 KEY_SEP = "@"

@@ -289,47 +289,66 @@ def _instances(ctl):
     return seen
 
 
-def test_every_toon_has_its_own_copy_of_a_site(real_engine, local_site, tmp_path, monkeypatch):
+def test_a_sites_copies_are_tabs_of_one_browser(real_engine, local_site, tmp_path, monkeypatch):
+    """Every toon has its own page; the sign-in and storage are the site's."""
     from utils.webpanels.sites import instance_key
     monkeypatch.setattr(engine, 'site', lambda _sid: SimpleNamespace(start_url=local_site + '/', host='127.0.0.1'))
     one, two = instance_key(TOONHQ, 0), instance_key(TOONHQ, 1)
     ctl = real_engine()
     seen = _instances(ctl)
-    for key, player in ((one, 'first'), (two, 'second')):
+    for key in (one, two):
         ctl._load(key)
         wait_for(lambda: seen.get(key, {}).get('load') == S.READY)
-        js(ctl.page_widget(key).page(), f"localStorage.setItem('player', '{player}')")
-    assert ctl.page_widget(one) is not ctl.page_widget(two)
-    assert ctl.profile(one) is not ctl.profile(two)
-    assert js(ctl.page_widget(one).page(), "localStorage.getItem('player')") == 'first'
-    assert js(ctl.page_widget(two).page(), "localStorage.getItem('player')") == 'second'
-    for n in (1, 2):
-        assert (tmp_path / 'web-panels' / TOONHQ / f'toon-{n}' / 'storage').is_dir()
-    # A bare site id is the first toon's copy, not a third page on its folder.
+    first, second = ctl.page_widget(one).page(), ctl.page_widget(two).page()
+    assert ctl.page_widget(one) is not ctl.page_widget(two) and first is not second
+    assert ctl.profile(one) is ctl.profile(two)
+    # A bare site id is the first toon's copy, not a third page.
     assert ctl.page_widget(TOONHQ) is ctl.page_widget(one)
 
-    # Its game closed: the page and its renderer go, the sign-in stays.
+    # Signed in on one, signed in on the other...
+    js(first, "localStorage.setItem('player', 'flossbud')")
+    js(first, "document.cookie='session=abc; max-age=3600'")
+    assert js(second, "localStorage.getItem('player')") == 'flossbud'
+    assert js(second, "document.cookie") == 'session=abc'
+    # ...while each looks at its own thing.
+    js(first, "window.mine = 'groups'; sessionStorage.setItem('toon', 'one')")
+    assert js(second, "String(window.mine) + ' ' + String(sessionStorage.getItem('toon'))") == 'undefined null'
+    assert (tmp_path / 'web-panels' / TOONHQ / 'storage').is_dir()
+    assert not list((tmp_path / 'web-panels' / TOONHQ).glob('toon-*'))
+
+    # Its game closed: only that page goes; the sign-in is still the site's.
     ctl._unload(two)
     assert ctl.page_widget(two) is None and ctl.page_widget(one) is not None
+    assert js(first, "localStorage.getItem('player')") == 'flossbud'
     ctl._load(two)
     wait_for(lambda: ctl.page_widget(two) is not None
-             and js(ctl.page_widget(two).page(), "localStorage.getItem('player') || ''") == 'second')
+             and js(ctl.page_widget(two).page(), "localStorage.getItem('player') || ''") == 'flossbud')
 
-    # Disconnect: every toon's copy, storage included.
+    # Disconnect: every toon's copy, and the sign-in.
     ctl._clear_session(TOONHQ)
     assert ctl.page_widget(one) is None and ctl.page_widget(two) is None
     assert not (tmp_path / 'web-panels' / TOONHQ).exists()
+    ctl._load(one)
+    wait_for(lambda: seen[one].get('load') == S.READY and ctl.page_widget(one) is not None)
+    assert js(ctl.page_widget(one).page(), "localStorage.getItem('player') || ''") == ''
 
 
-def test_the_single_profile_from_before_becomes_toon_ones(real_engine, tmp_path):
-    old = tmp_path / 'web-panels' / TTRTRACKER
-    (old / 'storage').mkdir(parents=True)
-    (old / 'storage' / 'kept').write_text('sign-in')
-    (old / 'cache').mkdir()
+def test_the_profiles_per_toon_go_back_to_one(real_engine, tmp_path):
+    """A build that was only ever on a test machine gave every toon a profile.
+    Toon 1's was the original one and is the site's again."""
+    home = tmp_path / 'web-panels' / TTRTRACKER
+    (home / 'toon-1' / 'storage').mkdir(parents=True)
+    (home / 'toon-1' / 'storage' / 'kept').write_text('sign-in')
+    (home / 'toon-1' / 'cache').mkdir()
+    (home / 'toon-2' / 'storage').mkdir(parents=True)
+    untouched = tmp_path / 'web-panels' / TOONHQ
+    (untouched / 'storage').mkdir(parents=True)
+    (untouched / 'storage' / 'kept').write_text('older')
     ctl = real_engine()
-    assert (old / 'toon-1' / 'storage' / 'kept').read_text() == 'sign-in'
-    assert (old / 'toon-1' / 'cache').is_dir() and not (old / 'storage').exists()
-    assert Path(ctl.profile(TTRTRACKER).persistentStoragePath()) == old / 'toon-1' / 'storage'
+    assert (home / 'storage' / 'kept').read_text() == 'sign-in' and (home / 'cache').is_dir()
+    assert not list(home.glob('toon-*'))
+    assert (untouched / 'storage' / 'kept').read_text() == 'older'
+    assert Path(ctl.profile(TTRTRACKER).persistentStoragePath()) == home / 'storage'
 
 
 def test_a_toons_tracker_is_bound_to_that_toons_game(real_engine, local_site, monkeypatch):

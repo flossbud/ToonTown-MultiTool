@@ -164,15 +164,15 @@ def game_port_script(hosts: Iterable[str], port) -> str:
        "null" if port is None else int(port), GAME_PORT_VARIABLE)
 
 
-def bind_game_port(profile, site_id: str, port) -> bool:
-    """Bind the pages of ``profile`` (one instance of ``site_id``) to the game
-    on ``port`` (None: to no game). False when the site does not read the
-    game. Takes effect on the next page load; a loaded page is told through
-    set_game_port_source()."""
+def bind_game_port(page, site_id: str, port) -> bool:
+    """Bind ``page`` (one toon's copy of ``site_id``; the copies share a
+    profile, so the script is the page's own) to the game on ``port`` (None:
+    to no game). False when the site does not read the game. Takes effect on
+    the next load; a loaded page is told through set_game_port_source()."""
     if not needs_local_access(site_id):
         return False
     from PySide6.QtWebEngineCore import QWebEngineScript
-    scripts = profile.scripts()
+    scripts = page.scripts()
     for old in scripts.find(GAME_PORT_SCRIPT):
         scripts.remove(old)
     script = QWebEngineScript()
