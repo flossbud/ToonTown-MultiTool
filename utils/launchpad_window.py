@@ -220,6 +220,14 @@ class LaunchpadWindow(QMainWindow):
         from utils.arrange.controller import create_arranger
         self.arranger = create_arranger(self.settings_manager, self.window_manager,
                                         parent=self)
+        # The first-launch extras chooser (utils/extras): decided now, from
+        # the settings as loaded and what this build can offer; it stamps
+        # "[Extras] chooser=..." whether it shows or not.
+        from utils.extras.flow import ExtrasFlow
+        self.extras = ExtrasFlow(self.settings_manager, self.web_panels, self.arranger,
+                                 is_dark=self._is_dark(), parent=self)
+        self.extras.finished.connect(self._on_extras_finished)
+        self._whats_new_deferred = False
 
         # ── Layout: header, banners, the launcher ─────────────────────────
         root = QVBoxLayout()
@@ -240,6 +248,12 @@ class LaunchpadWindow(QMainWindow):
         root.addWidget(self.admin_notice_banner)
 
         root.addWidget(self.launch_tab, 1)
+        # In front of the launcher until Continue: the launcher waits hidden.
+        chooser = self.extras.start()
+        if chooser is not None:
+            root.addWidget(chooser, 1)
+            self.launch_tab.hide()
+            self.header.set_sheet_buttons_shown(False)
 
         self.container = QWidget()
         self.container.setLayout(root)
@@ -853,9 +867,14 @@ class LaunchpadWindow(QMainWindow):
         return self._sheet_names.get(id(self.sheet_host.current_content()))
 
     def open_sheet(self, name: str | None) -> None:
-        """Show sheet ``name``; None closes whatever is open."""
+        """Show sheet ``name``; None closes whatever is open. No sheet opens
+        over the extras chooser: its pills are hidden, and Settings changed
+        behind its tiles would be overwritten by Continue."""
         if name is None:
             self.sheet_host.close()
+            return
+        if self.extras.active():
+            print(f"[Extras] sheet {name!r} not opened: the chooser is up")
             return
         content = self._sheet_content(name)
         if name == SHEET_KEYSETS and self.open_sheet_name() != name \
@@ -926,6 +945,9 @@ class LaunchpadWindow(QMainWindow):
         self.debug_tab.apply_theme(is_dark)
         self.admin_notice_banner.apply_theme(colors)
         self.launch_tab.refresh_theme()
+        extras = getattr(self, "extras", None)
+        if extras is not None:
+            extras.set_dark(is_dark)
         self.sheet_host.apply_theme(is_dark)
         for content in self._sheets.values():
             if content is not self.sheet_host.current_content() \
@@ -1226,8 +1248,21 @@ class LaunchpadWindow(QMainWindow):
 
     _whats_new_notes = None
 
+    def _on_extras_finished(self) -> None:
+        """Continue went through: the launcher, then What's new if it was
+        held back for the chooser (extras first: the handoff is silent on
+        the order)."""
+        self.launch_tab.show()
+        self.header.set_sheet_buttons_shown(True)
+        if self._whats_new_deferred:
+            self._whats_new_deferred = False
+            self._maybe_show_whats_new()
+
     def _maybe_show_whats_new(self) -> None:
         """Once, on the first launch of a new version."""
+        if self.extras.active():
+            self._whats_new_deferred = True
+            return
         from utils import release_highlights
         from utils.update_flow import is_first_run, whats_new_to_show
         notes = whats_new_to_show(

@@ -226,6 +226,11 @@ ARRANGE_MAIN_SCREEN_DEFAULT = ""
 INSTANT_ACTION_ENABLED = "instant_action_enabled"
 INSTANT_ACTION_ENABLED_DEFAULT = True
 
+# The first-launch extras chooser (utils/extras): the keys of the extras the
+# player has been shown and answered with Continue. Absent before the first
+# Continue; an extra whose key is missing is new to the player.
+EXTRAS_PRESENTED = "extras_presented"
+
 
 def normalize_float_strip_style(raw) -> str:
     """A stored strip style, or the default for anything unknown."""
