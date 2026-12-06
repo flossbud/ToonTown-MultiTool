@@ -43,3 +43,25 @@ def site(site_id: str) -> Site:
 
 def is_site(site_id) -> bool:
     return site_id in _BY_ID
+
+
+# -- instances ----------------------------------------------------------------
+# Every toon has its own copy of a site: its own page, sign-in and storage.
+# An instance is (site, session slot) and travels as one string, "toonhq@0".
+# A bare site id reads as that site's first instance.
+KEY_SEP = "@"
+
+
+def instance_key(site_id: str, slot: int = 0) -> str:
+    return f"{site_id}{KEY_SEP}{max(0, int(slot))}"
+
+
+def site_of(key) -> str:
+    return str(key).split(KEY_SEP, 1)[0]
+
+
+def slot_of(key) -> int:
+    try:
+        return max(0, int(str(key).split(KEY_SEP, 1)[1]))
+    except (IndexError, ValueError):
+        return 0

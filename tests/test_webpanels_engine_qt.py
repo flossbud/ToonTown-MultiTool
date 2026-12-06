@@ -277,9 +277,90 @@ def test_only_the_trackers_own_pages_are_told_they_may_reach_the_game(real_engin
         ctl._load(sid)
         wait_for(lambda: ctl.state(sid).load == S.READY)
         answers[sid] = ask(ctl.page_widget(sid).page())
-    assert ctl.local_access == {TTRTRACKER: 'page-answer', TOONHQ: 'none'}
+    assert (ctl.local_access[TTRTRACKER], ctl.local_access[TOONHQ]) == ('page-answer', 'none')
     assert answers[TTRTRACKER] == 'granted'
     assert answers[TOONHQ] != 'granted'
+
+
+def _instances(ctl):
+    """Follow instances the base controller may not know yet."""
+    seen = {}
+    ctl._update = lambda key, **changes: seen.setdefault(key, {}).update(changes)
+    return seen
+
+
+def test_every_toon_has_its_own_copy_of_a_site(real_engine, local_site, tmp_path, monkeypatch):
+    from utils.webpanels.sites import instance_key
+    monkeypatch.setattr(engine, 'site', lambda _sid: SimpleNamespace(start_url=local_site + '/', host='127.0.0.1'))
+    one, two = instance_key(TOONHQ, 0), instance_key(TOONHQ, 1)
+    ctl = real_engine()
+    seen = _instances(ctl)
+    for key, player in ((one, 'first'), (two, 'second')):
+        ctl._load(key)
+        wait_for(lambda: seen.get(key, {}).get('load') == S.READY)
+        js(ctl.page_widget(key).page(), f"localStorage.setItem('player', '{player}')")
+    assert ctl.page_widget(one) is not ctl.page_widget(two)
+    assert ctl.profile(one) is not ctl.profile(two)
+    assert js(ctl.page_widget(one).page(), "localStorage.getItem('player')") == 'first'
+    assert js(ctl.page_widget(two).page(), "localStorage.getItem('player')") == 'second'
+    for n in (1, 2):
+        assert (tmp_path / 'web-panels' / TOONHQ / f'toon-{n}' / 'storage').is_dir()
+    # A bare site id is the first toon's copy, not a third page on its folder.
+    assert ctl.page_widget(TOONHQ) is ctl.page_widget(one)
+
+    # Its game closed: the page and its renderer go, the sign-in stays.
+    ctl._unload(two)
+    assert ctl.page_widget(two) is None and ctl.page_widget(one) is not None
+    ctl._load(two)
+    wait_for(lambda: ctl.page_widget(two) is not None
+             and js(ctl.page_widget(two).page(), "localStorage.getItem('player') || ''") == 'second')
+
+    # Disconnect: every toon's copy, storage included.
+    ctl._clear_session(TOONHQ)
+    assert ctl.page_widget(one) is None and ctl.page_widget(two) is None
+    assert not (tmp_path / 'web-panels' / TOONHQ).exists()
+
+
+def test_the_single_profile_from_before_becomes_toon_ones(real_engine, tmp_path):
+    old = tmp_path / 'web-panels' / TTRTRACKER
+    (old / 'storage').mkdir(parents=True)
+    (old / 'storage' / 'kept').write_text('sign-in')
+    (old / 'cache').mkdir()
+    ctl = real_engine()
+    assert (old / 'toon-1' / 'storage' / 'kept').read_text() == 'sign-in'
+    assert (old / 'toon-1' / 'cache').is_dir() and not (old / 'storage').exists()
+    assert Path(ctl.profile(TTRTRACKER).persistentStoragePath()) == old / 'toon-1' / 'storage'
+
+
+def test_a_toons_tracker_is_bound_to_that_toons_game(real_engine, local_site, monkeypatch):
+    from utils.webpanels import local_access
+    from utils.webpanels.sites import instance_key
+    monkeypatch.setattr(local_access, 'hosts_for',
+                        lambda sid: ('127.0.0.1',) if sid == TTRTRACKER else ())
+    monkeypatch.setattr(engine, 'site', lambda _sid: SimpleNamespace(start_url=local_site + '/', host='127.0.0.1'))
+    one, two, hq = instance_key(TTRTRACKER, 0), instance_key(TTRTRACKER, 1), instance_key(TOONHQ, 0)
+    ports = {one: 1547, two: 1548, hq: 1547}
+    ctl = real_engine()
+    seen = _instances(ctl)
+    ctl.game_port = lambda key: ports.get(key)
+    port = lambda key: js(ctl.page_widget(key).page(), "String(window.__ttmtGamePort)")
+    for key in (one, two, hq):
+        ctl._load(key)
+        wait_for(lambda: seen.get(key, {}).get('load') == S.READY)
+    assert (port(one), port(two)) == ('1547', '1548')
+    assert port(hq) == 'undefined'          # ToonHQ does not read the game
+
+    # Toon 2's game restarts on another port: its page is told and reloads.
+    ports[two] = 1550
+    seen[two]['load'] = None
+    ctl._game_port_changed(two)
+    wait_for(lambda: seen[two].get('load') == S.READY and port(two) == '1550')
+    assert port(one) == '1547'
+
+    # Its game closes: bound to no game at all.
+    ports[two] = None
+    ctl._game_port_changed(two)
+    wait_for(lambda: port(two) == 'null')
 
 
 @pytest.mark.skipif(os.environ.get('TTMT_WEB_PANELS_LIVE_TEST') != '1', reason='opt-in external site checks')

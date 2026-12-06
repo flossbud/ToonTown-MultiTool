@@ -101,6 +101,95 @@ def script_source(hosts: Iterable[str]) -> str:
 """ % (json.dumps(hosts), json.dumps(list(PERMISSION_NAMES)))
 
 
+GAME_PORT_SCRIPT = "ttmt-game-port"
+GAME_PORT_VARIABLE = "__ttmtGamePort"
+
+
+def game_port_script(hosts: Iterable[str], port) -> str:
+    """JavaScript for document creation, main world: on the site's own pages
+    a WebSocket to this computer goes through only for ``port``; one to any
+    other port fails the way a closed port does.
+
+    The game's Companion port serves one client at a time, and the tracker's
+    page opens every port from 1547 to 1554 at once and keeps whatever
+    answers. Two copies of the page, one per toon, would each take every
+    game. Bound like this, a toon's copy holds that toon's game and nothing
+    else. ``port`` None binds the page to no game. The app changes the port
+    of a live page through window.__ttmtGamePort."""
+    hosts = [h.lower() for h in hosts]
+    return """(() => {
+  const hosts = %s;
+  const here = (location.hostname || '').toLowerCase().replace(/\\.$/, '');
+  if (location.protocol !== 'https:' && location.protocol !== 'http:') return;
+  if (!hosts.some((h) => here === h || here.endsWith('.' + h))) return;
+  window.%s = %s;
+  const Real = window.WebSocket;
+  if (typeof Real !== 'function') return;
+  const localPort = (url) => {
+    try {
+      const u = new URL(url, location.href);
+      const local = ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname);
+      return local && (u.protocol === 'ws:' || u.protocol === 'wss:') ? Number(u.port) : null;
+    } catch (e) { return null; }
+  };
+  class Refused extends EventTarget {
+    constructor(url) {
+      super();
+      this.url = String(url); this.readyState = 0; this.protocol = ''; this.extensions = '';
+      this.bufferedAmount = 0; this.binaryType = 'blob';
+      this.onopen = this.onmessage = this.onerror = this.onclose = null;
+      setTimeout(() => {
+        this.readyState = 3;
+        const error = new Event('error');
+        this.dispatchEvent(error); if (this.onerror) this.onerror(error);
+        const close = new CloseEvent('close', { code: 1006, reason: '', wasClean: false });
+        this.dispatchEvent(close); if (this.onclose) this.onclose(close);
+      }, 0);
+    }
+    send() { throw new DOMException('Still in CONNECTING state.', 'InvalidStateError'); }
+    close() { this.readyState = 3; }
+  }
+  function Bound(url, protocols) {
+    const port = localPort(url);
+    if (port !== null && port !== window.%s) return new Refused(url);
+    return protocols === undefined ? new Real(url) : new Real(url, protocols);
+  }
+  Bound.prototype = Real.prototype;
+  for (const k of ['CONNECTING', 'OPEN', 'CLOSING', 'CLOSED']) {
+    Bound[k] = Real[k]; Refused[k] = Real[k]; Refused.prototype[k] = Real[k];
+  }
+  window.WebSocket = Bound;
+})();
+""" % (json.dumps(hosts), GAME_PORT_VARIABLE,
+       "null" if port is None else int(port), GAME_PORT_VARIABLE)
+
+
+def bind_game_port(profile, site_id: str, port) -> bool:
+    """Bind the pages of ``profile`` (one instance of ``site_id``) to the game
+    on ``port`` (None: to no game). False when the site does not read the
+    game. Takes effect on the next page load; a loaded page is told through
+    set_game_port_source()."""
+    if not needs_local_access(site_id):
+        return False
+    from PySide6.QtWebEngineCore import QWebEngineScript
+    scripts = profile.scripts()
+    for old in scripts.find(GAME_PORT_SCRIPT):
+        scripts.remove(old)
+    script = QWebEngineScript()
+    script.setName(GAME_PORT_SCRIPT)
+    script.setInjectionPoint(QWebEngineScript.DocumentCreation)
+    script.setWorldId(QWebEngineScript.MainWorld)
+    script.setRunsOnSubFrames(False)
+    script.setSourceCode(game_port_script(hosts_for(site_id), port))
+    scripts.insert(script)
+    return True
+
+
+def set_game_port_source(port) -> str:
+    """JavaScript that gives a loaded page its new port."""
+    return "window.%s = %s;" % (GAME_PORT_VARIABLE, "null" if port is None else int(port))
+
+
 def real_permission():
     """Qt's own permission type for reaching local apps, or None when this
     Qt has none (every release up to 6.12)."""
