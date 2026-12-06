@@ -238,7 +238,7 @@ def test_an_on_tile_is_bordered_in_its_colour_and_an_off_tile_in_the_themes(make
     left_on = on.mapTo(w, QPoint(MARGIN, on.height() // 2))
     left_off = off.mapTo(w, QPoint(MARGIN, off.height() // 2))
     assert _close(_px(w, left_on.x(), left_on.y()),
-                  X.mix("#1fb8a6", "#ffffff", 0.70), 30)
+                  X.mix("#43b862", "#ffffff", 0.70), 30)
     assert _close(_px(w, left_off.x(), left_off.y()), "#363636", 20)
 
 
