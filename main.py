@@ -2227,6 +2227,111 @@ def _run_self_check_keyring() -> int:
         return 1
 
 
+def _run_self_check_web() -> int:
+    """Web panels oracle: does this build carry a browser engine that really
+    renders a page? Starts the engine the app uses
+    (utils/webpanels/engine_qt.py), fetches a page from a server on this
+    machine through it and runs a script in that page. No window is shown and
+    nothing leaves the machine; the profile lives in a temporary folder.
+    A build without a usable engine FAILS, so CI runs this only on packages
+    that are meant to ship one. TTMT_WEB_PANELS_LIVE_TEST=1 loads the two
+    real sites as well."""
+    import shutil
+    import tempfile
+    import threading
+    import time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    tmp = tempfile.mkdtemp(prefix="ttmt-web-check-")
+    server = engine = None
+    try:
+        os.environ["TTMT_SELF_CHECK"] = "1"
+        os.environ["TTMT_CONFIG_DIR"] = tmp
+        app = QApplication(sys.argv)
+        from PySide6.QtCore import QUrl
+        from utils.webpanels import state as S
+        from utils.webpanels.engine_qt import create_engine
+        from utils.webpanels.sites import SITE_IDS, TOONHQ
+
+        def wait(done, seconds):
+            deadline = time.monotonic() + seconds
+            while time.monotonic() < deadline:
+                app.processEvents()
+                if done():
+                    return True
+                time.sleep(0.01)
+            return False
+
+        engine = create_engine(SettingsManager())
+        if engine is None:
+            sys.stderr.write("self-check-web FAIL: this build has no usable engine\n")
+            return 1
+        sys.stdout.write(f"web engine: {engine.engine_stamp}\n")
+        sys.stdout.flush()
+
+        class Page(BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = b"<title>ttmt</title><p id='p'>web panels</p>"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Page)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+
+        engine.profile(TOONHQ)              # the site's page and view, not loaded
+        page = engine.page_widget(TOONHQ).page()
+        page.load(QUrl(f"http://127.0.0.1:{server.server_port}/"))
+        if not wait(lambda: engine.state(TOONHQ).load in (S.READY, S.ERROR), 60):
+            sys.stderr.write("self-check-web FAIL: the page never finished loading\n")
+            return 1
+        if engine.state(TOONHQ).load != S.READY:
+            sys.stderr.write("self-check-web FAIL: the page failed to load\n")
+            return 1
+        answer = []
+        page.runJavaScript("document.getElementById('p').textContent + ':' + (6 * 7)",
+                           0, answer.append)
+        if not wait(lambda: answer, 30) or answer[0] != "web panels:42":
+            sys.stderr.write(f"self-check-web FAIL: the page's script answered {answer!r}\n")
+            return 1
+
+        if os.environ.get("TTMT_WEB_PANELS_LIVE_TEST") == "1":
+            for sid in SITE_IDS:
+                engine._load(sid)
+            wait(lambda: all(engine.state(s).load in (S.READY, S.ERROR) for s in SITE_IDS)
+                 and all(engine.page_widget(s).title() for s in SITE_IDS), 90)
+            for sid in SITE_IDS:
+                sys.stdout.write(f"{sid}: {engine.state(sid).load} {engine.page_url(sid)} "
+                                 f"{engine.page_widget(sid).title()!r}\n")
+            if any(engine.state(s).load != S.READY for s in SITE_IDS):
+                sys.stderr.write("self-check-web FAIL: a real site did not load\n")
+                return 1
+
+        sys.stdout.write("self-check-web OK\n")
+        return 0
+    except Exception:
+        import traceback
+
+        traceback.print_exc()
+        return 1
+    finally:
+        try:
+            if engine is not None:
+                engine.shutdown()
+                QApplication.processEvents()
+            if server is not None:
+                server.shutdown()
+                server.server_close()
+        except Exception:
+            pass
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def _should_prompt_for_cc_install(
     installs, stored_signature: str, stored_set_hash: str
 ) -> bool:
@@ -2479,6 +2584,9 @@ if __name__ == "__main__":
 
     if "--self-check-keyring" in sys.argv:
         sys.exit(_run_self_check_keyring())
+
+    if "--self-check-web" in sys.argv:
+        _self_check_exit(_run_self_check_web())
 
     if "--self-check" in sys.argv:
         _self_check_exit(_run_self_check())
