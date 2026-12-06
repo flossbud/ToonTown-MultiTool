@@ -11,7 +11,7 @@ from PySide6.QtCore import QObject, QTimer
 
 from utils import settings_keys
 from utils.overlay.backend import OverlayBackend, get_overlay_backend
-from utils.strips import tokens
+from utils.strips import backdrop, tokens
 from utils.strips.attach import AttachStrategy, pick_attach_strategy
 from utils.strips.strip_surface import StripSurface, strip_scale
 from utils.strips.tracker import StripTracker
@@ -59,6 +59,8 @@ class StripFollower(QObject):
         self._style = tokens.style_for(style).name
         self._base_scale = scale
         self._size = settings_keys.normalize_float_strip_size(size)
+        self._backdrop = backdrop.NONE
+        self._backdrop_opacity = settings_keys.FLOAT_STRIP_BACKDROP_OPACITY_DEFAULT
         self._surfaces: dict[str, StripSurface] = {}
         if geometry_fn is None and batch_fn is None:
             if sys.platform == "darwin":
@@ -94,8 +96,10 @@ class StripFollower(QObject):
         if not _stamped:
             _stamped = True
             # move=grip: a strip can be dragged by its grip (strip_widget.py).
+            # backdrop=: what is drawn behind the row (backdrop.py).
             print(f"[Strips] attach={self._strategy.name} style={self._style}"
                   f" size={self._size} move=grip reach=zone"
+                  f" backdrop={self.backdrop_stamp()}"
                   + (" compositor=none (shaped windows)" if self._strategy.shaped() else ""),
                   flush=True)
         self._tracker.start()
@@ -159,6 +163,7 @@ class StripFollower(QObject):
             surface = StripSurface(self._strategy, self._backend, self.scale())
             surface.set_size_policy(self._size, self.scale() / settings_keys.float_strip_size_factor(self._size))
             surface.set_style(self._style)
+            surface.set_backdrop(self._backdrop, self._backdrop_opacity)
             surface.set_game_window(wid)
             if self._strategy.gated:
                 # A strip the player moves is re-gated at each step, not on
@@ -180,6 +185,27 @@ class StripFollower(QObject):
         self._style = tokens.style_for(name).name
         for surface in self._surfaces.values():
             surface.set_style(self._style)
+
+    def backdrop(self) -> tuple[str, int]:
+        return self._backdrop, self._backdrop_opacity
+
+    def backdrop_stamp(self) -> str:
+        if self._backdrop == backdrop.SOLID:
+            return f"solid:{self._backdrop_opacity}%"
+        return self._backdrop
+
+    def set_backdrop(self, kind: str, opacity_percent=None) -> None:
+        """What is drawn behind every strip's row, applied where it stands."""
+        kind = backdrop.normalize(kind)
+        opacity = (self._backdrop_opacity if opacity_percent is None else
+                   settings_keys.normalize_float_strip_backdrop_opacity(opacity_percent))
+        if (kind, opacity) == (self._backdrop, self._backdrop_opacity):
+            return
+        self._backdrop, self._backdrop_opacity = kind, opacity
+        if self._running:
+            print(f"[Strips] backdrop={self.backdrop_stamp()}", flush=True)
+        for surface in self._surfaces.values():
+            surface.set_backdrop(kind, opacity)
 
     def size(self) -> str:
         return self._size

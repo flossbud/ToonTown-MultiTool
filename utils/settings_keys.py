@@ -153,6 +153,24 @@ FLOAT_STRIP_SIZE_FACTORS = {FLOAT_STRIP_SIZE_SMALL: 1.0,
                             FLOAT_STRIP_SIZE_MEDIUM: 1.25,
                             FLOAT_STRIP_SIZE_LARGE: 1.5}
 
+# What is drawn behind a strip's blocks (utils/strips/backdrop.py): nothing
+# (as the strips always were), a soft shadow behind the whole row, or one
+# solid bar that also takes the clicks on it. "blur" is kept for platforms
+# that can draw one; where a platform cannot, it reads as "none".
+FLOAT_STRIP_BACKDROP = "float_strip_backdrop"
+FLOAT_STRIP_BACKDROP_NONE = "none"
+FLOAT_STRIP_BACKDROP_SHADOW = "shadow"
+FLOAT_STRIP_BACKDROP_SOLID = "solid"
+FLOAT_STRIP_BACKDROP_BLUR = "blur"
+FLOAT_STRIP_BACKDROP_VALUES = (FLOAT_STRIP_BACKDROP_NONE, FLOAT_STRIP_BACKDROP_SHADOW,
+                               FLOAT_STRIP_BACKDROP_SOLID, FLOAT_STRIP_BACKDROP_BLUR)
+FLOAT_STRIP_BACKDROP_DEFAULT = FLOAT_STRIP_BACKDROP_NONE
+# How opaque the solid bar is, in percent.
+FLOAT_STRIP_BACKDROP_OPACITY = "float_strip_backdrop_opacity"
+FLOAT_STRIP_BACKDROP_OPACITY_MIN = 20
+FLOAT_STRIP_BACKDROP_OPACITY_MAX = 100
+FLOAT_STRIP_BACKDROP_OPACITY_DEFAULT = 70
+
 # Hide the launchpad window once toons are up.
 HIDE_WINDOW_WHEN_TOONS_UP = "hide_window_when_toons_up"
 HIDE_WINDOW_WHEN_TOONS_UP_DEFAULT = True
@@ -198,6 +216,22 @@ def normalize_float_strip_size(raw) -> str:
 def float_strip_size_factor(raw) -> float:
     """What a stored strip size multiplies the strip's scale by."""
     return FLOAT_STRIP_SIZE_FACTORS[normalize_float_strip_size(raw)]
+
+
+def normalize_float_strip_backdrop(raw, available=FLOAT_STRIP_BACKDROP_VALUES) -> str:
+    """A stored strip background this platform can draw, else "none"."""
+    return raw if raw in FLOAT_STRIP_BACKDROP_VALUES and raw in available \
+        else FLOAT_STRIP_BACKDROP_DEFAULT
+
+
+def normalize_float_strip_backdrop_opacity(raw) -> int:
+    """A stored bar opacity in percent, kept in range; the default for
+    anything that is not a number."""
+    try:
+        value = int(round(float(raw)))
+    except (TypeError, ValueError, OverflowError):
+        return FLOAT_STRIP_BACKDROP_OPACITY_DEFAULT
+    return max(FLOAT_STRIP_BACKDROP_OPACITY_MIN, min(FLOAT_STRIP_BACKDROP_OPACITY_MAX, value))
 
 
 def normalize_keyset_editor_layout(raw) -> str:
