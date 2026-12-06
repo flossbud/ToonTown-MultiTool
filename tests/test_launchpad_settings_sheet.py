@@ -6,7 +6,7 @@ from contextlib import contextmanager
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QLabel, QWidget
@@ -90,8 +90,8 @@ def test_groups_hold_the_shipped_rows(qapp, quiet):
         assert t in app, t
     assert "Enable Logging" not in app
     assert _titles(s._cards["strips"]) == [
-        "Strip style", "Strip size", "Hide this window once toons are up",
-        "Tray icon"]
+        "Strip style", "Strip size", "Strip background", "Background opacity",
+        "Hide this window once toons are up", "Tray icon"]
     assert "TTR Companion App" in _titles(s._cards["ttr"])
     assert "Hide CC launch console" in _titles(s._cards["cc"])
 
@@ -175,6 +175,106 @@ def test_strip_size_row_reads_and_writes_its_key(qapp, quiet):
     assert sm.data[sk.FLOAT_STRIP_SIZE] == "small"
     assert _sheet(_Settings({sk.FLOAT_STRIP_SIZE: "large"}))._strip_size.currentIndex() == 2
     assert _sheet(_Settings({sk.FLOAT_STRIP_SIZE: "huge"}))._strip_size.currentIndex() == 1
+
+
+def test_strip_background_row_reads_and_writes_its_key(qapp, quiet):
+    sm = _Settings()
+    s = _sheet(sm)
+    seg = s._strip_backdrop
+    assert seg.currentIndex() == 0                            # none by default
+    seg.resize(seg.sizeHint())
+    rects = seg._seg_rects()
+    assert len(rects) == 3                                    # no blur on this platform
+    assert s._backdrop_opacity_row.isHidden()                 # only for solid
+    QTest.mouseClick(seg, Qt.LeftButton, pos=rects[2].center().toPoint())
+    assert sm.data[sk.FLOAT_STRIP_BACKDROP] == "solid"
+    assert not s._backdrop_opacity_row.isHidden()
+    QTest.mouseClick(seg, Qt.LeftButton, pos=rects[1].center().toPoint())
+    assert sm.data[sk.FLOAT_STRIP_BACKDROP] == "shadow"
+    assert s._backdrop_opacity_row.isHidden()
+
+
+def test_strip_background_row_reads_stored_and_bad_values(qapp, quiet):
+    s = _sheet(_Settings({sk.FLOAT_STRIP_BACKDROP: "solid",
+                          sk.FLOAT_STRIP_BACKDROP_OPACITY: 45}))
+    assert s._strip_backdrop.currentIndex() == 2
+    assert not s._backdrop_opacity_row.isHidden()
+    assert s._backdrop_opacity.value() == 45
+    bad = _sheet(_Settings({sk.FLOAT_STRIP_BACKDROP: "blur",
+                            sk.FLOAT_STRIP_BACKDROP_OPACITY: "a lot"}))
+    assert bad._strip_backdrop.currentIndex() == 0
+    assert bad._backdrop_opacity.value() == 70
+    assert _sheet(_Settings({sk.FLOAT_STRIP_BACKDROP_OPACITY: 3}))._backdrop_opacity.value() == 20
+
+
+def test_blur_is_offered_only_where_the_platform_draws_it(qapp, quiet, monkeypatch):
+    from utils.strips import backdrop
+    monkeypatch.setattr(backdrop, "available", lambda: ("none", "shadow", "solid", "blur"))
+    s = _sheet(_Settings({sk.FLOAT_STRIP_BACKDROP: "blur"}))
+    assert s._strip_backdrop.currentIndex() == 3
+    s._strip_backdrop.resize(s._strip_backdrop.sizeHint())
+    assert len(s._strip_backdrop._seg_rects()) == 4
+
+
+def test_opacity_slider_writes_on_release_and_previews_while_dragged(qapp, quiet):
+    sm = _Settings({sk.FLOAT_STRIP_BACKDROP: "solid"})
+    s = _sheet(sm)
+    slider = s._backdrop_opacity
+    slider.resize(slider.size())
+    track = slider._track_rect()
+    QTest.mousePress(slider, Qt.LeftButton, pos=track.topLeft().toPoint() + QPoint(0, 2))
+    assert slider.value() == 20
+    # While dragged: the strips follow, but settings.json is not written on
+    # every step: the latest value lands after a short wait.
+    for x in (30, 50, 70, 90):
+        QTest.mouseMove(slider, QPoint(int(track.x() + track.width() * x / 100), 10))
+    writes = [v for k, v in sm.order if k == sk.FLOAT_STRIP_BACKDROP_OPACITY]
+    assert len(writes) <= 1
+    QTest.qWait(s.BACKDROP_PREVIEW_MS + 60)
+    writes = [v for k, v in sm.order if k == sk.FLOAT_STRIP_BACKDROP_OPACITY]
+    assert writes and writes[-1] == slider.value()
+    QTest.mouseRelease(slider, Qt.LeftButton,
+                       pos=QPoint(int(track.right()), 10))
+    assert slider.value() == 100
+    assert sm.data[sk.FLOAT_STRIP_BACKDROP_OPACITY] == 100
+    n = len(sm.order)
+    QTest.qWait(s.BACKDROP_PREVIEW_MS + 60)
+    assert len(sm.order) == n                                 # nothing left over
+
+
+def test_opacity_slider_keys(qapp, quiet):
+    sm = _Settings({sk.FLOAT_STRIP_BACKDROP: "solid"})
+    s = _sheet(sm)
+    slider = s._backdrop_opacity
+    QTest.keyClick(slider, Qt.Key_Left)
+    assert sm.data[sk.FLOAT_STRIP_BACKDROP_OPACITY] == 65
+    QTest.keyClick(slider, Qt.Key_PageUp)
+    assert sm.data[sk.FLOAT_STRIP_BACKDROP_OPACITY] == 75
+    QTest.keyClick(slider, Qt.Key_Home)
+    assert sm.data[sk.FLOAT_STRIP_BACKDROP_OPACITY] == 20
+    QTest.keyClick(slider, Qt.Key_Down)                       # already at the floor
+    assert [v for k, v in sm.order if k == sk.FLOAT_STRIP_BACKDROP_OPACITY] == [65, 75, 20]
+    QTest.keyClick(slider, Qt.Key_End)
+    assert sm.data[sk.FLOAT_STRIP_BACKDROP_OPACITY] == 100
+
+
+def test_sheet_slider_alone(qapp):
+    got, done = [], []
+    slider = m.SheetSlider(70, 20, 100, step=5)
+    slider.value_changed.connect(got.append)
+    slider.value_committed.connect(done.append)
+    slider.setValue(33)                                       # read back: no signal
+    assert slider.value() == 33 and got == [] and slider.text() == "33 %"
+    slider.setValue(500)
+    assert slider.value() == 100
+    slider.setValue("junk")
+    assert slider.value() == 20
+    assert slider._value_at(slider._track_rect().center().x()) == 60
+    assert slider._value_at(-50) == 20 and slider._value_at(10_000) == 100
+    for dark in (True, False):
+        slider.apply_theme(dark)
+        slider.resize(slider.size())
+        assert not slider.grab().isNull()
 
 
 def test_float_strip_rows_read_stored_values(qapp, quiet):

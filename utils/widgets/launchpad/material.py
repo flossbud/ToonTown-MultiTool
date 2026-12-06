@@ -448,6 +448,189 @@ class SheetSegmented(SegmentedPill):
         return QSize(hint.width() + 2, self.H)
 
 
+# ── Slider ──────────────────────────────────────────────────────────────────
+
+class SheetSlider(QWidget):
+    """A value from `minimum` to `maximum` in `step`s: a 4 px track filled in
+    the row's accent up to a 14 px white knob (the toggle's), the value
+    after it ("70 %"). Drag or click the track, or use the arrow, Page and
+    Home/End keys.
+
+    value_changed fires at every step while it moves (for a live preview);
+    value_committed fires once the value is let go (mouse release, each key
+    press), for whatever is expensive to write."""
+
+    value_changed = Signal(int)
+    value_committed = Signal(int)
+
+    TRACK_W = 120
+    TRACK_H = 4
+    KNOB_D = 14
+    LABEL_GAP = 8
+    LABEL_W = 34
+    H = 20
+
+    def __init__(self, value: int, minimum: int = 0, maximum: int = 100,
+                 step: int = 5, accent: str = "#0077ff", is_dark: bool = True,
+                 suffix: str = " %", parent=None):
+        super().__init__(parent)
+        self._min, self._max, self._step = int(minimum), int(maximum), max(1, int(step))
+        self._value = self._clamp(value)
+        self._accent = accent
+        self._suffix = suffix
+        self._dragging = False
+        self.setFixedSize(self.KNOB_D + self.TRACK_W + self.LABEL_GAP + self.LABEL_W, self.H)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setAccessibleName("Slider")
+        self.apply_theme(is_dark)
+
+    # -- value --
+
+    def _clamp(self, v) -> int:
+        try:
+            v = int(round(float(v)))
+        except (TypeError, ValueError, OverflowError):
+            v = self._min
+        return max(self._min, min(self._max, v))
+
+    def value(self) -> int:
+        return self._value
+
+    def setValue(self, value: int) -> None:
+        """Set without emitting anything (a stored value read back)."""
+        self._value = self._clamp(value)
+        self.update()
+
+    def _move_to(self, value: int) -> bool:
+        value = self._clamp(value)
+        if value == self._value:
+            return False
+        self._value = value
+        self.update()
+        self.value_changed.emit(value)
+        return True
+
+    def text(self) -> str:
+        return f"{self._value}{self._suffix}"
+
+    # -- geometry --
+
+    def _track_rect(self) -> QRectF:
+        x = self.KNOB_D / 2.0
+        return QRectF(x, (self.H - self.TRACK_H) / 2.0, self.TRACK_W, self.TRACK_H)
+
+    def _knob_x(self) -> float:
+        span = max(1, self._max - self._min)
+        return self._track_rect().x() + (self._value - self._min) / span * self.TRACK_W
+
+    def _value_at(self, x: float) -> int:
+        t = (x - self._track_rect().x()) / self.TRACK_W
+        raw = self._min + max(0.0, min(1.0, t)) * (self._max - self._min)
+        return self._min + int(round((raw - self._min) / self._step)) * self._step
+
+    # -- theme --
+
+    def apply_theme(self, is_dark: bool) -> None:
+        pal = sheet_palette(is_dark)
+        self._track_off = qcolor(pal["toggle_off"])
+        self._track_border = qcolor(pal["toggle_off_border"])
+        self._label = qcolor(pal["meta"])
+        self.update()
+
+    def set_accent(self, accent: str) -> None:
+        self._accent = accent
+        self.update()
+
+    # -- input --
+
+    def mousePressEvent(self, event):
+        if event.button() != Qt.LeftButton or not self.isEnabled():
+            super().mousePressEvent(event)
+            return
+        self._dragging = True
+        self._move_to(self._value_at(event.position().x()))
+        event.accept()
+
+    def mouseMoveEvent(self, event):
+        if self._dragging:
+            self._move_to(self._value_at(event.position().x()))
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and self._dragging:
+            self._dragging = False
+            self._move_to(self._value_at(event.position().x()))
+            self.value_committed.emit(self._value)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def keyPressEvent(self, event):
+        key = event.key()
+        delta = {Qt.Key_Left: -self._step, Qt.Key_Down: -self._step,
+                 Qt.Key_Right: self._step, Qt.Key_Up: self._step,
+                 Qt.Key_PageDown: -2 * self._step, Qt.Key_PageUp: 2 * self._step}.get(key)
+        if delta is not None:
+            target = self._value + delta
+        elif key == Qt.Key_Home:
+            target = self._min
+        elif key == Qt.Key_End:
+            target = self._max
+        else:
+            super().keyPressEvent(event)
+            return
+        if self._move_to(target):
+            self.value_committed.emit(self._value)
+        event.accept()
+
+    # -- paint --
+
+    def paintEvent(self, _event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        enabled = self.isEnabled()
+        track = self._track_rect()
+        r = self.TRACK_H / 2.0
+        p.setPen(QPen(self._track_border, 1))
+        p.setBrush(self._track_off)
+        p.drawRoundedRect(track, r, r)
+        knob_x = self._knob_x()
+        fill = QColor(self._accent)
+        if not enabled:
+            fill.setAlphaF(0.4)
+        if knob_x > track.x():
+            p.setPen(Qt.NoPen)
+            p.setBrush(fill)
+            p.drawRoundedRect(QRectF(track.x(), track.y(), knob_x - track.x(),
+                                     track.height()), r, r)
+        if self.hasFocus():
+            ring = QColor(self._accent)
+            ring.setAlphaF(0.45)
+            p.setPen(QPen(ring, 2))
+            p.setBrush(Qt.NoBrush)
+            p.drawEllipse(QRectF(knob_x - self.KNOB_D / 2.0 - 2, (self.H - self.KNOB_D) / 2.0 - 2,
+                                 self.KNOB_D + 4, self.KNOB_D + 4))
+        p.setPen(QPen(QColor(0, 0, 0, 60), 1))
+        p.setBrush(QColor("#ffffff" if enabled else "#cccccc"))
+        p.drawEllipse(QRectF(knob_x - self.KNOB_D / 2.0, (self.H - self.KNOB_D) / 2.0,
+                             self.KNOB_D, self.KNOB_D))
+        f = self.font()
+        f.setPixelSize(11)
+        f.setBold(True)
+        p.setFont(f)
+        label = QColor(self._label)
+        if not enabled:
+            label.setAlphaF(label.alphaF() * 0.5)
+        p.setPen(label)
+        x = self.KNOB_D + self.TRACK_W + self.LABEL_GAP
+        p.drawText(QRectF(x, 0, self.LABEL_W, self.H), Qt.AlignVCenter | Qt.AlignRight,
+                   self.text())
+        p.end()
+
+
 # ── Buttons ─────────────────────────────────────────────────────────────────
 
 class IconButton(QToolButton):
