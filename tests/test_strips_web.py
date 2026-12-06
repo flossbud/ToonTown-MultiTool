@@ -161,8 +161,12 @@ def emblem_samples(image, strip, kind="web:toonhq"):
     return [px(image, strip, r.x() + r.width() * f, cy) for f in (0.3, 0.5, 0.7)]
 
 
-def model_with(state, enabled=True):
-    return TOON.with_(enabled=enabled, web=(WebEmblem("toonhq", state), WebEmblem("ttrtracker")))
+def model_with(state, enabled=True, open_=False, grey=None):
+    if state == "open":                      # the docked window hangs under it
+        state, open_ = "ready", True
+    grey = (state == "not_connected") if grey is None else grey
+    return TOON.with_(enabled=enabled, web=(WebEmblem("toonhq", state, open_, grey),
+                                            WebEmblem("ttrtracker")))
 
 
 @pytest.mark.parametrize("look", ["neon", "flat"])
@@ -206,6 +210,32 @@ def test_open_has_a_ring_outside_the_circle(mount, look, ring):
     assert close(px(image, strip, r.x() - 1, r.center().y()), ring, 40)
     strip.set_model(model_with("ready"))
     assert not close(px(grab(host), strip, r.x() - 1, r.center().y()), ring, 40)
+
+
+@pytest.mark.parametrize("look, ring", [("neon", "#61abff"), ("flat", "#ffffff")])
+@pytest.mark.parametrize("state", ["loading", "needs_you", "not_connected"])
+def test_the_ring_is_drawn_whatever_else_the_site_is_doing(mount, look, ring, state):
+    host, strip = mount(model_with(state, open_=True), look)
+    image = grab(host)
+    r = strip.block_rect("web:toonhq")
+    assert close(px(image, strip, r.x() - 1, r.center().y()), ring, 40)
+    if state == "needs_you":
+        dot = px(image, strip, r.right() + 2 - 4.5, r.y() - 2 + 4.5)
+        assert close(dot, tokens.WARNING, 16)
+    if state == "not_connected":                       # the grey emblem inside it
+        for c in emblem_samples(image, strip):
+            assert abs(c.red() - c.green()) <= 2 and abs(c.green() - c.blue()) <= 2
+
+
+@pytest.mark.parametrize("look", ["neon", "flat"])
+def test_popped_out_while_not_connected_is_grey_with_the_badge(mount, look):
+    host, strip = mount(model_with("popped_out", grey=True), look)
+    image = grab(host)
+    r = strip.block_rect("web:toonhq")
+    for c in emblem_samples(image, strip):
+        assert abs(c.red() - c.green()) <= 2 and abs(c.green() - c.blue()) <= 2
+    bx, by = r.right() + 4 - 6.5, r.y() - 4 + 6.5
+    assert close(px(image, strip, bx - 4, by + 3), tokens.BRAND_BLUE, 30)
 
 
 @pytest.mark.parametrize("look", ["neon", "flat"])
@@ -406,13 +436,20 @@ def test_a_click_opens_under_that_emblem_and_a_second_closes(rig):
     _session, controller = rig(web)
     click(controller, "102", "web:toonhq")
     assert web.docked() == ("toonhq", "102")
-    assert web_of(controller, "102")[0].state == "open"
-    assert web_of(controller, "101")[0].state == "ready"      # one shared window
+    assert web_of(controller, "102")[0] == WebEmblem("toonhq", "ready", True, False)
+    assert web_of(controller, "101")[0].open is False          # one shared window
     click(controller, "101", "web:toonhq")                     # moves to toon 1
     assert web.docked() == ("toonhq", "101")
-    assert web_of(controller, "102")[0].state == "ready"
+    assert web_of(controller, "102")[0].open is False
     click(controller, "101", "web:toonhq")
-    assert web.docked() is None and web_of(controller, "101")[0].state == "ready"
+    assert web.docked() is None and web_of(controller, "101")[0].open is False
+
+
+def test_a_not_connected_emblem_opens_with_the_ring_on_grey(rig):
+    web = fake_panels(toonhq="ready", ttrtracker="not_connected")
+    _session, controller = rig(web)
+    click(controller, "101", "web:ttrtracker")
+    assert web_of(controller, "101")[1] == WebEmblem("ttrtracker", "not_connected", True, True)
 
 
 def test_an_emblem_click_closes_the_strips_open_popover(rig):
@@ -436,7 +473,7 @@ def test_a_popover_opening_closes_the_web_window_docked_on_that_strip(rig):
     controller._on_context("102", L.KEYSET, 1)
     settle()
     assert web.docked() is None
-    assert web_of(controller, "102")[0].state == "ready"
+    assert web_of(controller, "102")[0].open is False
 
 
 def test_switching_sites_off_removes_them_and_then_the_group(rig):
@@ -490,6 +527,6 @@ def test_a_replaced_controller_leaves_its_successors_anchor_alone(rig):
                              StripFollower(_Strategy(), _Backend(), scale=1.0),
                              keyset_ids=DEMO_KEYSET_IDS, web_panels=web)
     first.shutdown()
-    assert web._anchor_fn == second._web_anchor
+    assert web.strip_host() is second._web_host
     second.shutdown()
-    assert web._anchor_fn is None
+    assert web.strip_host() is None

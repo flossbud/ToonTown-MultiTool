@@ -285,11 +285,12 @@ class StripWidget(QWidget):
         for b in self._layout.blocks:
             rect = b.rect.translated(m, m)
             path = paint.block_path(self._grid, b.kind, rect)
-            state = self.web_state(L.web_site(b.kind) or "")
-            if state == "open":
+            emblem = self.web_emblem(L.web_site(b.kind) or "")
+            state = emblem.state if emblem is not None else None
+            if emblem is not None and emblem.open:
                 path = QPainterPath()
                 path.addEllipse(rect.adjusted(-2.0, -2.0, 2.0, 2.0))
-            elif state in ("needs_you", "popped_out"):
+            if state in ("needs_you", "popped_out"):
                 # The badge and its dark ring hang past the circle.
                 d, out = (9.0, 2.0) if state == "needs_you" else (13.0, 4.0)
                 badge = QRectF(rect.right() + out - d, rect.top() - out, d, d)
@@ -297,13 +298,22 @@ class StripWidget(QWidget):
             region = region.united(paint.path_region(path, k))
         return region
 
-    def web_state(self, site_id: str) -> str | None:
-        """The button state of a site's emblem on this strip, or None when
-        the model has no such emblem."""
+    def web_emblem(self, site_id: str):
+        """A site's emblem on this strip (model.WebEmblem), or None."""
         for emblem in self._model.web:
             if emblem.site == site_id:
-                return emblem.state
+                return emblem
         return None
+
+    def web_state(self, site_id: str) -> str | None:
+        """The look of a site's emblem on this strip, or None when the model
+        has no such emblem."""
+        emblem = self.web_emblem(site_id)
+        return emblem.state if emblem is not None else None
+
+    def web_open(self, site_id: str) -> bool:
+        emblem = self.web_emblem(site_id)
+        return bool(emblem is not None and emblem.open)
 
     def _hit(self, pos) -> L.Block | None:
         k = self._scale
@@ -385,7 +395,7 @@ class StripWidget(QWidget):
             elif b.kind == L.ENABLE:
                 pt.glow_tool(p, b.rect, pt.tool_colour(b.kind, m.enabled), m.enabled)
             elif L.web_site(b.kind):
-                pt.glow_emblem(p, b.rect, self.web_state(L.web_site(b.kind)) == "open")
+                pt.glow_emblem(p, b.rect, self.web_open(L.web_site(b.kind)))
         pt.glow_identity(p, portrait.rect, name.rect if name else None,
                          m.accent, dim)
 
@@ -415,10 +425,13 @@ class StripWidget(QWidget):
             elif L.web_site(b.kind):
                 # App-level, like the home block: a disabled toon never dims it.
                 site_id = L.web_site(b.kind)
+                emblem = self.web_emblem(site_id)
                 size = int(round(b.rect.width() * paint._device_scale(p)))
                 pt.emblem(p, self._nudged(b), _emblem_icon(site_id, size),
-                          self.web_state(site_id) or "ready",
-                          hover=self._hover == b.key, spin=self._spin_angle())
+                          emblem.state if emblem is not None else "ready",
+                          hover=self._hover == b.key, spin=self._spin_angle(),
+                          open_=bool(emblem is not None and emblem.open),
+                          grey=bool(emblem is not None and emblem.grey))
         p.restore()
 
     # -- the loading spinner -------------------------------------------------

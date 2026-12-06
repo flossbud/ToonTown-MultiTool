@@ -32,6 +32,7 @@ class WindowTrack:
     def __init__(self, stable_samples: int = STABLE_SAMPLES) -> None:
         self._need = max(1, int(stable_samples))
         self._last: Rect | None = None
+        self._seen = False
         self._count = 0
         self._placed: Rect | None = None   # where the strip is shown, if it is
 
@@ -39,10 +40,18 @@ class WindowTrack:
     def placed(self) -> Rect | None:
         return self._placed
 
+    @property
+    def absent(self) -> bool:
+        """The last sample had no rectangle (minimized, gone, off screen),
+        as opposed to one that moved. False before the first sample."""
+        return self._last is None and self._seen
+
+
     def feed(self, rect: Rect | None):
         """Take one sample. Returns (HIDE, None), (PLACE, rect) or None when
         nothing changes. A missing or empty rectangle (window gone,
         minimized, off screen) hides the strip."""
+        self._seen = True
         if rect is not None and (rect[2] <= 0 or rect[3] <= 0):
             rect = None
         if rect is None:
@@ -67,6 +76,7 @@ class WindowTrack:
     def reset(self) -> None:
         """Forget everything: the next stable pair places the strip again."""
         self._last, self._count, self._placed = None, 0, None
+        self._seen = False
 
 
 class StripTracker(QObject):
@@ -118,6 +128,12 @@ class StripTracker(QObject):
     def placed_rect(self, window_id: str) -> Rect | None:
         track = self._tracks.get(str(window_id))
         return track.placed if track else None
+
+    def window_absent(self, window_id: str) -> bool:
+        """The window's last sample had no rectangle: minimized, gone or
+        off screen (a moving window has one)."""
+        track = self._tracks.get(str(window_id))
+        return bool(track and track.absent)
 
     def invalidate(self, window_id: str | None = None) -> None:
         """Make the tracker place a strip again even though its window has

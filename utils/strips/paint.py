@@ -499,17 +499,19 @@ class StripPainter:
         """The Open ring: 2 px outside the circle (a box-shadow spread)."""
 
     def emblem(self, p: QPainter, rect: QRectF, icon: QPixmap | None,
-               state: str, hover: bool = False, spin: float = 0.0) -> None:
+               state: str, hover: bool = False, spin: float = 0.0,
+               open_: bool = False, grey: bool = False) -> None:
         """A site's emblem clipped to a circle, no border and no backing
-        fill, in one of the six button states (utils/webpanels/state.py).
-        `spin` is the loading spinner's angle in degrees."""
+        fill: its look (utils/webpanels/state.py B_*), grey while the site is
+        not connected, and the Open ring while the docked window hangs under
+        it, whatever the look. `spin` is the loading spinner's angle."""
         p.save()
         p.setRenderHint(QPainter.Antialiasing, True)
         p.setRenderHint(QPainter.SmoothPixmapTransform, True)
         circle = QPainterPath()
         circle.addEllipse(rect)
         if icon is not None and not icon.isNull():
-            if state == "not_connected":
+            if grey or state == "not_connected":
                 icon = dimmed_pixmap(icon, 0.0, 0.62)      # grayscale(1) brightness(.62)
             elif state == "loading":
                 icon = dimmed_pixmap(icon, 1.0, 0.5)       # brightness(.5)
@@ -520,9 +522,9 @@ class StripPainter:
         else:
             p.fillPath(circle, QColor("#2e2e2e"))          # no image: still a button
         self._veil(p, circle, hover)
-        if state == "open":
+        if open_:
             self.emblem_ring(p, rect)
-        elif state == "loading":
+        if state == "loading":
             self._spinner(p, rect, spin)
         elif state == "needs_you":
             # 9 px amber dot, 2 px dark ring, 2 px past the top right.

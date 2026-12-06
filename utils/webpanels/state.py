@@ -28,15 +28,24 @@ DOCKED = "docked"                  # under one strip's emblem (see SiteState.str
 WINDOW = "window"                  # popped out into its own window
 PRESENTATIONS = (BACKGROUND, DOCKED, WINDOW)
 
-# The emblem's state on one strip (section 1, "Button states").
+# The emblem's look on one strip (section 1, "Button states"). The Open
+# ring is not one of them: it is drawn on top of any of them while the docked
+# window hangs under that emblem (Button.open).
 B_READY = "ready"
-B_OPEN = "open"
 B_NOT_CONNECTED = "not_connected"
 B_NEEDS_YOU = "needs_you"
 B_LOADING = "loading"
 B_POPPED_OUT = "popped_out"
-BUTTON_STATES = (B_READY, B_OPEN, B_NOT_CONNECTED, B_NEEDS_YOU, B_LOADING,
-                 B_POPPED_OUT)
+BUTTON_STATES = (B_READY, B_NOT_CONNECTED, B_NEEDS_YOU, B_LOADING, B_POPPED_OUT)
+
+# What the window's page area shows (section 5, as decided 2026-12-06: no
+# sign-in step and no per-toon Allow rows).
+V_CONNECT = "connect"
+V_LOADING = "loading"
+V_LIVE = "live"
+V_ALLOW = "allow"
+V_ERROR = "error"
+VIEWS = (V_CONNECT, V_LOADING, V_LIVE, V_ALLOW, V_ERROR)
 
 # Page area of the window, in logical px (section 2).
 PANEL_SIZE_DEFAULT = (380, 500)
@@ -68,21 +77,50 @@ PERSISTED = ("show_on_strips", "connected", "account", "panel_size",
              "window_geometry")
 
 
-def button_state(state: SiteState, strip) -> str:
-    """Section 8: f(connected, load, presentation), in this order. It also
-    gives the badge priority of section 1: popped out > needs you >
-    loading, at most one at a time."""
-    if not state.connected:
-        return B_NOT_CONNECTED
+@dataclass(frozen=True)
+class Button:
+    """One emblem on one strip."""
+    state: str = B_READY      # its look, and the one badge it carries
+    open: bool = False        # the docked window hangs under it: the ring
+    grey: bool = False        # not connected: the emblem is greyed
+
+
+def button_state(state: SiteState, strip=None) -> str:
+    """Section 8's function, with the badge priority of section 1 (popped
+    out > needs you > loading). Popped out wins even while not connected:
+    Settings' Connect opens the site that way, and a click raises it."""
     if state.presentation == WINDOW:
         return B_POPPED_OUT
+    if not state.connected:
+        return B_NOT_CONNECTED
     if state.load in NEEDS_YOU_LOADS:
         return B_NEEDS_YOU
     if state.load == LOADING:
         return B_LOADING
-    if state.docked_on(strip):
-        return B_OPEN
     return B_READY
+
+
+def button(state: SiteState, strip) -> Button:
+    """The emblem on strip `strip`: its look, the ring whenever the docked
+    window is under this very emblem (whatever else the site is doing), and
+    grey whenever the site is not connected."""
+    return Button(button_state(state), state.docked_on(strip), not state.connected)
+
+
+def page_view(state: SiteState) -> str:
+    """What the page area shows: the Connect card until the player switches
+    the site on, Loading until the page is ready, Can't load on a failure,
+    the reduced Allow card while the engine reports the game's prompt, and
+    otherwise the page itself (a site's own sign-in page included)."""
+    if not state.connected:
+        return V_CONNECT
+    if state.load == ERROR:
+        return V_ERROR
+    if state.load == NEEDS_ALLOW:
+        return V_ALLOW
+    if state.load in (UNLOADED, LOADING):
+        return V_LOADING
+    return V_LIVE
 
 
 _TIP_SUFFIX = {
@@ -93,10 +131,10 @@ _TIP_SUFFIX = {
 }
 
 
-def tooltip(site_id: str, button: str) -> str:
+def tooltip(site_id: str, look: str) -> str:
     """`ToonHQ`, or `ToonHQ · not connected` and the like."""
     name = site(site_id).name
-    suffix = _TIP_SUFFIX.get(button)
+    suffix = _TIP_SUFFIX.get(look)
     return f"{name} · {suffix}" if suffix else name
 
 
