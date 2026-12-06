@@ -855,6 +855,16 @@ class PoppedWindow(QWidget):
     def is_native(self) -> bool:
         return self._native
 
+    def set_toon(self, label: str) -> None:
+        """Which toon's instance this is: "ToonHQ · Flossbud", in the title
+        bar and the window's title."""
+        text = f"{self.site.name} · {label}" if label else self.site.name
+        self.setWindowTitle(text)
+        self.title.name.setText(text)
+
+    def toon_title(self) -> str:
+        return self.windowTitle()
+
     def set_address(self, text: str) -> None:
         self.title.address.set_full_text(text)
 

@@ -338,6 +338,7 @@ from utils.strips.attach import AttachStrategy  # noqa: E402
 from utils.strips.controller import StripController  # noqa: E402
 from utils.strips.follow import StripFollower  # noqa: E402
 from utils.webpanels.panels import FakeWebPanels, WebPanels  # noqa: E402
+from utils.webpanels import state as S  # noqa: E402
 
 WIDS = ["101", "102", "103", "104"]      # 103 is Moe, the Corporate Clash toon
 
@@ -435,14 +436,28 @@ def test_a_click_opens_under_that_emblem_and_a_second_closes(rig):
     web = fake_panels()
     _session, controller = rig(web)
     click(controller, "102", "web:toonhq")
-    assert web.docked() == ("toonhq", "102")
+    assert web.docked_all() == [("toonhq@1", "102")]           # Hector's own ToonHQ
     assert web_of(controller, "102")[0] == WebEmblem("toonhq", "ready", True, False)
-    assert web_of(controller, "101")[0].open is False          # one shared window
-    click(controller, "101", "web:toonhq")                     # moves to toon 1
-    assert web.docked() == ("toonhq", "101")
-    assert web_of(controller, "102")[0].open is False
+    assert web_of(controller, "101")[0].open is False
+    click(controller, "101", "web:toonhq")                     # toon 1's opens too
+    assert web.docked_all() == [("toonhq@0", "101"), ("toonhq@1", "102")]
+    assert web_of(controller, "102")[0].open is True
     click(controller, "101", "web:toonhq")
-    assert web.docked() is None and web_of(controller, "101")[0].open is False
+    assert web.docked_all() == [("toonhq@1", "102")]
+    assert web_of(controller, "101")[0].open is False
+
+
+def test_the_strips_give_each_toons_slot_and_name(rig):
+    web = fake_panels()
+    session, controller = rig(web)
+    assert [(s.window_id, s.game, s.slot, s.name) for s in web.strips()] == [
+        ("101", "ttr", 0, "Flossbud"), ("102", "ttr", 1, "Hector"),
+        ("103", "cc", 2, "Moe"), ("104", "ttr", 3, "Linux")]
+    seen = []
+    web.strips_updated.connect(lambda: seen.append(1))
+    session.update_toon("102", name="Hectorious")
+    settle()
+    assert web.toon_label("toonhq@1") == "Hectorious" and seen
 
 
 def test_a_not_connected_emblem_opens_with_the_ring_on_grey(rig):
@@ -460,19 +475,20 @@ def test_an_emblem_click_closes_the_strips_open_popover(rig):
     assert controller.popovers.open_tag("102") == "set:1"
     click(controller, "102", "web:ttrtracker")
     assert controller.popovers.open_tag("102") == ""
-    assert web.docked() == ("ttrtracker", "102")
+    assert web.docked_all() == [("ttrtracker@1", "102")]
 
 
 def test_a_popover_opening_closes_the_web_window_docked_on_that_strip(rig):
     web = fake_panels()
     _session, controller = rig(web)
+    click(controller, "101", "web:toonhq")
     click(controller, "102", "web:toonhq")
-    controller._on_context("101", L.KEYSET, 1)                 # another strip
+    controller._on_context("101", L.KEYSET, 1)                 # toon 1's strip
     settle()
-    assert web.docked() == ("toonhq", "102")
+    assert web.docked_all() == [("toonhq@1", "102")]
     controller._on_context("102", L.KEYSET, 1)
     settle()
-    assert web.docked() is None
+    assert web.docked_all() == []
     assert web_of(controller, "102")[0].open is False
 
 
@@ -492,10 +508,12 @@ def test_switching_sites_off_removes_them_and_then_the_group(rig):
 def test_a_closed_game_window_closes_the_window_docked_on_it(rig):
     web = fake_panels()
     session, controller = rig(web)
+    click(controller, "101", "web:toonhq")
     click(controller, "102", "web:toonhq")
     session.remove_toon("102")
     settle()
-    assert web.docked() is None
+    assert web.docked_all() == [("toonhq@0", "101")]
+    assert web.state("toonhq@1").load == S.UNLOADED          # its page is freed
 
 
 def test_a_ghost_cursor_presses_an_emblem(rig):
@@ -505,7 +523,7 @@ def test_a_ghost_cursor_presses_an_emblem(rig):
     spot = surface.mapToGlobal(surface.strip.block_rect("web:toonhq").center().toPoint())
     assert controller.ghost_clicks.press(1, spot) is True      # slot 1 is Hector, 102
     settle()
-    assert web.docked() == ("toonhq", "102")
+    assert web.docked_all() == [("toonhq@1", "102")]
 
 
 def test_the_web_controller_can_find_an_emblem_on_screen(rig):

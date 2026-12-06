@@ -153,5 +153,7 @@ def _no_web_engine_unless_asked(monkeypatch):
     installed. No test should build a Chromium engine by accident (every
     window test would): the web panels are off unless a test asks, by
     passing its own environment to create_web_panels or by building an
-    engine itself."""
+    engine itself. Nor does a test scan the system's processes and sockets
+    for the games' Companion App ports (a test passes its own port map)."""
     monkeypatch.setenv("TTMT_WEB_PANELS", "0")
+    monkeypatch.setattr("utils.webpanels.panels._ttr_port_scan", None)

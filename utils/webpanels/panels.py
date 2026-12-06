@@ -1,25 +1,41 @@
 """The web panels controller: the one object the strips, Settings and the
 windows talk to.
 
-The strips ask it which emblems to draw and in what state, and hand it every
-emblem click; Settings hands it Connect, Disconnect and the switches; the
-windows (utils/webpanels/presenter.py) show what it says and hand it their
-buttons. It owns each site's state (utils/webpanels/state.py), saves the
-persisted part, and decides when a site loads.
+Each toon has its own instance of each site (utils/webpanels/sites.py): its
+own page, sign-in and window, keyed "toonhq@0" for Toon 1's ToonHQ. A
+strip's emblem shows and opens its own toon's instance. At most one docked
+window hangs under a strip (the other emblem on that strip swaps), any
+number across strips, and any instance can be popped out on its own.
 
-What actually shows a site is an engine. WebPanels itself is the no-engine
+The strips ask it which emblems to draw and in what state, and hand it every
+emblem click; Settings hands it Connect, Disconnect and the switches (per
+site, for every toon); the windows (utils/webpanels/presenter.py) show what
+it says and hand it their buttons. It owns the sites' settings and the
+instances' state (utils/webpanels/state.py), saves the persisted part, and
+decides when an instance loads and unloads: with "Load when a game starts"
+on, when its strip appears, else on its first click; never for a slot with
+no strip, except the window Settings' Connect opens; and when a strip's
+game closes, its instances are unloaded (page and renderer freed, sign-in
+kept) and their windows close.
+
+What actually shows a page is an engine. WebPanels itself is the no-engine
 controller: available() is False, so no strip draws the group, Settings
 hides its card, and every action does nothing. An engine subclasses it,
-reports available(), and supplies exactly this:
+reports available(), and supplies exactly this (key = an instance key):
 
-  _load(site_id)            start loading; report through
-                            _update(site_id, load=...)
-  _clear_session(site_id)   sign out, drop the site's storage, unload it
-  page_widget(site_id)      the page's widget, or None
-  page_url(site_id)         the address the page is on
+  _load(key)               start loading; report through _update(key, load=...)
+  _unload(key)             free the page, its view and renderer; keep the
+                           stored sign-in. page_widget(key) is None afterwards
+  _clear_session(site_id)  every instance of the site: unload, and delete
+                           its stored session
+  page_widget(key)         the page's widget, or None
+  page_url(key)            the address the page is on
+  _game_port_changed(key)  optional: game_port(key) has a new answer
 
-Everything else (what a click does, one docked window at a time, when a site
-loads, what is saved) stays here, and no engine touches window code.
+and may ask game_port(key): the Companion App port of the game on that
+instance's strip (None while unknown), so a page that reads the game sees
+only its own toon's. Everything else stays here, and no engine touches
+window code.
 
 FakeWebPanels is an engine with no web view (a striped placeholder page),
 for seeing and testing the strips, the windows and Settings without one:
@@ -29,36 +45,93 @@ site in any state: TTMT_WEB_PANELS_FAKE=toonhq=error,ttrtracker=popped_out.
 from __future__ import annotations
 
 import os
-from typing import Callable
+from typing import Callable, NamedTuple
 
 from PySide6.QtCore import QObject, QTimer, QUrl, Signal
 
 from utils import settings_keys as sk
 from utils.webpanels import state as S
-from utils.webpanels.sites import SITES, SITE_IDS, TTRTRACKER, is_site, site
+from utils.webpanels.sites import (SITES, SITE_IDS, TTRTRACKER, instance_key,
+                                   is_site, site, site_of, slot_of)
 
 ENGINE_ENV = "TTMT_WEB_PANELS"          # 0: no web panels at all
 FAKE_ENV = "TTMT_WEB_PANELS_FAKE"
+PORT_POLL_MS = 2000
+
+
+class Strip(NamedTuple):
+    """A toon's strip as the web panels see it."""
+    window_id: str
+    game: str
+    slot: int
+    name: str = ""
+
+
+def key_of(key) -> str:
+    """The instance key, normalised: a bare site id is its first instance
+    ("toonhq" is "toonhq@0")."""
+    return instance_key(site_of(key), slot_of(key))
+
+
+def is_instance(key) -> bool:
+    return isinstance(key, str) and is_site(site_of(key))
+
+
+def _ttr_port_map() -> dict[str, int]:
+    """Window id -> Companion App port, from utils/ttr_api.py's map. It is
+    built from the system's listening sockets and the games' process ids,
+    not from the games' answers, so it holds while a page has a game's port
+    (the game answers one client at a time).
+
+    Read without ttr_api's lock, which is held for a whole process and socket
+    scan and would stall the GUI: ttr_api only ever replaces that dict (it
+    builds a new one and assigns it), never changes one in place."""
+    from utils import ttr_api
+    current = ttr_api._port_to_wid
+    return {str(wid): int(port) for port, wid in current.items()}
+
+
+def _ttr_port_scan(window_ids) -> None:
+    """Build that map for these windows (a process and socket scan: run off
+    the GUI thread)."""
+    from utils import ttr_api
+    ttr_api._build_port_to_window_id(list(window_ids))
 
 
 class WebPanels(QObject):
     """The controller, with no engine: nothing is available, nothing happens."""
 
-    changed = Signal(str)          # site id: its state (and so its buttons) changed
+    changed = Signal(str)          # instance key: its state (and so its button) changed
+    site_changed = Signal(str)     # site id: its settings changed (Settings' row)
     options_changed = Signal()     # preload or close-on-click-away was switched
-    raise_requested = Signal(str)  # site id: bring its popped-out window forward
-    strips_updated = Signal()      # strips came or went (where Dock can go)
+    raise_requested = Signal(str)  # instance key: bring its popped-out window forward
+    strips_updated = Signal()      # strips came or went (where Dock can go, toon names)
 
     ENGINE = "none"
-    # The fields this controller writes to settings.json.
+    # The site fields this controller writes to settings.json, and whether it
+    # writes the instances' window places.
     PERSIST = S.PERSISTED
+    PERSIST_WINDOWS = True
 
-    def __init__(self, settings=None, parent: QObject | None = None) -> None:
+    def __init__(self, settings=None, parent: QObject | None = None,
+                 port_map: Callable | None = None, port_scan: Callable | None = None) -> None:
         super().__init__(parent)
         self._settings = settings
-        self._states: dict[str, S.SiteState] = S.load_sites(settings)
+        self._sites: dict[str, S.SiteState] = S.load_sites(settings)
+        self._windows = S.load_windows(settings)          # site -> {slot: place}
+        self._instances: dict[str, S.Instance] = {}
         self._host = None                  # the strips (set_strip_host)
-        self._last_strip: dict[str, str] = {}
+        self._slot_strips: dict[int, str] = {}   # slot -> strip, as last seen
+        self._names: dict[int, str] = {}         # slot -> toon name, as last seen
+        # Game ports: the map (window id -> port), how to rebuild it, each
+        # strip's port as last seen (kept while the strip lives), and each
+        # instance's as last told to the engine.
+        self._port_map = port_map or _ttr_port_map
+        self._port_scan = port_scan if (port_scan or port_map) else _ttr_port_scan
+        self._scanning = False
+        self._strip_ports: dict[str, int] = {}
+        self._ports: dict[str, int | None] = {}
+        self._port_timer: QTimer | None = None
         self._started = False
         self._closed = False
 
@@ -74,12 +147,20 @@ class WebPanels(QObject):
         return False
 
     def start(self) -> None:
-        """The app is up: "Load when a game starts" may begin."""
+        """The app is up: "Load when a game starts" may begin, and the game
+        ports are followed."""
         self._started = True
+        if self.available() and self._port_timer is None:
+            self._port_timer = QTimer(self)
+            self._port_timer.setInterval(PORT_POLL_MS)
+            self._port_timer.timeout.connect(self._refresh_ports)
+            self._port_timer.start()
         self._preload()
 
     def shutdown(self) -> None:
         self._closed = True
+        if self._port_timer is not None:
+            self._port_timer.stop()
         self._host = None
 
     # -- state --------------------------------------------------------------
@@ -87,17 +168,31 @@ class WebPanels(QObject):
     def sites(self):
         return SITES
 
-    def state(self, site_id: str) -> S.SiteState:
-        return self._states[site_id]
+    def site_state(self, site_id: str) -> S.SiteState:
+        """A site's settings (Settings' row)."""
+        return self._sites[site_id]
+
+    def state(self, key: str) -> S.SiteState:
+        """An instance's state: its site's settings with its own load,
+        presentation, strip and window place."""
+        key = key_of(key)
+        return S.merged(self._sites[site_of(key)], self._instance(key))
+
+    def keys(self, site_id: str | None = None) -> list[str]:
+        """The instances that have done anything (loaded, shown, placed), in
+        site then slot order."""
+        out = [k for k in self._instances if site_id is None or site_of(k) == site_id]
+        return sorted(out, key=lambda k: (SITE_IDS.index(site_of(k)), slot_of(k)))
 
     def button(self, site_id: str, strip) -> S.Button:
-        return S.button(self._states[site_id], str(strip))
+        """The emblem of `site_id` on strip `strip`: its own toon's instance."""
+        return S.button(self._strip_state(site_id, strip), str(strip))
 
     def button_state(self, site_id: str, strip=None) -> str:
-        return S.button_state(self._states[site_id])
+        return S.button_state(self._strip_state(site_id, strip))
 
-    def page_view(self, site_id: str) -> str:
-        return S.page_view(self._states[site_id])
+    def page_view(self, key: str) -> str:
+        return S.page_view(self.state(key))
 
     def strip_sites(self, game: str) -> tuple[str, ...]:
         """The sites a strip of `game` draws, in strip order: none without an
@@ -105,7 +200,7 @@ class WebPanels(QObject):
         if not self.available():
             return ()
         return tuple(s.id for s in SITES
-                     if s.shows_for(game) and self._states[s.id].show_on_strips)
+                     if s.shows_for(game) and self._sites[s.id].show_on_strips)
 
     def preload(self) -> bool:
         return S.preload(self._settings)
@@ -113,17 +208,102 @@ class WebPanels(QObject):
     def close_on_click_away(self) -> bool:
         return S.close_on_click_away(self._settings)
 
+    def toon_label(self, key: str) -> str:
+        """Which toon an instance is: the toon's name, else "Toon N"."""
+        key = key_of(key)
+        strip = self._strip_of_slot(slot_of(key))
+        if strip is not None and strip.name:
+            return strip.name
+        return f"Toon {slot_of(key) + 1}"
+
+    def lead_instance(self, site_id: str) -> str:
+        """Toon 1's instance: the lowest slot whose strip draws the site,
+        else slot 0 (no game open)."""
+        slots = [s.slot for s in self.strips() if site(site_id).shows_for(s.game)]
+        return instance_key(site_id, min(slots) if slots else 0)
+
     # -- what an engine supplies (besides the hooks at the end) --------------
 
-    def page_widget(self, site_id: str):
+    def page_widget(self, key: str):
         """The page's widget, or None. The windows reparent it between the
         docked and the popped-out window (and a hidden holder in between);
         they never destroy it."""
         return None
 
-    def page_url(self, site_id: str) -> str:
+    def page_url(self, key: str) -> str:
         """The address the page is on (the address line, Open in browser)."""
-        return site(site_id).start_url if is_site(site_id) else ""
+        sid = site_of(key)
+        return site(sid).start_url if is_site(sid) else ""
+
+    # -- what the base tells an engine ---------------------------------------
+
+    def game_port(self, key: str) -> int | None:
+        """The Companion App port of the game on this instance's strip, or
+        None while unknown (no strip, not mapped yet)."""
+        return self._port_for(key, None)
+
+    def _port_for(self, key: str, current: dict | None) -> int | None:
+        """game_port(), with the map already read (None: read it now)."""
+        if not is_instance(key):
+            return None
+        strip = self._strip_of_slot(slot_of(key))
+        if strip is None:
+            return None
+        wid = strip.window_id
+        if current is None:
+            try:
+                current = self._port_map()
+            except Exception:  # noqa: BLE001
+                current = {}
+        port = current.get(wid)
+        if port is not None:
+            port = int(port)
+            for other in [w for w, p in self._strip_ports.items() if p == port and w != wid]:
+                del self._strip_ports[other]          # the port moved to this game
+            self._strip_ports[wid] = port
+            return port
+        return self._strip_ports.get(wid)
+
+    def _refresh_ports(self) -> None:
+        """Tell the engine about every instance whose game port changed."""
+        if self._closed or not self.available():
+            return
+        try:
+            current = self._port_map()
+        except Exception:  # noqa: BLE001
+            current = {}
+        for key in self.keys():
+            port = self._port_for(key, current)
+            if key not in self._ports or self._ports[key] != port:
+                told = key in self._ports
+                self._ports[key] = port
+                if told or port is not None:
+                    self._game_port_changed(key)
+
+    def _scan_ports(self) -> None:
+        """A strip's game has no port yet: rebuild the map off the GUI
+        thread; the next _refresh_ports() announces what it found."""
+        if self._port_scan is None or self._scanning or self._closed:
+            return
+        # Only Toontown Rewritten games have a Companion App port (and draw
+        # TTR Tracker); Corporate Clash's never will.
+        strips = [s for s in self.strips() if site(TTRTRACKER).shows_for(s.game)]
+        if not strips or all(self.game_port(instance_key(TTRTRACKER, s.slot)) is not None
+                             for s in strips):
+            return
+        wids = [s.window_id for s in strips]
+        self._scanning = True
+
+        def run(scan=self._port_scan):
+            try:
+                scan(wids)
+            except Exception as exc:  # noqa: BLE001
+                print(f"[WebPanels] port scan failed: {exc!r}")
+            finally:
+                self._scanning = False
+
+        import threading
+        threading.Thread(target=run, name="web-panels-ports", daemon=True).start()
 
     # -- Settings -----------------------------------------------------------
 
@@ -146,33 +326,38 @@ class WebPanels(QObject):
         """The row switch: that site's button on every strip, or on none."""
         if not is_site(site_id):
             return
-        changes = {"show_on_strips": bool(on)}
-        if not on and self._states[site_id].presentation == S.DOCKED:
-            changes.update(presentation=S.BACKGROUND, strip=None)   # its button is gone
-        self._update(site_id, **changes)
+        if not on:
+            for key in self.keys(site_id):
+                if self._instance(key).presentation == S.DOCKED:
+                    self._update(key, presentation=S.BACKGROUND, strip=None)
+        self._update_site(site_id, show_on_strips=bool(on))
 
     def connect_site(self, site_id: str) -> None:
-        """Switch the site on (the player's opt-in: the Connect card's
-        button, or Settings' Connect pill, which then pops it out). No page
-        of a site loads before this. It loads now if a window shows it or a
-        game it serves is running; otherwise when one starts."""
+        """Switch the site on for every toon (the player's opt-in: the
+        Connect card's button, or Settings' Connect pill, which then pops
+        out lead_instance()). No page of a site loads before this. An
+        instance a window shows loads now; the others as their strips
+        appear (or on their first click)."""
         if not self.available() or not is_site(site_id):
             return
-        self._update(site_id, connected=True)
-        st = self._states[site_id]
-        if st.presentation != S.BACKGROUND:
-            self._load_if_needed(site_id)
-        else:
-            self._preload()
+        self._update_site(site_id, connected=True)
+        for key in self.keys(site_id):
+            if self._instance(key).presentation != S.BACKGROUND:
+                self._load_if_needed(key)
+        self._preload()
 
     def disconnect_site(self, site_id: str) -> None:
-        """Settings' Disconnect: sign out, clear the stored session, and the
-        emblem is Not connected again. A window that shows the site stays,
-        on the Connect card. No confirmation."""
+        """Settings' Disconnect: every instance of the site closes and is
+        cleared (signed out, its stored session deleted), and the emblems
+        are Not connected again. No confirmation."""
         if not self.available() or not is_site(site_id):
             return
+        for key in self.keys(site_id):
+            self._update(key, presentation=S.BACKGROUND, strip=None)
         self._clear_session(site_id)
-        self._update(site_id, connected=False, account=None, load=S.UNLOADED)
+        for key in self.keys(site_id):
+            self._update(key, load=S.UNLOADED)
+        self._update_site(site_id, connected=False, account=None)
 
     # -- the windows --------------------------------------------------------
 
@@ -180,85 +365,100 @@ class WebPanels(QObject):
         """An emblem on strip `strip` (its game window id) was clicked."""
         if not self.available() or not is_site(site_id):
             return
+        key = self.key_for(site_id, strip)
+        if key is None:
+            return
         strip = str(strip)
-        action = S.click_action(self._states[site_id], strip)
+        action = S.click_action(self.state(key), strip)
         if action == S.RAISE:
-            self.raise_window(site_id)
+            self.raise_window(key)
         elif action == S.CLOSE:
-            self._update(site_id, presentation=S.BACKGROUND, strip=None)
+            self.close_window(key)
         else:
-            self._dock(site_id, strip)
+            self._dock(key, strip)
 
-    def raise_window(self, site_id: str) -> None:
-        """Raise and focus the site's popped-out window."""
-        if (self.available() and is_site(site_id)
-                and self._states[site_id].presentation == S.WINDOW):
-            self.raise_requested.emit(site_id)
+    def raise_window(self, key: str) -> None:
+        """Raise and focus the instance's popped-out window."""
+        key = key_of(key) if is_instance(key) else key
+        if (self.available() and is_instance(key)
+                and self._instance(key).presentation == S.WINDOW):
+            self.raise_requested.emit(key)
 
-    def pop_out(self, site_id: str) -> None:
+    def pop_out(self, key: str) -> None:
         """Into its own window (section 3). Already out: raised instead."""
-        if not self.available() or not is_site(site_id):
+        key = key_of(key) if is_instance(key) else key
+        if not self.available() or not is_instance(key):
             return
-        st = self._states[site_id]
-        if st.presentation == S.WINDOW:
-            self.raise_window(site_id)
+        if self._instance(key).presentation == S.WINDOW:
+            self.raise_window(key)
             return
-        if st.presentation == S.DOCKED and st.strip is not None:
-            self._last_strip[site_id] = st.strip
-        self._update(site_id, presentation=S.WINDOW, strip=None)
-        self._load_if_needed(site_id)
+        self._update(key, presentation=S.WINDOW, strip=None)
+        self._load_if_needed(key)
 
-    def dock(self, site_id: str) -> bool:
-        """The popped-out window's Dock: back under the strip it was last
-        opened from if that strip still draws the site, else under the first
-        toon's strip that does. False (nothing happens) with no such strip."""
-        if not self.available() or not is_site(site_id):
+    def dock(self, key: str) -> bool:
+        """The popped-out window's Dock: back under its own toon's strip.
+        False (nothing happens) while that strip does not draw the site."""
+        key = key_of(key) if is_instance(key) else key
+        if not self.available() or not is_instance(key):
             return False
-        target = self._dock_target(site_id)
+        target = self._dock_target(key)
         if target is None:
             return False
-        self._dock(site_id, target)
+        self._dock(key, target)
         return True
 
-    def can_dock(self, site_id: str) -> bool:
-        return self.available() and is_site(site_id) and self._dock_target(site_id) is not None
+    def can_dock(self, key: str) -> bool:
+        key = key_of(key) if is_instance(key) else key
+        return self.available() and is_instance(key) and self._dock_target(key) is not None
 
-    def close_site(self, site_id: str) -> None:
-        """Its window closes (docked or popped out); the site keeps running
-        in the background."""
-        if is_site(site_id) and self._states[site_id].presentation != S.BACKGROUND:
-            self._update(site_id, presentation=S.BACKGROUND, strip=None)
+    def close_window(self, key: str) -> None:
+        """Its window closes (docked or popped out). The instance keeps
+        running in the background while its toon has a strip, and is
+        unloaded otherwise."""
+        key = key_of(key) if is_instance(key) else key
+        if not is_instance(key):
+            return
+        if self._instance(key).presentation != S.BACKGROUND:
+            self._update(key, presentation=S.BACKGROUND, strip=None)
+        if self._strip_of_slot(slot_of(key)) is None:
+            self._unload_instance(key)
 
     def close_docked(self, strip=None) -> None:
-        """Close the docked window: whichever is docked, or only one docked
-        under `strip`. A strip popover opening, or the strip going away."""
-        for sid in SITE_IDS:
-            st = self._states[sid]
-            if st.presentation == S.DOCKED and (strip is None or st.strip == str(strip)):
-                self._update(sid, presentation=S.BACKGROUND, strip=None)
+        """Close the docked windows: all, or only the one under `strip`. A
+        strip popover opening, or the strip going away."""
+        for key, on in self.docked_all():
+            if strip is None or on == str(strip):
+                self._update(key, presentation=S.BACKGROUND, strip=None)
 
     def strip_removed(self, strip) -> None:
         self.close_docked(strip)
 
-    def docked(self) -> tuple[str, str] | None:
-        """(site id, strip) of the docked window, if one is docked."""
-        for sid in SITE_IDS:
-            st = self._states[sid]
-            if st.presentation == S.DOCKED and st.strip is not None:
-                return sid, st.strip
+    def docked_on(self, strip) -> str | None:
+        """The instance docked under `strip`, if any."""
+        for key, on in self.docked_all():
+            if on == str(strip):
+                return key
         return None
 
-    def retry(self, site_id: str) -> None:
-        """Can't load's Try again."""
-        if self.available() and is_site(site_id) and self._states[site_id].connected:
-            self._load(site_id)
+    def docked_all(self) -> list[tuple[str, str]]:
+        """(key, strip) of every docked window."""
+        return [(k, inst.strip) for k in self.keys()
+                if (inst := self._instances[k]).presentation == S.DOCKED and inst.strip]
 
-    def open_in_browser(self, site_id: str) -> bool:
+    def retry(self, key: str) -> None:
+        """Can't load's Try again."""
+        key = key_of(key) if is_instance(key) else key
+        if (self.available() and is_instance(key)
+                and self._sites[site_of(key)].connected):
+            self._start_load(key)
+
+    def open_in_browser(self, key: str) -> bool:
         """The page's current address in the system's default browser. The
         window stays as it was."""
-        if not is_site(site_id):
+        key = key_of(key) if is_instance(key) else key
+        if not is_instance(key):
             return False
-        url = self.page_url(site_id) or site(site_id).start_url
+        url = self.page_url(key) or site(site_of(key)).start_url
         try:
             from PySide6.QtGui import QDesktopServices
             return bool(QDesktopServices.openUrl(QUrl(url)))
@@ -267,28 +467,32 @@ class WebPanels(QObject):
             return False
 
     def set_panel_size(self, site_id: str, size) -> None:
-        """The docked window was resized: (width, page height), remembered
-        per site and kept within the limits."""
+        """A docked window was resized: (width, page height), remembered per
+        site and kept within the limits."""
+        if is_instance(site_id):
+            site_id = site_of(site_id)
         if is_site(site_id):
-            self._update(site_id, panel_size=S.clamp_panel_size(*size))
+            self._update_site(site_id, panel_size=S.clamp_panel_size(*size))
 
-    def set_window_geometry(self, site_id: str, geometry) -> None:
-        """The popped-out window moved or was resized: (x, y, w, h)."""
-        if not is_site(site_id):
+    def set_window_geometry(self, key: str, geometry) -> None:
+        """A popped-out window moved or was resized: (x, y, w, h)."""
+        key = key_of(key) if is_instance(key) else key
+        if not is_instance(key):
             return
         try:
             x, y, w, h = (int(v) for v in geometry)
         except (TypeError, ValueError):
             return
         if w > 0 and h > 0:
-            self._update(site_id, window_geometry=(x, y, w, h))
+            self._update(key, window_geometry=(x, y, w, h))
 
     # -- the strips -----------------------------------------------------------
 
     def set_strip_host(self, host) -> None:
         """Set by the strips controller: host.anchor_rect(site, strip) gives
         an emblem's global rectangle, host.order() the strips as (window id,
-        game) in toon order, host.surface(strip) a strip's surface."""
+        game, slot, toon name) in toon order, host.surface(strip) a strip's
+        surface."""
         self._host = host
 
     def release_strip_host(self, host) -> None:
@@ -308,90 +512,210 @@ class WebPanels(QObject):
         except Exception:  # noqa: BLE001
             return None
 
-    def strips(self) -> list[tuple[str, str]]:
-        """(window id, game) of every strip, toon 1 first."""
+    def strips(self) -> list[Strip]:
+        """Every strip, toon 1 first."""
         if self._host is None:
             return []
         try:
-            return [(str(w), str(g)) for w, g in self._host.order()]
+            rows = list(self._host.order())
         except Exception:  # noqa: BLE001
             return []
+        out = []
+        for i, row in enumerate(rows):
+            row = tuple(row)
+            slot = int(row[2]) if len(row) > 2 else i
+            name = str(row[3] or "") if len(row) > 3 else ""
+            out.append(Strip(str(row[0]), str(row[1]), slot, name))
+        return out
+
+    def key_for(self, site_id: str, strip) -> str | None:
+        """The instance an emblem on `strip` opens: its toon's."""
+        slot = self._slot_of_strip(strip)
+        return instance_key(site_id, slot) if slot is not None and is_site(site_id) else None
 
     def strips_changed(self) -> None:
-        """The strips controller added or removed strips: a docked window
-        whose strip is gone closes, and a game that started may preload."""
-        docked = self.docked()
-        if docked is not None and docked[1] not in {w for w, _g in self.strips()}:
-            self.close_docked(docked[1])
+        """The strips controller added or removed strips. A docked window
+        whose strip is gone closes; an instance whose toon's game closed is
+        unloaded and its windows close; a game that started may preload."""
+        before = dict(self._slot_strips)
+        strips = self.strips()
+        self._slot_strips = {s.slot: s.window_id for s in strips}
+        self._names = {s.slot: s.name for s in strips}
+        for key in self.keys():
+            inst = self._instances[key]
+            now = self._slot_strips.get(slot_of(key))
+            if inst.presentation == S.DOCKED and inst.strip != now:
+                self._update(key, presentation=S.BACKGROUND, strip=None)
+            was = before.get(slot_of(key))
+            if was is not None and was != now:
+                self._unload_instance(key)            # its game closed
+        live = set(self._slot_strips.values())
+        for wid in [w for w in self._strip_ports if w not in live]:
+            del self._strip_ports[wid]
+        self._refresh_ports()            # before preloading: a tracker loads bound
         self._preload()
+        self._scan_ports()
         if not self._closed:
             self.strips_updated.emit()
 
+    def strips_renamed(self) -> None:
+        """A toon changed (its name may have been read): the popped-out
+        windows' titles follow."""
+        names = {s.slot: s.name for s in self.strips()}
+        if names != self._names:
+            self._names = names
+            if not self._closed:
+                self.strips_updated.emit()
+
     # -- the rules every engine shares ---------------------------------------
 
-    def _dock(self, site_id: str, strip: str) -> None:
-        """Dock under this strip's emblem. Only one web window is docked at
-        a time: the other site's goes back to the background."""
-        for other in SITE_IDS:
-            if other != site_id and self._states[other].presentation == S.DOCKED:
-                self._update(other, presentation=S.BACKGROUND, strip=None)
-        self._last_strip[site_id] = strip
-        self._update(site_id, presentation=S.DOCKED, strip=strip)
-        self._load_if_needed(site_id)        # not loaded in the background: load now
+    def _instance(self, key: str) -> S.Instance:
+        key = key_of(key)
+        inst = self._instances.get(key)
+        if inst is None:
+            inst = self._new_instance(key)
+        return inst
 
-    def _dock_target(self, site_id: str) -> str | None:
-        if not self._states[site_id].show_on_strips:
+    def _new_instance(self, key: str) -> S.Instance:
+        """An instance that has not done anything yet: unloaded, in the
+        background, at its saved window place."""
+        place = self._windows.get(site_of(key), {}).get(slot_of(key))
+        return S.Instance(window_geometry=place)
+
+    def _strip_state(self, site_id: str, strip) -> S.SiteState:
+        key = self.key_for(site_id, strip) if strip is not None else None
+        if key is None:
+            return self._sites[site_id]
+        return self.state(key)
+
+    def _strip_of_slot(self, slot: int) -> Strip | None:
+        for s in self.strips():
+            if s.slot == slot:
+                return s
+        return None
+
+    def _slot_of_strip(self, strip) -> int | None:
+        if strip is None:
             return None
-        drawn = [w for w, g in self.strips() if site(site_id).shows_for(g)]
-        last = self._last_strip.get(site_id)
-        if last in drawn:
-            return last
-        return drawn[0] if drawn else None
+        for s in self.strips():
+            if s.window_id == str(strip):
+                return s.slot
+        for slot, wid in self._slot_strips.items():
+            if wid == str(strip):
+                return slot
+        return None
 
-    def _load_if_needed(self, site_id: str) -> None:
-        st = self._states[site_id]
-        if st.connected and st.load == S.UNLOADED and not self._closed:
-            self._load(site_id)
+    def _dock(self, key: str, strip: str) -> None:
+        """Dock under this strip's emblem. One docked window per strip: the
+        other site's instance on the same strip goes back to the background."""
+        other = self.docked_on(strip)
+        if other is not None and other != key:
+            self._update(other, presentation=S.BACKGROUND, strip=None)
+        self._update(key, presentation=S.DOCKED, strip=strip)
+        self._load_if_needed(key)        # not loaded in the background: load now
+
+    def _dock_target(self, key: str) -> str | None:
+        sid = site_of(key)
+        if not self._sites[sid].show_on_strips:
+            return None
+        strip = self._strip_of_slot(slot_of(key))
+        if strip is None or not site(sid).shows_for(strip.game):
+            return None
+        return strip.window_id
+
+    def _load_if_needed(self, key: str) -> None:
+        if (self._sites[site_of(key)].connected and not self._closed
+                and self._instance(key).load == S.UNLOADED):
+            self._start_load(key)
+
+    def _start_load(self, key: str) -> None:
+        """Load it. The engine reads game_port(key) as it loads, so that
+        answer counts as told (no _game_port_changed for it)."""
+        self._ports[key] = self.game_port(key)
+        self._load(key)
+
+    def _unload_instance(self, key: str) -> None:
+        """Its windows close and its page, view and renderer are freed; the
+        stored sign-in stays."""
+        if self._instance(key).presentation != S.BACKGROUND:
+            self._update(key, presentation=S.BACKGROUND, strip=None)
+        if self._instance(key).load != S.UNLOADED:
+            self._unload(key)
+            self._update(key, load=S.UNLOADED)
 
     def _preload(self) -> None:
-        """Section 4: with "Load when a game starts" on, every connected
-        site loads once a game it serves is running (TTR Tracker only once a
-        Toontown Rewritten window exists)."""
+        """Section 4: with "Load when a game starts" on, each connected
+        site's instance loads once its toon's strip is up, for the sites
+        that toon's game draws (TTR Tracker only for Toontown Rewritten)."""
         if not (self._started and not self._closed and self.available()
                 and self.preload()):
             return
-        games = {g for _w, g in self.strips()}
-        for s in SITES:
-            if any(s.shows_for(g) for g in games):
-                self._load_if_needed(s.id)
+        for strip in self.strips():
+            for s in SITES:
+                if s.shows_for(strip.game) and self._sites[s.id].connected:
+                    self._load_if_needed(instance_key(s.id, strip.slot))
 
-    def _update(self, site_id: str, **changes) -> None:
-        old = self._states[site_id]
+    def _update(self, key: str, **changes) -> None:
+        """Change an instance (load, presentation, strip, window place). A
+        site field among the changes (connected, account, show_on_strips,
+        panel_size) changes the instance's site."""
+        site_fields = {f: changes.pop(f) for f in list(changes) if f not in S.INSTANCE_FIELDS}
+        if site_fields:
+            self._update_site(site_of(key), **site_fields)
+        if not changes:
+            return
+        key = key_of(key)
+        old = self._instance(key)
+        new = old.with_(**changes)
+        if new == old and key in self._instances:
+            return
+        self._instances[key] = new
+        if old.window_geometry != new.window_geometry and new.window_geometry is not None:
+            self._windows.setdefault(site_of(key), {})[slot_of(key)] = new.window_geometry
+            if self.PERSIST_WINDOWS:
+                self._save_site(site_of(key))
+        if not self._closed and new != old:
+            self.changed.emit(key)
+
+    def _update_site(self, site_id: str, **changes) -> None:
+        """Change a site's settings; every instance of it changes with it."""
+        old = self._sites[site_id]
         new = old.with_(**changes)
         if new == old:
             return
-        self._states[site_id] = new
+        self._sites[site_id] = new
         if any(getattr(old, f) != getattr(new, f) for f in self.PERSIST):
-            S.save_site(self._settings, site_id, self._saved_view(site_id, new))
+            self._save_site(site_id)
         if not self._closed:
-            self.changed.emit(site_id)
+            self.site_changed.emit(site_id)
+            for key in self.keys(site_id):
+                self.changed.emit(key)
 
-    def _saved_view(self, site_id: str, new: S.SiteState) -> S.SiteState:
-        """What is written for a site: only the PERSIST fields change from
-        what settings.json already holds."""
-        if set(self.PERSIST) == set(S.PERSISTED):
-            return new
+    def _save_site(self, site_id: str) -> None:
+        """What is written for a site: only the PERSIST fields (and, with
+        PERSIST_WINDOWS, the window places) change from what is saved."""
+        new = self._sites[site_id]
         saved = S.load_sites(self._settings)[site_id]
-        return saved.with_(**{f: getattr(new, f) for f in self.PERSIST})
+        state = saved.with_(**{f: getattr(new, f) for f in self.PERSIST})
+        windows = self._windows.get(site_id, {}) if self.PERSIST_WINDOWS else None
+        S.save_site(self._settings, site_id, state, windows)
 
     # -- engine hooks: nothing without an engine ------------------------------
 
-    def _load(self, site_id: str) -> None:
-        """Start loading the site's page in the background (never taking
-        focus). Report through _update(site_id, load=...)."""
+    def _load(self, key: str) -> None:
+        """Start loading the instance's page in the background (never taking
+        focus). Report through _update(key, load=...)."""
+
+    def _unload(self, key: str) -> None:
+        """Free the instance's page, view and renderer; keep its stored
+        sign-in. page_widget(key) is None afterwards."""
 
     def _clear_session(self, site_id: str) -> None:
-        """Sign out, forget the site's stored session, unload its page."""
+        """Every instance of the site: unload it and delete its stored
+        session."""
+
+    def _game_port_changed(self, key: str) -> None:
+        """game_port(key) has a new answer."""
 
 
 # -- the fake engine ---------------------------------------------------------
@@ -430,32 +754,40 @@ def parse_fake_env(value: str | None):
 
 
 class FakeWebPanels(WebPanels):
-    """An engine with no web view: its page is a striped placeholder with a
-    text field (to try keyboard focus) and two links (to move the address).
-    Pages "load" in FAKE_LOAD_MS. ToonHQ starts connected, TTR Tracker not
-    connected; TTR Tracker's first load ends on the Allow card, which the
-    fake clears FAKE_LOAD_MS after a window shows it (as if the player had
-    clicked Allow in game). Connections are pretend and never saved: the
-    fake writes only the switches, the panel size and the window place."""
+    """An engine with no web view: each instance's page is a striped
+    placeholder with a text field (to try keyboard focus) and two links (to
+    move the address). Pages "load" in FAKE_LOAD_MS. ToonHQ starts
+    connected, TTR Tracker not connected; an instance of TTR Tracker's first
+    load ends on the Allow card, which the fake clears FAKE_LOAD_MS after a
+    window shows it (as if the player had clicked Allow in game).
+    Connections are pretend and never saved: the fake writes only the
+    switches, the panel size and the window places.
+
+    A pin is for a site: every instance of it starts in that state, and
+    popped_out pops out Toon 1's at start. It holds until the player acts on
+    the site (Connect, Disconnect, Try again)."""
 
     ENGINE = "fake"
-    PERSIST = ("show_on_strips", "panel_size", "window_geometry")
+    PERSIST = ("show_on_strips", "panel_size")
 
     def __init__(self, settings=None, pins: dict | None = None,
-                 parent: QObject | None = None, load_ms: int = FAKE_LOAD_MS) -> None:
-        super().__init__(settings, parent)
+                 parent: QObject | None = None, load_ms: int = FAKE_LOAD_MS,
+                 port_map: Callable | None = None, port_scan: Callable | None = None) -> None:
+        super().__init__(settings, parent, port_map=port_map, port_scan=port_scan)
         self._load_ms = int(load_ms)
         self._timers: dict[str, QTimer] = {}
         self._pending: dict[str, Callable] = {}
         self._allowed: set[str] = set()
         self._pages: dict = {}
+        self.ports_told: list[tuple[str, int | None]] = []
         self._pins = dict(pins or {})
         for sid in SITE_IDS:
-            start = dict(connected=sid != TTRTRACKER, load=S.UNLOADED)
+            connected = sid != TTRTRACKER
             if sid in self._pins:
-                start = dict(_PINS[self._pins[sid]])
-            self._states[sid] = self._states[sid].with_(
-                **{"presentation": S.BACKGROUND, "strip": None, "account": None, **start})
+                connected = _PINS[self._pins[sid]]["connected"]
+            self._sites[sid] = self._sites[sid].with_(connected=connected, account=None)
+            if self._pins.get(sid) == "popped_out":
+                self._instances[instance_key(sid, 0)] = self._new_instance(instance_key(sid, 0))
         self.changed.connect(self._settle_allow)
 
     def available(self) -> bool:
@@ -464,39 +796,58 @@ class FakeWebPanels(WebPanels):
     def pins(self) -> dict:
         return dict(self._pins)
 
+    def _instance(self, key: str) -> S.Instance:
+        """A pinned instance keeps its pinned start once anything has looked
+        at it, even after the pin is released."""
+        key = key_of(key)
+        if key not in self._instances and site_of(key) in self._pins:
+            self._instances[key] = self._new_instance(key)
+        return super()._instance(key)
+
+    def _new_instance(self, key: str) -> S.Instance:
+        inst = super()._new_instance(key)
+        pin = self._pins.get(site_of(key))
+        if pin is None:
+            return inst
+        changes = {k: v for k, v in _PINS[pin].items() if k in S.INSTANCE_FIELDS}
+        if changes.get("presentation") == S.WINDOW and slot_of(key) != 0:
+            changes.pop("presentation")           # only Toon 1's pops out
+        return inst.with_(**changes)
+
     def shutdown(self) -> None:
         for timer in self._timers.values():
             timer.stop()
         self._pending.clear()
-        for sid in list(self._pages):
-            self._delete_page(sid)
+        for key in list(self._pages):
+            self._delete_page(key)
         super().shutdown()
 
     # -- the page -------------------------------------------------------------
-    # Its lifetime is the real engine's: there is a page from the site's
-    # first load until Disconnect or shutdown, which delete it outright.
+    # Its lifetime is the real engine's: there is a page from the instance's
+    # first load until it is unloaded, Disconnect or shutdown, which delete it.
 
-    def page_widget(self, site_id: str):
-        if not is_site(site_id) or self._closed:
+    def page_widget(self, key: str):
+        if not is_instance(key) or self._closed:
             return None
-        page = self._pages.get(site_id)
+        key = key_of(key)
+        page = self._pages.get(key)
         if page is None:
-            st = self._states[site_id]
+            st = self.state(key)
             if not st.connected or st.load == S.UNLOADED:
                 return None
             from utils.webpanels.fake_page import FakePage
-            page = FakePage(site(site_id))
-            self._pages[site_id] = page
+            page = FakePage(site(site_of(key)), instance=self.toon_label(key))
+            self._pages[key] = page
         return page
 
-    def page_url(self, site_id: str) -> str:
-        page = self._pages.get(site_id)
+    def page_url(self, key: str) -> str:
+        page = self._pages.get(key_of(key)) if is_instance(key) else None
         if page is not None:
             return page.url().toString()
-        return super().page_url(site_id)
+        return super().page_url(key)
 
-    def _delete_page(self, site_id: str) -> None:
-        page = self._pages.pop(site_id, None)
+    def _delete_page(self, key: str) -> None:
+        page = self._pages.pop(key, None)
         if page is not None:
             import shiboken6
             if shiboken6.isValid(page):
@@ -512,56 +863,68 @@ class FakeWebPanels(WebPanels):
         self._pins.pop(site_id, None)
         super().disconnect_site(site_id)
 
-    def retry(self, site_id: str) -> None:
-        self._pins.pop(site_id, None)
-        super().retry(site_id)
+    def retry(self, key: str) -> None:
+        self._pins.pop(site_of(key), None)
+        super().retry(key)
 
     # -- timers -----------------------------------------------------------------
 
-    def _after(self, site_id: str, fn) -> None:
-        """Run `fn` in FAKE_LOAD_MS, replacing whatever was pending for the site."""
-        timer = self._timers.get(site_id)
+    def _after(self, key: str, fn) -> None:
+        """Run `fn` in FAKE_LOAD_MS, replacing whatever was pending for it."""
+        timer = self._timers.get(key)
         if timer is None:
             timer = QTimer(self)
             timer.setSingleShot(True)
-            timer.timeout.connect(lambda sid=site_id: self._fire(sid))
-            self._timers[site_id] = timer
-        self._pending[site_id] = fn
+            timer.timeout.connect(lambda k=key: self._fire(k))
+            self._timers[key] = timer
+        self._pending[key] = fn
         timer.start(self._load_ms)
 
-    def _fire(self, site_id: str) -> None:
-        fn = self._pending.pop(site_id, None)
+    def _fire(self, key: str) -> None:
+        fn = self._pending.pop(key, None)
         if fn is not None and not self._closed:
             fn()
 
     # -- engine hooks -------------------------------------------------------------
 
-    def _load(self, site_id: str) -> None:
-        print(f"[WebPanels] fake: loading {site_id}")
-        self._update(site_id, load=S.LOADING)
-        self.page_widget(site_id)
-        self._after(site_id, lambda sid=site_id: self._loaded(sid))
+    def _load(self, key: str) -> None:
+        key = key_of(key)
+        print(f"[WebPanels] fake: loading {key} (game port {self.game_port(key)})")
+        self._update(key, load=S.LOADING)
+        self.page_widget(key)
+        self._after(key, lambda k=key: self._loaded(k))
 
-    def _loaded(self, site_id: str) -> None:
-        waits = site_id == TTRTRACKER and site_id not in self._allowed
-        self._update(site_id, load=S.NEEDS_ALLOW if waits else S.READY)
+    def _loaded(self, key: str) -> None:
+        waits = site_of(key) == TTRTRACKER and key not in self._allowed
+        self._update(key, load=S.NEEDS_ALLOW if waits else S.READY)
 
-    def _settle_allow(self, site_id: str) -> None:
+    def _settle_allow(self, key: str) -> None:
         """A window shows the Allow card: the pretend player allows."""
-        st = self._states[site_id]
+        st = self.state(key)
         if (st.load == S.NEEDS_ALLOW and st.presentation != S.BACKGROUND
-                and site_id not in self._pins and site_id not in self._pending):
-            def allowed(sid=site_id):
-                self._allowed.add(sid)
-                if self._states[sid].load == S.NEEDS_ALLOW:
-                    self._update(sid, load=S.READY)
-            self._after(site_id, allowed)
+                and site_of(key) not in self._pins and key not in self._pending):
+            def allowed(k=key):
+                self._allowed.add(k)
+                if self.state(k).load == S.NEEDS_ALLOW:
+                    self._update(k, load=S.READY)
+            self._after(key, allowed)
+
+    def _unload(self, key: str) -> None:
+        key = key_of(key)
+        self._pending.pop(key, None)
+        self._delete_page(key)
+        print(f"[WebPanels] fake: {key} unloaded")
 
     def _clear_session(self, site_id: str) -> None:
-        self._pending.pop(site_id, None)
-        self._allowed.discard(site_id)
-        self._delete_page(site_id)
+        for key in [k for k in set(self._pages) | set(self._pending) | set(self._allowed)
+                    if site_of(k) == site_id]:
+            self._pending.pop(key, None)
+            self._allowed.discard(key)
+            self._delete_page(key)
         print(f"[WebPanels] fake: {site_id} signed out")
+
+    def _game_port_changed(self, key: str) -> None:
+        self.ports_told.append((key, self.game_port(key)))
 
 
 def create_web_panels(settings=None, parent: QObject | None = None,

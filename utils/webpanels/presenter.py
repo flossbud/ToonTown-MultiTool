@@ -2,22 +2,26 @@
 3 and 5), so an engine never touches window code.
 
 It listens to the controller (utils/webpanels/panels.py) and keeps two
-kinds of window in step with each site's presentation:
+kinds of window in step with each instance's presentation (an instance is
+one toon's copy of a site):
 
-  docked     one at a time, under the emblem it was opened from. The strip
-             popovers' window (utils/strips/popovers/surface.py: translucent,
-             frameless, staged until painted, transient for the strip on
-             X11, gated on Windows and macOS), with the focus rules of
-             utils/webpanels/focus.py. It follows the strip, hides while the
+  docked     at most one per strip, under the emblem it was opened from, any
+             number across strips. The strip popovers' window
+             (utils/strips/popovers/surface.py: translucent, frameless,
+             staged until painted, transient for the strip on X11, gated on
+             Windows and macOS), with the focus rules of
+             utils/webpanels/focus.py. It follows its strip, hides while the
              game window moves, closes when the game is minimised or closed,
-             on Esc, and on a click anywhere else when the setting says so
-             (the click still reaches what was clicked).
-  popped out one per site, a normal window on the app's frameless shell,
-             its place remembered per site.
+             on Esc (the one it is in), and on a click anywhere but a docked
+             window or a web emblem when the setting says so (all of them;
+             the click still reaches what was clicked).
+  popped out one per instance, a normal window on the app's frameless shell,
+             titled with the site and the toon, its place remembered per
+             instance.
 
-The site's page is the engine's widget (page_widget). It is reparented into
-whichever window shows the site and, when none does, into a hidden holder
-that is never shown; it is never destroyed here.
+An instance's page is the engine's widget (page_widget). It is reparented
+into whichever window shows the instance and, when none does, into a hidden
+holder that is never shown; it is never destroyed here.
 """
 from __future__ import annotations
 
@@ -35,7 +39,8 @@ from utils.strips.popovers.pointer_watch import PointerWatch
 from utils.strips.popovers.surface import PopoverSurface
 from utils.webpanels import state as S
 from utils.webpanels.focus import FocusPolicy, pick_focus_policy
-from utils.webpanels.sites import SITE_IDS, is_site, site
+from utils.webpanels.panels import is_instance, key_of
+from utils.webpanels.sites import site, site_of, slot_of
 from utils.webpanels.window import (BORDER, PAGE_PAD, POP_INSET, POP_TITLE_H,
                                     DockedCard, PoppedWindow, address_line)
 
@@ -73,15 +78,19 @@ class DockedSurface(PopoverSurface):
 
 
 class _Docked:
-    def __init__(self, site_id: str, strip: str, card: DockedCard,
+    def __init__(self, key: str, strip: str, card: DockedCard,
                  surface: DockedSurface, strip_surface) -> None:
-        self.site = site_id
+        self.key = key
         self.strip = strip
         self.card = card
         self.surface = surface
         self.strip_surface = strip_surface
         self.connections: list = []
         self.screen: QRect | None = None
+
+    @property
+    def site(self) -> str:
+        return site_of(self.key)
 
 
 def _alive(obj) -> bool:
@@ -90,6 +99,11 @@ def _alive(obj) -> bool:
         return obj is not None and shiboken6.isValid(obj)
     except Exception:  # noqa: BLE001
         return obj is not None
+
+
+# A popped-out window with no place of its own opens this far right and
+# down of the last toon's, so two never open exactly on top of each other.
+CASCADE = 32
 
 
 class WebPanelsPresenter(QObject):
@@ -103,9 +117,9 @@ class WebPanelsPresenter(QObject):
         self._park = QWidget()                  # pages no window shows; never shown
         self._park.setObjectName("web_panels_park")
         self._park.setAttribute(Qt.WA_DontShowOnScreen, True)
-        self._docked: _Docked | None = None
-        self._popped: dict[str, PoppedWindow] = {}
-        self._docked_rect: dict[str, QRect] = {}
+        self._docked: dict[str, _Docked] = {}           # by strip
+        self._popped: dict[str, PoppedWindow] = {}      # by instance key
+        self._docked_rect: dict[str, QRect] = {}        # by instance key
         self._companion = None                  # (follower, own ids, sweep, refresh)
         self._click_away_closing = False
         self._env_cache: dict | None = None
@@ -120,19 +134,26 @@ class WebPanelsPresenter(QObject):
         panels.options_changed.connect(self._sync_watch)
         panels.strips_updated.connect(self._strips_updated)
         self._stamp(popped_mode)
-        for sid in SITE_IDS:
-            self._sync(sid)
+        for key in panels.keys():
+            self._sync(key)
 
     # -- what it shows ---------------------------------------------------------
 
-    def docked(self) -> _Docked | None:
-        return self._docked
+    def docked(self, strip=None) -> _Docked | None:
+        """The docked window under `strip`; without one, the first docked."""
+        if strip is not None:
+            return self._docked.get(str(strip))
+        return next(iter(self._docked.values()), None)
 
-    def docked_surface(self) -> DockedSurface | None:
-        return self._docked.surface if self._docked is not None else None
+    def docked_all(self) -> list[_Docked]:
+        return list(self._docked.values())
 
-    def popped(self, site_id: str) -> PoppedWindow | None:
-        return self._popped.get(site_id)
+    def docked_surface(self, strip=None) -> DockedSurface | None:
+        d = self.docked(strip)
+        return d.surface if d is not None else None
+
+    def popped(self, key: str) -> PoppedWindow | None:
+        return self._popped.get(key_of(key))
 
     def park(self) -> QWidget:
         return self._park
@@ -157,59 +178,66 @@ class WebPanelsPresenter(QObject):
 
     # -- keeping up with the controller -------------------------------------------
 
-    def _sync(self, site_id: str) -> None:
-        if self._closed or not is_site(site_id):
+    def _sync(self, key: str) -> None:
+        if self._closed or not is_instance(key):
             return
-        st = self._panels.state(site_id)
-        d = self._docked
+        key = key_of(key)
+        st = self._panels.state(key)
+        mine = [d for d in self._docked.values() if d.key == key]
         if st.presentation == S.DOCKED and st.strip:
-            if d is not None and (d.site, d.strip) != (site_id, st.strip):
-                self._close_docked(give_back=True)
-            if self._docked is None:
-                self._open_docked(site_id, st.strip)
-                if self._docked is None:
+            here = self._docked.get(st.strip)
+            if here is not None and here.key != key:
+                self._close_docked(st.strip, give_back=True)    # the other site's
+            for d in mine:
+                if d.strip != st.strip:
+                    self._close_docked(d.strip, give_back=True)
+            if st.strip not in self._docked:
+                self._open_docked(key, st.strip)
+                if st.strip not in self._docked:
                     return
-        elif d is not None and d.site == site_id:
+        else:
             # Popping out hands the keyboard to the new window, not the game.
-            self._close_docked(give_back=st.presentation != S.WINDOW)
+            for d in mine:
+                self._close_docked(d.strip, give_back=st.presentation != S.WINDOW)
         if st.presentation == S.WINDOW:
-            if site_id not in self._popped:
-                self._open_popped(site_id)
-        elif site_id in self._popped:
-            self._close_popped(site_id)
-        self._refresh(site_id)
+            if key not in self._popped:
+                self._open_popped(key)
+        elif key in self._popped:
+            self._close_popped(key)
+        self._refresh(key)
 
-    def _refresh(self, site_id: str) -> None:
-        """Every window that shows the site: the view, the page, the address."""
-        view = self._panels.page_view(site_id)
-        page = self._page(site_id)
-        address = address_line(self._panels.page_url(site_id))
+    def _refresh(self, key: str) -> None:
+        """Every window that shows the instance: the view, the page, the address."""
+        view = self._panels.page_view(key)
+        page = self._page(key)
+        address = address_line(self._panels.page_url(key))
         hosts = []
-        d = self._docked
-        if d is not None and d.site == site_id:
-            hosts.append(d.card.host)
-            d.card.set_address(address)
-        win = self._popped.get(site_id)
+        for d in self._docked.values():
+            if d.key == key:
+                hosts.append(d.card.host)
+                d.card.set_address(address)
+        win = self._popped.get(key)
         if win is not None:
             hosts.append(win.host)
             win.set_address(address)
-            win.set_can_dock(self._panels.can_dock(site_id))
+            win.set_can_dock(self._panels.can_dock(key))
         for host in hosts:
             host.set_view(view)
             self._park_page(host.set_page(page))
 
-    def _page(self, site_id: str):
+    def _page(self, key: str):
         """The engine's page widget, asked for afresh on every change and
-        never kept: an engine deletes it on Disconnect and at shutdown, and
-        has none until the site loads. None while the site is off or
-        unloaded (no third-party page exists before the player's opt-in)."""
-        st = self._panels.state(site_id)
+        never kept: an engine deletes it when the instance unloads, on
+        Disconnect and at shutdown, and has none until it loads. None while
+        the site is off or the instance unloaded (no third-party page exists
+        before the player's opt-in)."""
+        st = self._panels.state(key)
         if not st.connected or st.load == S.UNLOADED:
             return None
         try:
-            page = self._panels.page_widget(site_id)
+            page = self._panels.page_widget(key)
         except Exception as exc:  # noqa: BLE001
-            print(f"[WebPanels] page for {site_id} unavailable: {exc!r}")
+            print(f"[WebPanels] page for {key} unavailable: {exc!r}")
             return None
         if page is None or not _alive(page):
             return None
@@ -217,20 +245,20 @@ class WebPanelsPresenter(QObject):
             signal = getattr(page, "urlChanged", None)
             if signal is not None:
                 try:
-                    signal.connect(lambda *_a, sid=site_id: self._address_changed(sid))
+                    signal.connect(lambda *_a, k=key: self._address_changed(k))
                     page.setProperty(_HOOKED, True)
                 except Exception:  # noqa: BLE001
                     pass
         return page
 
-    def _address_changed(self, site_id: str) -> None:
+    def _address_changed(self, key: str) -> None:
         if self._closed:
             return
-        address = address_line(self._panels.page_url(site_id))
-        d = self._docked
-        if d is not None and d.site == site_id:
-            d.card.set_address(address)
-        win = self._popped.get(site_id)
+        address = address_line(self._panels.page_url(key))
+        for d in self._docked.values():
+            if d.key == key:
+                d.card.set_address(address)
+        win = self._popped.get(key)
         if win is not None:
             win.set_address(address)
 
@@ -242,54 +270,57 @@ class WebPanelsPresenter(QObject):
             page.setParent(self._park)
 
     def _strips_updated(self) -> None:
-        for sid, win in self._popped.items():
-            win.set_can_dock(self._panels.can_dock(sid))
+        for key, win in self._popped.items():
+            win.set_can_dock(self._panels.can_dock(key))
+            win.set_toon(self._panels.toon_label(key))
 
-    # -- the docked window ------------------------------------------------------------
+    # -- the docked windows: at most one per strip --------------------------------------
 
-    def _open_docked(self, site_id: str, strip: str) -> None:
+    def _open_docked(self, key: str, strip: str) -> None:
         host = self._panels.strip_host()
         strip_surface = host.surface(strip) if host is not None else None
         if strip_surface is None:
             self._panels.close_docked(strip)        # nothing to hang under
             return
-        st = self._panels.state(site_id)
-        card = DockedCard(site(site_id), strip_surface.strip.style_name(), st.panel_size)
+        st = self._panels.state(key)
+        card = DockedCard(site(site_of(key)), strip_surface.strip.style_name(), st.panel_size)
         surface = DockedSurface(strip_surface.strategy, strip_surface.backend, card, self._focus)
         # Presses and keys are watched on this window alone, as its native
         # window gets them (before the widget under the pointer does). Never
         # an application event filter: with one, the pointer events
         # QtWebEngine forwards to its internal window crash the process.
         filter_native_window(surface, self)
-        d = _Docked(site_id, strip, card, surface, strip_surface)
-        self._docked = d
+        d = _Docked(key, strip, card, surface, strip_surface)
+        self._docked[strip] = d
         panels = self._panels
-        card.pop_out_clicked.connect(lambda sid=site_id: panels.pop_out(sid))
-        card.browser_clicked.connect(lambda sid=site_id: panels.open_in_browser(sid))
-        card.close_clicked.connect(lambda sid=site_id: panels.close_site(sid))
-        card.resize_dragged.connect(self._resize_docked)
+        card.pop_out_clicked.connect(lambda k=key: panels.pop_out(k))
+        card.browser_clicked.connect(lambda k=key: panels.open_in_browser(k))
+        card.close_clicked.connect(lambda k=key: panels.close_window(k))
+        card.resize_dragged.connect(lambda w, h, s=strip: self._resize_docked(s, w, h))
         card.resize_released.connect(
-            lambda sid=site_id, c=card: panels.set_panel_size(sid, c.page_size()))
-        self._wire_host(card.host, site_id)
-        surface.close_requested.connect(lambda sid=site_id: panels.close_site(sid))
-        surface.minimized.connect(self._game_gone)
-        for signal, slot in ((strip_surface.presentation_changed, self._strip_presented),
-                             (strip_surface.geometry_applied, self._strip_moved)):
+            lambda k=key, c=card: panels.set_panel_size(site_of(k), c.page_size()))
+        self._wire_host(card.host, key)
+        surface.close_requested.connect(lambda k=key: panels.close_window(k))
+        surface.minimized.connect(lambda s=strip: self._game_gone(s))
+        presented = lambda shown, s=strip: self._strip_presented(s, shown)  # noqa: E731
+        moved = lambda s=strip: self._place_docked(s, fresh_screen=True)    # noqa: E731
+        for signal, slot in ((strip_surface.presentation_changed, presented),
+                             (strip_surface.geometry_applied, moved)):
             signal.connect(slot)
             d.connections.append((signal, slot))
         self._ensure_companion(getattr(host, "follower", None))
-        self._place_docked(fresh_screen=True)
+        self._place_docked(strip, fresh_screen=True)
         self._sync_watch()
 
-    def _wire_host(self, host, site_id: str) -> None:
+    def _wire_host(self, host, key: str) -> None:
         panels = self._panels
-        host.connect_clicked.connect(lambda sid=site_id: panels.connect_site(sid))
-        host.not_now_clicked.connect(lambda sid=site_id: panels.close_site(sid))
-        host.retry_clicked.connect(lambda sid=site_id: panels.retry(sid))
-        host.browser_clicked.connect(lambda sid=site_id: panels.open_in_browser(sid))
+        host.connect_clicked.connect(lambda k=key: panels.connect_site(site_of(k)))
+        host.not_now_clicked.connect(lambda k=key: panels.close_window(k))
+        host.retry_clicked.connect(lambda k=key: panels.retry(k))
+        host.browser_clicked.connect(lambda k=key: panels.open_in_browser(k))
 
-    def _close_docked(self, give_back: bool) -> None:
-        d, self._docked = self._docked, None
+    def _close_docked(self, strip: str, give_back: bool) -> None:
+        d = self._docked.pop(strip, None)
         if d is None:
             return
         for signal, slot in d.connections:
@@ -299,7 +330,7 @@ class WebPanelsPresenter(QObject):
                 pass
         try:
             card = d.card.card_rect().toAlignedRect()
-            self._docked_rect[d.site] = QRect(d.surface.mapToGlobal(card.topLeft()), card.size())
+            self._docked_rect[d.key] = QRect(d.surface.mapToGlobal(card.topLeft()), card.size())
         except RuntimeError:
             pass
         self._park_page(d.card.host.release_page())
@@ -311,53 +342,49 @@ class WebPanelsPresenter(QObject):
         d.surface.dismiss()
         self._sync_watch()
 
-    def _resize_docked(self, width: int, height: int) -> None:
-        d = self._docked
+    def _resize_docked(self, strip: str, width: int, height: int) -> None:
+        d = self._docked.get(strip)
         if d is not None:
             d.card.set_page_size(width, height)
-            self._place_docked()
+            self._place_docked(strip)
 
-    def _strip_moved(self) -> None:
-        self._place_docked(fresh_screen=True)
-
-    def _strip_presented(self, shown: bool) -> None:
-        d = self._docked
+    def _strip_presented(self, strip: str, shown: bool) -> None:
+        d = self._docked.get(strip)
         if d is None:
             return
         if shown:
-            self._place_docked(fresh_screen=True)
+            self._place_docked(strip, fresh_screen=True)
             return
         host = self._panels.strip_host()
         try:
-            absent = bool(host is not None and host.window_absent(d.strip))
+            absent = bool(host is not None and host.window_absent(strip))
         except Exception:  # noqa: BLE001
             absent = False
         if absent:
-            self._game_gone()               # minimised or closed: close
+            self._game_gone(strip)          # minimised or closed: close
         else:
             d.surface.conceal(immediate=True)   # moving or covered: wait
 
-    def _game_gone(self) -> None:
-        d = self._docked
-        if d is not None:
-            self._panels.close_docked(d.strip)
+    def _game_gone(self, strip: str) -> None:
+        if strip in self._docked:
+            self._panels.close_docked(strip)
 
-    def _place_docked(self, fresh_screen: bool = False) -> None:
-        d = self._docked
+    def _place_docked(self, strip: str, fresh_screen: bool = False) -> None:
+        d = self._docked.get(strip)
         if d is None:
             return
         strip_surface = d.strip_surface
         if not _alive(strip_surface):
-            self._panels.close_docked(d.strip)
+            self._panels.close_docked(strip)
             return
         if not strip_surface.is_presented():
             if d.surface.isVisible():
                 d.surface.conceal(immediate=True)
             return
-        anchor = self._panels.anchor_rect(d.site, d.strip)
+        anchor = self._panels.anchor_rect(d.site, strip)
         if anchor is None:
             # The emblem is gone (a narrow game window drops the group).
-            self._panels.close_docked(d.strip)
+            self._panels.close_docked(strip)
             return
         d.card.set_style(strip_surface.strip.style_name())
         if fresh_screen or d.screen is None:
@@ -418,21 +445,19 @@ class WebPanelsPresenter(QObject):
         except Exception:  # noqa: BLE001
             pass
 
+    def _shown(self) -> list[_Docked]:
+        return [d for d in self._docked.values() if d.surface.isVisible()]
+
     def _own_ids(self) -> list[int]:
-        d = self._docked
-        if d is not None and d.surface.isVisible():
-            return [int(d.surface.winId())]
-        return []
+        return [int(d.surface.winId()) for d in self._shown()]
 
     def _sweep(self, strategy, own) -> None:
-        d = self._docked
-        if d is not None and d.surface.isVisible():
+        for d in self._shown():
             d.surface.set_visible_region(
                 strategy.visible_region(d.surface.geometry(), d.strip, own, clip=False))
 
     def _refresh_presentation(self) -> None:
-        d = self._docked
-        if d is not None and d.surface.isVisible():
+        for d in self._shown():
             d.surface.refresh_presentation()
 
     # -- click away, and the keyboard ---------------------------------------------------
@@ -440,51 +465,58 @@ class WebPanelsPresenter(QObject):
     def _sync_watch(self) -> None:
         if self._closed:
             return
-        if self._docked is not None and self._panels.close_on_click_away():
+        if self._docked and self._panels.close_on_click_away():
             self._watch.watch(self._inside)
         else:
             self._watch.stop()
 
     def _inside(self, point: QPoint) -> bool:
-        """The docked card, or the emblem it hangs from (whose own click
-        toggles it)."""
-        d = self._docked
-        if d is None:
+        """In a docked card, or on any web emblem of any strip (whose own
+        click opens, swaps or closes a window). Several toons' windows are
+        used side by side: a press in one, or opening another, is not away
+        from the rest. Anywhere else (a game, another strip block, the
+        desktop) is away from all of them."""
+        if not self._docked:
             return True
-        card = d.card.card_rect().toAlignedRect().adjusted(0, -8, 0, 8)   # and its caret
-        if QRect(d.surface.mapToGlobal(card.topLeft()), card.size()).contains(point):
-            return True
-        anchor = self._panels.anchor_rect(d.site, d.strip)
-        return bool(anchor is not None and anchor.adjusted(-2, -2, 2, 2).contains(point))
+        for d in self._docked.values():
+            card = d.card.card_rect().toAlignedRect().adjusted(0, -8, 0, 8)   # and its caret
+            if QRect(d.surface.mapToGlobal(card.topLeft()), card.size()).contains(point):
+                return True
+        for strip in self._panels.strips():
+            for sid in self._panels.strip_sites(strip.game):
+                anchor = self._panels.anchor_rect(sid, strip.window_id)
+                if anchor is not None and anchor.adjusted(-2, -2, 2, 2).contains(point):
+                    return True
+        return False
 
     def _click_away(self) -> None:
-        d = self._docked
-        if d is None:
+        if not self._docked:
             return
         # The click went to another window: the keyboard follows the click.
         self._click_away_closing = True
         try:
-            self._panels.close_docked(d.strip)
+            self._panels.close_docked()
         finally:
             self._click_away_closing = False
 
     def eventFilter(self, obj, event) -> bool:
-        """The docked window's native window: a press inside takes the
+        """A docked window's native window: a press inside takes the
         keyboard; Esc closes it, before the page sees the key."""
         kind = event.type()
         if kind not in (QEvent.MouseButtonPress, QEvent.KeyPress):
             return False
-        d = self._docked
-        if d is None or not _alive(d.surface) or obj is not d.surface.windowHandle():
+        d = next((d for d in self._docked.values()
+                  if _alive(d.surface) and obj is d.surface.windowHandle()), None)
+        if d is None:
             return False
         if kind == QEvent.MouseButtonPress:
             self._focus.take(d.surface)
         elif event.key() == Qt.Key_Escape and not event.isAutoRepeat():
-            self._panels.close_site(d.site)
+            self._panels.close_window(d.key)
             return True
         return False
 
-    # -- popped out -----------------------------------------------------------------------
+    # -- popped out: any number, one per instance -------------------------------------------
 
     def _native_title_bar(self) -> bool:
         try:
@@ -492,29 +524,31 @@ class WebPanelsPresenter(QObject):
         except Exception:  # noqa: BLE001
             return False
 
-    def _open_popped(self, site_id: str) -> None:
-        st = self._panels.state(site_id)
-        win = PoppedWindow(site(site_id), native_title_bar=self._native_title_bar())
-        win.setGeometry(self._popped_geometry(site_id, st, win))
+    def _open_popped(self, key: str) -> None:
+        st = self._panels.state(key)
+        win = PoppedWindow(site(site_of(key)), native_title_bar=self._native_title_bar())
+        win.set_toon(self._panels.toon_label(key))
+        win.setGeometry(self._popped_geometry(key, st, win))
         panels = self._panels
-        win.dock_clicked.connect(lambda sid=site_id: panels.dock(sid))
-        win.browser_clicked.connect(lambda sid=site_id: panels.open_in_browser(sid))
-        win.close_requested.connect(lambda sid=site_id: panels.close_site(sid))
-        win.geometry_settled.connect(lambda sid=site_id: self._save_geometry(sid))
-        self._wire_host(win.host, site_id)
-        self._popped[site_id] = win
-        self._refresh(site_id)
+        win.dock_clicked.connect(lambda k=key: panels.dock(k))
+        win.browser_clicked.connect(lambda k=key: panels.open_in_browser(k))
+        win.close_requested.connect(lambda k=key: panels.close_window(k))
+        win.geometry_settled.connect(lambda k=key: self._save_geometry(k))
+        self._wire_host(win.host, key)
+        self._popped[key] = win
+        self._refresh(key)
         self._show_popped(win)
 
-    def _popped_geometry(self, site_id: str, st, win: PoppedWindow) -> QRect:
-        """Where it was last; else where the docked window was, at its size;
-        else the panel's size in the middle of the screen."""
+    def _popped_geometry(self, key: str, st, win: PoppedWindow) -> QRect:
+        """Where it was last; else where its docked window was, at its size;
+        else the panel's size in the middle of the screen, a step right and
+        down for each toon after the first."""
         if st.window_geometry is not None:
             x, y, w, h = st.window_geometry
             saved = QRect(x, y, w, h)
             if self._on_screen(saved):
                 return saved
-        was = self._docked_rect.get(site_id)
+        was = self._docked_rect.get(key)
         if was is not None:
             return was
         page_w, page_h = st.panel_size
@@ -522,7 +556,9 @@ class WebPanelsPresenter(QObject):
         screen = QGuiApplication.screenAt(QGuiApplication.primaryScreen().geometry().center()) \
             if QGuiApplication.primaryScreen() is not None else None
         area = screen.availableGeometry() if screen is not None else QRect(0, 0, 1280, 800)
-        return QRect(area.center() - QPoint(size.width() // 2, size.height() // 2), size)
+        step = CASCADE * slot_of(key)
+        return QRect(area.center() - QPoint(size.width() // 2, size.height() // 2)
+                     + QPoint(step, step), size)
 
     @staticmethod
     def _on_screen(rect: QRect) -> bool:
@@ -530,24 +566,24 @@ class WebPanelsPresenter(QObject):
         monitor may have gone)."""
         return QGuiApplication.screenAt(rect.center()) is not None
 
-    def _save_geometry(self, site_id: str) -> None:
-        win = self._popped.get(site_id)
+    def _save_geometry(self, key: str) -> None:
+        win = self._popped.get(key)
         if win is None or not win.isVisible() or win.isMaximized() or win.isMinimized():
             return
         g = win.geometry()
-        self._panels.set_window_geometry(site_id, (g.x(), g.y(), g.width(), g.height()))
+        self._panels.set_window_geometry(key, (g.x(), g.y(), g.width(), g.height()))
 
-    def _close_popped(self, site_id: str) -> None:
-        win = self._popped.get(site_id)
+    def _close_popped(self, key: str) -> None:
+        win = self._popped.get(key)
         if win is None:
             return
-        self._save_geometry(site_id)
-        self._popped.pop(site_id, None)
+        self._save_geometry(key)
+        self._popped.pop(key, None)
         self._park_page(win.host.release_page())
         win.dispose()
 
-    def _raise(self, site_id: str) -> None:
-        win = self._popped.get(site_id)
+    def _raise(self, key: str) -> None:
+        win = self._popped.get(key_of(key))
         if win is None:
             return
         if win.isMinimized():
@@ -609,10 +645,10 @@ class WebPanelsPresenter(QObject):
         if self._closed:
             return
         self._watch.shutdown()
-        if self._docked is not None:
-            self._close_docked(give_back=False)
-        for sid in list(self._popped):
-            self._close_popped(sid)
+        for strip in list(self._docked):
+            self._close_docked(strip, give_back=False)
+        for key in list(self._popped):
+            self._close_popped(key)
         self._closed = True
         self._drop_companion()
         for child in list(self._park.children()):

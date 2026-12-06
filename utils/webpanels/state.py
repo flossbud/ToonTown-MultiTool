@@ -1,9 +1,19 @@
-"""What MultiTool knows about each site, and the button it makes.
+"""What MultiTool knows about each site and each toon's instance of it, and
+the button it makes.
 
-Web panels handoff, section 8. Pure: no Qt, no web engine. The persisted
-part goes through the SettingsManager (get / set), one dict per site under
-WEB_PANELS_SITES; the runtime part (load, presentation) lives only in the
-controller.
+Web panels handoff, section 8. Pure: no Qt, no web engine.
+
+Each toon has its own instance of each site (utils/webpanels/sites.py,
+instance_key). What the player sets is per site: switched on (connected),
+the button on strips, the docked window's size, and the two app-wide
+switches. What happens is per instance: its page loads, shows docked or
+popped out, and its popped-out window has its own place. The state of an
+instance is the two together (merged): a SiteState whose load,
+presentation, strip and window_geometry are the instance's.
+
+The persisted part goes through the SettingsManager (get / set), one dict
+per site under WEB_PANELS_SITES, with each instance's window place under
+"windows" by slot; the runtime part lives only in the controller.
 """
 from __future__ import annotations
 
@@ -55,13 +65,15 @@ PANEL_SIZE_MAX = (720, 900)
 
 @dataclass(frozen=True)
 class SiteState:
-    # Persisted.
+    """A site's settings; merged with an instance (merged()), also that
+    instance's state."""
+    # The site's, persisted.
     show_on_strips: bool = True
     connected: bool = False
     account: str | None = None
     panel_size: tuple[int, int] = PANEL_SIZE_DEFAULT
-    window_geometry: tuple[int, int, int, int] | None = None
-    # Runtime only.
+    # The instance's (in a merged state).
+    window_geometry: tuple[int, int, int, int] | None = None   # persisted, per slot
     load: str = UNLOADED
     presentation: str = BACKGROUND
     strip: str | None = None       # the window id it is docked under
@@ -73,8 +85,30 @@ class SiteState:
         return self.presentation == DOCKED and self.strip == str(strip)
 
 
-PERSISTED = ("show_on_strips", "connected", "account", "panel_size",
-             "window_geometry")
+@dataclass(frozen=True)
+class Instance:
+    """One toon's instance of a site: what happens to it."""
+    load: str = UNLOADED
+    presentation: str = BACKGROUND
+    strip: str | None = None       # the window id it is docked under
+    window_geometry: tuple[int, int, int, int] | None = None
+
+    def with_(self, **changes) -> "Instance":
+        return replace(self, **changes)
+
+
+INSTANCE_FIELDS = ("load", "presentation", "strip", "window_geometry")
+
+
+def merged(site_state: SiteState, instance: Instance) -> SiteState:
+    """An instance's state: its site's settings with its own load,
+    presentation, strip and window place."""
+    return site_state.with_(**{f: getattr(instance, f) for f in INSTANCE_FIELDS})
+
+
+# The site fields written to settings.json (the window places are written
+# per instance, under "windows").
+PERSISTED = ("show_on_strips", "connected", "account", "panel_size")
 
 
 @dataclass(frozen=True)
@@ -168,32 +202,50 @@ def _ints(value, count: int):
         return None
 
 
+def _geometry(value):
+    geometry = _ints(value, 4)
+    return geometry if geometry and geometry[2] > 0 and geometry[3] > 0 else None
+
+
 def from_saved(raw) -> SiteState:
-    """A SiteState from what settings.json holds for one site. Anything
+    """A site's settings from what settings.json holds for it. Anything
     missing or malformed falls back to its default."""
     raw = raw if isinstance(raw, dict) else {}
     account = raw.get("account")
     account = account.strip() if isinstance(account, str) and account.strip() else None
     size = _ints(raw.get("panel_size"), 2)
-    geometry = _ints(raw.get("window_geometry"), 4)
     connected = raw.get("connected") is True
     return SiteState(
         show_on_strips=raw.get("show_on_strips", True) is not False,
         connected=connected,
         account=account if connected else None,
         panel_size=clamp_panel_size(*size) if size else PANEL_SIZE_DEFAULT,
-        window_geometry=geometry if geometry and geometry[2] > 0 and geometry[3] > 0 else None,
     )
 
 
-def to_saved(state: SiteState) -> dict:
+def windows_from_saved(raw) -> dict[int, tuple[int, int, int, int]]:
+    """Each instance's popped-out window place, by slot. A place saved
+    before instances (one per site) becomes Toon 1's."""
+    raw = raw if isinstance(raw, dict) else {}
+    out: dict[int, tuple[int, int, int, int]] = {}
+    windows = raw.get("windows")
+    if isinstance(windows, dict):
+        for slot, value in windows.items():
+            geometry = _geometry(value)
+            if str(slot).isdigit() and geometry is not None:
+                out[int(slot)] = geometry
+    elif _geometry(raw.get("window_geometry")) is not None:
+        out[0] = _geometry(raw.get("window_geometry"))
+    return out
+
+
+def to_saved(state: SiteState, windows: dict | None = None) -> dict:
     return {
         "show_on_strips": bool(state.show_on_strips),
         "connected": bool(state.connected),
         "account": state.account if state.connected else None,
         "panel_size": list(state.panel_size),
-        "window_geometry": (list(state.window_geometry)
-                            if state.window_geometry is not None else None),
+        "windows": {str(slot): list(g) for slot, g in sorted((windows or {}).items())},
     }
 
 
@@ -203,13 +255,22 @@ def load_sites(settings) -> dict[str, SiteState]:
     return {sid: from_saved(raw.get(sid)) for sid in SITE_IDS}
 
 
-def save_site(settings, site_id: str, state: SiteState) -> None:
-    """Write one site's persisted part, leaving the other sites' as saved."""
+def load_windows(settings) -> dict[str, dict[int, tuple[int, int, int, int]]]:
+    raw = _get(settings, sk.WEB_PANELS_SITES, None)
+    raw = raw if isinstance(raw, dict) else {}
+    return {sid: windows_from_saved(raw.get(sid)) for sid in SITE_IDS}
+
+
+def save_site(settings, site_id: str, state: SiteState, windows: dict | None = None) -> None:
+    """Write one site's persisted part and its instances' window places
+    (as saved when `windows` is None), leaving the other sites' as saved."""
     if settings is None:
         return
     raw = _get(settings, sk.WEB_PANELS_SITES, None)
     out = {k: dict(v) for k, v in raw.items() if isinstance(v, dict)} if isinstance(raw, dict) else {}
-    saved = to_saved(state)
+    if windows is None:
+        windows = windows_from_saved(out.get(site_id))
+    saved = to_saved(state, windows)
     if out.get(site_id) == saved:
         return
     out[site_id] = saved
