@@ -26,7 +26,7 @@ import sys
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QWidget
 
 from utils.strips.attach import pick_attach_strategy
 from utils.strips.popovers.placement import CENTER, place_popover
@@ -118,9 +118,6 @@ class WebPanelsPresenter(QObject):
         panels.raise_requested.connect(self._raise)
         panels.options_changed.connect(self._sync_watch)
         panels.strips_updated.connect(self._strips_updated)
-        app = QApplication.instance()
-        if app is not None:
-            app.installEventFilter(self)
         self._stamp(popped_mode)
         for sid in SITE_IDS:
             self._sync(sid)
@@ -258,6 +255,12 @@ class WebPanelsPresenter(QObject):
         st = self._panels.state(site_id)
         card = DockedCard(site(site_id), strip_surface.strip.style_name(), st.panel_size)
         surface = DockedSurface(strip_surface.strategy, strip_surface.backend, card, self._focus)
+        # Presses and keys are watched on this window alone, as its native
+        # window gets them (before the widget under the pointer does). Never
+        # an application event filter: with one, the pointer events
+        # QtWebEngine forwards to its internal window crash the process.
+        surface.winId()
+        surface.windowHandle().installEventFilter(self)
         d = _Docked(site_id, strip, card, surface, strip_surface)
         self._docked = d
         panels = self._panels
@@ -466,22 +469,17 @@ class WebPanelsPresenter(QObject):
             self._click_away_closing = False
 
     def eventFilter(self, obj, event) -> bool:
+        """The docked window's native window: a press inside takes the
+        keyboard; Esc closes it, before the page sees the key."""
         kind = event.type()
         if kind not in (QEvent.MouseButtonPress, QEvent.KeyPress):
             return False
         d = self._docked
-        if d is None or not isinstance(obj, QWidget):
-            return False
-        try:
-            mine = obj.window() is d.surface
-        except RuntimeError:
-            return False
-        if not mine:
+        if d is None or not _alive(d.surface) or obj is not d.surface.windowHandle():
             return False
         if kind == QEvent.MouseButtonPress:
             self._focus.take(d.surface)
         elif event.key() == Qt.Key_Escape and not event.isAutoRepeat():
-            # Esc with the window focused closes it, before the page sees it.
             self._panels.close_site(d.site)
             return True
         return False
@@ -610,9 +608,6 @@ class WebPanelsPresenter(QObject):
         before the engine shuts down (it owns them)."""
         if self._closed:
             return
-        app = QApplication.instance()
-        if app is not None:
-            app.removeEventFilter(self)
         self._watch.shutdown()
         if self._docked is not None:
             self._close_docked(give_back=False)
