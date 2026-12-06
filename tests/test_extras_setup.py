@@ -1,0 +1,331 @@
+"""The setup steps after Continue (README section 8): one per site switched on
+and not connected, in the same window, with the site's real page lent to the
+step. Driven by the web panels' fake engine (utils/webpanels/panels.py)."""
+import os
+
+os.environ.setdefault("TTMT_NO_VENV_REEXEC", "1")
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtGui import QColor
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QWidget
+
+from utils.extras.flow import ENV, ExtrasFlow
+from utils.webpanels import state as S
+from utils.webpanels.panels import SETUP_SLOT
+from utils.widgets.extras.setup_step import BOX_RADIUS, SetupStep
+
+
+class _Settings:
+    def __init__(self, data=None, loaded=()):
+        self.data = dict(data or {})
+        self.loaded_keys = frozenset(loaded)
+
+    def get(self, key, default=None):
+        return self.data.get(key, default)
+
+    def set(self, key, value):
+        self.data[key] = value
+
+
+class _Arranger:
+    def available(self):
+        return True
+
+
+def _wait(qapp, cond, ms=2000):
+    for _ in range(ms // 5):
+        if cond():
+            return True
+        QTest.qWait(5)
+    return cond()
+
+
+@pytest.fixture
+def made(qapp):
+    flows = []
+    yield flows
+    for flow, panels in flows:
+        flow.shutdown()
+        if flow.screen is not None:
+            flow.screen.close()
+            flow.screen.deleteLater()
+        panels.shutdown()
+    qapp.processEvents()
+
+
+class _Host:
+    """The strips: (window id, game, session slot, toon name) of each."""
+
+    def __init__(self, order=()):
+        self.rows = list(order)
+
+    def order(self):
+        return list(self.rows)
+
+    def anchor_rect(self, site_id, strip):
+        return None
+
+    def surface(self, strip):
+        return None
+
+
+def _steps(made, sites=("toonhq", "ttrtracker"), force="1", pins=None, games=(),
+           ports=None, settings=None):
+    """A new player switches `sites` on and presses Continue, with `games`
+    (strip rows) open on `ports` (window id -> Companion port)."""
+    from utils.webpanels.panels import FakeWebPanels
+    panels = FakeWebPanels(settings or _Settings(),
+                           pins={"toonhq": "not_connected"} if pins is None else pins,
+                           load_ms=5, port_map=lambda: dict(ports or {}))
+    if games:
+        panels.set_strip_host(_Host(games))
+        panels.strips_changed()
+        panels.start()
+    flow = ExtrasFlow(_Settings(), panels, _Arranger(), environ={ENV: force})
+    made.append((flow, panels))
+    flow.start()
+    flow.screen.resize(880, 776)
+    flow.screen.show()
+    for sid in sites:
+        flow.widget.tile(sid).click()
+    flow.widget.press_continue()
+    return flow, panels
+
+
+def test_both_sites_run_two_steps_toonhq_first(qapp, made, capsys):
+    flow, panels = _steps(made)
+    step = flow.step
+    assert flow.active() and step.site_id == "toonhq"
+    assert flow.screen.currentWidget() is step and flow.widget is None
+    assert (step.title(), step.step_text(), step.next_button.text()) == (
+        "Set up ToonHQ", "1 of 2", "Next: TTR Tracker")
+    # Switched on by Continue: connected, Toon 1's page loading.
+    assert panels.site_state("toonhq").connected is True
+    assert panels.state("toonhq@99").load == S.LOADING
+    assert step.host.view() == S.V_LOADING
+    assert "[Extras] setup toonhq: shown (1 of 2), page of toonhq@99" in capsys.readouterr().out
+    # The page arrives in the step, its address above it.
+    assert _wait(qapp, lambda: step.host.view() == S.V_LIVE)
+    page = panels.page_widget("toonhq@99")
+    assert step.host.page() is page and page.isVisible()
+    assert step.address.address() == panels.page_url("toonhq@99")
+
+
+def test_next_keeps_the_site_connected_and_frees_its_page(qapp, made, capsys):
+    flow, panels = _steps(made)
+    assert _wait(qapp, lambda: flow.step.host.page() is not None)
+    flow.step.next_button.click()
+    assert panels.site_state("toonhq").connected is True
+    assert panels.state("toonhq@99").load == S.UNLOADED       # no game: nothing kept
+    step = flow.step
+    assert (step.site_id, step.step_text(), step.next_button.text()) == (
+        "ttrtracker", "2 of 2", "Finish")
+    out = capsys.readouterr().out
+    assert "[Extras] setup toonhq: next; connected" in out
+    assert "[Extras] setup ttrtracker: shown (2 of 2), page of ttrtracker@99" in out
+
+
+def test_the_step_page_is_at_a_seat_no_strip_takes(qapp, made):
+    flow, panels = _steps(made, sites=("toonhq",))
+    assert flow._step_key == f"toonhq@{SETUP_SLOT}" and SETUP_SLOT >= 4
+
+
+def test_a_tracker_page_in_a_step_is_bound_to_no_game(qapp, made, capsys):
+    """Condition 1: with a Rewritten game open on seat 0 (port 1547) the
+    step's TTR Tracker page still reaches no game, and is never re-bound."""
+    games = [("11", "ttr", 0, "Flossbud")]
+    flow, panels = _steps(made, sites=("ttrtracker",), games=games, ports={"11": 1547})
+    key = flow._step_key
+    assert panels.game_port("ttrtracker@0") == 1547          # the toon's own copy
+    assert panels.game_port(key) is None
+    assert f"fake: loading {key} (game port None)" in capsys.readouterr().out
+    assert _wait(qapp, lambda: panels.state(key).load != S.LOADING)
+    panels._refresh_ports()
+    assert all(k != key for k, _port in panels.ports_told)
+
+
+def test_a_page_arriving_never_takes_the_keyboard(qapp, made, monkeypatch):
+    """Condition 3: the keyboard stays on what had it, even when that was a
+    button on a card the stack hides as the page arrives."""
+    flow, panels = _steps(made, sites=("toonhq",))
+    flow.screen.activateWindow()
+    step = flow.step
+    monkeypatch.setattr(panels, "page_view", lambda key: S.V_ERROR)
+    flow._refresh_step()
+    retry = step.host.card(S.V_ERROR).primary
+    retry.setFocus()
+    qapp.processEvents()
+    assert retry.hasFocus()
+    monkeypatch.undo()
+    assert _wait(qapp, lambda: step.host.view() == S.V_LIVE)
+    page = step.host.page()
+    focus = qapp.focusWidget()
+    assert focus is step.next_button
+    assert not (focus is page or page.isAncestorOf(focus))
+    # A click in the page gives it the keyboard; a refresh keeps it there.
+    page.setFocus()
+    flow._refresh_step()
+    assert qapp.focusWidget() is page or page.isAncestorOf(qapp.focusWidget())
+
+
+def test_waiting_for_the_game_shows_the_page_not_the_allow_card(qapp, made):
+    flow, panels = _steps(made, sites=("ttrtracker",))
+    assert _wait(qapp, lambda: panels.state("ttrtracker@99").load == S.NEEDS_ALLOW)
+    assert flow.step.host.view() == S.V_LIVE and flow.step.host.page() is not None
+
+
+def test_skip_leaves_the_site_on_but_not_connected(qapp, made, capsys):
+    flow, panels = _steps(made, sites=("ttrtracker",))
+    done = []
+    flow.finished.connect(lambda: done.append(1))
+    step = flow.step
+    assert (step.step_text(), step.next_button.text()) == ("", "Finish")
+    assert _wait(qapp, lambda: step.host.page() is not None)
+    step.skip_button.click()
+    st = panels.site_state("ttrtracker")
+    assert (st.show_on_strips, st.connected) == (True, False)
+    assert _nothing_loaded(panels, "ttrtracker")
+    assert done == [1] and not flow.active() and flow.step is None
+    out = capsys.readouterr().out
+    assert "[Extras] setup ttrtracker: skipped; switched on, not connected" in out
+    assert out.rstrip().endswith("[Extras] chooser done: launcher")
+
+
+def _nothing_loaded(panels, sid):
+    return (not panels.site_state(sid).connected
+            and all(panels.page_widget(k) is None and panels.state(k).load == S.UNLOADED
+                    for k in panels.keys(sid)))
+
+
+def test_closing_the_window_mid_step_is_skip_for_the_rest(qapp, made, capsys):
+    """Condition 2: the window steps aside while games are up; the step and
+    those after it count as Skip and nothing of those sites stays loaded."""
+    flow, panels = _steps(made, games=[("11", "ttr", 0, "Flossbud")])
+    done = []
+    flow.finished.connect(lambda: done.append(1))
+    assert _wait(qapp, lambda: flow.step.host.page() is not None)
+    flow.window_closed()
+    assert done == [1] and not flow.active() and flow.step is None
+    for sid in ("toonhq", "ttrtracker"):
+        assert panels.site_state(sid).show_on_strips is True
+        assert _nothing_loaded(panels, sid), sid
+    assert ("[Extras] setup: window closed; counted as Skip for toonhq,ttrtracker "
+            "(switched on, not connected)") in capsys.readouterr().out
+
+
+def test_quitting_mid_step_is_skip_and_leaves_nothing(qapp, made, capsys):
+    flow, panels = _steps(made)
+    flow.step.next_button.click()                     # ToonHQ connected
+    assert _wait(qapp, lambda: flow.step.host.page() is not None)
+    done = []
+    flow.finished.connect(lambda: done.append(1))
+    flow.shutdown()
+    assert done == [] and not flow.active()           # the app is going: no launcher
+    assert panels.site_state("toonhq").connected is True
+    assert _nothing_loaded(panels, "ttrtracker")
+    assert "app quitting; counted as Skip for ttrtracker" in capsys.readouterr().out
+
+
+def test_closing_before_continue_changes_nothing(qapp, made):
+    from utils.webpanels.panels import FakeWebPanels
+    panels = FakeWebPanels(_Settings(), pins={"toonhq": "not_connected"}, load_ms=5)
+    settings = _Settings()
+    flow = ExtrasFlow(settings, panels, _Arranger(), environ={ENV: "1"})
+    made.append((flow, panels))
+    flow.start()
+    flow.widget.tile("toonhq").click()
+    flow.window_closed()
+    flow.shutdown()
+    assert flow.active() and flow.widget is not None   # still there when it comes back
+    assert settings.data == {} and not panels.site_state("toonhq").connected
+
+
+def test_dry_shows_the_steps_and_connects_nothing(qapp, made, capsys):
+    flow, panels = _steps(made, force="dry")
+    assert flow.step.site_id == "toonhq"
+    QTest.qWait(30)
+    assert panels.site_state("toonhq").connected is False
+    assert flow.step.host.page() is None
+    assert "(dry: not connected, no page)" in capsys.readouterr().out
+    flow.step.next_button.click()
+    flow.step.next_button.click()
+    assert not flow.active()
+    assert panels.site_state("ttrtracker").connected is False
+
+
+def test_a_site_already_connected_gets_no_step(qapp, made):
+    flow, panels = _steps(made, sites=("toonhq",), pins={"toonhq": "ready"})
+    assert not flow.active() and flow.step is None
+
+
+def test_closing_the_app_mid_step_frees_the_page_before_the_engine_stops(qapp, made):
+    import shiboken6
+    flow, panels = _steps(made, sites=("toonhq",))
+    step = flow.step
+    assert _wait(qapp, lambda: step.host.page() is not None)
+    page = step.host.page()
+    flow.shutdown()
+    assert step.host.page() is None and not shiboken6.isValid(page)
+    panels.shutdown()                       # nothing left for the engine: no crash
+
+
+def test_open_in_browser_and_try_again_reach_the_panels(qapp, made, monkeypatch):
+    flow, panels = _steps(made, sites=("toonhq",))
+    opened, retried = [], []
+    monkeypatch.setattr(panels, "open_in_browser", lambda key: opened.append(key) or True)
+    monkeypatch.setattr(panels, "retry", lambda key: retried.append(key))
+    row = flow.step.address
+    QTest.mouseClick(row, Qt.LeftButton, pos=row.link_rect().center().toPoint())
+    flow.step.host.retry_clicked.emit()
+    assert opened == ["toonhq@99"] and retried == ["toonhq@99"]
+    assert flow.active()                    # the step stays
+
+
+# ── the step's look ─────────────────────────────────────────────────────────
+
+def _step(qapp, sid="toonhq", dark=True):
+    step = SetupStep(sid, 0, 2, "TTR Tracker", dark)
+    step.resize(880, 776)
+    page = QWidget()
+    page.setStyleSheet("background: #ff0000;")
+    step.host.set_view(S.V_LIVE)
+    step.host.set_page(page)
+    step.show()
+    qapp.processEvents()
+    return step
+
+
+def test_the_box_corners_clip_the_page(qapp):
+    step = _step(qapp)
+    img = step.grab().toImage()
+    box = step.box_rect()
+    corner = img.pixelColor(int(box.x() + 2), int(box.bottom() - 2))
+    middle = img.pixelColor(int(box.center().x()), int(box.bottom() - 2))
+    assert middle == QColor("#ff0000")
+    assert corner != QColor("#ff0000")
+    assert BOX_RADIUS == 12.0
+
+
+def test_the_head_band_is_the_stage_and_the_footer_names_settings(qapp):
+    step = _step(qapp)
+    band = step.grab().toImage().pixelColor(step.width() // 2, 4)
+    assert band.blue() > band.red() + 30
+    assert step.footer.text() == "Skip it and connect later in Settings › Integrations."
+    assert step.address.address() == "https://toonhq.org/groups/"
+    tracker = _step(qapp, "ttrtracker", dark=False)
+    assert tracker.address.address() == "https://ttrtracker.com"
+    assert tracker.footer.geometry().bottom() == tracker.height() - 1
+
+
+def test_the_page_takes_the_rest_of_the_box(qapp):
+    step = _step(qapp)
+    box = step.box_rect()
+    host = step.host.geometry()
+    assert host.left() == int(box.x() + 1) and host.width() == int(box.width() - 2)
+    assert step.address.geometry().bottom() < host.top()
+    assert host.bottom() <= box.bottom()
+    p = step.host.mapTo(step, QPoint(host.width() // 2, host.height() // 2))
+    assert step.grab().toImage().pixelColor(p) == QColor("#ff0000")

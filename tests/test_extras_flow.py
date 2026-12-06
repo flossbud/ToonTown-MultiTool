@@ -95,7 +95,8 @@ def test_webp_plays_here(qapp):
 def test_continue_writes_the_changes_and_the_presented_list(qapp, capsys):
     settings = _Settings()
     flow, panels = _flow(settings)
-    widget = flow.start()
+    flow.start()
+    widget = flow.widget
     widget.tile("click_sync").click()
     widget.tile("arrange_windows").click()
     capsys.readouterr()
@@ -118,7 +119,8 @@ def test_continue_writes_the_changes_and_the_presented_list(qapp, capsys):
 def test_dry_writes_nothing(qapp, capsys):
     settings = _Settings()
     flow, panels = _flow(settings, force="dry")
-    widget = flow.start()
+    flow.start()
+    widget = flow.widget
     widget.tile("click_sync").click()
     widget.press_continue()
     assert settings.data == {} and panels.shown == {}
@@ -131,7 +133,8 @@ def test_keep_alive_switched_on_asks_and_a_yes_turns_it_on(qapp, capsys):
     flow, _ = _flow(settings)
     asked = []
     flow.ask_consent = lambda: asked.append(1) or True
-    widget = flow.start()
+    flow.start()
+    widget = flow.widget
     widget.tile("keep_alive").click()
     widget.press_continue()
     assert asked == [1]
@@ -147,7 +150,8 @@ def test_declining_the_consent_leaves_keep_alive_off(qapp, capsys):
     settings = _Settings()
     flow, _ = _flow(settings)
     flow.ask_consent = lambda: False
-    widget = flow.start()
+    flow.start()
+    widget = flow.widget
     widget.tile("keep_alive").click()
     widget.press_continue()
     assert settings.data.get(sk.KEEP_ALIVE_ENABLED) is None
@@ -159,7 +163,8 @@ def test_consent_already_given_is_not_asked_again(qapp):
     settings = _Settings({sk.KEEP_ALIVE_CONSENT_ACKNOWLEDGED: True})
     flow, _ = _flow(settings)
     flow.ask_consent = lambda: pytest.fail("asked twice")
-    widget = flow.start()
+    flow.start()
+    widget = flow.widget
     widget.tile("keep_alive").click()
     widget.press_continue()
     assert settings.data[sk.KEEP_ALIVE_ENABLED] is True
@@ -169,7 +174,8 @@ def test_enter_continues(qapp):
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
     flow, _ = _flow(_Settings())
-    widget = flow.start()
+    flow.start()
+    widget = flow.widget
     widget.resize(880, 748)
     widget.show()
     QTest.keyClick(widget.tile("click_sync"), Qt.Key_Return)
@@ -216,7 +222,8 @@ def test_continue_on_an_alpha2_file_never_resets_a_choice(qapp, tmp_path, monkey
     settings = _manager(tmp_path, monkeypatch, ALPHA2)
     flow, _ = _flow(settings, force="1")
     flow.ask_consent = lambda: pytest.fail("keep-alive was already on")
-    widget = flow.start()
+    flow.start()
+    widget = flow.widget
     assert widget.tile("keep_alive").isChecked()
     widget.press_continue()
     assert settings.get(sk.KEEP_ALIVE_ENABLED) is True
@@ -236,7 +243,8 @@ def test_closing_without_continue_writes_nothing(qapp, tmp_path, monkeypatch):
     settings = _manager(tmp_path, monkeypatch, ALPHA2)
     before = (tmp_path / "config" / "settings.json").read_text()
     flow, _ = _flow(settings, force="1")
-    widget = flow.start()
+    flow.start()
+    widget = flow.widget
     widget.tile("click_sync").click()
     widget.close()
     assert settings.get(sk.EXTRAS_PRESENTED) is None

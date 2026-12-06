@@ -249,9 +249,9 @@ class LaunchpadWindow(QMainWindow):
 
         root.addWidget(self.launch_tab, 1)
         # In front of the launcher until Continue: the launcher waits hidden.
-        chooser = self.extras.start()
-        if chooser is not None:
-            root.addWidget(chooser, 1)
+        extras_screen = self.extras.start()
+        if extras_screen is not None:
+            root.addWidget(extras_screen, 1)
             self.launch_tab.hide()
             self.header.set_sheet_buttons_shown(False)
 
@@ -302,6 +302,7 @@ class LaunchpadWindow(QMainWindow):
         # engine can show a site.
         from utils.webpanels.presenter import create_presenter
         self.web_presenter = create_presenter(self.web_panels, self.settings_manager, parent=self)
+        self.extras.presenter = self.web_presenter      # the setup steps lend it pages
         self.web_panels.start()
 
         self._build_lifecycle_and_tray()
@@ -1398,6 +1399,7 @@ class LaunchpadWindow(QMainWindow):
         for label, attribute, method in (
             ("strips", "strips", "shutdown"),
             ("arranger", "arranger", "shutdown"),
+            ("extras", "extras", "shutdown"),             # a setup step's page goes back
             ("web_presenter", "web_presenter", "shutdown"),
             ("web_panels", "web_panels", "shutdown"),
             ("tray", "tray", "shutdown"),
@@ -1487,6 +1489,11 @@ class LaunchpadWindow(QMainWindow):
                 # Game windows (or launches) are still up: the window steps
                 # aside, the app keeps running behind the strips and tray.
                 event.ignore()
+                # A setup step still up counts as Skip: no page of a site
+                # left unconnected stays loaded in the hidden window.
+                extras = getattr(self, "extras", None)
+                if extras is not None:
+                    extras.window_closed()
                 self._run_lifecycle(commands, "closed while toons are up")
                 print(f"[closeEvent] kept running pid={os.getpid()}")
                 return

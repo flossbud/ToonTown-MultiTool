@@ -71,6 +71,19 @@ class Strip(NamedTuple):
     toon: int = 0
 
 
+# The extras chooser's setup step (utils/extras/flow.py) shows each site's
+# page in the main window from an instance at this seat. No strip ever sits
+# here (seats are 0 to MAX_TOONS - 1), and game_port() answers None for it
+# whatever the strips do: a TTR Tracker page it loads is bound to no game, so
+# it opens no socket to one, and Next can free it (close_window: no strip).
+SETUP_SLOT = 99
+
+
+def setup_key(site_id: str) -> str:
+    """The setup step's instance of `site_id`."""
+    return instance_key(site_id, SETUP_SLOT)
+
+
 def key_of(key) -> str:
     """The instance key, normalised: a bare site id is its first instance
     ("toonhq" is "toonhq@0")."""
@@ -215,6 +228,8 @@ class WebPanels(QObject):
     def toon_label(self, key: str) -> str:
         """Which toon an instance is: the toon's name, else "Toon N"."""
         key = key_of(key)
+        if slot_of(key) == SETUP_SLOT:
+            return "Setup"
         strip = self._strip_of_slot(slot_of(key))
         if strip is not None:
             return strip.name or f"Toon {strip.toon + 1}"
@@ -248,8 +263,8 @@ class WebPanels(QObject):
 
     def _port_for(self, key: str, current: dict | None) -> int | None:
         """game_port(), with the map already read (None: read it now)."""
-        if not is_instance(key):
-            return None
+        if not is_instance(key) or slot_of(key) == SETUP_SLOT:
+            return None                     # the setup step's: never a game's
         strip = self._strip_of_slot(slot_of(key))
         if strip is None:
             return None
@@ -448,6 +463,15 @@ class WebPanels(QObject):
         """(key, strip) of every docked window."""
         return [(k, inst.strip) for k in self.keys()
                 if (inst := self._instances[k]).presentation == S.DOCKED and inst.strip]
+
+    def load(self, key: str) -> None:
+        """Load the instance now, though no strip window shows it: the extras
+        chooser's setup step lends the page of setup_key(site) to the main
+        window. Nothing while the site is off (no page of a site loads
+        before the player's opt-in) or once it is loading or loaded."""
+        key = key_of(key) if is_instance(key) else key
+        if self.available() and is_instance(key):
+            self._load_if_needed(key)
 
     def retry(self, key: str) -> None:
         """Can't load's Try again."""
