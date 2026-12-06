@@ -59,7 +59,7 @@ EXTRAS: tuple[Extra, ...] = (
     Extra(ARRANGE_WINDOWS, "Arrange game windows",
           "Tiles the game windows as toons launch: one fills the screen, "
           "two split it, and so on.",
-          default=True, colour="#1fb8a6", glyph="tiles",
+          default=True, colour="#43b862", glyph="tiles",
           picture="drawn:arrange", section=GAME_WINDOWS),
     Extra(TOONHQ, "ToonHQ",
           "Opens toonhq.org in a small window from the strip.",
