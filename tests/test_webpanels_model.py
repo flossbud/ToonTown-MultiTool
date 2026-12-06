@@ -753,8 +753,8 @@ def test_the_anchor_and_the_strips_come_from_the_strip_host(fake):
     panels.set_strip_host(host)
     assert panels.anchor_rect("toonhq", 1) == QRect(100, 50, 28, 28)
     assert panels.anchor_rect("ttrtracker", "3") is None    # not on a CC strip
-    assert panels.strips() == [("1", "ttr", 0, "Flossbud"), ("2", "ttr", 1, ""),
-                               ("3", "cc", 2, "")]
+    assert [s[:4] for s in panels.strips()] == [("1", "ttr", 0, "Flossbud"), ("2", "ttr", 1, ""),
+                                                ("3", "cc", 2, "")]
     assert panels.key_for("toonhq", "3") == "toonhq@2" and panels.key_for("toonhq", "9") is None
     panels.set_strip_host(Host([("8", "ttr"), ("9", "cc")]))     # no slots: their order
     assert [(s.window_id, s.slot) for s in panels.strips()] == [("8", 0), ("9", 1)]
@@ -764,6 +764,32 @@ def test_the_anchor_and_the_strips_come_from_the_strip_host(fake):
     panels.release_strip_host(host)
     assert panels.anchor_rect("toonhq", "1") is None
 
+
+def test_a_toon_keeps_its_copy_when_an_earlier_game_closes(fake):
+    """Session slots move up when a game closes. A strip's seat does not: the
+    second toon's open page stays its own, sign-in and all."""
+    panels = fake()
+    host = Host([("1", "ttr", 0, "Flossbud"), ("2", "ttr", 1, "Hector")])
+    panels.set_strip_host(host)
+    panels.connect_site("toonhq")
+    panels.strips_changed()
+    hector = panels.key_for("toonhq", "2")
+    assert hector == "toonhq@1"
+    panels.toggle("toonhq", "2")
+    assert panels.docked_on("2") == hector
+
+    host.strips = [("2", "ttr", 0, "Hector")]              # Flossbud's game closed
+    panels.strips_changed()
+    assert panels.key_for("toonhq", "2") == hector         # not Flossbud's copy
+    assert panels.docked_on("2") == hector                 # and its window stays
+    assert panels.toon_label(hector) == "Hector"
+    assert panels.lead_instance("toonhq") == hector
+
+    host.strips = [("2", "ttr", 0, "Hector"), ("7", "ttr", 1, "")]   # a game starts
+    panels.strips_changed()
+    assert panels.key_for("toonhq", "7") == "toonhq@0"     # the free seat
+    assert panels.toon_label("toonhq@0") == "Toon 2"       # named by its place
+    assert panels.key_for("toonhq", "2") == hector
 
 # ── instances: loading, and the game ports ─────────────────────────────────────
 
