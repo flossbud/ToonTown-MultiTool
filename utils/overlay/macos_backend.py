@@ -704,7 +704,7 @@ class MacOSOverlayBackend(OverlayBackend):
         except Exception:
             return False
 
-    def end_key_session(self, window) -> None:
+    def end_key_session(self, window, restore: bool = True) -> None:
         """Close the capture session: drop key-capability and hand keyboard
         focus back to the app the user was in. AppKit has no 'resign key'
         command - the reliable primitive is hiding the key window (key falls
