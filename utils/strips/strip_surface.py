@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import QPoint, QPointF, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import (QEasingCurve, QPoint, QPointF, QRect, QSize, Qt,
+                            QTimer, QVariantAnimation, Signal)
 from PySide6.QtGui import QRegion
 from PySide6.QtWidgets import QWidget
 
@@ -37,6 +38,10 @@ def strip_scale(environ=os.environ, size: str | None = None) -> float:
     except ValueError:
         return factor
     return (1.0 / active if 0.3 <= active <= 3.0 else 1.0) * factor
+
+
+# A double-click on the grip slides the strip back to its default place.
+RESET_SLIDE_MS = 150
 
 
 def strip_origin(client: QRect, row: QSize, row_offset, scale: float,
@@ -66,6 +71,9 @@ class StripSurface(QWidget):
     # What hangs off a strip closes or hides for the drag, as for a moving
     # game window, and anchors to the new place afterwards.
     dragging_changed = Signal(bool)
+    # The player moved the strip (a drag step or the reset slide), as
+    # opposed to its game window moving: gated platforms re-gate at once.
+    moved_by_player = Signal()
 
     # Read by the macOS backend when it picks a window level: anything that
     # is not the cluster's type gets the floating panel level.
@@ -112,6 +120,13 @@ class StripSurface(QWidget):
         self.strip.drag_moved.connect(self._drag_moved)
         self.strip.drag_finished.connect(self._drag_finished)
         self.strip.reset_requested.connect(self.reset_place)
+        self._slide = QVariantAnimation(self)
+        self._slide.setDuration(RESET_SLIDE_MS)
+        self._slide.setEasingCurve(QEasingCurve.OutCubic)
+        self._slide.valueChanged.connect(self._slide_step)
+        self._slide.finished.connect(self._slide_done)
+        self._slide_from: P.Place | None = None
+        self._slide_to: P.Place | None = None
         self.resize(self.strip.sizeHint())
 
     # -- what it shows ------------------------------------------------------
@@ -249,15 +264,60 @@ class StripSurface(QWidget):
         return self._place
 
     def set_place(self, place: P.Place | None) -> None:
+        self._slide.stop()
         self._place = None if place is None else P.Place(*place)
         self._apply_geometry()
 
     def reset_place(self) -> None:
-        """Back to the default place, top centre."""
-        self.set_place(None)
+        """Back to the default place, top centre: a 150 ms slide, or at once
+        under reduced motion, while hidden, or with no game window."""
+        client = self.client_logical()
+        if self._place is None or self._drag is not None:
+            return
+        if self.strip.motion_reduced() or client is None or not self.is_presented():
+            self.set_place(None)
+            self.moved_by_player.emit()
+            return
+        box = self.strip.box_size()
+        x, y = P.box_origin(client, self.strip.row_size().width(), box.width(),
+                            box.height(), self.strip.scale(), self._place)
+        self._slide_from = P.place_for(client, box.width(), box.height(), x, y)
+        self._slide_to = P.default_place(client, self.strip.row_size().width(),
+                                         box.width(), box.height(), self.strip.scale())
+        self._slide.stop()
+        self._slide.setStartValue(0.0)
+        self._slide.setEndValue(1.0)
+        self._slide.start()
+
+    def is_sliding(self) -> bool:
+        return self._slide.state() == QVariantAnimation.Running
+
+    def _slide_step(self, t) -> None:
+        a, b = self._slide_from, self._slide_to
+        if a is None or b is None or self._drag is not None:
+            return
+        t = float(t)
+        self._place = P.Place(a.fx + (b.fx - a.fx) * t, a.fy + (b.fy - a.fy) * t)
+        self._apply_geometry()
+        self.moved_by_player.emit()
+
+    def _slide_done(self) -> None:
+        if self._drag is not None or self._slide_to is None:
+            return
+        self._slide_from = self._slide_to = None
+        self._place = None              # exactly the default, not its fractions
+        self._apply_geometry()
+        self.moved_by_player.emit()
 
     def is_dragging(self) -> bool:
         return self._drag is not None
+
+    def grip_global(self) -> QRect | None:
+        """The grip in global logical px, while it shows."""
+        if not self.strip.grip_shown():
+            return None
+        local = self.strip.grip_rect().toAlignedRect()
+        return QRect(self.strip.mapToGlobal(local.topLeft()), local.size())
 
     def box_rect(self) -> QRect:
         """The row and the grip's room, global logical px."""
@@ -268,6 +328,9 @@ class StripSurface(QWidget):
     def _drag_started(self, press: QPointF) -> None:
         if self.client_logical() is None:
             return
+        if self.is_sliding():
+            self._slide.stop()          # the strip stays where the slide had it
+            self._slide_from = self._slide_to = None
         off = self.strip.row_offset()
         box = QPointF(self.pos()) + off
         self._drag = (box, QPointF(press))
@@ -283,6 +346,7 @@ class StripSurface(QWidget):
         size = self.strip.box_size()
         self._place = P.place_for(client, size.width(), size.height(), want.x(), want.y())
         self._apply_geometry()
+        self.moved_by_player.emit()
 
     def _drag_finished(self) -> None:
         if self._drag is None:

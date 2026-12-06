@@ -245,6 +245,12 @@ class StripWidget(QWidget):
         """Replace the reduced-motion test (tests; a host with its own rule)."""
         self._reduced_fn = fn
 
+    def motion_reduced(self) -> bool:
+        try:
+            return bool(self._reduced_fn())
+        except Exception:
+            return False
+
     def is_fading(self) -> bool:
         return self._fade_from is not None
 
@@ -850,12 +856,7 @@ class StripWidget(QWidget):
 
     def _fade_grip_to(self, target: float, ms: int) -> None:
         self._grip_fade.stop()
-        reduced = False
-        try:
-            reduced = bool(self._reduced_fn())
-        except Exception:
-            pass
-        if reduced or not self.isVisible():
+        if self.motion_reduced() or not self.isVisible():
             self._grip_opacity = target
             self.update()
             self._grip_fade_done()

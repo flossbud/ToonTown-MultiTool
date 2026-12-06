@@ -160,6 +160,11 @@ class StripFollower(QObject):
             surface.set_size_policy(self._size, self.scale() / settings_keys.float_strip_size_factor(self._size))
             surface.set_style(self._style)
             surface.set_game_window(wid)
+            if self._strategy.gated:
+                # A strip the player moves is re-gated at each step, not on
+                # the next sweep: its mask belongs to where it was.
+                surface.moved_by_player.connect(
+                    lambda wid=wid: self._regate(wid))
             self._surfaces[wid] = surface
             self._tracker.set_windows(self._surfaces)
         return surface
@@ -244,6 +249,11 @@ class StripFollower(QObject):
         except Exception:
             region = None
         surface.set_visible_region(region)
+
+    def _regate(self, wid: str) -> None:
+        surface = self._surfaces.get(wid)
+        if surface is not None and surface.isVisible():
+            self._gate_one(wid, surface, self.own_window_ids())
 
     def _sweep(self) -> None:
         own = self.own_window_ids()
