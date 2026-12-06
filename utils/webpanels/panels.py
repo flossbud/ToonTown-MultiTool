@@ -60,11 +60,14 @@ PORT_POLL_MS = 2000
 
 
 class Strip(NamedTuple):
-    """A toon's strip as the web panels see it."""
+    """A toon's strip as the web panels see it. `slot` is the strip's seat:
+    whose copy of a site it opens (see WebPanels.strips). `toon` is its place
+    in the session, which moves up when an earlier game closes."""
     window_id: str
     game: str
     slot: int
     name: str = ""
+    toon: int = 0
 
 
 def key_of(key) -> str:
@@ -121,6 +124,7 @@ class WebPanels(QObject):
         self._windows = S.load_windows(settings)          # site -> {slot: place}
         self._instances: dict[str, S.Instance] = {}
         self._host = None                  # the strips (set_strip_host)
+        self._seats: dict[str, int] = {}         # strip -> its seat while it lives
         self._slot_strips: dict[int, str] = {}   # slot -> strip, as last seen
         self._names: dict[int, str] = {}         # slot -> toon name, as last seen
         # Game ports: the map (window id -> port), how to rebuild it, each
@@ -212,15 +216,15 @@ class WebPanels(QObject):
         """Which toon an instance is: the toon's name, else "Toon N"."""
         key = key_of(key)
         strip = self._strip_of_slot(slot_of(key))
-        if strip is not None and strip.name:
-            return strip.name
+        if strip is not None:
+            return strip.name or f"Toon {strip.toon + 1}"
         return f"Toon {slot_of(key) + 1}"
 
     def lead_instance(self, site_id: str) -> str:
-        """Toon 1's instance: the lowest slot whose strip draws the site,
-        else slot 0 (no game open)."""
+        """Toon 1's instance: that of the first strip that draws the site,
+        else the first seat (no game open)."""
         slots = [s.slot for s in self.strips() if site(site_id).shows_for(s.game)]
-        return instance_key(site_id, min(slots) if slots else 0)
+        return instance_key(site_id, slots[0] if slots else 0)
 
     # -- what an engine supplies (besides the hooks at the end) --------------
 
@@ -513,19 +517,36 @@ class WebPanels(QObject):
             return None
 
     def strips(self) -> list[Strip]:
-        """Every strip, toon 1 first."""
+        """Every strip, toon 1 first, each with its seat.
+
+        A strip takes a seat when it appears and keeps it while its game
+        lives. Session slots do not do: they move up when an earlier game
+        closes, and a toon's open pages would then turn into the sign-in of
+        the toon that left. A new strip sits at its session slot when that
+        seat is free, else at the lowest free one, so games started in the
+        usual order find their own sign-ins again."""
         if self._host is None:
             return []
         try:
-            rows = list(self._host.order())
+            rows = [tuple(row) for row in self._host.order()]
         except Exception:  # noqa: BLE001
             return []
+        live = {str(row[0]) for row in rows}
+        for wid in [w for w in self._seats if w not in live]:
+            del self._seats[wid]
+        taken = set(self._seats.values())
         out = []
         for i, row in enumerate(rows):
-            row = tuple(row)
-            slot = int(row[2]) if len(row) > 2 else i
+            wid = str(row[0])
+            toon = int(row[2]) if len(row) > 2 else i
             name = str(row[3] or "") if len(row) > 3 else ""
-            out.append(Strip(str(row[0]), str(row[1]), slot, name))
+            if wid not in self._seats:
+                seat = toon
+                if seat in taken:
+                    seat = next(n for n in range(len(taken) + 1) if n not in taken)
+                self._seats[wid] = seat
+                taken.add(seat)
+            out.append(Strip(wid, str(row[1]), self._seats[wid], name, toon))
         return out
 
     def key_for(self, site_id: str, strip) -> str | None:
