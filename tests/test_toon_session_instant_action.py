@@ -10,7 +10,7 @@ from services.toon_session import (
 )
 from tests.test_toon_session import make  # noqa: F401  (fixture)
 from tests.toon_session_harness import FakeProfiles, profile
-from utils.settings_keys import STRICT_TTR_SEPARATION
+from utils.settings_keys import INSTANT_ACTION_ENABLED, STRICT_TTR_SEPARATION
 
 
 def _instant(rig):
@@ -190,3 +190,47 @@ def test_a_change_of_seats_is_stamped_after_start(make):
     assert "[Input] instant action: seats=[1] gap=0ms" in rig.logs
     rig.session.set_instant_action("a", False)
     assert rig.logs[-1] == "[Input] instant action: seats=[] gap=0ms"
+
+
+# ── the app-wide switch ─────────────────────────────────────────────────────
+
+def _switch(rig, on):
+    rig.settings.set(INSTANT_ACTION_ENABLED, on)
+    rig.session._on_setting_changed(INSTANT_ACTION_ENABLED, on)
+
+
+def test_on_app_wide_when_the_setting_was_never_written(make):
+    rig = make(windows=["a"])
+    assert rig.session.instant_action_available() is True
+
+
+def test_off_app_wide_nothing_taps_and_each_toon_keeps_its_flag(make):
+    rig = make(windows=["a", "b"])
+    rig.session.set_instant_action("b", True)
+    fired = []
+    rig.session.features_changed.connect(lambda: fired.append(1))
+    _switch(rig, False)
+    assert rig.session.instant_action_available() is False
+    assert _instant(rig) == [False] * 4
+    assert rig.session.toon("b").instant_action is True      # kept underneath
+    assert fired == [1]
+    _switch(rig, True)
+    assert _instant(rig) == [False, True, False, False]
+    assert fired == [1, 1]
+
+
+def test_off_app_wide_a_toggle_still_records_the_toons_choice(make):
+    rig = make(windows=["a"], settings={INSTANT_ACTION_ENABLED: False})
+    rig.session.set_instant_action("a", True)
+    assert rig.session.toon("a").instant_action is True
+    assert _instant(rig) == [False] * 4
+
+
+def test_the_switch_is_stamped(make, capsys):
+    rig = make(windows=["a"], activate=True)
+    rig.session.set_instant_action("a", True)
+    capsys.readouterr()
+    _switch(rig, False)
+    out = capsys.readouterr().out.splitlines()
+    assert "[Input] instant action off app-wide" in out
+    assert "[Input] instant action: seats=[] gap=0ms app-wide=off" in out

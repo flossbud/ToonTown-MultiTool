@@ -96,6 +96,22 @@ def test_groups_hold_the_shipped_rows(qapp, quiet):
     assert "Hide CC launch console" in _titles(s._cards["cc"])
 
 
+def test_instant_action_has_a_switch_after_click_sync(qapp, quiet):
+    sm = _Settings()
+    s = _sheet(sm)
+    feats = _titles(s._cards["features"])
+    assert feats.index("Enable Instant action") > feats.index("Show ghost cursors")
+    toggle = s._instant_toggle
+    assert toggle.isChecked() is True                       # on unless switched off
+    toggle.setChecked(False)
+    assert sm.data[sk.INSTANT_ACTION_ENABLED] is False
+    sm.set(sk.INSTANT_ACTION_ENABLED, True)                 # the extras chooser, say
+    qapp.processEvents()
+    assert toggle.isChecked() is True
+    s2 = _sheet(_Settings({sk.INSTANT_ACTION_ENABLED: False}))
+    assert s2._instant_toggle.isChecked() is False
+
+
 def test_start_in_float_ui_is_dropped(qapp, quiet):
     s = _sheet()
     all_titles = [t for c in s._cards.values() for t in _titles(c)]

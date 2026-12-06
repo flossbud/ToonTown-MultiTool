@@ -48,6 +48,8 @@ from services.keep_alive import (
 from utils import cc_api
 from utils.settings_keys import (
     CLICK_SYNC_ENABLED,
+    INSTANT_ACTION_ENABLED,
+    INSTANT_ACTION_ENABLED_DEFAULT,
     KEEP_ALIVE_CONSENT_ACKNOWLEDGED,
     KEEP_ALIVE_ENABLED,
     STRICT_TTR_SEPARATION,
@@ -416,6 +418,7 @@ class ToonSession(QObject):
             keymap_manager.on_change(self._keymaps_changed.emit)
         self._keep_alive_was_available = self.keep_alive_available()
         self._click_sync_was_available = self.click_sync_available()
+        self._instant_action_was_available = self.instant_action_available()
         self._apply_click_sync_master()
 
         if hasattr(window_manager, "get_window_ids"):
@@ -459,6 +462,15 @@ class ToonSession(QObject):
             and self._settings is not None
             and self._settings.get(CLICK_SYNC_ENABLED, False)
         )
+
+    def instant_action_available(self) -> bool:
+        """Instant action as a whole (Settings > Features, the extras
+        chooser). Off: no toon taps and no strip shows the block; each toon's
+        own flag is kept for when it comes back."""
+        if self._settings is None:
+            return INSTANT_ACTION_ENABLED_DEFAULT
+        return bool(self._settings.get(INSTANT_ACTION_ENABLED,
+                                       INSTANT_ACTION_ENABLED_DEFAULT))
 
     @property
     def active_profile(self) -> int:
@@ -796,8 +808,9 @@ class ToonSession(QObject):
     def _instant_action_stamp(self) -> str:
         from services.input_service import INSTANT_ACTION_TAP_GAP_S
         seats = [i + 1 for i, on in enumerate(self._slot_instant_action) if on]
+        off = "" if self.instant_action_available() else " app-wide=off"
         return (f"[Input] instant action: seats={seats} "
-                f"gap={INSTANT_ACTION_TAP_GAP_S * 1000:g}ms")
+                f"gap={INSTANT_ACTION_TAP_GAP_S * 1000:g}ms{off}")
 
     def _accent(self, toon: _Toon) -> str:
         """The toon's own colour: the user's choice, else the colour the game
@@ -851,6 +864,7 @@ class ToonSession(QObject):
         keep_alive = [False] * MAX_TOONS
         rapid_fire = [False] * MAX_TOONS
         instant = [False] * MAX_TOONS
+        instant_on = self.instant_action_available()
         for wid in self._order:
             toon = self._toons[wid]
             slot = toon.slot
@@ -860,7 +874,7 @@ class ToonSession(QObject):
             modes[slot] = self._keysets.name(toon.game, toon.keyset_id)
             keep_alive[slot] = toon.keep_alive
             rapid_fire[slot] = toon.rapid_fire and toon.keep_alive
-            instant[slot] = toon.instant_action and toon.game == GAME_TTR
+            instant[slot] = instant_on and toon.instant_action and toon.game == GAME_TTR
         self._slot_enabled = enabled
         self._slot_chat = chat
         self._slot_assignments = assignments
@@ -1086,13 +1100,19 @@ class ToonSession(QObject):
             return
         if key == CLICK_SYNC_ENABLED:
             self._apply_click_sync_master()
-        if key in (KEEP_ALIVE_ENABLED, KEEP_ALIVE_CONSENT_ACKNOWLEDGED, CLICK_SYNC_ENABLED):
+        if key in (KEEP_ALIVE_ENABLED, KEEP_ALIVE_CONSENT_ACKNOWLEDGED, CLICK_SYNC_ENABLED,
+                   INSTANT_ACTION_ENABLED):
             keep_alive = self.keep_alive_available()
             click_sync = self.click_sync_available()
+            instant = self.instant_action_available()
             changed = (keep_alive != self._keep_alive_was_available
-                       or click_sync != self._click_sync_was_available)
+                       or click_sync != self._click_sync_was_available
+                       or instant != self._instant_action_was_available)
+            if instant != self._instant_action_was_available:
+                self._stamp(f"[Input] instant action {'on' if instant else 'off'} app-wide")
             self._keep_alive_was_available = keep_alive
             self._click_sync_was_available = click_sync
+            self._instant_action_was_available = instant
             # Per-toon flags are the user's setup and survive the master
             # switch; only the loop starts or stops.
             self._publish()

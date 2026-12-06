@@ -74,6 +74,13 @@ def test_a_corporate_clash_strip_has_no_block():
     assert (m.instant_action, m.instant_action_note) == (None, "")
 
 
+def test_off_app_wide_no_strip_has_the_block():
+    m = build_model(_toon(instant_action=True, instant_action_note="x"), home=False,
+                    running=True, keep_alive_available=True, click_sync_available=True,
+                    keysets=_Keysets(), instant_action_available=False)
+    assert (m.instant_action, m.instant_action_note) == (None, "")
+
+
 def test_a_strip_built_without_it_has_no_block():
     assert FLOSSBUD.instant_action is None
     assert L.INSTANT_ACTION not in L.tool_kinds(FLOSSBUD)
