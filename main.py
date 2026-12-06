@@ -344,10 +344,12 @@ class MultiToonTool(QMainWindow):
         self.pressed_keys = set()
         GameRegistry.instance()  # warm up before any launchers
         self.settings_manager = SettingsManager()
-        # Hover-hints flag is read by the global tooltip eventFilter, which is
-        # installed before the nav band builds — initialize it here so it
-        # always exists regardless of where the hint toggle is constructed.
+        # Hover hints: while off, the application style keeps every tooltip
+        # but the toggle's own hidden (utils/app_style.py). Read before any
+        # widget is built.
         self._hints_enabled = bool(self.settings_manager.get("hints_enabled", True))
+        from utils import app_style
+        app_style.set_hints_enabled(self._hints_enabled)
         from utils.update_defaults import apply_first_launch_defaults
         apply_first_launch_defaults(self.settings_manager)
 
@@ -568,9 +570,6 @@ class MultiToonTool(QMainWindow):
         else:
             _overlay_trace("main: overlay backend UNAVAILABLE -> emblem inert (transparent mode off)")
             emblem.setToolTip("Float UI is not available on this system")
-
-        # Install event filter to globally block tooltips when hints disabled
-        QApplication.instance().installEventFilter(self)
 
         # Global hotkeys (registry + settings driven; spec 2026-07-02).
         from utils.hotkey_actions import (
@@ -837,6 +836,8 @@ class MultiToonTool(QMainWindow):
     def _toggle_hints(self):
         self._hints_enabled = not self._hints_enabled
         self.settings_manager.set("hints_enabled", self._hints_enabled)
+        from utils import app_style
+        app_style.set_hints_enabled(self._hints_enabled)
         self._update_hint_icon()
 
     def _update_hint_icon(self):
@@ -869,14 +870,6 @@ class MultiToonTool(QMainWindow):
             }
         """
         self.hint_btn.setStyleSheet(style)
-
-    def eventFilter(self, obj, event):
-        if event.type() == QEvent.ToolTip and not self._hints_enabled:
-            # Allow the hint button's own tooltip through
-            if hasattr(obj, 'property') and obj.property("_always_tooltip"):
-                return False
-            return True  # Block tooltip
-        return False
 
     # ── Update flow ────────────────────────────────────────────────────────
 
@@ -1070,7 +1063,8 @@ class MultiToonTool(QMainWindow):
         else:
             self.setAttribute(Qt.WA_TranslucentBackground, True)
         from utils.widgets.window_chrome import WindowChromeController
-        self._chrome = WindowChromeController(self, self.header)
+        # Window-only: no event filter on the application (web panels).
+        self._chrome = WindowChromeController(self, self.header, app_wide=False)
         self._chrome.reposition()
         self._apply_window_corner_state(self.isMaximized(), force=True)
         self._update_window_mask()
