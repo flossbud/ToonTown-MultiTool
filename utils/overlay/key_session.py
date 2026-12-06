@@ -68,7 +68,9 @@ def begin(widget) -> bool:
         return False
 
 
-def end(widget) -> None:
+def end(widget, restore: bool = True) -> None:
+    """End the session. `restore` False: do not hand the foreground back
+    (the player has already clicked into another window)."""
     w = _session_window(widget)
     if w is None:
         return
@@ -77,6 +79,12 @@ def end(widget) -> None:
     if end_fn is None:
         return
     try:
-        end_fn(w)
+        if restore:
+            end_fn(w)
+        else:
+            try:
+                end_fn(w, restore=False)
+            except TypeError:
+                end_fn(w)
     except Exception:
         pass

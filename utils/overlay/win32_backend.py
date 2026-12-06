@@ -256,11 +256,12 @@ class Win32OverlayBackend(OverlayBackend):
             overlay_trace(f"win32 key-session BEGIN error: {e}")
             return False
 
-    def end_key_session(self, window) -> None:
+    def end_key_session(self, window, restore: bool = True) -> None:
         """Close the capture session: re-assert ``WS_EX_NOACTIVATE`` and hand the
         foreground back to whatever the user was in (the game). Idempotent; a call
         with no live session still restores NOACTIVATE best-effort so the panel can
-        never be left activatable."""
+        never be left activatable. ``restore`` False keeps the foreground where it
+        is (the user has clicked into another window since)."""
         if not self.is_available():
             return
         sess = self._key_session
@@ -274,7 +275,7 @@ class Win32OverlayBackend(OverlayBackend):
         if hwnd is not None:
             self._flip_ex(hwnd, add=WS_EX_NOACTIVATE)
         prev_fg = sess.get("prev_fg") if sess else None
-        if prev_fg:
+        if prev_fg and restore:
             try:
                 if win32gui.IsWindow(prev_fg):
                     win32gui.SetForegroundWindow(prev_fg)
@@ -284,7 +285,8 @@ class Win32OverlayBackend(OverlayBackend):
                     ctypes.windll.user32.SetForegroundWindow(prev_fg)
                 except Exception:
                     pass
-        overlay_trace(f"win32 key-session END hwnd={hwnd} restored_fg={prev_fg}")
+        overlay_trace(f"win32 key-session END hwnd={hwnd} "
+                      f"restored_fg={prev_fg if restore else None}")
 
     def set_rep_initial_state(self, window) -> None:
         """No-op: the representative is never constructed on Windows
