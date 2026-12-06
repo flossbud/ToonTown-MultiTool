@@ -12,7 +12,7 @@ from utils import settings_keys as sk
 from utils.asset_paths import asset_path
 from utils.webpanels import state as S
 from utils.webpanels.panels import (
-    FAKE_ACCOUNT, FakeWebPanels, WebPanels, create_web_panels, parse_fake_env,
+    FakeWebPanels, WebPanels, create_web_panels, parse_fake_env,
 )
 from utils.webpanels.sites import SITES, SITE_IDS, site
 
@@ -51,12 +51,11 @@ ON = S.SiteState(connected=True, account="flossbud", load=S.READY)
 
 @pytest.mark.parametrize("state, expected", [
     (S.SiteState(), S.B_NOT_CONNECTED),
-    # Not connected wins over everything, the docked Connect card included.
     (S.SiteState(presentation=S.DOCKED, strip="1"), S.B_NOT_CONNECTED),
-    (S.SiteState(presentation=S.WINDOW, load=S.SIGNED_OUT), S.B_NOT_CONNECTED),
+    # Popped out wins even while not connected (a click raises it).
+    (S.SiteState(presentation=S.WINDOW), S.B_POPPED_OUT),
     (ON, S.B_READY),
-    (ON.with_(presentation=S.DOCKED, strip="1"), S.B_OPEN),
-    (ON.with_(presentation=S.DOCKED, strip="2"), S.B_READY),     # open elsewhere
+    (ON.with_(presentation=S.DOCKED, strip="1"), S.B_READY),
     (ON.with_(load=S.LOADING), S.B_LOADING),
     (ON.with_(load=S.SIGNED_OUT), S.B_NEEDS_YOU),
     (ON.with_(load=S.NEEDS_ALLOW), S.B_NEEDS_YOU),
@@ -72,9 +71,42 @@ def test_button_state_follows_section_8_in_order(state, expected):
     assert S.button_state(state, "1") == expected
 
 
+@pytest.mark.parametrize("state, strip, expected", [
+    # The Open ring is not a badge: it is drawn whenever the docked window
+    # hangs under this very emblem, whatever else the site is doing.
+    (ON.with_(presentation=S.DOCKED, strip="1"), "1", S.Button(S.B_READY, True, False)),
+    (ON.with_(presentation=S.DOCKED, strip="1"), "2", S.Button(S.B_READY, False, False)),
+    (ON.with_(presentation=S.DOCKED, strip="1", load=S.LOADING), "1",
+     S.Button(S.B_LOADING, True, False)),
+    (ON.with_(presentation=S.DOCKED, strip="1", load=S.NEEDS_ALLOW), "1",
+     S.Button(S.B_NEEDS_YOU, True, False)),
+    # The Connect card docked: the ring on the grey emblem.
+    (S.SiteState(presentation=S.DOCKED, strip="1"), "1",
+     S.Button(S.B_NOT_CONNECTED, True, True)),
+    # Popped out and not connected: grey with the popped-out badge.
+    (S.SiteState(presentation=S.WINDOW), "1", S.Button(S.B_POPPED_OUT, False, True)),
+    (ON.with_(presentation=S.WINDOW), "1", S.Button(S.B_POPPED_OUT, False, False)),
+])
+def test_the_ring_and_the_grey_are_separate_from_the_badge(state, strip, expected):
+    assert S.button(state, strip) == expected
+
+
+@pytest.mark.parametrize("state, view", [
+    (S.SiteState(), S.V_CONNECT),
+    (S.SiteState(load=S.ERROR), S.V_CONNECT),           # not switched on: nothing loads
+    (ON.with_(load=S.UNLOADED), S.V_LOADING),
+    (ON.with_(load=S.LOADING), S.V_LOADING),
+    (ON.with_(load=S.ERROR), S.V_ERROR),
+    (ON.with_(load=S.NEEDS_ALLOW), S.V_ALLOW),
+    (ON, S.V_LIVE),
+    (ON.with_(load=S.SIGNED_OUT), S.V_LIVE),            # the site's own sign-in page
+])
+def test_what_the_page_area_shows(state, view):
+    assert S.page_view(state) == view
+
+
 def test_tooltips():
     assert S.tooltip("toonhq", S.B_READY) == "ToonHQ"
-    assert S.tooltip("toonhq", S.B_OPEN) == "ToonHQ"
     assert S.tooltip("ttrtracker", S.B_NOT_CONNECTED) == "TTR Tracker · not connected"
     assert S.tooltip("toonhq", S.B_NEEDS_YOU) == "ToonHQ · needs you"
     assert S.tooltip("toonhq", S.B_LOADING) == "ToonHQ · loading"
@@ -168,8 +200,10 @@ def test_without_an_engine_nothing_is_available_and_nothing_happens(qapp, capsys
 @pytest.mark.parametrize("value, expected", [
     (None, None), ("", None), ("0", None), ("off", None),
     ("1", {}), ("true", {}),
-    ("toonhq=needs_you", {"toonhq": "needs_you"}),
+    ("toonhq=allow", {"toonhq": "allow"}),
+    ("toonhq=needs_you", {"toonhq": "allow"}),           # the old name still works
     ("toonhq=loading, ttrtracker=popped_out", {"toonhq": "loading", "ttrtracker": "popped_out"}),
+    ("toonhq=error", {"toonhq": "error"}),
     ("toonhq=open,nope=ready", {}),                 # open needs a strip: not a pin
 ])
 def test_the_fake_switch(value, expected):
@@ -212,6 +246,29 @@ def buttons(panels, strip="1"):
     return tuple(panels.button_state(s, strip) for s in SITE_IDS)
 
 
+def rings(panels, strip="1"):
+    return tuple(panels.button(s, strip).open for s in SITE_IDS)
+
+
+class Host:
+    """A stand-in for the strips: their order, and emblems on screen."""
+
+    def __init__(self, order=(("1", "ttr"), ("2", "ttr"), ("3", "cc"))):
+        self.strips = list(order)
+
+    def order(self):
+        return list(self.strips)
+
+    def anchor_rect(self, site_id, strip):
+        for i, (wid, game) in enumerate(self.strips):
+            if wid == strip and site(site_id).shows_for(game):
+                return QRect(100 + 1000 * i, 50, 28, 28)
+        return None
+
+    def surface(self, strip):
+        return None
+
+
 def test_strip_sites_by_game_and_switch(fake):
     panels = fake()
     assert panels.strip_sites("ttr") == ("toonhq", "ttrtracker")
@@ -222,41 +279,75 @@ def test_strip_sites_by_game_and_switch(fake):
     assert panels.strip_sites("ttr") == ()
 
 
-@pytest.mark.parametrize("pin", ["not_connected", "ready", "loading", "needs_you", "popped_out"])
-def test_every_pin_gives_its_button(fake, pin):
+@pytest.mark.parametrize("pin, button, view", [
+    ("not_connected", "not_connected", S.V_CONNECT),
+    ("ready", "ready", S.V_LIVE),
+    ("loading", "loading", S.V_LOADING),
+    ("allow", "needs_you", S.V_ALLOW),
+    ("error", "needs_you", S.V_ERROR),
+    ("popped_out", "popped_out", S.V_LIVE),
+])
+def test_every_pin_gives_its_button_and_its_page(fake, pin, button, view):
     panels = fake(pins={"toonhq": pin, "ttrtracker": pin})
+    panels.set_strip_host(Host())
     panels.start()
-    assert buttons(panels) == (pin, pin)
+    assert buttons(panels) == (button, button)
+    assert tuple(panels.page_view(s) for s in SITE_IDS) == (view, view)
+
+
+def test_a_pin_holds_until_the_player_acts(fake):
+    panels = fake(pins={"toonhq": "error"}, load_ms=10)
+    panels.toggle("toonhq", "1")
+    QTest.qWait(50)
+    assert panels.state("toonhq").load == S.ERROR
+    panels.retry("toonhq")                                  # Try again
+    assert panels.state("toonhq").load == S.LOADING and "toonhq" not in panels.pins()
+    assert wait_for(lambda: panels.state("toonhq").load == S.READY)
 
 
 def test_the_fake_loads_in_the_background_when_a_game_starts(fake):
     panels = fake()
     assert buttons(panels) == ("ready", "not_connected")
     panels.start()
-    assert buttons(panels) == ("loading", "not_connected")
+    assert buttons(panels) == ("ready", "not_connected")      # no game yet
+    panels.set_strip_host(Host())
+    panels.strips_changed()
+    assert buttons(panels) == ("loading", "not_connected")    # never a site not switched on
     assert wait_for(lambda: buttons(panels)[0] == "ready")
+
+
+def test_only_a_game_the_site_serves_preloads_it(fake):
+    panels = fake(pins={"toonhq": "not_connected"})
+    panels.connect_site("ttrtracker")
+    panels.connect_site("toonhq")
+    panels.set_strip_host(Host([("3", "cc")]))              # Corporate Clash only
+    panels.start()
+    assert panels.state("toonhq").load == S.LOADING
+    assert panels.state("ttrtracker").load == S.UNLOADED    # needs a TTR window
 
 
 def test_without_preload_a_site_loads_on_its_first_click(fake):
     panels = fake(Settings(**{sk.WEB_PANELS_PRELOAD: False}))
+    panels.set_strip_host(Host())
     panels.start()
     assert panels.state("toonhq").load == S.UNLOADED
     panels.toggle("toonhq", "1")
-    assert buttons(panels) == ("loading", "not_connected")
-    assert wait_for(lambda: buttons(panels)[0] == "open")
+    assert buttons(panels) == ("loading", "not_connected") and rings(panels) == (True, False)
+    assert wait_for(lambda: buttons(panels)[0] == "ready")
+    assert rings(panels) == (True, False)
 
 
 def test_clicks_open_close_move_and_swap_one_docked_window(fake):
     panels = fake(pins={"toonhq": "ready", "ttrtracker": "ready"})
     panels.toggle("toonhq", "1")
-    assert buttons(panels, "1") == ("open", "ready") and buttons(panels, "2") == ("ready", "ready")
+    assert rings(panels, "1") == (True, False) and rings(panels, "2") == (False, False)
     panels.toggle("toonhq", "2")                       # another strip: it moves there
-    assert buttons(panels, "1") == ("ready", "ready") and buttons(panels, "2") == ("open", "ready")
+    assert rings(panels, "1") == (False, False) and rings(panels, "2") == (True, False)
     panels.toggle("ttrtracker", "2")                   # the other emblem: swap
-    assert buttons(panels, "2") == ("ready", "open")
+    assert rings(panels, "2") == (False, True)
     assert panels.docked() == ("ttrtracker", "2")
     panels.toggle("ttrtracker", "2")                   # the same emblem: close
-    assert buttons(panels, "2") == ("ready", "ready") and panels.docked() is None
+    assert rings(panels, "2") == (False, False) and panels.docked() is None
 
 
 def test_a_popover_or_a_closed_game_closes_the_docked_window_on_that_strip(fake):
@@ -271,6 +362,16 @@ def test_a_popover_or_a_closed_game_closes_the_docked_window_on_that_strip(fake)
     assert panels.docked() is None
 
 
+def test_a_strip_that_goes_away_takes_its_docked_window(fake):
+    panels = fake(pins={"toonhq": "ready"})
+    host = Host()
+    panels.set_strip_host(host)
+    panels.toggle("toonhq", "2")
+    host.strips = [("1", "ttr")]
+    panels.strips_changed()
+    assert panels.docked() is None
+
+
 def test_switching_a_site_off_closes_its_docked_window(fake):
     panels = fake(pins={"toonhq": "ready"})
     panels.toggle("toonhq", "1")
@@ -278,30 +379,141 @@ def test_switching_a_site_off_closes_its_docked_window(fake):
     assert panels.state("toonhq").presentation == S.BACKGROUND
 
 
-def test_connect_signs_in_popped_out_and_tracker_waits_for_allow(fake):
+def test_a_not_connected_emblem_docks_the_connect_card_and_loads_nothing(fake):
+    panels = fake()
+    loads = []
+    panels._load = lambda sid, real=panels._load: (loads.append(sid), real(sid))
+    panels.toggle("ttrtracker", "1")
+    assert panels.docked() == ("ttrtracker", "1")
+    assert panels.page_view("ttrtracker") == S.V_CONNECT
+    assert panels.button("ttrtracker", "1") == S.Button(S.B_NOT_CONNECTED, True, True)
+    assert loads == []                                    # no third-party page yet
+    panels.connect_site("ttrtracker")                     # the card's button
+    assert loads == ["ttrtracker"] and panels.docked() == ("ttrtracker", "1")
+    assert panels.page_view("ttrtracker") == S.V_LOADING
+    assert wait_for(lambda: panels.page_view("ttrtracker") == S.V_ALLOW)
+
+
+def test_settings_connect_pops_the_site_out_loading_then_live(fake):
+    panels = fake(pins={"toonhq": "not_connected"})
+    panels.connect_site("toonhq")
+    panels.pop_out("toonhq")
+    st = panels.state("toonhq")
+    assert st.connected and st.presentation == S.WINDOW and st.load == S.LOADING
+    assert buttons(panels)[0] == "popped_out"
+    assert wait_for(lambda: panels.page_view("toonhq") == S.V_LIVE)
+
+
+def test_the_allow_card_clears_once_a_window_shows_it(fake):
     panels = fake()
     panels.connect_site("ttrtracker")
-    st = panels.state("ttrtracker")
-    assert (st.presentation, st.load) == (S.WINDOW, S.SIGNED_OUT)
-    assert buttons(panels)[1] == "not_connected"          # until signed in
-    assert wait_for(lambda: panels.state("ttrtracker").connected)
-    assert panels.state("ttrtracker").account == FAKE_ACCOUNT
-    assert buttons(panels)[1] == "popped_out"
+    panels.pop_out("ttrtracker")
     assert wait_for(lambda: panels.state("ttrtracker").load == S.NEEDS_ALLOW)
     assert buttons(panels)[1] == "popped_out"             # outranks needs you
-    panels.toggle("ttrtracker", "1")                      # raise: the fake closes it
-    assert buttons(panels)[1] == "needs_you"
-    panels.toggle("ttrtracker", "1")                      # opened on what is pending
-    assert buttons(panels)[1] == "needs_you"
-    assert wait_for(lambda: buttons(panels)[1] == "open")
+    assert wait_for(lambda: panels.state("ttrtracker").load == S.READY)
 
 
-def test_disconnect_returns_to_not_connected(fake):
+def test_a_pinned_allow_card_stays_until_the_player_acts(fake):
+    panels = fake(pins={"ttrtracker": "allow"})
+    panels.pop_out("ttrtracker")
+    QTest.qWait(60)
+    assert panels.page_view("ttrtracker") == S.V_ALLOW
+
+
+def test_disconnect_returns_to_not_connected_and_keeps_the_window(fake):
     panels = fake(pins={"toonhq": "ready"})
+    panels.pop_out("toonhq")
     panels.disconnect_site("toonhq")
     st = panels.state("toonhq")
     assert (st.connected, st.account, st.load) == (False, None, S.UNLOADED)
-    assert buttons(panels)[0] == "not_connected"
+    assert st.presentation == S.WINDOW and panels.page_view("toonhq") == S.V_CONNECT
+    assert panels.button("toonhq", "1") == S.Button(S.B_POPPED_OUT, False, True)
+
+
+def test_pop_out_dock_and_where_dock_goes(fake):
+    panels = fake(pins={"toonhq": "ready", "ttrtracker": "ready"})
+    host = Host()
+    panels.set_strip_host(host)
+    raised = []
+    panels.raise_requested.connect(raised.append)
+    panels.toggle("toonhq", "2")
+    panels.pop_out("toonhq")
+    assert panels.state("toonhq").presentation == S.WINDOW and panels.docked() is None
+    panels.pop_out("toonhq")                              # already out: raised
+    panels.toggle("toonhq", "1")                          # its emblem: raised too
+    assert raised == ["toonhq", "toonhq"]
+    assert panels.can_dock("toonhq")
+    assert panels.dock("toonhq") and panels.docked() == ("toonhq", "2")   # where it was
+    panels.pop_out("toonhq")
+    host.strips = [("1", "ttr"), ("3", "cc")]             # that strip is gone
+    assert panels.dock("toonhq") and panels.docked() == ("toonhq", "1")   # toon 1's
+    panels.pop_out("ttrtracker")
+    host.strips = [("3", "cc")]                           # no TTR strip draws it
+    assert not panels.can_dock("ttrtracker") and not panels.dock("ttrtracker")
+    assert panels.state("ttrtracker").presentation == S.WINDOW
+    panels.set_show_on_strips("toonhq", False)
+    assert not panels.can_dock("toonhq")
+
+
+def test_closing_a_window_leaves_the_site_in_the_background(fake):
+    panels = fake(pins={"toonhq": "ready"})
+    panels.pop_out("toonhq")
+    panels.close_site("toonhq")
+    st = panels.state("toonhq")
+    assert st.presentation == S.BACKGROUND and st.load == S.READY and st.connected
+
+
+def test_try_again_only_once_switched_on(fake):
+    panels = fake(pins={"toonhq": "error", "ttrtracker": "not_connected"})
+    panels.retry("ttrtracker")
+    assert panels.state("ttrtracker").load == S.UNLOADED
+    panels.retry("toonhq")
+    assert panels.state("toonhq").load == S.LOADING
+
+
+def test_sizes_and_places_are_clamped_and_saved(qapp):
+    sm = Settings()
+    panels = WebPanels(sm)
+    panels.set_panel_size("toonhq", (5000, 10))
+    assert panels.state("toonhq").panel_size == (720, 320)
+    panels.set_window_geometry("toonhq", (10, 20, 500, 600))
+    panels.set_window_geometry("toonhq", (10, 20, 0, 600))     # not a window: ignored
+    panels.set_window_geometry("toonhq", "nonsense")
+    assert panels.state("toonhq").window_geometry == (10, 20, 500, 600)
+    saved = sm.values[sk.WEB_PANELS_SITES]["toonhq"]
+    assert saved["panel_size"] == [720, 320] and saved["window_geometry"] == [10, 20, 500, 600]
+
+
+def test_open_in_browser_uses_the_page_address(fake, monkeypatch):
+    opened = []
+    monkeypatch.setattr("PySide6.QtGui.QDesktopServices.openUrl",
+                        lambda url: opened.append(url.toString()) or True)
+    panels = fake(pins={"toonhq": "ready"})
+    assert panels.open_in_browser("toonhq")
+    page = panels.page_widget("toonhq")
+    page.set_path("/invasions/")
+    assert panels.open_in_browser("toonhq")
+    assert opened == ["https://toonhq.org/groups/", "https://toonhq.org/invasions/"]
+
+
+def test_the_fake_page_lives_from_the_first_load_until_disconnect(fake):
+    import shiboken6
+    panels = fake(pins={"toonhq": "ready"})
+    assert panels.page_widget("ttrtracker") is None          # not switched on: no page
+    page = panels.page_widget("toonhq")
+    assert page is not None and panels.page_widget("toonhq") is page
+    seen = []
+    page.urlChanged.connect(lambda url: seen.append(url.toString()))
+    page.links[1].click()
+    assert panels.page_url("toonhq") == "https://toonhq.org/invasions/"
+    assert seen == ["https://toonhq.org/invasions/"]
+    panels.disconnect_site("toonhq")                         # deleted, as the engine does
+    assert not shiboken6.isValid(page)
+    assert panels.page_widget("toonhq") is None
+    assert panels.page_url("toonhq") == "https://toonhq.org/groups/"
+    panels.connect_site("toonhq")
+    panels.toggle("toonhq", "1")                             # the next load makes a new one
+    assert panels.page_widget("toonhq") is not None
 
 
 def test_the_fake_saves_only_the_switches(fake):
@@ -333,11 +545,15 @@ def test_every_change_is_signalled_per_site(fake):
     assert seen == ["toonhq", "toonhq", "ttrtracker"]       # docked, undocked, docked
 
 
-def test_the_anchor_comes_from_whoever_draws_the_emblems(fake):
+def test_the_anchor_and_the_strips_come_from_the_strip_host(fake):
     panels = fake()
-    assert panels.anchor_rect("toonhq", "1") is None
-    panels.set_anchor_provider(lambda sid, strip: QRect(10, 20, 28, 28) if strip == "1" else None)
-    assert panels.anchor_rect("toonhq", 1) == QRect(10, 20, 28, 28)
-    assert panels.anchor_rect("toonhq", "2") is None
-    panels.set_anchor_provider(None)
+    assert panels.anchor_rect("toonhq", "1") is None and panels.strips() == []
+    host = Host()
+    panels.set_strip_host(host)
+    assert panels.anchor_rect("toonhq", 1) == QRect(100, 50, 28, 28)
+    assert panels.anchor_rect("ttrtracker", "3") is None    # not on a CC strip
+    assert panels.strips() == [("1", "ttr"), ("2", "ttr"), ("3", "cc")]
+    panels.release_strip_host(Host())                       # not the one: kept
+    assert panels.strip_host() is host
+    panels.release_strip_host(host)
     assert panels.anchor_rect("toonhq", "1") is None

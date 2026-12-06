@@ -8,10 +8,13 @@ from PySide6.QtGui import QPixmap
 
 @dataclass(frozen=True)
 class WebEmblem:
-    """One web panel button: a site id (utils/webpanels/sites.py) and its
-    button state on this strip (utils/webpanels/state.py B_*)."""
+    """One web panel button: a site id (utils/webpanels/sites.py), its look
+    on this strip (utils/webpanels/state.py B_*), the Open ring while the
+    docked window hangs under it, and grey while the site is not connected."""
     site: str
     state: str = "ready"
+    open: bool = False
+    grey: bool = False
 
 
 @dataclass(frozen=True)

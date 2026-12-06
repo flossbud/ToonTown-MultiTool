@@ -200,10 +200,14 @@ class _SiteRow(SheetRow):
         self.refresh()
 
     def _on_pill(self) -> None:
+        """Connect is the player's opt-in: the site is switched on and opens
+        in its own window (there may be no strip to dock under), Loading,
+        then the page. Disconnect: back to Not connected."""
         if self._panels.state(self.site.id).connected:
             self._panels.disconnect_site(self.site.id)
         else:
             self._panels.connect_site(self.site.id)
+            self._panels.pop_out(self.site.id)
 
     def refresh(self) -> None:
         st = self._panels.state(self.site.id)

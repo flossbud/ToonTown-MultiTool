@@ -11,7 +11,7 @@ from PySide6.QtTest import QTest
 
 from utils import settings_keys as sk
 from utils.webpanels import state as S
-from utils.webpanels.panels import FAKE_ACCOUNT, FakeWebPanels, WebPanels
+from utils.webpanels.panels import FakeWebPanels, WebPanels
 from utils.webpanels.sites import site
 from utils.widgets.launchpad import integrations as I
 from utils.widgets.launchpad.settings_sheet import SettingsSheet
@@ -127,7 +127,8 @@ def test_a_row_shows_the_connection(qapp, panels):
     hq, tk = card.site_rows["toonhq"], card.site_rows["ttrtracker"]
     assert hq.pill.text() == "Disconnect" and not hq.pill.is_primary()
     assert not hq.emblem.is_grey()
-    assert _plain(hq.helper_widget.text()) == f"Connected as {FAKE_ACCOUNT} · toonhq.org"
+    # The site's account is not read: "connected" means switched on.
+    assert _plain(hq.helper_widget.text()) == "Connected · toonhq.org"
     assert tk.pill.text() == "Connect" and tk.pill.is_primary()
     assert tk.emblem.is_grey()
 
@@ -137,8 +138,10 @@ def test_connect_and_disconnect_go_through_the_controller(qapp, panels):
     card = _card(p)
     QTest.mouseClick(card.site_rows["ttrtracker"].pill, Qt.LeftButton)
     st = p.state("ttrtracker")
-    assert (st.presentation, st.load) == (S.WINDOW, S.SIGNED_OUT)   # popped out, sign-in
-    p._fire("ttrtracker")                                           # the fake signs in
+    # The pill is the opt-in: switched on and popped out, loading, no
+    # second confirmation on a Connect card.
+    assert st.connected and (st.presentation, st.load) == (S.WINDOW, S.LOADING)
+    assert p.page_view("ttrtracker") == S.V_LOADING
     row = card.site_rows["ttrtracker"]
     assert row.pill.text() == "Disconnect" and not row.emblem.is_grey()
     QTest.mouseClick(card.site_rows["toonhq"].pill, Qt.LeftButton)

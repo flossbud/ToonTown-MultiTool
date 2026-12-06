@@ -96,7 +96,8 @@ def build_model(toon, *, home: bool, running: bool,
                 portrait_frame: tuple = (1.0, 0.0, 0.0, 0.0),
                 web: tuple = ()) -> StripModel:
     """What one toon's strip shows. Pure: same inputs, same model. `web` is
-    the web panel emblems, (site id, button state) pairs in strip order."""
+    the web panel emblems, (site id, Button) pairs in strip order (see
+    utils/webpanels/state.py)."""
     hidden = keysets.hidden_numbers(toon.game)
     return StripModel(
         name=toon.name or f"Toon {toon.slot + 1}",
@@ -121,7 +122,7 @@ def build_model(toon, *, home: bool, running: bool,
         hidden_sets=bool(hidden),
         home=home,
         home_open=home and home_open,
-        web=tuple(WebEmblem(site_id, button) for site_id, button in web),
+        web=tuple(WebEmblem(site_id, b.state, b.open, b.grey) for site_id, b in web),
     )
 
 
@@ -261,9 +262,10 @@ class StripController(QObject):
             except Exception:
                 pass
         self._web = web_panels
+        self._web_host = _WebHost(self)
         if web_panels is not None:
             self._connect(web_panels.changed, lambda _site: self._refresh_all())
-            web_panels.set_anchor_provider(self._web_anchor)
+            web_panels.set_strip_host(self._web_host)
         self._connect(self._popovers.opened, self._popover_opened)
         self._connect(self._popovers.closed, self._popover_closed)
         self._connect(self._popovers.lock_toggled, self._toggle_lock)
@@ -353,7 +355,8 @@ class StripController(QObject):
         self._ghost_clicks.shutdown()
         if self._web is not None:
             try:
-                self._web.release_anchor_provider(self._web_anchor)
+                self._web.close_docked()       # nothing left to hang under
+                self._web.release_strip_host(self._web_host)
             except RuntimeError:
                 pass
             self._web = None
@@ -478,6 +481,8 @@ class StripController(QObject):
             if home is not None:
                 self.home_moved.emit(home)
         self._refresh_all()
+        if self._web is not None:
+            self._web.strips_changed()               # a game started: preload
 
     def _wire(self, wid: str, surface) -> None:
         strip = surface.strip
@@ -525,12 +530,12 @@ class StripController(QObject):
         )
 
     def _web_buttons(self, game: str, window_id: str) -> tuple:
-        """(site id, button state) for each web emblem this strip draws."""
+        """(site id, Button) for each web emblem this strip draws."""
         web = self._web
         if web is None:
             return ()
         try:
-            return tuple((site_id, web.button_state(site_id, window_id))
+            return tuple((site_id, web.button(site_id, window_id))
                          for site_id in web.strip_sites(game))
         except Exception as exc:  # noqa: BLE001 (a strip never fails over this)
             print(f"[Strips] web panels unavailable: {exc!r}")
@@ -850,3 +855,38 @@ class StripController(QObject):
             card.set_model(model)
             if card.sizeHint() != before:
                 self._popovers.refit(wid)
+
+
+class _WebHost:
+    """What the web panels (and their windows) see of the strips: where an
+    emblem is, the strips in toon order, and a strip's surface and tracker.
+    Handed to the web panels controller with set_strip_host()."""
+
+    def __init__(self, controller: StripController) -> None:
+        self._controller = controller
+
+    def anchor_rect(self, site_id: str, window_id: str):
+        return self._controller._web_anchor(site_id, window_id)
+
+    def order(self) -> list[tuple[str, str]]:
+        c = self._controller
+        if c._closed:
+            return []
+        return [(t.window_id, t.game) for t in c._session.toons()
+                if c._follower.surface(t.window_id) is not None]
+
+    def surface(self, window_id: str):
+        c = self._controller
+        return None if c._closed else c._follower.surface(window_id)
+
+    @property
+    def follower(self):
+        return self._controller._follower
+
+    def window_absent(self, window_id: str) -> bool:
+        """True when the game window's last sample had no rectangle
+        (minimized, gone, off screen), not merely moving or covered."""
+        try:
+            return self._controller._follower.tracker.window_absent(window_id)
+        except Exception:  # noqa: BLE001
+            return False
