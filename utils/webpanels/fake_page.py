@@ -28,9 +28,10 @@ _LINKS = {
 class FakePage(QWidget):
     urlChanged = Signal(QUrl)
 
-    def __init__(self, site, parent: QWidget | None = None) -> None:
+    def __init__(self, site, parent: QWidget | None = None, instance: str = "") -> None:
         super().__init__(parent)
         self.site = site
+        self.instance = instance
         self._start = QUrl(site.start_url)
         self._url = QUrl(self._start)
         self.setObjectName(f"fake_page_{site.id}")
@@ -47,7 +48,8 @@ class FakePage(QWidget):
         self.where.setAlignment(Qt.AlignCenter)
         self.where.setStyleSheet(f"color: {INK}; background: transparent;")
         lay.addWidget(self.where)
-        note = QLabel("live website · placeholder (fake engine)", self)
+        which = f" · {instance}" if instance else ""
+        note = QLabel(f"live website · placeholder (fake engine){which}", self)
         note.setFont(mono)
         note.setAlignment(Qt.AlignCenter)
         note.setStyleSheet(f"color: {INK}; background: transparent;")

@@ -149,6 +149,34 @@ def test_connect_and_disconnect_go_through_the_controller(qapp, panels):
     assert card.site_rows["toonhq"].pill.text() == "Connect"
 
 
+class _Strips:
+    """Strips as (window id, game, session slot, toon name): a Corporate
+    Clash toon in slot 0, Toontown Rewritten toons after it."""
+
+    def order(self):
+        return [("5", "cc", 0, "Moe"), ("6", "ttr", 1, "Hector"), ("7", "ttr", 2, "")]
+
+    def anchor_rect(self, site_id, strip):
+        return None
+
+    def surface(self, strip):
+        return None
+
+
+def test_connect_opens_toon_1s_instance_and_the_row_follows_the_site(qapp, panels):
+    p = panels(toonhq="ready", ttrtracker="not_connected")
+    p.set_strip_host(_Strips())
+    card = _card(p)
+    QTest.mouseClick(card.site_rows["ttrtracker"].pill, Qt.LeftButton)
+    # Toon 1 for TTR Tracker: the lowest strip that draws it (not a CC one).
+    assert p.state("ttrtracker@1").presentation == S.WINDOW
+    assert p.state("ttrtracker@0").presentation == S.BACKGROUND
+    assert p.state("ttrtracker@2").presentation == S.BACKGROUND
+    p.disconnect_site("ttrtracker")                # elsewhere: the row follows
+    assert card.site_rows["ttrtracker"].pill.text() == "Connect"
+    assert p.state("ttrtracker@1").presentation == S.BACKGROUND
+
+
 def test_the_row_switch_shows_or_hides_the_button_on_every_strip(qapp, panels):
     sm = _Settings()
     p = panels(sm)

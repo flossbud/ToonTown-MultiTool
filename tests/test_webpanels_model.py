@@ -146,11 +146,21 @@ def test_bad_values_fall_back_one_by_one():
 
 def test_round_trip_and_an_account_only_while_connected():
     st = S.SiteState(show_on_strips=False, connected=True, account=" flossbud ",
-                     panel_size=(1000, 100), window_geometry=(5, 6, 400, 500))
+                     panel_size=(1000, 100))
     back = S.from_saved(S.to_saved(st))
     assert back == S.SiteState(show_on_strips=False, connected=True, account="flossbud",
-                               panel_size=(720, 320), window_geometry=(5, 6, 400, 500))
+                               panel_size=(720, 320))
     assert S.from_saved({"connected": False, "account": "x"}).account is None
+
+
+def test_window_places_are_saved_per_toon_and_an_old_one_is_toon_1s():
+    saved = S.to_saved(S.SiteState(), {1: (5, 6, 400, 500), 0: (1, 2, 300, 300)})
+    assert saved["windows"] == {"0": [1, 2, 300, 300], "1": [5, 6, 400, 500]}
+    assert S.windows_from_saved(saved) == {0: (1, 2, 300, 300), 1: (5, 6, 400, 500)}
+    # Saved before instances (one window per site): it becomes Toon 1's.
+    assert S.windows_from_saved({"window_geometry": [5, 6, 400, 500]}) == {0: (5, 6, 400, 500)}
+    assert S.windows_from_saved({"windows": {"x": [1, 2, 3, 4], "2": [1, 2, 0, 4],
+                                             "3": "nonsense"}}) == {}
 
 
 def test_saving_one_site_keeps_the_other():
@@ -166,8 +176,7 @@ def test_saving_one_site_keeps_the_other():
 
 def test_runtime_state_is_never_saved():
     saved = S.to_saved(ON.with_(load=S.LOADING, presentation=S.DOCKED, strip="1"))
-    assert set(saved) == {"show_on_strips", "connected", "account", "panel_size",
-                          "window_geometry"}
+    assert set(saved) == {"show_on_strips", "connected", "account", "panel_size", "windows"}
 
 
 def test_app_wide_switches_default_on():
@@ -185,14 +194,17 @@ def test_without_an_engine_nothing_is_available_and_nothing_happens(qapp, capsys
     assert type(panels) is WebPanels and panels.engine == "none"
     assert not panels.available()
     assert panels.strip_sites("ttr") == () and panels.strip_sites("cc") == ()
+    panels.set_strip_host(Host())
     seen = []
     panels.changed.connect(seen.append)
-    before = dict(panels._states)
+    before = (dict(panels._sites), dict(panels._instances))
     panels.toggle("toonhq", "1")
     panels.connect_site("toonhq")
     panels.disconnect_site("ttrtracker")
     panels.raise_window("toonhq")
-    assert panels._states == before and seen == [] and sm.writes == []
+    panels.pop_out("toonhq@1")
+    assert (dict(panels._sites), dict(panels._instances)) == before
+    assert seen == [] and sm.writes == []
 
 
 # ── which engine ────────────────────────────────────────────────────────────────
@@ -281,8 +293,9 @@ def test_the_fake_switch_builds_the_fake_and_stamps_it(qapp, capsys):
 def fake(qapp):
     made = []
 
-    def _fake(settings=None, pins=None, load_ms=10):
-        panels = FakeWebPanels(settings or Settings(), pins=pins, load_ms=load_ms)
+    def _fake(settings=None, pins=None, load_ms=10, port_map=None, port_scan=None):
+        panels = FakeWebPanels(settings or Settings(), pins=pins, load_ms=load_ms,
+                               port_map=port_map or (lambda: {}), port_scan=port_scan)
         made.append(panels)
         return panels
 
@@ -308,17 +321,19 @@ def rings(panels, strip="1"):
 
 
 class Host:
-    """A stand-in for the strips: their order, and emblems on screen."""
+    """A stand-in for the strips: (window id, game, session slot, toon name)
+    of each, and emblems on screen."""
 
-    def __init__(self, order=(("1", "ttr"), ("2", "ttr"), ("3", "cc"))):
+    def __init__(self, order=(("1", "ttr", 0, "Flossbud"), ("2", "ttr", 1, ""),
+                              ("3", "cc", 2, ""))):
         self.strips = list(order)
 
     def order(self):
         return list(self.strips)
 
     def anchor_rect(self, site_id, strip):
-        for i, (wid, game) in enumerate(self.strips):
-            if wid == strip and site(site_id).shows_for(game):
+        for i, row in enumerate(self.strips):
+            if row[0] == strip and site(site_id).shows_for(row[1]):
                 return QRect(100 + 1000 * i, 50, 28, 28)
         return None
 
@@ -354,12 +369,13 @@ def test_every_pin_gives_its_button_and_its_page(fake, pin, button, view):
 
 def test_a_pin_holds_until_the_player_acts(fake):
     panels = fake(pins={"toonhq": "error"}, load_ms=10)
+    panels.set_strip_host(Host())
     panels.toggle("toonhq", "1")
     QTest.qWait(50)
-    assert panels.state("toonhq").load == S.ERROR
-    panels.retry("toonhq")                                  # Try again
-    assert panels.state("toonhq").load == S.LOADING and "toonhq" not in panels.pins()
-    assert wait_for(lambda: panels.state("toonhq").load == S.READY)
+    assert panels.state("toonhq@0").load == S.ERROR
+    panels.retry("toonhq@0")                                # Try again
+    assert panels.state("toonhq@0").load == S.LOADING and "toonhq" not in panels.pins()
+    assert wait_for(lambda: panels.state("toonhq@0").load == S.READY)
 
 
 def test_the_fake_loads_in_the_background_when_a_game_starts(fake):
@@ -394,39 +410,91 @@ def test_without_preload_a_site_loads_on_its_first_click(fake):
     assert rings(panels) == (True, False)
 
 
-def test_clicks_open_close_move_and_swap_one_docked_window(fake):
+def test_each_strip_opens_its_own_toons_instance(fake):
     panels = fake(pins={"toonhq": "ready", "ttrtracker": "ready"})
+    panels.set_strip_host(Host())
     panels.toggle("toonhq", "1")
-    assert rings(panels, "1") == (True, False) and rings(panels, "2") == (False, False)
-    panels.toggle("toonhq", "2")                       # another strip: it moves there
-    assert rings(panels, "1") == (False, False) and rings(panels, "2") == (True, False)
-    panels.toggle("ttrtracker", "2")                   # the other emblem: swap
-    assert rings(panels, "2") == (False, True)
-    assert panels.docked() == ("ttrtracker", "2")
+    panels.toggle("toonhq", "2")                       # another toon: its own, open too
+    assert rings(panels, "1") == (True, False) and rings(panels, "2") == (True, False)
+    assert panels.docked_all() == [("toonhq@0", "1"), ("toonhq@1", "2")]
+    panels.toggle("ttrtracker", "2")                   # the other emblem there: swap
+    assert rings(panels, "2") == (False, True) and rings(panels, "1") == (True, False)
+    assert panels.docked_on("2") == "ttrtracker@1" and panels.docked_on("1") == "toonhq@0"
     panels.toggle("ttrtracker", "2")                   # the same emblem: close
-    assert rings(panels, "2") == (False, False) and panels.docked() is None
+    assert rings(panels, "2") == (False, False)
+    assert panels.docked_all() == [("toonhq@0", "1")]
+
+
+def test_each_emblem_shows_its_own_toons_instance(fake):
+    panels = fake(pins={"toonhq": "ready"})
+    panels.set_strip_host(Host())
+    panels.pop_out("toonhq@1")
+    assert panels.button_state("toonhq", "2") == S.B_POPPED_OUT
+    assert panels.button_state("toonhq", "1") == S.B_READY
+    raised = []
+    panels.raise_requested.connect(raised.append)
+    panels.toggle("toonhq", "2")                       # its window is out: raised
+    panels.toggle("toonhq", "1")                       # toon 1's docks
+    assert raised == ["toonhq@1"] and panels.docked_all() == [("toonhq@0", "1")]
+
+
+def test_an_emblem_on_a_strip_it_does_not_know_does_nothing(fake):
+    panels = fake(pins={"toonhq": "ready"})
+    panels.toggle("toonhq", "1")                       # no strips yet
+    panels.set_strip_host(Host())
+    panels.toggle("toonhq", "9")
+    assert panels.docked_all() == [] and panels.keys() == []
 
 
 def test_a_popover_or_a_closed_game_closes_the_docked_window_on_that_strip(fake):
     panels = fake(pins={"toonhq": "ready"})
+    panels.set_strip_host(Host())
     panels.toggle("toonhq", "1")
+    panels.toggle("toonhq", "2")
     panels.close_docked("2")
-    assert panels.docked() == ("toonhq", "1")
+    assert panels.docked_all() == [("toonhq@0", "1")]
     panels.close_docked("1")
-    assert panels.docked() is None
+    assert panels.docked_all() == []
     panels.toggle("toonhq", "3")
     panels.strip_removed("3")
-    assert panels.docked() is None
+    assert panels.docked_all() == []
+    panels.toggle("toonhq", "1")
+    panels.toggle("toonhq", "2")
+    panels.close_docked()                              # all of them
+    assert panels.docked_all() == []
 
 
-def test_a_strip_that_goes_away_takes_its_docked_window(fake):
+def test_a_game_that_closes_takes_only_its_toons_instances(fake):
+    panels = fake(pins={"toonhq": "ready", "ttrtracker": "ready"})
+    host = Host()
+    panels.set_strip_host(host)
+    panels.strips_changed()
+    panels.toggle("toonhq", "1")
+    panels.toggle("toonhq", "2")
+    panels.pop_out("ttrtracker@1")
+    unloaded = []
+    panels._unload = lambda key, real=panels._unload: (unloaded.append(key), real(key))
+    host.strips = [row for row in host.strips if row[0] != "2"]
+    panels.strips_changed()
+    assert panels.docked_all() == [("toonhq@0", "1")]
+    for key in ("toonhq@1", "ttrtracker@1"):              # windows closed, pages freed
+        st = panels.state(key)
+        assert (st.presentation, st.load) == (S.BACKGROUND, S.UNLOADED)
+        assert panels.page_widget(key) is None
+    assert sorted(unloaded) == ["toonhq@1", "ttrtracker@1"]
+    assert panels.state("toonhq@0").load == S.READY and panels.site_state("toonhq").connected
+
+
+def test_another_game_in_the_slot_is_another_toon(fake):
     panels = fake(pins={"toonhq": "ready"})
     host = Host()
     panels.set_strip_host(host)
-    panels.toggle("toonhq", "2")
-    host.strips = [("1", "ttr")]
     panels.strips_changed()
-    assert panels.docked() is None
+    panels.toggle("toonhq", "2")
+    host.strips[1] = ("7", "ttr", 1, "")                  # slot 1 is a new game
+    panels.strips_changed()
+    st = panels.state("toonhq@1")
+    assert (st.presentation, st.load) == (S.BACKGROUND, S.UNLOADED)
 
 
 def test_switching_a_site_off_closes_its_docked_window(fake):
@@ -438,36 +506,56 @@ def test_switching_a_site_off_closes_its_docked_window(fake):
 
 def test_a_not_connected_emblem_docks_the_connect_card_and_loads_nothing(fake):
     panels = fake()
+    panels.set_strip_host(Host())
     loads = []
-    panels._load = lambda sid, real=panels._load: (loads.append(sid), real(sid))
+    panels._load = lambda key, real=panels._load: (loads.append(key), real(key))
     panels.toggle("ttrtracker", "1")
-    assert panels.docked() == ("ttrtracker", "1")
-    assert panels.page_view("ttrtracker") == S.V_CONNECT
+    assert panels.docked_all() == [("ttrtracker@0", "1")]
+    assert panels.page_view("ttrtracker@0") == S.V_CONNECT
     assert panels.button("ttrtracker", "1") == S.Button(S.B_NOT_CONNECTED, True, True)
     assert loads == []                                    # no third-party page yet
     panels.connect_site("ttrtracker")                     # the card's button
-    assert loads == ["ttrtracker"] and panels.docked() == ("ttrtracker", "1")
-    assert panels.page_view("ttrtracker") == S.V_LOADING
-    assert wait_for(lambda: panels.page_view("ttrtracker") == S.V_ALLOW)
+    assert loads == ["ttrtracker@0"] and panels.docked_all() == [("ttrtracker@0", "1")]
+    assert panels.page_view("ttrtracker@0") == S.V_LOADING
+    assert wait_for(lambda: panels.page_view("ttrtracker@0") == S.V_ALLOW)
 
 
 def test_settings_connect_pops_the_site_out_loading_then_live(fake):
     panels = fake(pins={"toonhq": "not_connected"})
     panels.connect_site("toonhq")
-    panels.pop_out("toonhq")
-    st = panels.state("toonhq")
+    panels.pop_out(panels.lead_instance("toonhq"))        # no game open: Toon 1's
+    st = panels.state("toonhq@0")
     assert st.connected and st.presentation == S.WINDOW and st.load == S.LOADING
-    assert buttons(panels)[0] == "popped_out"
-    assert wait_for(lambda: panels.page_view("toonhq") == S.V_LIVE)
+    assert panels.keys() == ["toonhq@0"]                  # nothing else loads
+    assert wait_for(lambda: panels.page_view("toonhq@0") == S.V_LIVE)
+
+
+def test_toon_1s_instance_is_the_lowest_strip_that_draws_the_site(fake):
+    panels = fake()
+    panels.set_strip_host(Host([("5", "cc", 1, ""), ("6", "ttr", 2, ""), ("7", "ttr", 3, "")]))
+    assert panels.lead_instance("toonhq") == "toonhq@1"
+    assert panels.lead_instance("ttrtracker") == "ttrtracker@2"     # not on a CC strip
+    panels.set_strip_host(Host([]))
+    assert panels.lead_instance("ttrtracker") == "ttrtracker@0"
+
+
+def test_each_instance_says_which_toon_it_is(fake):
+    panels = fake()
+    panels.set_strip_host(Host())
+    assert panels.toon_label("toonhq@0") == "Flossbud"
+    assert panels.toon_label("toonhq@1") == "Toon 2"      # no name read yet
+    assert panels.toon_label("ttrtracker@5") == "Toon 6"  # no strip
+    assert panels.toon_label("toonhq") == "Flossbud"      # a bare site id is Toon 1's
 
 
 def test_the_allow_card_clears_once_a_window_shows_it(fake):
     panels = fake()
+    panels.set_strip_host(Host())
     panels.connect_site("ttrtracker")
-    panels.pop_out("ttrtracker")
-    assert wait_for(lambda: panels.state("ttrtracker").load == S.NEEDS_ALLOW)
-    assert buttons(panels)[1] == "popped_out"             # outranks needs you
-    assert wait_for(lambda: panels.state("ttrtracker").load == S.READY)
+    panels.pop_out("ttrtracker@0")
+    assert wait_for(lambda: panels.state("ttrtracker@0").load == S.NEEDS_ALLOW)
+    assert panels.button_state("ttrtracker", "1") == "popped_out"   # outranks needs you
+    assert wait_for(lambda: panels.state("ttrtracker@0").load == S.READY)
 
 
 def test_a_pinned_allow_card_stays_until_the_player_acts(fake):
@@ -477,14 +565,22 @@ def test_a_pinned_allow_card_stays_until_the_player_acts(fake):
     assert panels.page_view("ttrtracker") == S.V_ALLOW
 
 
-def test_disconnect_returns_to_not_connected_and_keeps_the_window(fake):
+def test_disconnect_closes_and_clears_every_instance(fake):
     panels = fake(pins={"toonhq": "ready"})
-    panels.pop_out("toonhq")
+    panels.set_strip_host(Host())
+    panels.toggle("toonhq", "1")
+    panels.pop_out("toonhq@1")
+    cleared = []
+    panels._clear_session = lambda sid, real=panels._clear_session: (cleared.append(sid),
+                                                                     real(sid))
     panels.disconnect_site("toonhq")
-    st = panels.state("toonhq")
-    assert (st.connected, st.account, st.load) == (False, None, S.UNLOADED)
-    assert st.presentation == S.WINDOW and panels.page_view("toonhq") == S.V_CONNECT
-    assert panels.button("toonhq", "1") == S.Button(S.B_POPPED_OUT, False, True)
+    assert cleared == ["toonhq"]
+    for key in ("toonhq@0", "toonhq@1"):
+        st = panels.state(key)
+        assert (st.connected, st.account, st.load, st.presentation) == (
+            False, None, S.UNLOADED, S.BACKGROUND)
+    assert panels.docked_all() == []
+    assert panels.button("toonhq", "2") == S.Button(S.B_NOT_CONNECTED, False, True)
 
 
 def test_pop_out_dock_and_where_dock_goes(fake):
@@ -494,51 +590,86 @@ def test_pop_out_dock_and_where_dock_goes(fake):
     raised = []
     panels.raise_requested.connect(raised.append)
     panels.toggle("toonhq", "2")
-    panels.pop_out("toonhq")
-    assert panels.state("toonhq").presentation == S.WINDOW and panels.docked() is None
-    panels.pop_out("toonhq")                              # already out: raised
-    panels.toggle("toonhq", "1")                          # its emblem: raised too
-    assert raised == ["toonhq", "toonhq"]
-    assert panels.can_dock("toonhq")
-    assert panels.dock("toonhq") and panels.docked() == ("toonhq", "2")   # where it was
-    panels.pop_out("toonhq")
-    host.strips = [("1", "ttr"), ("3", "cc")]             # that strip is gone
-    assert panels.dock("toonhq") and panels.docked() == ("toonhq", "1")   # toon 1's
-    panels.pop_out("ttrtracker")
-    host.strips = [("3", "cc")]                           # no TTR strip draws it
-    assert not panels.can_dock("ttrtracker") and not panels.dock("ttrtracker")
-    assert panels.state("ttrtracker").presentation == S.WINDOW
+    panels.pop_out("toonhq@1")
+    assert panels.state("toonhq@1").presentation == S.WINDOW and panels.docked_all() == []
+    panels.pop_out("toonhq@1")                            # already out: raised
+    panels.toggle("toonhq", "2")                          # its emblem: raised too
+    assert raised == ["toonhq@1", "toonhq@1"]
+    assert panels.can_dock("toonhq@1")
+    assert panels.dock("toonhq@1") and panels.docked_all() == [("toonhq@1", "2")]
+    panels.pop_out("toonhq@1")
+    host.strips = [("1", "ttr", 0, ""), ("3", "cc", 2, "")]   # its toon's strip is gone
+    assert not panels.can_dock("toonhq@1") and not panels.dock("toonhq@1")
+    panels.pop_out("ttrtracker@2")
+    assert not panels.can_dock("ttrtracker@2")            # a CC strip does not draw it
+    panels.pop_out("toonhq@0")
     panels.set_show_on_strips("toonhq", False)
-    assert not panels.can_dock("toonhq")
+    assert not panels.can_dock("toonhq@0")
 
 
-def test_closing_a_window_leaves_the_site_in_the_background(fake):
+def test_several_windows_pop_out_at_once(fake):
+    panels = fake(pins={"toonhq": "ready", "ttrtracker": "ready"})
+    panels.set_strip_host(Host())
+    for key in ("toonhq@0", "toonhq@1", "ttrtracker@0"):
+        panels.pop_out(key)
+    assert [panels.state(k).presentation for k in ("toonhq@0", "toonhq@1", "ttrtracker@0")] \
+        == [S.WINDOW] * 3
+    panels.close_window("toonhq@1")
+    assert panels.state("toonhq@1").presentation == S.BACKGROUND
+    assert panels.state("toonhq@0").presentation == S.WINDOW
+
+
+def test_closing_a_window_leaves_the_instance_in_the_background(fake):
     panels = fake(pins={"toonhq": "ready"})
-    panels.pop_out("toonhq")
-    panels.close_site("toonhq")
-    st = panels.state("toonhq")
+    panels.set_strip_host(Host())
+    panels.pop_out("toonhq@0")
+    panels.close_window("toonhq@0")
+    st = panels.state("toonhq@0")
     assert st.presentation == S.BACKGROUND and st.load == S.READY and st.connected
+
+
+def test_closing_the_window_of_a_toon_with_no_game_unloads_it(fake):
+    panels = fake(pins={"toonhq": "not_connected"})
+    panels.connect_site("toonhq")
+    panels.pop_out("toonhq@0")                            # Settings, no game open
+    assert panels.state("toonhq@0").load == S.LOADING
+    panels.close_window("toonhq@0")
+    assert panels.state("toonhq@0").load == S.UNLOADED
+    assert panels.page_widget("toonhq@0") is None
 
 
 def test_try_again_only_once_switched_on(fake):
     panels = fake(pins={"toonhq": "error", "ttrtracker": "not_connected"})
-    panels.retry("ttrtracker")
-    assert panels.state("ttrtracker").load == S.UNLOADED
-    panels.retry("toonhq")
-    assert panels.state("toonhq").load == S.LOADING
+    assert panels.state("toonhq@0").load == S.ERROR
+    panels.retry("ttrtracker@0")
+    assert panels.state("ttrtracker@0").load == S.UNLOADED
+    panels.retry("toonhq@1")
+    assert panels.state("toonhq@1").load == S.LOADING
+    assert panels.state("toonhq@0").load == S.ERROR       # the other toon's is its own
 
 
 def test_sizes_and_places_are_clamped_and_saved(qapp):
     sm = Settings()
     panels = WebPanels(sm)
     panels.set_panel_size("toonhq", (5000, 10))
-    assert panels.state("toonhq").panel_size == (720, 320)
-    panels.set_window_geometry("toonhq", (10, 20, 500, 600))
-    panels.set_window_geometry("toonhq", (10, 20, 0, 600))     # not a window: ignored
-    panels.set_window_geometry("toonhq", "nonsense")
-    assert panels.state("toonhq").window_geometry == (10, 20, 500, 600)
+    assert panels.state("toonhq@1").panel_size == (720, 320)        # one size per site
+    panels.set_window_geometry("toonhq@1", (10, 20, 500, 600))
+    panels.set_window_geometry("toonhq@1", (10, 20, 0, 600))     # not a window: ignored
+    panels.set_window_geometry("toonhq@1", "nonsense")
+    assert panels.state("toonhq@1").window_geometry == (10, 20, 500, 600)
+    assert panels.state("toonhq@0").window_geometry is None         # one place per toon
     saved = sm.values[sk.WEB_PANELS_SITES]["toonhq"]
-    assert saved["panel_size"] == [720, 320] and saved["window_geometry"] == [10, 20, 500, 600]
+    assert saved["panel_size"] == [720, 320] and saved["windows"] == {"1": [10, 20, 500, 600]}
+    again = WebPanels(sm)                                           # next start
+    assert again.state("toonhq@1").window_geometry == (10, 20, 500, 600)
+
+
+def test_a_window_place_saved_before_instances_is_toon_1s(qapp):
+    sm = Settings(**{sk.WEB_PANELS_SITES: {"toonhq": {"connected": True,
+                                                      "window_geometry": [5, 6, 400, 500]}}})
+    panels = WebPanels(sm)
+    assert panels.state("toonhq@0").window_geometry == (5, 6, 400, 500)
+    assert panels.state("toonhq@1").window_geometry is None
 
 
 def test_open_in_browser_uses_the_page_address(fake, monkeypatch):
@@ -546,36 +677,43 @@ def test_open_in_browser_uses_the_page_address(fake, monkeypatch):
     monkeypatch.setattr("PySide6.QtGui.QDesktopServices.openUrl",
                         lambda url: opened.append(url.toString()) or True)
     panels = fake(pins={"toonhq": "ready"})
-    assert panels.open_in_browser("toonhq")
-    page = panels.page_widget("toonhq")
+    assert panels.open_in_browser("toonhq@1")
+    page = panels.page_widget("toonhq@1")
     page.set_path("/invasions/")
-    assert panels.open_in_browser("toonhq")
-    assert opened == ["https://toonhq.org/groups/", "https://toonhq.org/invasions/"]
+    assert panels.open_in_browser("toonhq@1")
+    assert panels.open_in_browser("toonhq@0")             # another toon's page
+    assert opened == ["https://toonhq.org/groups/", "https://toonhq.org/invasions/",
+                      "https://toonhq.org/groups/"]
 
 
 def test_the_fake_page_lives_from_the_first_load_until_disconnect(fake):
     import shiboken6
     panels = fake(pins={"toonhq": "ready"})
-    assert panels.page_widget("ttrtracker") is None          # not switched on: no page
-    page = panels.page_widget("toonhq")
-    assert page is not None and panels.page_widget("toonhq") is page
+    panels.set_strip_host(Host())
+    assert panels.page_widget("ttrtracker@0") is None       # not switched on: no page
+    page = panels.page_widget("toonhq@0")
+    assert page is not None and panels.page_widget("toonhq@0") is page
+    other = panels.page_widget("toonhq@1")
+    assert other is not None and other is not page          # one page per toon
     seen = []
     page.urlChanged.connect(lambda url: seen.append(url.toString()))
     page.links[1].click()
-    assert panels.page_url("toonhq") == "https://toonhq.org/invasions/"
+    assert panels.page_url("toonhq@0") == "https://toonhq.org/invasions/"
+    assert panels.page_url("toonhq@1") == "https://toonhq.org/groups/"
     assert seen == ["https://toonhq.org/invasions/"]
-    panels.disconnect_site("toonhq")                         # deleted, as the engine does
-    assert not shiboken6.isValid(page)
-    assert panels.page_widget("toonhq") is None
-    assert panels.page_url("toonhq") == "https://toonhq.org/groups/"
+    panels.disconnect_site("toonhq")                        # deleted, as the engine does
+    assert not shiboken6.isValid(page) and not shiboken6.isValid(other)
+    assert panels.page_widget("toonhq@0") is None
+    assert panels.page_url("toonhq@0") == "https://toonhq.org/groups/"
     panels.connect_site("toonhq")
-    panels.toggle("toonhq", "1")                             # the next load makes a new one
-    assert panels.page_widget("toonhq") is not None
+    panels.toggle("toonhq", "1")                            # the next load makes a new one
+    assert panels.page_widget("toonhq@0") is not None
 
 
 def test_the_fake_saves_only_the_switches(fake):
     sm = Settings()
     panels = fake(sm, pins={"toonhq": "ready"})
+    panels.set_strip_host(Host())
     panels.disconnect_site("toonhq")
     panels.toggle("toonhq", "1")
     assert sk.WEB_PANELS_SITES not in sm.values
@@ -583,7 +721,7 @@ def test_the_fake_saves_only_the_switches(fake):
     saved = sm.values[sk.WEB_PANELS_SITES]
     assert saved == {"ttrtracker": {"show_on_strips": False, "connected": False,
                                     "account": None, "panel_size": [380, 500],
-                                    "window_geometry": None}}
+                                    "windows": {}}}
     seen = []
     panels.options_changed.connect(lambda: seen.append(1))
     panels.set_preload(False)
@@ -593,13 +731,19 @@ def test_the_fake_saves_only_the_switches(fake):
     assert not panels.preload() and not panels.close_on_click_away() and len(seen) == 2
 
 
-def test_every_change_is_signalled_per_site(fake):
+def test_every_change_is_signalled_per_instance_and_per_site(fake):
     panels = fake(pins={"toonhq": "ready", "ttrtracker": "ready"})
-    seen = []
+    panels.set_strip_host(Host())
+    seen, sites = [], []
     panels.changed.connect(seen.append)
+    panels.site_changed.connect(sites.append)
     panels.toggle("toonhq", "1")
     panels.toggle("ttrtracker", "1")
-    assert seen == ["toonhq", "toonhq", "ttrtracker"]       # docked, undocked, docked
+    panels.toggle("toonhq", "2")
+    assert seen == ["toonhq@0", "toonhq@0", "ttrtracker@0", "toonhq@1"]  # docked, swapped
+    assert sites == []
+    panels.set_panel_size("toonhq", (400, 400))           # a site's: each instance too
+    assert sites == ["toonhq"] and seen[-2:] == ["toonhq@0", "toonhq@1"]
 
 
 def test_the_anchor_and_the_strips_come_from_the_strip_host(fake):
@@ -609,8 +753,102 @@ def test_the_anchor_and_the_strips_come_from_the_strip_host(fake):
     panels.set_strip_host(host)
     assert panels.anchor_rect("toonhq", 1) == QRect(100, 50, 28, 28)
     assert panels.anchor_rect("ttrtracker", "3") is None    # not on a CC strip
-    assert panels.strips() == [("1", "ttr"), ("2", "ttr"), ("3", "cc")]
+    assert panels.strips() == [("1", "ttr", 0, "Flossbud"), ("2", "ttr", 1, ""),
+                               ("3", "cc", 2, "")]
+    assert panels.key_for("toonhq", "3") == "toonhq@2" and panels.key_for("toonhq", "9") is None
+    panels.set_strip_host(Host([("8", "ttr"), ("9", "cc")]))     # no slots: their order
+    assert [(s.window_id, s.slot) for s in panels.strips()] == [("8", 0), ("9", 1)]
     panels.release_strip_host(Host())                       # not the one: kept
-    assert panels.strip_host() is host
+    assert panels.strip_host() is not None
+    panels.set_strip_host(host)
     panels.release_strip_host(host)
     assert panels.anchor_rect("toonhq", "1") is None
+
+
+# ── instances: loading, and the game ports ─────────────────────────────────────
+
+def test_preload_loads_one_instance_per_strip_and_none_without(fake):
+    panels = fake()
+    panels.connect_site("ttrtracker")
+    panels.start()
+    assert panels.keys() == []                              # no game: nothing loads
+    panels.set_strip_host(Host())
+    panels.strips_changed()
+    assert panels.keys() == ["toonhq@0", "toonhq@1", "toonhq@2",
+                             "ttrtracker@0", "ttrtracker@1"]   # none for the CC strip
+    assert all(panels.state(k).load == S.LOADING for k in panels.keys())
+
+
+def test_a_bare_site_id_is_toon_1s_instance(fake):
+    panels = fake(pins={"toonhq": "ready"})
+    panels._update("toonhq", load=S.ERROR)
+    assert panels.state("toonhq@0").load == S.ERROR and panels.keys() == ["toonhq@0"]
+    panels._update("ttrtracker", connected=True, load=S.LOADING)   # the engine at start
+    assert panels.site_state("ttrtracker").connected
+    assert panels.state("ttrtracker@0").load == S.LOADING
+    assert panels.state("toonhq") == panels.state("toonhq@0")
+
+
+def test_the_engine_is_told_each_toons_game_port(fake):
+    ports = {"1": 1547}
+    panels = fake(port_map=lambda: dict(ports))
+    host = Host()
+    panels.set_strip_host(host)
+    panels.start()
+    panels.strips_changed()
+    # Loaded with the port known: the engine read it as it loaded (not told again).
+    assert panels.game_port("toonhq@0") == 1547 and panels.game_port("toonhq@1") is None
+    assert panels.ports_told == []
+    ports["2"] = 1548                                       # the map learns toon 2's game
+    panels._refresh_ports()
+    assert panels.ports_told == [("toonhq@1", 1548)]
+    panels._refresh_ports()                                 # no change: nothing told
+    assert panels.ports_told == [("toonhq@1", 1548)]
+    assert panels.game_port("toonhq@5") is None and panels.game_port("nonsense") is None
+
+
+def test_a_known_port_holds_while_the_strip_lives(fake):
+    ports = {"1": 1547}
+    panels = fake(port_map=lambda: dict(ports))
+    host = Host()
+    panels.set_strip_host(host)
+    panels.strips_changed()
+    assert panels.game_port("toonhq@0") == 1547
+    ports.clear()                                           # the map was cleared
+    assert panels.game_port("toonhq@0") == 1547
+    ports["2"] = 1547                                       # that port is another game's now
+    assert panels.game_port("toonhq@1") == 1547 and panels.game_port("toonhq@0") is None
+    host.strips = [row for row in host.strips if row[0] != "2"]
+    panels.strips_changed()
+    ports.clear()
+    host.strips.append(("2", "ttr", 1, ""))                 # a strip again: forgotten
+    panels.strips_changed()
+    assert panels.game_port("toonhq@1") is None
+
+
+def test_a_tracker_loads_after_its_port_is_known(fake):
+    ports = {"1": 1547}
+    panels = fake(port_map=lambda: dict(ports))
+    panels.connect_site("ttrtracker")
+    seen = []
+    panels._load = lambda key, real=panels._load: (seen.append((key, panels.game_port(key))),
+                                                  real(key))
+    panels.set_strip_host(Host([("1", "ttr", 0, "")]))
+    panels.start()
+    panels.strips_changed()
+    assert ("ttrtracker@0", 1547) in seen
+
+
+def test_a_scan_runs_only_for_a_strip_with_no_port(fake):
+    ports = {"1": 1547}
+    scans = []
+    import threading
+    done = threading.Event()
+    panels = fake(port_map=lambda: dict(ports),
+                  port_scan=lambda wids: (scans.append(sorted(wids)), done.set()))
+    panels.set_strip_host(Host([("1", "ttr", 0, "")]))
+    panels.strips_changed()
+    assert scans == []                                      # every strip has its port
+    panels.set_strip_host(Host([("1", "ttr", 0, ""), ("2", "ttr", 1, "")]))
+    panels.strips_changed()
+    assert done.wait(2) and scans == [["1", "2"]]

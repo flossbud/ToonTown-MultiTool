@@ -264,7 +264,8 @@ class StripController(QObject):
         self._web = web_panels
         self._web_host = _WebHost(self)
         if web_panels is not None:
-            self._connect(web_panels.changed, lambda _site: self._refresh_all())
+            self._connect(web_panels.changed, lambda _key: self._refresh_all())
+            self._connect(web_panels.site_changed, lambda _site: self._refresh_all())
             web_panels.set_strip_host(self._web_host)
         self._connect(self._popovers.opened, self._popover_opened)
         self._connect(self._popovers.closed, self._popover_closed)
@@ -555,6 +556,8 @@ class StripController(QObject):
         if surface is not None and model is not None:
             surface.set_model(model)
             self._refresh_counters(window_id)
+        if self._web is not None:
+            self._web.strips_renamed()               # a popped-out window's title
 
     def counters_for(self, window_id: str) -> CountersModel | None:
         toon = self._session.toon(window_id)
@@ -868,11 +871,13 @@ class _WebHost:
     def anchor_rect(self, site_id: str, window_id: str):
         return self._controller._web_anchor(site_id, window_id)
 
-    def order(self) -> list[tuple[str, str]]:
+    def order(self) -> list[tuple[str, str, int, str]]:
+        """(window id, game, session slot, toon name) of every strip, toon 1
+        first. The slot says whose instance of a site the strip opens."""
         c = self._controller
         if c._closed:
             return []
-        return [(t.window_id, t.game) for t in c._session.toons()
+        return [(t.window_id, t.game, t.slot, t.name or "") for t in c._session.toons()
                 if c._follower.surface(t.window_id) is not None]
 
     def surface(self, window_id: str):

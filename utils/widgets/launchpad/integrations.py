@@ -188,7 +188,7 @@ class _SiteRow(SheetRow):
         self.pill = _Pill(controls)
         self.pill.apply_theme(is_dark)
         self.pill.clicked.connect(self._on_pill)
-        self.switch = _toggle(panels.state(site.id).show_on_strips, is_dark)
+        self.switch = _toggle(panels.site_state(site.id).show_on_strips, is_dark)
         self.switch.setParent(controls)
         self.switch.setToolTip(f"Show {site.name} on strips")
         self.switch.setAccessibleName(f"Show {site.name} on strips")
@@ -203,14 +203,15 @@ class _SiteRow(SheetRow):
         """Connect is the player's opt-in: the site is switched on and opens
         in its own window (there may be no strip to dock under), Loading,
         then the page. Disconnect: back to Not connected."""
-        if self._panels.state(self.site.id).connected:
+        if self._panels.site_state(self.site.id).connected:
             self._panels.disconnect_site(self.site.id)
         else:
             self._panels.connect_site(self.site.id)
-            self._panels.pop_out(self.site.id)
+            # On for every toon; Toon 1's opens (slot 0 with no game open).
+            self._panels.pop_out(self._panels.lead_instance(self.site.id))
 
     def refresh(self) -> None:
-        st = self._panels.state(self.site.id)
+        st = self._panels.site_state(self.site.id)
         self.emblem.set_grey(not st.connected)
         self.helper_widget.setText(subtitle_html(self.site, st, self._is_dark))
         self.pill.set_primary(not st.connected, "Disconnect" if st.connected else "Connect")
@@ -253,7 +254,7 @@ class IntegrationsCard(GroupCard):
         self.add_row(self.click_away_row)
         self.footer = note_label(FOOTER, is_dark)
         self.add_row(self.footer)
-        panels.changed.connect(self._site_changed)
+        panels.site_changed.connect(self._site_changed)
         panels.options_changed.connect(self._options_changed)
         self.setVisible(panels.available())
 
