@@ -1,0 +1,917 @@
+"""The web windows' widgets (web panels handoff, sections 2, 3 and 5).
+
+DockedCard is what the docked window shows: the strip card recipe in brand
+blue (as the home panel), with a caret at the emblem, a header (emblem,
+name, address, Pop out / Open in browser / Close), the page area and a
+resize grip. PoppedWindow is the popped-out window on the app's frameless
+shell. Both hold a PageHost: the site's page (the engine's widget) or one
+of MultiTool's cards in its place (Connect, Loading, Can't load, Allow in
+game).
+
+Nothing here decides anything: utils/webpanels/presenter.py places these,
+feeds them state and forwards their buttons to the controller.
+"""
+from __future__ import annotations
+
+from PySide6.QtCore import (QAbstractAnimation, QPoint, QPointF, QRect, QRectF,
+                            QSize, Qt, QTimer, QUrl, QVariantAnimation, Signal)
+from PySide6.QtGui import (QBrush, QColor, QFontMetrics, QIcon, QPainter,
+                           QPainterPath, QPen, QPixmap, QPolygonF)
+from PySide6.QtWidgets import (QAbstractButton, QHBoxLayout, QLabel,
+                               QSizePolicy, QStackedLayout, QVBoxLayout, QWidget)
+
+from utils import motion
+from utils.asset_paths import asset_path
+from utils.strips import paint, tokens
+from utils.strips.tokens import dk, lt, tr
+from utils.webpanels import glyphs as G
+from utils.webpanels import state as S
+from utils.widgets.window_chrome import WindowChromeController
+
+BLUE = tokens.BRAND_BLUE
+ADDRESS = lt(BLUE, 45)          # #8cc2ff: address, icon glyphs, grip
+TEXT_BUTTON = lt(BLUE, 55)      # #73b4ff
+RING = lt(BLUE, 62)             # #61abff
+BODY = "#c4c9d4"
+FOOTNOTE = "#8b93a3"
+FONTS = "Inter, 'Segoe UI', 'Noto Sans', 'DejaVu Sans', sans-serif"
+MONO = "'JetBrains Mono', Consolas, Menlo, 'DejaVu Sans Mono', monospace"
+
+# The docked card, logical px.
+MARGIN = 18.0                   # room for the halo around the card
+CARET = 10.0
+CARET_RISE = 8.0                # room for the caret above (or below) the card
+BORDER = 2.0
+HEADER_H = 34.0
+PAGE_PAD = 4.0                  # page area margin: 0 4px 4px
+BELOW_EMBLEM = 11.0             # the card's top edge under the emblem's bottom
+GRIP = 14.0
+
+# The popped-out window.
+POP_TITLE_H = 38
+POP_RADIUS = 12
+POP_FILL = "#1a1a1a"
+POP_INSET = 4                   # the page stays inside the rounded corners
+
+_WHAT = {"toonhq": "groups open", "ttrtracker": "your tracker opens"}
+
+
+def address_line(url) -> str:
+    """Host and path of a page, without the scheme or a trailing slash:
+    `toonhq.org/groups`."""
+    u = url if isinstance(url, QUrl) else QUrl(str(url or ""))
+    if not u.isValid() or not u.host():
+        return str(url or "")
+    text = u.host() + u.path()
+    if u.hasQuery():
+        text += "?" + u.query()
+    return text.rstrip("/")
+
+
+def _style(px: float, weight: int, colour: str, family: str = FONTS) -> str:
+    # A widget's own style sheet wins over the app's, which may size QLabel.
+    return (f"QLabel {{ font-family: {family}; font-size: {int(round(px))}px;"
+            f" font-weight: {weight}; color: {colour}; background: transparent;"
+            " border: none; padding: 0; }")
+
+
+def _label(text: str, px: float, weight: int, colour: str, parent=None,
+           family: str = FONTS) -> QLabel:
+    label = QLabel(text, parent)
+    label.setStyleSheet(_style(px, weight, colour, family))
+    label.setFont(paint.strip_font(px, weight, tokens.MONO_FAMILIES if family == MONO
+                                   else tokens.FONT_FAMILIES))
+    return label
+
+
+# -- small parts ---------------------------------------------------------------
+
+class RoundEmblem(QWidget):
+    """A site's emblem clipped to a circle."""
+
+    def __init__(self, site, size: int, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._source = QPixmap(asset_path(site.emblem))
+        self._size = int(size)
+        self._cache: dict[int, QPixmap] = {}
+        self.setFixedSize(self._size, self._size)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        rect = QRectF(0, 0, self._size, self._size)
+        clip = QPainterPath()
+        clip.addEllipse(rect)
+        p.setClipPath(clip)
+        px = max(1, int(round(self._size * (self.devicePixelRatioF() or 1.0))))
+        pm = self._cache.get(px)
+        if pm is None and not self._source.isNull():
+            pm = self._source.scaled(px, px, Qt.KeepAspectRatioByExpanding,
+                                     Qt.SmoothTransformation)
+            self._cache[px] = pm
+        if pm is not None:
+            p.drawPixmap(rect, pm, QRectF(pm.rect()))
+        else:
+            p.fillPath(clip, QColor("#2e2e2e"))
+        p.end()
+
+
+class ElidedLabel(QLabel):
+    """One line that ends in an ellipsis when it does not fit."""
+
+    def __init__(self, px: float, colour: str, parent=None, family: str = MONO) -> None:
+        super().__init__(parent)
+        self._full = ""
+        self.setStyleSheet(_style(px, 400, colour, family))
+        self.setFont(paint.strip_font(px, 400, tokens.MONO_FAMILIES))
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.setMinimumWidth(0)
+
+    def full_text(self) -> str:
+        return self._full
+
+    def set_full_text(self, text: str) -> None:
+        self._full = str(text or "")
+        self.setToolTip(self._full)
+        self._elide()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._elide()
+
+    def _elide(self) -> None:
+        width = max(0, self.width())
+        shown = QFontMetrics(self.font()).elidedText(self._full, Qt.ElideRight, width)
+        if shown != self.text():
+            self.setText(shown)
+
+
+class IconButton(QAbstractButton):
+    """24 x 24, radius 6, a 13 px stroke glyph; hover fills white at 12 %
+    and turns the glyph white."""
+
+    def __init__(self, paths: str, tip: str, colour: str = ADDRESS, parent=None) -> None:
+        super().__init__(parent)
+        self._paths = paths
+        self._colour = colour
+        self._hover = False
+        self.setFixedSize(24, 24)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setToolTip(tip)
+        self.setAccessibleName(tip)
+
+    def enterEvent(self, event) -> None:
+        self._hover = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self._hover = False
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        if self._hover or self.isDown():
+            p.setPen(Qt.NoPen)
+            p.setBrush(tokens.rgba(255, 255, 255, 0.12))
+            p.drawRoundedRect(QRectF(self.rect()), 6.0, 6.0)
+        colour = "#ffffff" if (self._hover or self.isDown()) else self._colour
+        G.paint(p, QRectF(5.5, 5.5, 13.0, 13.0), self._paths, colour)
+        p.end()
+
+
+class PrimaryButton(QAbstractButton):
+    """Height 34, padding 0 16, 13 / 700 white on brand blue. Neon: radius 8,
+    2 px #61abff border (its glow is painted by the card behind it). Flat:
+    radius 4, no border."""
+
+    def __init__(self, text: str, neon: bool = True, parent=None) -> None:
+        super().__init__(parent)
+        self.setText(text)
+        self._neon = bool(neon)
+        self._font = paint.strip_font(13, 700)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+
+    def set_neon(self, neon: bool) -> None:
+        self._neon = bool(neon)
+        self.update()
+
+    def sizeHint(self) -> QSize:
+        w = QFontMetrics(self._font).horizontalAdvance(self.text())
+        return QSize(int(w) + 32, 34)
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        rect = QRectF(self.rect())
+        radius = 8.0 if self._neon else 4.0
+        fill = QColor(lt(BLUE, 88) if self.underMouse() else BLUE)
+        path = paint.rounded(rect, radius)
+        p.fillPath(path, fill)
+        if self._neon:
+            paint._border(p, paint.rounded, rect, radius, 2.0, QColor(RING))
+        p.setPen(QColor("#ffffff"))
+        p.setFont(self._font)
+        p.drawText(rect, Qt.AlignCenter, self.text())
+        p.end()
+
+
+class TextButton(QAbstractButton):
+    """12 / 600 #73b4ff, padding 4 8."""
+
+    def __init__(self, text: str, parent=None) -> None:
+        super().__init__(parent)
+        self.setText(text)
+        self._font = paint.strip_font(12, 600)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+
+    def sizeHint(self) -> QSize:
+        fm = QFontMetrics(self._font)
+        return QSize(int(fm.horizontalAdvance(self.text())) + 16, fm.height() + 8)
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setFont(self._font)
+        p.setPen(QColor("#ffffff" if self.underMouse() else TEXT_BUTTON))
+        p.drawText(QRectF(self.rect()), Qt.AlignCenter, self.text())
+        p.end()
+
+
+class LoadingBar(QWidget):
+    """Indeterminate: 120 x 3, radius 3, track white at 14 %, a #61abff run
+    sliding across; still under reduced motion."""
+
+    RUN = 0.45
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setFixedSize(120, 3)
+        self._t = 0.0
+        self._anim = QVariantAnimation(self)
+        self._anim.setStartValue(0.0)
+        self._anim.setEndValue(1.0)
+        self._anim.setDuration(1100)
+        self._anim.setLoopCount(-1)
+        self._anim.valueChanged.connect(self._tick)
+
+    def _tick(self, value) -> None:
+        self._t = float(value or 0.0)
+        self.update()
+
+    def is_running(self) -> bool:
+        return self._anim.state() == QAbstractAnimation.Running
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if not motion.is_reduced():
+            self._anim.start()
+
+    def hideEvent(self, event) -> None:
+        super().hideEvent(event)
+        self._anim.stop()
+        self._t = 0.0
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        rect = QRectF(self.rect())
+        track = paint.rounded(rect, 1.5)
+        p.fillPath(track, tokens.rgba(255, 255, 255, 0.14))
+        w = rect.width() * self.RUN
+        x = (rect.width() + w) * self._t - w if self.is_running() else 0.0
+        p.setClipPath(track)
+        p.fillPath(paint.rounded(QRectF(x, 0.0, w, rect.height()), 1.5), QColor(RING))
+        p.end()
+
+
+# -- the page area --------------------------------------------------------------
+
+class CardView(QWidget):
+    """One of MultiTool's cards in the page area: white text centred on
+    black at 40 %, gap 10, side padding 34."""
+
+    def __init__(self, site, view: str, neon: bool = True, parent=None) -> None:
+        super().__init__(parent)
+        self.site = site
+        self.view = view
+        self._neon = bool(neon)
+        self.primary: PrimaryButton | None = None
+        self.secondary: TextButton | None = None
+        self.title: QLabel | None = None
+        self.body: QLabel | None = None
+        self.footnote: QLabel | None = None
+        self.bar: LoadingBar | None = None
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(34, 16, 34, 16)
+        lay.setSpacing(10)
+        lay.addStretch(1)
+        name, host = site.name, site.host
+        emblem = RoundEmblem(site, 64 if view == S.V_CONNECT else 48, self)
+        lay.addWidget(emblem, 0, Qt.AlignHCenter)
+        if view == S.V_CONNECT:
+            self._title(lay, f"Connect {name}")
+            self._body(lay, f"Sign in once on {host}. After that, "
+                            f"{_WHAT.get(site.id, 'it opens')} here from any toon's strip.")
+            self._primary(lay, f"Sign in on {host}")
+            self._secondary(lay, "Not now")
+            self._footnote(lay, "You sign in on the site itself, inside this window.")
+        elif view == S.V_LOADING:
+            self.bar = LoadingBar(self)
+            lay.addWidget(self.bar, 0, Qt.AlignHCenter)
+            self._body(lay, f"Loading {host}")
+        elif view == S.V_ERROR:
+            self._title(lay, f"Can't reach {host}")
+            self._body(lay, "Check your connection, or open the site in your browser.")
+            self._primary(lay, "Try again")
+            self._secondary(lay, "Open in browser")
+        elif view == S.V_ALLOW:
+            # The reduced form (handoff question 2): MultiTool cannot see
+            # which toons allowed the site, so there are no per-toon rows.
+            self._title(lay, f"Allow {name} in game")
+            self._body(lay, "Toontown Rewritten asks before it shares toon info. "
+                            "Click Allow on the prompt in each game window.")
+            self._footnote(lay, "MultiTool asks the same way, so expect two prompts per toon.")
+        lay.addStretch(1)
+
+    def _title(self, lay, text: str) -> None:
+        lay.addSpacing(6)
+        self.title = _label(text, 17, 700, "#ffffff", self)
+        self.title.setAlignment(Qt.AlignHCenter)
+        lay.addWidget(self.title, 0, Qt.AlignHCenter)
+
+    def _para(self, text: str, px: float, colour: str) -> QLabel:
+        label = _label(f'<p style="line-height:150%; margin:0">{text}</p>', px, 400, colour, self)
+        label.setTextFormat(Qt.RichText)
+        label.setWordWrap(True)
+        label.setAlignment(Qt.AlignHCenter)
+        return label
+
+    def _body(self, lay, text: str) -> None:
+        self.body = self._para(text, 12.5, BODY)
+        lay.addWidget(self.body)
+
+    def _footnote(self, lay, text: str) -> None:
+        self.footnote = self._para(text, 11, FOOTNOTE)
+        lay.addWidget(self.footnote)
+
+    def _primary(self, lay, text: str) -> None:
+        lay.addSpacing(6)
+        self.primary = PrimaryButton(text, self._neon, self)
+        lay.addWidget(self.primary, 0, Qt.AlignHCenter)
+
+    def _secondary(self, lay, text: str) -> None:
+        self.secondary = TextButton(text, self)
+        lay.addWidget(self.secondary, 0, Qt.AlignHCenter)
+
+    def set_neon(self, neon: bool) -> None:
+        self._neon = bool(neon)
+        if self.primary is not None:
+            self.primary.set_neon(neon)
+        self.update()
+
+    def plain_texts(self) -> list[str]:
+        """The card's words, top to bottom (tests, accessibility checks)."""
+        from PySide6.QtGui import QTextDocument
+        out = []
+        for w in (self.title, self.body, self.primary, self.secondary, self.footnote):
+            if w is None:
+                continue
+            text = w.text()
+            if isinstance(w, QLabel) and w.textFormat() == Qt.RichText:
+                doc = QTextDocument()
+                doc.setHtml(text)
+                text = doc.toPlainText()
+            out.append(text)
+        return out
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.fillPath(paint.rounded(QRectF(self.rect()), 6.0), tokens.rgba(0, 0, 0, 0.4))
+        if self._neon and self.primary is not None and self.primary.isVisible():
+            # The primary button's glow: 0 0 8px rgba(0, 119, 255, .45).
+            g = QRectF(self.primary.geometry())
+            paint.paint_glow(p, g, 8.0, tr(BLUE, 45), 8.0)
+        p.end()
+
+
+class PageHost(QWidget):
+    """The page area: the site's page edge to edge, or a card in its place.
+    It never owns the page widget: the presenter hands it in and takes it
+    back (release_page)."""
+
+    connect_clicked = Signal()
+    not_now_clicked = Signal()
+    retry_clicked = Signal()
+    browser_clicked = Signal()
+
+    def __init__(self, site, neon: bool = True, parent=None) -> None:
+        super().__init__(parent)
+        self.site = site
+        self._neon = bool(neon)
+        self._stack = QStackedLayout(self)
+        self._stack.setContentsMargins(0, 0, 0, 0)
+        self._cards: dict[str, CardView] = {}
+        self._page: QWidget | None = None
+        self._blank = QWidget(self)          # Live with no page widget
+        self._blank.setAttribute(Qt.WA_StyledBackground, True)
+        self._blank.setStyleSheet("background: #0c0f14;")
+        self._stack.addWidget(self._blank)
+        self._view = ""
+
+    def view(self) -> str:
+        return self._view
+
+    def card(self, view: str) -> CardView | None:
+        return self._cards.get(view)
+
+    def page(self) -> QWidget | None:
+        """The page it shows, None if none (or the engine deleted it)."""
+        if self._page is not None and not _alive(self._page):
+            self._page = None
+        return self._page
+
+    def current(self) -> QWidget:
+        return self._stack.currentWidget()
+
+    def set_neon(self, neon: bool) -> None:
+        self._neon = bool(neon)
+        for card in self._cards.values():
+            card.set_neon(neon)
+
+    def set_view(self, view: str) -> None:
+        if view not in S.VIEWS:
+            view = S.V_LIVE
+        self._view = view
+        if view != S.V_LIVE and view not in self._cards:
+            card = CardView(self.site, view, self._neon, self)
+            if card.primary is not None:
+                card.primary.clicked.connect(
+                    self.connect_clicked if view == S.V_CONNECT else self.retry_clicked)
+            if card.secondary is not None:
+                card.secondary.clicked.connect(
+                    self.not_now_clicked if view == S.V_CONNECT else self.browser_clicked)
+            self._cards[view] = card
+            self._stack.addWidget(card)
+        self._show_current()
+
+    def set_page(self, widget: QWidget | None) -> QWidget | None:
+        """Show this page widget (None: none). Returns the page it held
+        before, still alive, for the caller to park; None otherwise."""
+        old = self.page()
+        if widget is old:
+            self._show_current()
+            return None
+        released = self.release_page()
+        if widget is not None and _alive(widget):
+            self._page = widget
+            self._stack.addWidget(widget)
+        self._show_current()
+        return released
+
+    def release_page(self) -> QWidget | None:
+        """Take the page widget out (the caller parks it); None if it held
+        none or the engine has deleted it."""
+        page, self._page = self.page(), None
+        if page is not None:
+            self._stack.removeWidget(page)
+        self._show_current()
+        return page
+
+    def _show_current(self) -> None:
+        if self._view == S.V_LIVE or not self._view:
+            target = self.page() or self._blank
+        else:
+            target = self._cards.get(self._view, self._blank)
+        if self._stack.currentWidget() is not target:
+            self._stack.setCurrentWidget(target)
+
+
+def _alive(obj) -> bool:
+    try:
+        import shiboken6
+        return obj is not None and shiboken6.isValid(obj)
+    except Exception:  # noqa: BLE001
+        return obj is not None
+
+
+# -- the docked window's card -----------------------------------------------------
+
+class Grip(QWidget):
+    """14 x 14 at the card's bottom-right: two diagonal strokes; drag to
+    resize."""
+
+    dragged = Signal(QPoint)        # the pointer's travel since the press
+    released = Signal()
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setFixedSize(int(GRIP), int(GRIP))
+        self.setCursor(Qt.SizeFDiagCursor)
+        self.setToolTip("Drag to resize")
+        self._start: QPoint | None = None
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.LeftButton:
+            self._start = event.globalPosition().toPoint()
+            event.accept()
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._start is not None:
+            self.dragged.emit(event.globalPosition().toPoint() - self._start)
+            event.accept()
+
+    def mouseReleaseEvent(self, event) -> None:
+        if self._start is not None and event.button() == Qt.LeftButton:
+            self._start = None
+            self.released.emit()
+            event.accept()
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        pen = QPen(QColor(ADDRESS), 1.6)
+        pen.setCapStyle(Qt.RoundCap)
+        p.setPen(pen)
+        p.drawLine(QPointF(12, 5), QPointF(5, 12))
+        p.drawLine(QPointF(12, 9.5), QPointF(9.5, 12))
+        p.end()
+
+
+class DockedCard(QWidget):
+    """The docked window's content, in widget px (logical)."""
+
+    pop_out_clicked = Signal()
+    browser_clicked = Signal()
+    close_clicked = Signal()
+    resize_dragged = Signal(int, int)   # the size asked for: width, page height
+    resize_released = Signal()
+
+    # Read by the presenter: the window's top edge sits this far under the
+    # emblem, so the card's sits BELOW_EMBLEM under it.
+    ANCHOR_GAP = BELOW_EMBLEM - CARET_RISE
+
+    def __init__(self, site, style_name: str = tokens.NEON,
+                 page_size=S.PANEL_SIZE_DEFAULT, parent=None) -> None:
+        super().__init__(parent)
+        self.site = site
+        self._style = tokens.style_for(style_name)
+        self._w, self._h = S.clamp_panel_size(*page_size)
+        self._flipped = False
+        self._caret_x: float | None = None
+        self._drag_from: tuple[int, int] | None = None
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_NoSystemBackground, True)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.emblem = RoundEmblem(site, 20, self)
+        self.name = _label(site.name, 12.5, 700, "#ffffff", self)
+        self.address = ElidedLabel(10, ADDRESS, self)
+        self.address.set_full_text(address_line(site.start_url))
+        self.pop_button = IconButton(G.POP, "Pop out to its own window", parent=self)
+        self.browser_button = IconButton(G.GLOBE, "Open in browser", parent=self)
+        self.close_button = IconButton(G.X, "Close (Esc)", parent=self)
+        self.pop_button.clicked.connect(self.pop_out_clicked)
+        self.browser_button.clicked.connect(self.browser_clicked)
+        self.close_button.clicked.connect(self.close_clicked)
+        self.host = PageHost(site, self._style.is_neon, self)
+        self.grip = Grip(self)
+        self.grip.dragged.connect(self._grip_dragged)
+        self.grip.released.connect(self._grip_released)
+        self._relayout()
+
+    # -- state ---------------------------------------------------------------
+
+    def style_name(self) -> str:
+        return self._style.name
+
+    def set_style(self, name: str) -> None:
+        style = tokens.style_for(name)
+        if style.name != self._style.name:
+            self._style = style
+            self.host.set_neon(style.is_neon)
+            self.update()
+
+    def page_size(self) -> tuple[int, int]:
+        return self._w, self._h
+
+    def set_page_size(self, width: int, height: int) -> None:
+        w, h = S.clamp_panel_size(width, height)
+        if (w, h) != (self._w, self._h):
+            self._w, self._h = w, h
+            self._relayout()
+
+    def is_flipped(self) -> bool:
+        return self._flipped
+
+    def set_flipped(self, flipped: bool) -> None:
+        if bool(flipped) != self._flipped:
+            self._flipped = bool(flipped)
+            self._relayout()
+
+    def set_caret_x(self, widget_x: float) -> None:
+        self._caret_x = float(widget_x)
+        self.update()
+
+    def caret_x(self) -> float:
+        card = self._card
+        cx = self._caret_x if self._caret_x is not None else card.center().x()
+        radius = self._radius()
+        return max(card.left() + radius + 4.0, min(cx, card.right() - radius - 4.0))
+
+    def set_address(self, text: str) -> None:
+        self.address.set_full_text(text)
+
+    # -- geometry ------------------------------------------------------------
+
+    def _radius(self) -> float:
+        return 10.0 if self._style.is_neon else 5.0
+
+    def card_rect(self) -> QRectF:
+        return QRectF(self._card)
+
+    def page_rect(self) -> QRectF:
+        c = self._card
+        return QRectF(c.left() + BORDER + PAGE_PAD, c.top() + BORDER + HEADER_H,
+                      self._w - 2 * (BORDER + PAGE_PAD), float(self._h))
+
+    def sizeHint(self) -> QSize:
+        return self._size
+
+    def _relayout(self) -> None:
+        top = MARGIN if self._flipped else CARET_RISE
+        bottom = CARET_RISE if self._flipped else MARGIN
+        card_h = BORDER + HEADER_H + self._h + PAGE_PAD + BORDER
+        self._card = QRectF(MARGIN, top, float(self._w), card_h)
+        self._size = QSize(int(self._w + 2 * MARGIN), int(round(top + card_h + bottom)))
+        c = self._card
+        cy = c.top() + BORDER + HEADER_H / 2.0
+        x = c.left() + BORDER + 8.0
+        self.emblem.move(int(x), int(round(cy - 10)))
+        x += 20 + 7
+        name_w = self.name.sizeHint().width()
+        self.name.setGeometry(int(x), int(round(cy - 9)), name_w, 18)
+        x += name_w + 7
+        right = c.right() - BORDER - 5.0
+        buttons = (self.close_button, self.browser_button, self.pop_button)
+        for button in buttons:
+            right -= 24
+            button.move(int(round(right)), int(round(cy - 12)))
+            right -= 7
+        self.address.setGeometry(int(x), int(round(cy - 8)), max(0, int(right - x)), 16)
+        self.host.setGeometry(self.page_rect().toRect())
+        self.grip.move(int(c.right() - BORDER - 1 - GRIP), int(c.bottom() - BORDER - 1 - GRIP))
+        self.grip.raise_()
+        self.resize(self._size)
+        self.updateGeometry()
+        self.update()
+
+    def input_rects(self) -> list[QRect]:
+        return [self._card.toAlignedRect()]
+
+    def shape_region(self):
+        """The card and its caret, for a window shape (no compositor)."""
+        radius = self._radius()
+        region = paint.path_region(paint.rounded(self._card, radius))
+        half = CARET * 0.7071
+        cx = self.caret_x()
+        edge = self._card.bottom() if self._flipped else self._card.top()
+        tip = edge + half if self._flipped else edge - half
+        caret = QPainterPath()
+        caret.addPolygon(QPolygonF([QPointF(cx, tip), QPointF(cx + half, edge),
+                                    QPointF(cx - half, edge)]))
+        caret.closeSubpath()
+        return region.united(paint.path_region(caret))
+
+    def set_backed(self, _backed: bool) -> None:
+        """Shaped windows: the card is opaque already."""
+
+    # -- resizing --------------------------------------------------------------
+
+    def _grip_dragged(self, travel: QPoint) -> None:
+        if self._drag_from is None:
+            self._drag_from = (self._w, self._h)
+        w0, h0 = self._drag_from
+        # Opened above the strip, the card grows upward: the grip still
+        # follows the pointer, so its height goes the same way.
+        dh = -travel.y() if self._flipped else travel.y()
+        w, h = S.clamp_panel_size(w0 + travel.x(), h0 + dh)
+        self.resize_dragged.emit(w, h)
+
+    def _grip_released(self) -> None:
+        self._drag_from = None
+        self.resize_released.emit()
+
+    # -- painting --------------------------------------------------------------
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        card, radius = self._card, self._radius()
+        if self._style.is_neon:
+            paint.paint_glow(p, card.translated(0, 8), radius, tokens.rgba(0, 0, 0, 0.4), 22.0)
+            paint.paint_glow(p, card, radius, tr(BLUE, 42), 16.0)
+            fill = QBrush(tokens.css_gradient(card, tokens.BODY_ANGLE, dk(BLUE, 24), dk(BLUE, 11)))
+            caret_fill = QColor(dk(BLUE, 22))
+        else:
+            # As the home panel: Flat has no halo, the card still lifts off.
+            paint.paint_drop_shadow(p, card, radius)
+            fill = QBrush(QColor(tokens.POPOVER_BASE))
+            caret_fill = QColor(tokens.POPOVER_BASE)
+        p.fillPath(paint.rounded(card, radius), fill)
+        paint._border(p, paint.rounded, card, radius, BORDER, QColor(BLUE))
+        paint.paint_card_caret(p, card, self.caret_x(), BLUE, caret_fill, CARET,
+                               BORDER, self._flipped)
+        p.end()
+
+
+# -- the popped-out window ------------------------------------------------------------
+
+class DockPill(QAbstractButton):
+    """Height 24, padding 0 9, fill #2e2e2e, 1 px #444, a 12 px dock glyph
+    and "Dock" at 11 / 700."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setText("Dock")
+        self._font = paint.strip_font(11, 700)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setToolTip("Dock back under the strip")
+        self.setAccessibleName("Dock back under the strip")
+        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+
+    def sizeHint(self) -> QSize:
+        w = QFontMetrics(self._font).horizontalAdvance(self.text())
+        return QSize(int(9 + 12 + 5 + w + 9 + 2), 24)
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        enabled = self.isEnabled()
+        p.setOpacity(1.0 if enabled else 0.45)
+        p.setPen(QPen(QColor("#444444"), 1.0))
+        p.setBrush(QColor("#3a3a3a" if (enabled and self.underMouse()) else "#2e2e2e"))
+        p.drawRoundedRect(rect, rect.height() / 2.0, rect.height() / 2.0)
+        G.paint(p, QRectF(9.5, 6.0, 12.0, 12.0), G.DOCK, "#ffffff")
+        p.setPen(QColor("#ffffff"))
+        p.setFont(self._font)
+        p.drawText(QRectF(9 + 12 + 5, 0, rect.width(), rect.height()),
+                   Qt.AlignVCenter | Qt.AlignLeft, self.text())
+        p.end()
+
+
+class PopTitleBar(QWidget):
+    """Height 38, padding 0 12 0 10, 1 px #363636 under it, gap 7: emblem,
+    name, address, Dock, Open in browser, then the window controls."""
+
+    CONTROLS_W = 3 * 22 + 2 * 8        # the app's traffic-light cluster
+
+    def __init__(self, site, controls: bool = True, parent=None) -> None:
+        super().__init__(parent)
+        self.setFixedHeight(POP_TITLE_H)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(10, 0, 12, 0)
+        lay.setSpacing(7)
+        self.emblem = RoundEmblem(site, 20, self)
+        self.name = _label(site.name, 12.5, 700, "#ffffff", self)
+        self.address = ElidedLabel(10, "#888888", self)
+        self.address.set_full_text(address_line(site.start_url))
+        self.dock = DockPill(self)
+        self.browser = IconButton(G.GLOBE, "Open in browser", parent=self)
+        lay.addWidget(self.emblem)
+        lay.addWidget(self.name)
+        lay.addWidget(self.address, 1)
+        lay.addWidget(self.dock)
+        lay.addWidget(self.browser)
+        if controls:
+            lay.addSpacing(4 + self.CONTROLS_W - 7)
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.fillRect(QRectF(0, self.height() - 1, self.width(), 1), QColor("#363636"))
+        p.end()
+
+
+class PoppedWindow(QWidget):
+    """A normal, focusable, resizable window for one site, on the app's
+    frameless shell (custom chrome, or the native title bar when the app
+    uses it)."""
+
+    dock_clicked = Signal()
+    browser_clicked = Signal()
+    close_requested = Signal()
+    geometry_settled = Signal()     # moved or resized, then still for a moment
+
+    SETTLE_MS = 400
+
+    def __init__(self, site, native_title_bar: bool = False, parent=None) -> None:
+        super().__init__(parent, Qt.Window)
+        self.site = site
+        self._native = bool(native_title_bar)
+        self._disposing = False
+        self.setWindowTitle(site.name)
+        self.setWindowIcon(QIcon(asset_path(site.emblem)))
+        self.setObjectName(f"web_panel_window_{site.id}")
+        if not self._native:
+            self.setWindowFlag(Qt.FramelessWindowHint, True)
+            self.setAttribute(Qt.WA_TranslucentBackground, True)
+        lay = QVBoxLayout(self)
+        inset = 0 if self._native else 1
+        lay.setContentsMargins(inset, inset, inset, inset)
+        lay.setSpacing(0)
+        self.title = PopTitleBar(site, controls=not self._native, parent=self)
+        lay.addWidget(self.title)
+        body = QWidget(self)
+        body.setAttribute(Qt.WA_TranslucentBackground, True)
+        body_lay = QVBoxLayout(body)
+        body_lay.setContentsMargins(POP_INSET, POP_INSET, POP_INSET, POP_INSET)
+        self.host = PageHost(site, False, body)
+        body_lay.addWidget(self.host)
+        lay.addWidget(body, 1)
+        self.setMinimumSize(S.PANEL_SIZE_MIN[0], S.PANEL_SIZE_MIN[1] // 2 + POP_TITLE_H)
+        self.title.dock.clicked.connect(self.dock_clicked)
+        self.title.browser.clicked.connect(self.browser_clicked)
+        self._settle = QTimer(self)
+        self._settle.setSingleShot(True)
+        self._settle.setInterval(self.SETTLE_MS)
+        self._settle.timeout.connect(self.geometry_settled)
+        self.chrome = None
+        if not self._native:
+            self.chrome = _PopChrome(self, self.title)
+            self.chrome.set_theme(True)          # the frame is always dark
+            self.chrome.reposition()
+
+    def is_native(self) -> bool:
+        return self._native
+
+    def set_address(self, text: str) -> None:
+        self.title.address.set_full_text(text)
+
+    def set_can_dock(self, can: bool) -> None:
+        self.title.dock.setEnabled(bool(can))
+        self.title.dock.setToolTip("Dock back under the strip" if can
+                                   else "Dock back under the strip (no strip shows this site)")
+
+    def page_size_for(self, page_w: int, page_h: int) -> QSize:
+        """The window size that gives the page area this size."""
+        inset = 0 if self._native else 1
+        return QSize(page_w + 2 * (inset + POP_INSET),
+                     page_h + POP_TITLE_H + 2 * (inset + POP_INSET))
+
+    def dispose(self) -> None:
+        """Gone for good (its page was taken out first)."""
+        self._disposing = True
+        self._settle.stop()
+        self.hide()
+        self.deleteLater()
+
+    def closeEvent(self, event) -> None:
+        if self._disposing:
+            event.accept()
+            return
+        # The close control, Alt+F4, the taskbar: the controller decides.
+        event.ignore()
+        self.close_requested.emit()
+
+    def moveEvent(self, event) -> None:
+        super().moveEvent(event)
+        if self.isVisible():
+            self._settle.start()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if self.chrome is not None:
+            self.chrome.reposition()
+        if self.isVisible():
+            self._settle.start()
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        if self._native or self.isMaximized():
+            p.fillRect(self.rect(), QColor(POP_FILL))
+        else:
+            rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+            p.setPen(QPen(tokens.rgba(255, 255, 255, 0.14), 1.0))
+            p.setBrush(QColor(POP_FILL))
+            p.drawRoundedRect(rect, POP_RADIUS, POP_RADIUS)
+        p.end()
+
+
+class _PopChrome(WindowChromeController):
+    """The app's window controls, centred in the 38 px title bar."""
+
+    def reposition(self):
+        x = self._header.width() - 12 - self._cluster.width()
+        self._cluster.move(x, (self._header.height() - self._cluster.height()) // 2)

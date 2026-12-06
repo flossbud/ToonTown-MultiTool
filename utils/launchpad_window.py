@@ -279,6 +279,10 @@ class LaunchpadWindow(QMainWindow):
 
         if self.strips is not None:
             self.strips.start()
+        # The web windows (docked under an emblem, popped out), when an
+        # engine can show a site.
+        from utils.webpanels.presenter import create_presenter
+        self.web_presenter = create_presenter(self.web_panels, self.settings_manager, parent=self)
         self.web_panels.start()
 
         self._build_lifecycle_and_tray()
@@ -1357,6 +1361,7 @@ class LaunchpadWindow(QMainWindow):
         # partway through.
         for label, attribute, method in (
             ("strips", "strips", "shutdown"),
+            ("web_presenter", "web_presenter", "shutdown"),
             ("web_panels", "web_panels", "shutdown"),
             ("tray", "tray", "shutdown"),
             ("hotkeys", "hotkeys", "stop"),
