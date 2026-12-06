@@ -26,7 +26,9 @@ from utils.widgets.grandstand.draft import (
     MODE_ADD, MODE_EDIT, PASSWORD_REQUIRED, USERNAME_REQUIRED, AccountDraft,
 )
 from utils.widgets.grandstand.model import CARD_POSE, RosterEntry
-from utils.widgets.grandstand.roster_card import CARD_H, CARD_W, RosterCard
+from utils.widgets.grandstand.roster_card import (
+    PREVIEW_CARD_H, RosterCard, card_size_for,
+)
 
 
 def _draft(mode=MODE_EDIT, **kw):
@@ -102,7 +104,9 @@ def test_clear_drops_the_draft(sheet):
 
 def test_preview_is_the_real_card_mouse_transparent_and_unfocusable(sheet):
     assert isinstance(sheet.preview, RosterCard)
-    assert (sheet.preview.width(), sheet.preview.height()) == (CARD_W, CARD_H)
+    # The launcher's tall card at a fixed size that fits the 184 px column.
+    assert sheet.preview.size() == card_size_for(PREVIEW_CARD_H)
+    assert sheet.preview.width() <= PREVIEW_COL_W
     assert sheet.preview.testAttribute(Qt.WA_TransparentForMouseEvents) is True
     for chip in (sheet.preview, sheet.preview.ribbon, sheet.preview.star,
                  sheet.preview.pencil, sheet.preview.gear, sheet.preview.action):
@@ -120,12 +124,21 @@ def test_preview_shows_the_primary_toon_with_the_drafts_text(sheet):
     assert sheet.preview.user_text() == "flossbud"
 
 
-def test_preview_reads_its_head_from_the_cache(sheet, render_cache):
+def test_preview_reads_the_toons_saved_pose_from_the_cache(sheet, render_cache):
+    """Tall cards draw the toon's saved pose, and the preview is the card:
+    with the shelf's own look (the base entry) it asks for that pose; with
+    none, the default one."""
     _facade, store, _pf = render_cache
     complete_set(store, "ttr", "Flossbud", "7400", "#ff0000")
     _open(sheet)
     assert sheet.preview.portrait_pixmap() is not None
-    assert sheet.preview.requested_pose() == CARD_POSE
+    assert sheet.preview.requested_pose() == "portrait"
+    base = _entry()
+    base = RosterEntry(**{**base.__dict__, "look": {"pose": "waving"},
+                          "pose": "waving"})
+    _open(sheet, base=base)
+    assert sheet.preview.requested_pose() == "waving"
+    assert sheet.preview_entry().look.get("pose") == "waving"
 
 
 def test_base_entry_seeds_the_previews_state_and_accent(sheet):

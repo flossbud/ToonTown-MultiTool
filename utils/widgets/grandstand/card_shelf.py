@@ -1,11 +1,25 @@
 """The roster shelf (handoff §4.1c): head row, scrolling cards, Add tile.
 
+Tall cards (2026-12-06): the panel takes the window's height under the hero
+and the cards stretch to fill its row (roster_card.card_size_for: 164x216 at
+the least, 248x450 at the most, the width following the height at the
+mockup's proportions). Two limits stop the growth, and past either the panel
+stops growing and the page below takes the rest of the window:
+  - the largest card;
+  - the panel's width: while every account can fit side by side, the cards
+    stop at the tallest size that still fits them all, so a tall but narrow
+    window never pushes an account off the row.
+When even the smallest cards cannot all fit, the cards keep their full size
+and the row scrolls sideways, with the edge fades. The Add tile is a slim
+dashed tile as tall as the cards.
+
 The shelf owns presentation only. It is told which accounts exist and which are
 selected; it never decides either. That keeps the cap rule in LaunchParty,
 where it is testable without a widget.
 """
 from __future__ import annotations
 
+import math
 from typing import Optional
 
 from PySide6.QtCore import (
@@ -19,21 +33,62 @@ from PySide6.QtWidgets import (
 
 import utils.motion as motion
 from utils.widgets.grandstand import palette as gp
-from utils.widgets.grandstand.roster_card import CARD_H, CARD_W, RosterCard
+from utils.widgets.grandstand.roster_card import (
+    CARD_ASPECT, CARD_H, CARD_MAX_H, CARD_W, RosterCard, card_size_for,
+)
 
 SHELF_GAP = 11
 FADE_W = 36
 HEAD_H = 34
+ADD_W = 60
+ADD_TOOLTIP = "Add account"
+# The scrolling row's margins inside the scroll area. The bottom one leaves
+# the cards clear of the 6 px scrollbar; the bar's own height is reserved
+# whether or not it shows, so the cards never resize when it comes and goes.
+ROW_MARGINS = (2, 6, 2, 12)
+BAR_H = 6
+PANEL_MARGIN = 12
 
 TITLE = "CHOOSE YOUR TOONS"
 
 
+def fit_limit(row_w: int, count: int) -> int:
+    """The tallest card at which `count` cards and the Add tile fit side by
+    side in a row `row_w` wide. CARD_MAX_H when there is no such limit: no
+    cards, or so many that even the smallest cannot all fit (the row scrolls
+    then, and the cards may as well use the height). Depends on the width
+    and the count only, never on the panel's height, so it cannot feed back
+    into the height it limits."""
+    if count <= 0:
+        return CARD_MAX_H
+    room = (row_w - ROW_MARGINS[0] - ROW_MARGINS[2] - ADD_W
+            - count * SHELF_GAP)
+    per = room // count
+    if per < CARD_W:
+        return CARD_MAX_H
+    # The largest h whose width, round(h * CARD_ASPECT), is at most `per`.
+    h = math.ceil((per + 0.5) / CARD_ASPECT) - 1
+    while h > CARD_H and card_size_for(h).width() > per:
+        h -= 1
+    return max(CARD_H, min(h, CARD_MAX_H))
+
+
+def shelf_card_size(row_h: int, row_w: int, count: int):
+    """Every card's size on a shelf whose row is `row_h` x `row_w`."""
+    return card_size_for(min(row_h, fit_limit(row_w, count)))
+
+
 class _AddTile(QToolButton):
+    """The slim dashed tile that always ends the row: a "+" as tall as the
+    cards. Its words are its tooltip and its accessible name."""
+
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
-        self.setFixedSize(CARD_W, CARD_H)
+        self.setFixedSize(ADD_W, CARD_H)
         self.setCursor(Qt.PointingHandCursor)
-        self.setText("+\nAdd\naccount")
+        self.setText("+")
+        self.setToolTip(ADD_TOOLTIP)
+        self.setAccessibleName(ADD_TOOLTIP)
 
 
 class _EdgeFades(QWidget):
@@ -101,7 +156,7 @@ class CardShelf(QWidget):
         self._shake_anim: Optional[QPropertyAnimation] = None
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(12, 12, 12, 12)
+        root.setContentsMargins(PANEL_MARGIN, PANEL_MARGIN, PANEL_MARGIN, PANEL_MARGIN)
         root.setSpacing(0)
 
         # The head row is a fixed 34px (handoff §4.1c). The shelf is the only
@@ -141,7 +196,7 @@ class CardShelf(QWidget):
         self._strip.setStyleSheet(
             "#gs_shelf_strip { background: transparent; }")
         self._row = QHBoxLayout(self._strip)
-        self._row.setContentsMargins(2, 6, 2, 12)
+        self._row.setContentsMargins(*ROW_MARGINS)
         self._row.setSpacing(SHELF_GAP)
         # The strip must never be squeezed below its cards. QScrollArea with
         # widgetResizable=True otherwise resizes the strip down to the viewport
@@ -166,7 +221,12 @@ class CardShelf(QWidget):
 
         self.add_tile = _AddTile(self._strip)
         self.add_tile.clicked.connect(self.add_account_clicked.emit)
-        self._row.insertWidget(self._row.count() - 1, self.add_tile)
+        self._row.insertWidget(self._row.count() - 1, self.add_tile, 0, Qt.AlignTop)
+        self._card_size = card_size_for(CARD_H)
+        # Past the largest card the panel stops growing; the page below it
+        # takes the rest of the window. _size_cards lowers this cap while the
+        # accounts need narrower cards to fit side by side.
+        self.setMaximumHeight(self._chrome_h() + CARD_MAX_H)
 
         self.apply_theme(True)
         self._fit_strip()
@@ -220,9 +280,11 @@ class CardShelf(QWidget):
             card.retry_clicked.connect(self.retry_clicked.emit)
             card.fix_login_clicked.connect(self.fix_login_clicked.emit)
             card.apply_theme(self._is_dark)
-            self._row.insertWidget(index, card)
+            card.set_card_size(self._card_size)
+            self._row.insertWidget(index, card, 0, Qt.AlignTop)
             self._cards[entry.account_id] = card
             self._order.append(entry.account_id)
+        self._size_cards()
 
     def set_empty(self, empty: bool) -> None:
         """Clear roster cards for an explicitly empty account source.
@@ -280,17 +342,50 @@ class CardShelf(QWidget):
         self._shake_anim = anim
         return True
 
+    def _chrome_h(self) -> int:
+        """Everything in the panel's height that is not a card."""
+        return (2 * PANEL_MARGIN + HEAD_H + ROW_MARGINS[1] + ROW_MARGINS[3]
+                + BAR_H)
+
+    def card_size(self):
+        """The size every card on the shelf has now."""
+        return self._card_size
+
+    def row_height_for(self, scroll_h: int) -> int:
+        """The card height a scroll area `scroll_h` tall holds. Above the
+        smallest card the bar's room is kept whether or not the bar shows;
+        at the floor there is none to keep (the floor adds the bar when it
+        shows), and card_size_for never goes below the smallest card."""
+        return scroll_h - ROW_MARGINS[1] - ROW_MARGINS[3] - BAR_H
+
+    def _size_cards(self) -> None:
+        count = len(self._cards)
+        row_w = self.scroll.width()
+        limit = fit_limit(row_w, count)
+        self.setMaximumHeight(self._chrome_h() + limit)
+        size = shelf_card_size(self.row_height_for(self.scroll.height()),
+                               row_w, count)
+        if size == self._card_size and all(
+                c.size() == size for c in self._cards.values()):
+            return
+        self._card_size = size
+        for card in self._cards.values():
+            card.set_card_size(size)
+        self.add_tile.setFixedSize(ADD_W, size.height())
+
     def _fit_strip(self, *_) -> None:
-        """The scroll area is never shorter than its strip. Its own minimum
-        size hint is a few rows of nothing (its vertical bar is off), so a
-        short window would squeeze the viewport below the cards and cut their
-        bottoms; with this floor the launch tab's outer scroll area scrolls
-        instead. The horizontal bar, when it shows, sits inside the area's
-        height, so it counts."""
+        """The scroll area is never shorter than the smallest card's row. Its
+        own minimum size hint is a few rows of nothing (its vertical bar is
+        off), so a short window would squeeze the viewport below the cards
+        and cut their bottoms; with this floor the launch tab's outer scroll
+        area scrolls instead. The horizontal bar, when it shows, sits inside
+        the area's height, so it counts. The floor is the SMALLEST card's,
+        not the current one's: the cards grow with the panel, and a floor
+        that grew with them would stop the window from getting shorter."""
         bar = self.scroll.horizontalScrollBar()
         bar_h = bar.sizeHint().height() if bar.maximum() > bar.minimum() else 0
         self.scroll.setMinimumHeight(
-            self._strip.minimumSizeHint().height() + bar_h)
+            CARD_H + ROW_MARGINS[1] + ROW_MARGINS[3] + bar_h)
 
     # ── edge fades ─────────────────────────────────────────────────────────
 
@@ -309,6 +404,7 @@ class CardShelf(QWidget):
         super().resizeEvent(event)
         self._fades.setGeometry(self.scroll.geometry())
         self._fades.raise_()
+        self._size_cards()
 
     # ── theme ──────────────────────────────────────────────────────────────
 
@@ -341,7 +437,7 @@ class CardShelf(QWidget):
             "QToolButton { background: transparent;"
             f" color: {tile['ink'].name()};"
             f" border: 1px dashed {tile['border'].name()};"
-            " border-radius: 16px; font-size: 12px; }")
+            " border-radius: 14px; font-size: 20px; font-weight: 300; }")
         self._restyle_links()
         for card in self._cards.values():
             card.apply_theme(is_dark)

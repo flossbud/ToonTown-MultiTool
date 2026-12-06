@@ -1646,7 +1646,7 @@ def test_toon_chosen_sets_the_primary_and_rebuilds_card_hero_and_sheet(
         monkeypatch, qapp):
     from PySide6.QtCore import QPoint
     from PySide6.QtTest import QTest
-    from utils.widgets.grandstand.roster_card import CARD_H, CARD_W
+    from utils.widgets.grandstand.toon_browser import CARD_H, CARD_W
 
     _stub_editor(monkeypatch)
     tab, _cred = _make_grandstand_launch_tab(monkeypatch, ["a"], blocked=False)
@@ -1672,7 +1672,11 @@ def test_toon_chosen_sets_the_primary_and_rebuilds_card_hero_and_sheet(
         assert sheet.frow_name_text() == "Flossbud"
         assert sheet.preview.name_text() == "Flossbud"
         assert tab.grandstand.shelf.card_for("a").name_text() == "Flossbud"
-        assert tab.grandstand.shelf.card_for("a").footer_text() == "Primary"
+        # Tall cards: the footer says when the account was last played and
+        # how many toons it has been seen with ("Primary" is the fallback
+        # for an account with no played stamp).
+        assert tab.grandstand.shelf.card_for("a").footer_text() == "Played today"
+        assert tab.grandstand.shelf.card_for("a").count_text() == "2 toons"
         after = tab.grandstand.hero.crew_area.slot_for("a")
         assert after is not before and after.toon_name == "Flossbud"
     finally:

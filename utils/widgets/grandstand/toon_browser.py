@@ -26,7 +26,12 @@ from utils.widgets.grandstand import palette as gp
 from utils.widgets.grandstand.card_shelf import SHELF_GAP
 from utils.widgets.grandstand.draft import shown_record, unique_toons
 from utils.widgets.grandstand.model import PORTRAIT_RENDER, portrait_mode
-from utils.widgets.grandstand.roster_card import CARD_H, CARD_RADIUS, CARD_W
+from utils.widgets.grandstand.roster_card import CARD_RADIUS
+
+# The browser's toon cards keep the shelf's old fixed card size: the shelf's
+# tall cards (2026-12-06) size themselves to the panel, the browser does not.
+CARD_W = 148
+CARD_H = 216
 from utils.widgets.grandstand.sheet import SheetHeader
 
 BROWSE_POSE = "waving"          # handoff §4.7: standing figures

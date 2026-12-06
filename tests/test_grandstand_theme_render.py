@@ -27,10 +27,20 @@ from utils.widgets.grandstand.game_selector import GameSelector
 from utils.widgets.grandstand.hero_stage import COPY_LEFT, HERO_RADIUS, HeroStage
 from utils.widgets.grandstand.model import RosterEntry
 from utils.widgets.grandstand.roster_card import (
-    CARD_H, CARD_W, PORTRAIT, RosterCard,
+    CARD_H, CARD_W, RosterCard,
 )
 from utils.widgets.grandstand.sheet import SheetShell
-from utils.widgets.grandstand.toon_browser import FIGURE_H, FIGURE_TOP, ToonBrowser
+from utils.widgets.grandstand.toon_browser import (
+    CARD_H as BROWSER_CARD_H, CARD_W as BROWSER_CARD_W, FIGURE_H, FIGURE_TOP,
+    ToonBrowser,
+)
+
+
+def _art_probe(card):
+    """The middle of the square the card draws its toon into, clipped to the
+    art area: a solid-colour render covers it."""
+    frame = card.art_frame().toAlignedRect().intersected(card.layout_rects().art)
+    return frame.center().x(), frame.center().y()
 
 
 def _distance(a, b):
@@ -183,9 +193,12 @@ def test_shelf_containers_do_not_paint_the_app_background(themed_app,
     shelf.set_entries([_entry("a"), _entry("b")])
     img = _render(host, 818, 300)
     panel = gp.panel(theme == "dark")["bg"]
+    first = shelf.cards()[0]
+    gap = first.mapTo(host, QPoint(first.width() + SHELF_GAP // 2,
+                                   first.height() // 2))
     probes = {
         "head": img.pixelColor(400, 20),
-        "strip": img.pixelColor(167, 162),
+        "strip": img.pixelColor(gap.x(), gap.y()),
     }
     for area, probe in probes.items():
         assert _distance(probe, panel) < 10, (
@@ -237,10 +250,9 @@ def test_card_portrait_is_the_disk_render_under_the_real_stylesheet(
     _qapp, theme = themed_app
     _facade, store, _pf = render_cache
     expected = QColor("#ff0000")
-    x, y = CARD_W // 2, 12 + PORTRAIT // 2       # centre of the portrait box
-
     bare = RosterCard()
     bare.set_entry(_entry("a"))                   # nothing on disk: silhouette
+    x, y = _art_probe(bare)                       # centre of the toon's frame
     without = _render(bare, CARD_W, CARD_H).pixelColor(x, y)
     bare.close()
     assert without != Qt.magenta
@@ -424,12 +436,14 @@ def test_sheet_containers_do_not_paint_the_app_background(themed_app, render_cac
         # left of the card, inside the 184 px preview column
         "inside the preview column": (origin.x() - 9, origin.y() + 20),
         # the 26 px gap between the column and the fields (the body itself)
-        "column gap": (origin.x() + CARD_W + (PREVIEW_COL_W - CARD_W) // 2 + 13,
+        "column gap": (origin.x() + body.preview.width()
+                       + (PREVIEW_COL_W - body.preview.width()) // 2 + 13,
                        origin.y() + 20),
         # the 16 px gap between the two grid columns (the fields container)
         "fields column gap": (fields_origin.x() + label_block.right() + 8,
                               fields_origin.y() + label_block.top() + 30),
-        "below the body": (origin.x() + CARD_W // 2, origin.y() + CARD_H + 40),
+        "below the body": (origin.x() + body.preview.width() // 2,
+                           origin.y() + body.preview.height() + 40),
         "header": (shell.width() // 2, 16),
     }
     for area, (x, y) in probes.items():
@@ -450,7 +464,8 @@ def test_sheet_preview_shows_the_disk_render_under_the_real_stylesheet(
     shell, body = _sheet(theme)
     img = _render(shell, 818, 520)
     origin = body.preview.mapTo(shell, QPoint(0, 0))
-    x, y = origin.x() + CARD_W // 2, origin.y() + 12 + PORTRAIT // 2
+    px, py = _art_probe(body.preview)
+    x, y = origin.x() + px, origin.y() + py
     face = img.pixelColor(x, y)
     assert _distance(face, expected) < 4, (
         f"{theme}: preview portrait painted {face.name()}, not the disk render")
@@ -466,10 +481,10 @@ def test_browser_containers_do_not_paint_the_app_background(themed_app, render_c
     first = browser.cards()[0]
     origin = first.mapTo(browser, QPoint(0, 0))
     probes = {
-        "gap between cards": (origin.x() + CARD_W + SHELF_GAP // 2,
-                              origin.y() + CARD_H // 2),
+        "gap between cards": (origin.x() + BROWSER_CARD_W + SHELF_GAP // 2,
+                              origin.y() + BROWSER_CARD_H // 2),
         "header": (browser.width() // 2, 16),
-        "strip margin": (origin.x() + CARD_W // 2, origin.y() - 8),
+        "strip margin": (origin.x() + BROWSER_CARD_W // 2, origin.y() - 8),
     }
     for area, (x, y) in probes.items():
         probe = img.pixelColor(x, y)
@@ -556,7 +571,7 @@ def test_browser_card_shows_the_waving_render_under_the_real_stylesheet(
     # An 8x8 PNG scales to 124x124 and sits at the BOTTOM of the 132 box
     # (rows 18..141): probe 4 px above the box's floor, which a top-anchored
     # figure (rows 10..133) would leave to the card wash.
-    x = origin.x() + CARD_W // 2
+    x = origin.x() + BROWSER_CARD_W // 2
     y = origin.y() + FIGURE_TOP + FIGURE_H - 4
     face = img.pixelColor(x, y)
     assert _distance(face, expected) < 4, (
