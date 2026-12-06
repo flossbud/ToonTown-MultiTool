@@ -91,7 +91,7 @@ def test_groups_hold_the_shipped_rows(qapp, quiet):
     assert "Enable Logging" not in app
     assert _titles(s._cards["strips"]) == [
         "Strip style", "Strip size", "Strip background", "Background opacity",
-        "Hide this window once toons are up", "Tray icon"]
+        "Reset strips", "Hide this window once toons are up", "Tray icon"]
     assert "TTR Companion App" in _titles(s._cards["ttr"])
     assert "Hide CC launch console" in _titles(s._cards["cc"])
 
@@ -175,6 +175,42 @@ def test_strip_size_row_reads_and_writes_its_key(qapp, quiet):
     assert sm.data[sk.FLOAT_STRIP_SIZE] == "small"
     assert _sheet(_Settings({sk.FLOAT_STRIP_SIZE: "large"}))._strip_size.currentIndex() == 2
     assert _sheet(_Settings({sk.FLOAT_STRIP_SIZE: "huge"}))._strip_size.currentIndex() == 1
+
+
+def test_a_dragged_size_shows_as_custom_and_a_preset_replaces_it(qapp, quiet):
+    sm = _Settings({sk.FLOAT_STRIP_SIZE: "medium"})
+    s = _sheet(sm)
+    seg = s._strip_size
+    assert seg.options() == ["Small", "Medium", "Large"] and seg.currentIndex() == 1
+    # A strip is resized by its corner handle while Settings is open.
+    sm.set(sk.FLOAT_STRIP_SIZE_CUSTOM, 1.375)
+    assert seg.options() == ["Small", "Medium", "Large", "Custom"]
+    assert seg.currentIndex() == 3
+    assert "138 %" in s._size_row.helper_widget.text()
+    seg.resize(seg.sizeHint())
+    rects = seg._seg_rects()
+    QTest.mouseClick(seg, Qt.LeftButton, pos=rects[3].center().toPoint())
+    assert sm.data[sk.FLOAT_STRIP_SIZE_CUSTOM] == 1.375            # Custom: nothing to do
+    QTest.mouseClick(seg, Qt.LeftButton, pos=rects[2].center().toPoint())
+    assert sm.data[sk.FLOAT_STRIP_SIZE] == "large"
+    assert sm.data[sk.FLOAT_STRIP_SIZE_CUSTOM] is None
+    assert seg.options() == ["Small", "Medium", "Large"] and seg.currentIndex() == 2
+    assert s._size_row.helper_widget.text() == s.SIZE_HELP
+    # Read back at start; bad data is no custom size.
+    assert _sheet(_Settings({sk.FLOAT_STRIP_SIZE_CUSTOM: 0.9}))._strip_size.currentIndex() == 3
+    assert _sheet(_Settings({sk.FLOAT_STRIP_SIZE_CUSTOM: "big"}))._strip_size.options() == [
+        "Small", "Medium", "Large"]
+
+
+def test_reset_strips_forgets_every_place_and_the_dragged_size(qapp, quiet):
+    sm = _Settings({sk.FLOAT_STRIP_PLACES: {"0": {"fx": 0.1, "fy": 0.9}},
+                    sk.FLOAT_STRIP_SIZE_CUSTOM: 1.6, sk.FLOAT_STRIP_SIZE: "small"})
+    s = _sheet(sm)
+    s._reset_strips.click()
+    assert sm.data[sk.FLOAT_STRIP_PLACES] == {}
+    assert sm.data[sk.FLOAT_STRIP_SIZE_CUSTOM] is None
+    assert sm.data[sk.FLOAT_STRIP_SIZE] == "small"                 # the preset stays
+    assert s._strip_size.currentIndex() == 0 and len(s._strip_size.options()) == 3
 
 
 def test_strip_background_row_reads_and_writes_its_key(qapp, quiet):
