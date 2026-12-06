@@ -1,15 +1,24 @@
-"""Optional QtWebEngine host for the two web panels.
+"""Optional QtWebEngine host for the web panels.
 
-create_engine imports the bindings on demand. profile(site_id) returns the
-site's dedicated QWebEngineProfile, creating its hidden view and page on first
-use without navigating. page_widget(site_id) returns the existing view or
+create_engine imports the bindings on demand. Every toon has its own copy of a
+site: an instance, named by a key (utils/webpanels/sites.py: "toonhq@0"; a
+bare site id is the site's first instance). Each instance has its own
+QWebEngineProfile (web-panels/<site>/toon-<n>/), page and view, so two toons
+can be signed in differently and looked at side by side.
+
+profile(key) returns the instance's profile, creating its hidden view and page
+on first use without navigating. page_widget(key) returns the existing view or
 None. The presenter may reparent the view and must release it before teardown.
-Disconnect invalidates all three objects for that site.
+_unload(key) frees an instance and keeps its storage; Disconnect
+(_clear_session(site)) frees every instance of the site and deletes them.
+
 handle_permission(site_id, page, request) handles each native permission
 request. A grant requires the tracker as both requesting and top-level origin.
 Where Qt has no such permission to grant (every release up to 6.12), the
-tracker's profile is prepared by utils/webpanels/local_access.py instead;
-local_access[site_id] says which of the two applies.
+tracker's profiles are prepared by utils/webpanels/local_access.py instead;
+local_access[key] says which of the two applies. The same module binds an
+instance's pages to the Companion port of its own toon's game, which the
+controller supplies through game_port(key).
 """
 from __future__ import annotations
 
@@ -27,7 +36,8 @@ from shiboken6 import delete, isValid
 from utils.build_flavor import config_dir
 from utils.webpanels import local_access, state as S
 from utils.webpanels.panels import WebPanels
-from utils.webpanels.sites import SITE_IDS, TTRTRACKER, is_site, site
+from utils.webpanels.sites import (SITE_IDS, TTRTRACKER, instance_key, is_site, site,
+                                   site_of, slot_of)
 
 
 def _tracker_origin(url):
@@ -50,6 +60,30 @@ class _Tab:
     has_document: bool = False
 
 
+class _ByInstance(dict):
+    """A dict indexed by instance. "toonhq" and "toonhq@0" are the same
+    instance, so they can never get two pages on one storage folder."""
+
+    @staticmethod
+    def _k(key):
+        return instance_key(site_of(key), slot_of(key))
+
+    def __getitem__(self, key):
+        return super().__getitem__(self._k(key))
+
+    def __setitem__(self, key, value):
+        super().__setitem__(self._k(key), value)
+
+    def __contains__(self, key):
+        return super().__contains__(self._k(key))
+
+    def get(self, key, default=None):
+        return super().get(self._k(key), default)
+
+    def pop(self, key, default=None):
+        return super().pop(self._k(key), default)
+
+
 class QtWebPanels(WebPanels):
     ENGINE = "qtwebengine"
 
@@ -59,20 +93,41 @@ class QtWebPanels(WebPanels):
         self._core = core
         self._view_type = view_type
         self._page_type = page_type
-        self._tabs = {}
+        self._tabs = _ByInstance()   # instance -> _Tab
         self._root = Path(config_dir()) / "web-panels"
         self._pending_clear = set()
-        self.local_access = {}       # site id -> how its profile was prepared
+        self.local_access = _ByInstance()   # instance -> how its profile was prepared
+        self._bound = _ByInstance()  # instance -> the game port its pages may reach
         for sid in SITE_IDS:
             if self._marker(sid).exists():
                 self._clear_session(sid)
                 self._update(sid, connected=False, account=None, load=S.UNLOADED)
+            else:
+                self._adopt_single_profile(sid)
 
     def available(self):
         return not self._closed
 
+    # -- storage: web-panels/<site>/toon-<n>/ ---------------------------------
+
     def _marker(self, sid):
         return self._root / (sid + ".disconnect")
+
+    def _folder(self, key):
+        return self._root / site_of(key) / f"toon-{slot_of(key) + 1}"
+
+    def _adopt_single_profile(self, sid):
+        """Before every toon had its own copy there was one profile per site,
+        directly in web-panels/<site>/. It becomes toon 1's, sign-in and all."""
+        old, first = self._root / sid, self._root / sid / "toon-1"
+        try:
+            parts = [old / name for name in ("storage", "cache") if (old / name).is_dir()]
+            if parts and not first.exists():
+                first.mkdir(mode=0o700, parents=True)
+                for part in parts:
+                    part.rename(first / part.name)
+        except OSError as exc:
+            print(f"[WebPanels] could not move the {sid} profile to toon 1: {exc}")
 
     def _erase(self, sid):
         path = self._root / sid
@@ -81,16 +136,19 @@ class QtWebPanels(WebPanels):
         self._marker(sid).unlink(missing_ok=True)
         self._pending_clear.discard(sid)
 
-    def _tab(self, sid):
+    # -- one page per instance -------------------------------------------------
+
+    def _tab(self, key):
+        sid = site_of(key)
         if self._closed or not is_site(sid):
             return None
-        if sid in self._tabs:
-            return self._tabs[sid]
+        if key in self._tabs:
+            return self._tabs[key]
         if sid in self._pending_clear or self._marker(sid).exists():
             self._erase(sid)   # Never reopen a profile awaiting deletion.
-        folder = self._root / sid
+        folder = self._folder(key)
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-        profile = self._new_profile(sid, folder)
+        profile = self._new_profile(key, folder)
         view = self._view_type()
         try:
             page = self._page_type(profile, view)
@@ -111,41 +169,76 @@ class QtWebPanels(WebPanels):
             page.desktopMediaRequested.connect(lambda request: request.cancel())
             page.selectClientCertificate.connect(lambda request: request.selectNone())
             page.newWindowRequested.connect(_new_window)
-            page.loadingChanged.connect(partial(self._loading, sid))
-            page.renderProcessTerminated.connect(partial(self._crashed, sid))
+            page.loadingChanged.connect(partial(self._loading, key))
+            page.renderProcessTerminated.connect(partial(self._crashed, key))
         except Exception:
             delete(view)
             delete(profile)
             raise
         tab = _Tab(profile, view, page)
-        self._tabs[sid] = tab
+        self._tabs[key] = tab
         return tab
 
-    def _new_profile(self, sid, folder):
+    def _new_profile(self, key, folder):
+        sid = site_of(key)
+        name = f"{sid}-toon-{slot_of(key) + 1}"
         cls = self._core.QWebEngineProfile
         # Qt 6.8 configures a named profile before attaching its first page.
         # Newer Qt can apply the same settings before opening Chromium storage.
         builder_type = getattr(self._core, "QWebEngineProfileBuilder", None)
-        config = builder_type() if builder_type else cls(sid, self)
+        config = builder_type() if builder_type else cls(name, self)
         config.setPersistentStoragePath(str(folder / "storage"))
         config.setCachePath(str(folder / "cache"))
         config.setPersistentCookiesPolicy(cls.PersistentCookiesPolicy.ForcePersistentCookies)
         config.setPersistentPermissionsPolicy(cls.PersistentPermissionsPolicy.AskEveryTime)
-        profile = config.createProfile(sid, self) if builder_type else config
+        profile = config.createProfile(name, self) if builder_type else config
         if profile is None:
             raise RuntimeError("profile storage is unavailable")
         profile.downloadRequested.connect(lambda download: download.cancel())
         # A site that reads the game from its own page (utils/webpanels/
-        # local_access.py). The profile shows this one site and nothing else.
-        self.local_access[sid] = local_access.install(profile, sid)
+        # local_access.py). The profile shows this one site and nothing else,
+        # and its pages reach only the game of this instance's own toon.
+        self.local_access[key] = local_access.install(profile, sid)
+        self._bind(key, profile)
         return profile
 
-    def profile(self, site_id):
-        tab = self._tab(site_id)
+    def _game_port(self, key):
+        """(does the controller bind instances to games, this one's port)."""
+        ask = getattr(self, "game_port", None)
+        if not callable(ask):
+            return False, None       # a controller that knows no ports: unbound
+        try:
+            port = ask(key)
+        except Exception:  # noqa: BLE001
+            port = None
+        return True, (int(port) if port else None)
+
+    def _bind(self, key, profile):
+        binds, port = self._game_port(key)
+        if binds and local_access.bind_game_port(profile, site_of(key), port):
+            self._bound[key] = port
+
+    def _game_port_changed(self, key):
+        """The game on this instance's strip got, lost or changed its
+        Companion port: later loads are bound to it, and a page that is
+        already there is told and loaded again so it looks for the game."""
+        tab = self._tabs.get(key)
+        binds, port = self._game_port(key)
+        if tab is None or not binds or self._bound.get(key, "unbound") == port:
+            return
+        if not local_access.bind_game_port(tab.profile, site_of(key), port):
+            return
+        self._bound[key] = port
+        if tab.has_document:
+            tab.page.runJavaScript(local_access.set_game_port_source(port))
+            tab.page.triggerAction(tab.page.WebAction.Reload)
+
+    def profile(self, key):
+        tab = self._tab(key)
         return tab.profile if tab else None
 
-    def page_widget(self, site_id):
-        tab = self._tabs.get(site_id)
+    def page_widget(self, key):
+        tab = self._tabs.get(key)
         return tab.view if tab else None
 
     @staticmethod
@@ -162,49 +255,53 @@ class QtWebPanels(WebPanels):
         else:
             request.deny()
 
-    def page_url(self, site_id):
-        tab = self._tabs.get(site_id)
+    def page_url(self, key):
+        tab = self._tabs.get(key)
         if tab and not tab.page.url().isEmpty():
             return tab.page.url().toString()
-        return site(site_id).start_url if is_site(site_id) else ""
+        sid = site_of(key)
+        return site(sid).start_url if is_site(sid) else ""
 
-    def _loading(self, sid, info):
-        if self._closed or sid not in self._tabs:
+    def _loading(self, key, info):
+        if self._closed or key not in self._tabs:
             return
         status = info.status()
         values = self._core.QWebEngineLoadingInfo.LoadStatus
         if status == values.LoadStartedStatus:
-            self._update(sid, load=S.LOADING)
+            self._update(key, load=S.LOADING)
         elif status == values.LoadSucceededStatus:
-            self._tabs[sid].has_document = True
-            self._update(sid, load=S.READY)
+            self._tabs[key].has_document = True
+            self._update(key, load=S.READY)
         elif status == values.LoadStoppedStatus:
             # For example a refused download leaves the previous page usable.
-            self._update(sid, load=S.READY if self._tabs[sid].has_document else S.ERROR)
+            self._update(key, load=S.READY if self._tabs[key].has_document else S.ERROR)
         elif status == values.LoadFailedStatus:
-            self._tabs[sid].has_document = False
-            self._update(sid, load=S.ERROR)
+            self._tabs[key].has_document = False
+            self._update(key, load=S.ERROR)
 
-    def _crashed(self, sid, *_):
-        if not self._closed and sid in self._tabs:
-            self._tabs[sid].has_document = False
-            self._update(sid, load=S.ERROR)
+    def _crashed(self, key, *_):
+        if not self._closed and key in self._tabs:
+            self._tabs[key].has_document = False
+            self._update(key, load=S.ERROR)
 
-    def _load(self, site_id):
-        if self._closed or not is_site(site_id):
+    def _load(self, key):
+        sid = site_of(key)
+        if self._closed or not is_site(sid):
             return
         try:
-            tab = self._tab(site_id)
+            tab = self._tab(key)
         except (OSError, RuntimeError) as exc:
-            print(f"[WebPanels] cannot open {site_id} profile: {exc}")
-            self._update(site_id, load=S.ERROR)
+            print(f"[WebPanels] cannot open the {key} profile: {exc}")
+            self._update(key, load=S.ERROR)
             return
-        self._update(site_id, load=S.LOADING)
-        if self._tabs.get(site_id) is tab:
-            tab.page.load(QUrl(site(site_id).start_url))
+        self._game_port_changed(key)      # the game may have started since
+        self._update(key, load=S.LOADING)
+        if self._tabs.get(key) is tab:
+            tab.page.load(QUrl(site(sid).start_url))
 
-    def _release(self, sid):
-        tab = self._tabs.pop(sid, None)
+    def _release(self, key):
+        tab = self._tabs.pop(key, None)
+        self._bound.pop(key, None)
         if tab:
             # The page is parented to the view. Flush and destroy both on
             # the GUI thread before freeing the profile or removing its files.
@@ -212,11 +309,19 @@ class QtWebPanels(WebPanels):
                 delete(tab.view)
             delete(tab.profile)
 
+    def _unload(self, key):
+        """Free this instance's page, view and renderer. Its storage, and so
+        its sign-in, stays on disk for the next time."""
+        if not self._closed:
+            self._release(key)
+
     def _clear_session(self, site_id):
+        """Disconnect: every toon's copy of the site goes, storage included."""
         if not is_site(site_id) or self._closed:
             return
         self._pending_clear.add(site_id)
-        self._release(site_id)
+        for key in [k for k in self._tabs if site_of(k) == site_id]:
+            self._release(key)
         try:
             self._root.mkdir(mode=0o700, parents=True, exist_ok=True)
             self._marker(site_id).touch()
@@ -228,8 +333,8 @@ class QtWebPanels(WebPanels):
         if self._closed:
             return
         super().shutdown()
-        for sid in list(self._tabs):
-            self._release(sid)
+        for key in list(self._tabs):
+            self._release(key)
 
 
 def refused_here(environ=None):
