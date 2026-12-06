@@ -2637,48 +2637,11 @@ if __name__ == "__main__":
     from utils.app_style import AppStyle
     app.setStyle(AppStyle(app.style()))
     if os.environ.get("TTMT_CLICK_DIAG"):
-        # Click/activation delivery diagnostics. Earned its keep in the
-        # 2026-07-04 eaten-clicks investigation (exposed window-level
-        # delivery vs widget dispatch vs drag classification); opt-in via
-        # TTMT_CLICK_DIAG because the per-widget activation lines are loud.
-        from PySide6.QtCore import QEvent, QObject
-        from PySide6.QtGui import QWindow
+        # Click/activation delivery diagnostics (utils/click_diag.py); opt-in
+        # because the per-widget lines are loud.
+        from utils.click_diag import ClickDiag
         from utils.overlay.backend import overlay_trace as _otrace
-
-        class _ClickDiag(QObject):
-            _EVS = {QEvent.MouseButtonPress: "press",
-                    QEvent.MouseButtonRelease: "release",
-                    QEvent.ApplicationActivate: "APP-ACTIVATE",
-                    QEvent.ApplicationDeactivate: "APP-DEACTIVATE",
-                    QEvent.WindowActivate: "win-activate",
-                    QEvent.WindowDeactivate: "win-deactivate"}
-
-            def eventFilter(self, obj, ev):
-                kind = self._EVS.get(ev.type())
-                if kind in ("press", "release"):
-                    if isinstance(obj, QWindow):
-                        popup = QApplication.activePopupWidget()
-                        grabber = QWidget.mouseGrabber()
-                        _otrace(f"clickdiag {kind} win={obj.objectName() or type(obj).__name__} "
-                                f"active={obj.isActive()} btn={ev.button()} "
-                                f"popup={type(popup).__name__ if popup else None} "
-                                f"grabber={type(grabber).__name__ if grabber else None}")
-                    else:
-                        # Widget-level receiver: which widget owns each half of
-                        # the click, and is it still down/enabled at release.
-                        down = getattr(obj, "isDown", lambda: "?")()
-                        en = getattr(obj, "isEnabled", lambda: "?")()
-                        _otrace(f"clickdiag {kind}@widget {type(obj).__name__} "
-                                f"down={down} enabled={en}")
-                elif ev.type() == QEvent.EnabledChange and not isinstance(obj, QWindow):
-                    _otrace(f"clickdiag ENABLED-CHANGE {type(obj).__name__} "
-                            f"-> {getattr(obj, 'isEnabled', lambda: '?')()}")
-                elif kind is not None and isinstance(obj, QApplication):
-                    _otrace(f"clickdiag {kind}")
-                return False
-
-        _click_diag = _ClickDiag(app)
-        app.installEventFilter(_click_diag)
+        _click_diag = ClickDiag(app, _otrace)
     # Bundle-load the UI font (DejaVu Sans) so it renders identically on every
     # OS regardless of what the host has installed, and make it the application
     # default so painter-drawn text (nav/category pills, keycaps, badges) matches
