@@ -1,6 +1,7 @@
 """The counters under a toon's portrait and name: jellybeans on hand, in the
 bank, Cartoonival tokens while they apply, and the lock that keeps the
 counters showing. Laff is not here: the game's own meter is on screen.
+On a strip turned into a column they sit beside the portrait instead.
 """
 from __future__ import annotations
 
@@ -52,6 +53,7 @@ class CountersView(QWidget):
         self._parts: list = []
         self._pill = QRectF()
         self._lock = QRectF()
+        self._side = paint.CARD_BELOW
         self.setAttribute(Qt.WA_NoSystemBackground, True)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setFocusPolicy(Qt.NoFocus)
@@ -72,6 +74,17 @@ class CountersView(QWidget):
         style = tokens.style_for(name)
         if style is not self._style:
             self._style = style
+            self._relayout()
+
+    def side(self) -> str:
+        return self._side
+
+    def set_side(self, side: str) -> None:
+        """BELOW the identity (a row), or RIGHT_OF / LEFT_OF the portrait (a
+        column): the hover gap is on the side that faces it."""
+        side = side if side in paint.CARD_BESIDE else paint.CARD_BELOW
+        if side != self._side:
+            self._side = side
             self._relayout()
 
     def set_scale(self, scale: float) -> None:
@@ -96,9 +109,13 @@ class CountersView(QWidget):
         fm = QFontMetricsF(self._font())
         pad_l, pad_r, pad_v, border = (10.0, 4.0, 3.0, 1.0) if neon else (0.0, 0.0, 0.0, 0.0)
         height = LOCK + 2 * (pad_v + border)
-        top = HOVER_GAP
+        # The hover gap on the side facing the strip, halo room elsewhere.
+        side = self._side
+        start = HOVER_GAP if side == paint.CARD_RIGHT_OF else SIDE
+        end = HOVER_GAP if side == paint.CARD_LEFT_OF else SIDE
+        top = HOVER_GAP if side == paint.CARD_BELOW else SIDE
         mid = top + height / 2.0
-        x = SIDE + border + pad_l
+        x = start + border + pad_l
         parts = []
         if m.name:
             w = fm.horizontalAdvance(m.name)
@@ -117,9 +134,9 @@ class CountersView(QWidget):
         x -= LOCK_PULL
         self._lock = QRectF(x, mid - LOCK / 2.0, LOCK, LOCK)
         x += LOCK + pad_r + border
-        self._pill = QRectF(SIDE, top, x - SIDE, height)
+        self._pill = QRectF(start, top, x - start, height)
         self._parts = parts
-        self._design = QSize(int(round(x + SIDE)), int(round(top + height + SIDE)))
+        self._design = QSize(int(round(x + end)), int(round(top + height + SIDE)))
         self.setFixedSize(self.sizeHint())
         self.update()
 
@@ -151,10 +168,16 @@ class CountersView(QWidget):
             self.update()
 
     def input_rects(self) -> list[QRect]:
-        """The counters and the gap above them: the pointer can travel from
-        the name down to the lock without leaving."""
-        area = QRectF(self._pill.x(), 0.0, self._pill.width(),
-                      self._pill.bottom())
+        """The counters and the gap between them and the strip: the pointer
+        can travel from the name (or the portrait) to the lock without
+        leaving."""
+        pill = self._pill
+        if self._side == paint.CARD_RIGHT_OF:
+            area = QRectF(0.0, pill.y(), pill.right(), pill.height())
+        elif self._side == paint.CARD_LEFT_OF:
+            area = QRectF(pill.x(), pill.y(), self._design.width() - pill.x(), pill.height())
+        else:
+            area = QRectF(pill.x(), 0.0, pill.width(), pill.bottom())
         return [self._to_widget(area).toAlignedRect()]
 
     # -- painting -----------------------------------------------------------

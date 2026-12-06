@@ -519,6 +519,17 @@ class Grip(QWidget):
         self.setCursor(Qt.SizeFDiagCursor)
         self.setToolTip("Drag to resize")
         self._start: QPoint | None = None
+        self._mirrored = False
+
+    def set_mirrored(self, mirrored: bool) -> None:
+        """At the bottom-left corner: strokes and cursor the other way."""
+        if bool(mirrored) != self._mirrored:
+            self._mirrored = bool(mirrored)
+            self.setCursor(Qt.SizeBDiagCursor if mirrored else Qt.SizeFDiagCursor)
+            self.update()
+
+    def is_mirrored(self) -> bool:
+        return self._mirrored
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.LeftButton:
@@ -542,8 +553,12 @@ class Grip(QWidget):
         pen = QPen(QColor(ADDRESS), 1.6)
         pen.setCapStyle(Qt.RoundCap)
         p.setPen(pen)
-        p.drawLine(QPointF(12, 5), QPointF(5, 12))
-        p.drawLine(QPointF(12, 9.5), QPointF(9.5, 12))
+        if self._mirrored:
+            p.drawLine(QPointF(GRIP - 12, 5), QPointF(GRIP - 5, 12))
+            p.drawLine(QPointF(GRIP - 12, 9.5), QPointF(GRIP - 9.5, 12))
+        else:
+            p.drawLine(QPointF(12, 5), QPointF(5, 12))
+            p.drawLine(QPointF(12, 9.5), QPointF(9.5, 12))
         p.end()
 
 
@@ -566,8 +581,8 @@ class DockedCard(QWidget):
         self.site = site
         self._style = tokens.style_for(style_name)
         self._w, self._h = S.clamp_panel_size(*page_size)
-        self._flipped = False
-        self._caret_x: float | None = None
+        self._side = paint.CARD_BELOW
+        self._caret_at: float | None = None     # px along the caret's edge
         self._drag_from: tuple[int, int] | None = None
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WA_NoSystemBackground, True)
@@ -610,22 +625,39 @@ class DockedCard(QWidget):
             self._relayout()
 
     def is_flipped(self) -> bool:
-        return self._flipped
+        return self._side == paint.CARD_ABOVE
 
     def set_flipped(self, flipped: bool) -> None:
-        if bool(flipped) != self._flipped:
-            self._flipped = bool(flipped)
+        self.set_side(paint.card_side(flipped))
+
+    def side(self) -> str:
+        return self._side
+
+    def set_side(self, side: str) -> None:
+        """BELOW, ABOVE, RIGHT_OF or LEFT_OF the emblem (a strip turned into
+        a column docks it beside): the caret is on the edge facing it, and
+        the resize grip on the far bottom corner."""
+        if side != self._side:
+            self._side = side
             self._relayout()
 
     def set_caret_x(self, widget_x: float) -> None:
-        self._caret_x = float(widget_x)
+        """Where the caret points along its edge (the emblem's centre)."""
+        self._caret_at = float(widget_x)
         self.update()
 
+    set_caret_y = set_caret_x
+
     def caret_x(self) -> float:
-        card = self._card
-        cx = self._caret_x if self._caret_x is not None else card.center().x()
-        radius = self._radius()
-        return max(card.left() + radius + 4.0, min(cx, card.right() - radius - 4.0))
+        """The caret's place along its edge: an x below or above, a y beside."""
+        return paint.caret_along(self._card, self._caret_at, self._side, self._radius() + 4.0)
+
+    caret_at = caret_x
+
+    def header_middle(self) -> float:
+        """The header's middle line, from the widget's top: a card beside
+        the emblem lines it up with the emblem."""
+        return self._card.top() + BORDER + HEADER_H / 2.0
 
     def set_address(self, text: str) -> None:
         self.address.set_full_text(text)
@@ -647,11 +679,10 @@ class DockedCard(QWidget):
         return self._size
 
     def _relayout(self) -> None:
-        top = MARGIN if self._flipped else CARET_RISE
-        bottom = CARET_RISE if self._flipped else MARGIN
+        left, top, right, bottom = paint.card_pads(self._side, MARGIN, CARET_RISE)
         card_h = BORDER + HEADER_H + self._h + PAGE_PAD + BORDER
-        self._card = QRectF(MARGIN, top, float(self._w), card_h)
-        self._size = QSize(int(self._w + 2 * MARGIN), int(round(top + card_h + bottom)))
+        self._card = QRectF(left, top, float(self._w), card_h)
+        self._size = QSize(int(round(left + self._w + right)), int(round(top + card_h + bottom)))
         c = self._card
         cy = c.top() + BORDER + HEADER_H / 2.0
         x = c.left() + BORDER + 8.0
@@ -668,7 +699,12 @@ class DockedCard(QWidget):
             right -= 7
         self.address.setGeometry(int(x), int(round(cy - 8)), max(0, int(right - x)), 16)
         self.host.setGeometry(self.page_rect().toRect())
-        self.grip.move(int(c.right() - BORDER - 1 - GRIP), int(c.bottom() - BORDER - 1 - GRIP))
+        # The far bottom corner: the right one, but the left one on a card
+        # docked to the left of its emblem (it grows away from the strip).
+        mirrored = self._side == paint.CARD_LEFT_OF
+        self.grip.set_mirrored(mirrored)
+        gx = c.left() + BORDER + 1 if mirrored else c.right() - BORDER - 1 - GRIP
+        self.grip.move(int(gx), int(c.bottom() - BORDER - 1 - GRIP))
         self.grip.raise_()
         self.resize(self._size)
         self.updateGeometry()
@@ -681,13 +717,9 @@ class DockedCard(QWidget):
         """The card and its caret, for a window shape (no compositor)."""
         radius = self._radius()
         region = paint.path_region(paint.rounded(self._card, radius))
-        half = CARET * 0.7071
-        cx = self.caret_x()
-        edge = self._card.bottom() if self._flipped else self._card.top()
-        tip = edge + half if self._flipped else edge - half
         caret = QPainterPath()
-        caret.addPolygon(QPolygonF([QPointF(cx, tip), QPointF(cx + half, edge),
-                                    QPointF(cx - half, edge)]))
+        caret.addPolygon(paint.caret_triangle(self._card, self.caret_x(), CARET * 0.7071,
+                                              self._side))
         caret.closeSubpath()
         return region.united(paint.path_region(caret))
 
@@ -701,9 +733,11 @@ class DockedCard(QWidget):
             self._drag_from = (self._w, self._h)
         w0, h0 = self._drag_from
         # Opened above the strip, the card grows upward: the grip still
-        # follows the pointer, so its height goes the same way.
-        dh = -travel.y() if self._flipped else travel.y()
-        w, h = S.clamp_panel_size(w0 + travel.x(), h0 + dh)
+        # follows the pointer, so its height goes the same way. Docked to
+        # the left of its emblem, it grows leftward from the grip there.
+        dh = -travel.y() if self._side == paint.CARD_ABOVE else travel.y()
+        dw = -travel.x() if self._side == paint.CARD_LEFT_OF else travel.x()
+        w, h = S.clamp_panel_size(w0 + dw, h0 + dh)
         self.resize_dragged.emit(w, h)
 
     def _grip_released(self) -> None:
@@ -729,7 +763,7 @@ class DockedCard(QWidget):
         p.fillPath(paint.rounded(card, radius), fill)
         paint._border(p, paint.rounded, card, radius, BORDER, QColor(BLUE))
         paint.paint_card_caret(p, card, self.caret_x(), BLUE, caret_fill, CARET,
-                               BORDER, self._flipped)
+                               BORDER, self._side)
         p.end()
 
 

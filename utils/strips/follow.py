@@ -100,10 +100,11 @@ class StripFollower(QObject):
             # backdrop=: what is drawn behind the row (backdrop.py).
             # resize=corner: the corner handle scales the strips; places=seat:
             # a strip's place is kept per toon seat in settings; turn=edge:
-            # dragged to a side it turns into a column.
+            # dragged to a side it turns into a column; open=beside: what
+            # hangs off a column opens beside it.
             print(f"[Strips] attach={self._strategy.name} style={self._style}"
                   f" size={self.size_stamp()} move=grip reach=zone"
-                  f" backdrop={self.backdrop_stamp()} resize=corner places=seat turn=edge"
+                  f" backdrop={self.backdrop_stamp()} resize=corner places=seat turn=edge open=beside"
                   + (" compositor=none (shaped windows)" if self._strategy.shaped() else ""),
                   flush=True)
         self._tracker.start()

@@ -14,7 +14,8 @@ from PySide6.QtWidgets import QWidget
 from utils.strips.popovers import menu as menu_mod
 from utils.strips.popovers.counters import CountersModel, CountersView
 from utils.strips.popovers.menu import PillMenu
-from utils.strips.popovers.placement import CENTER, LEFT, place_popover
+from utils.strips.popovers.placement import (BELOW, BESIDE, CENTER, LEFT, inward_side,
+                                             place_beside, place_popover)
 from utils.strips.popovers.pointer_watch import PointerWatch
 from utils.strips.popovers.surface import PopoverSurface
 
@@ -40,6 +41,19 @@ class _Entry:
         self.anchor: tuple[str, int] = ("", 0)
         self.gap = 0
         self.align = CENTER
+
+
+def _halo(content) -> tuple[int, int]:
+    """The clear room above and below what a popover shows (its clickable
+    parts: the card, the pills), in widget px."""
+    rects = getattr(content, "input_rects", None)
+    rects = rects() if callable(rects) else []
+    if not rects:
+        return 0, 0
+    body = rects[0]
+    for r in rects[1:]:
+        body = body.united(r)
+    return max(0, body.top()), max(0, content.sizeHint().height() - 1 - body.bottom())
 
 
 class StripPopovers(QObject):
@@ -128,6 +142,36 @@ class StripPopovers(QObject):
         local = rect.toAlignedRect()
         return QRect(surface.mapToGlobal(local.topLeft()), local.size())
 
+    def _beside(self, wid: str) -> bool:
+        """The strip is a column: what hangs off it opens beside its blocks."""
+        surface = self._follower.surface(wid)
+        vertical = getattr(surface, "is_vertical", None)
+        return bool(callable(vertical) and vertical())
+
+    def _spot(self, wid: str, content, anchor: QRect, gap: int, align: str = CENTER,
+              inset: int = 0):
+        """Where `content` goes against `anchor`, with the content's side set
+        to match: below (or above) a row's block, beside a column's on the
+        side facing the middle of the game window."""
+        surface = self._follower.surface(wid)
+        screen = self._screen_rect(anchor)
+        within = surface.client_logical() if surface is not None else None
+        set_side = getattr(content, "set_side", None)
+        side_of = getattr(content, "side", None)
+        if self._beside(wid):
+            side = inward_side(anchor, within, screen)
+            if callable(set_side):
+                set_side(side)                  # a card beside is sized for it
+            spot = place_beside(anchor, content.sizeHint(), screen, gap=gap, within=within,
+                                halo=_halo(content))
+            if callable(set_side):
+                set_side(spot.side)             # the same size on either side
+            return spot
+        if callable(set_side) and callable(side_of) and side_of() in BESIDE:
+            set_side(BELOW)                     # a column turned back into a row
+        return place_popover(anchor.translated(-inset, 0), content.sizeHint(), screen,
+                             gap=gap, align=align, within=within)
+
     @staticmethod
     def _screen_rect(anchor: QRect) -> QRect:
         screen = QGuiApplication.screenAt(anchor.center())
@@ -205,8 +249,7 @@ class StripPopovers(QObject):
             view.deleteLater()
         elif view.model() != entry.counters_model:
             view.set_model(entry.counters_model)
-        spot = place_popover(anchor, view.sizeHint(), self._screen_rect(anchor), gap=0,
-                             within=surface.client_logical())
+        spot = self._spot(wid, view, anchor, gap=0)
         pill = view.pill_rect().toAlignedRect().translated(spot.pos)
         content = entry.popover.content
         rects = getattr(content, "input_rects", None)
@@ -258,9 +301,7 @@ class StripPopovers(QObject):
         surface = self._follower.surface(wid)
         if anchor is None or surface is None or entry.counters_surface is None:
             return
-        size = entry.counters_view.sizeHint()
-        spot = place_popover(anchor, size, self._screen_rect(anchor), gap=0,
-                             within=surface.client_logical())
+        spot = self._spot(wid, entry.counters_view, anchor, gap=0)
         if self._wants_counters(wid, entry):
             self._gate_before_present(wid, entry.counters_surface, spot.pos)
             entry.counters_surface.present(spot.pos, int(surface.winId()))
@@ -339,28 +380,35 @@ class StripPopovers(QObject):
         if rect is None or surface is None or entry.popover is None:
             return False
         content = entry.popover.content
+        beside = self._beside(wid)
         # A left-aligned card lines its CARD up with the anchor; the halo
-        # margin around it hangs out to the left.
+        # margin around it hangs out to the left. (Beside a column's block
+        # it is centred on it instead.)
         inset = 0
-        if entry.align == LEFT:
+        if entry.align == LEFT and not beside:
             inset = int(round(getattr(content, "LEFT_INSET", 0) * surface.strip.scale()))
         screen = self._screen_rect(rect)
         bound_height = getattr(content, "set_available_height", None)
         if callable(bound_height):
             bound_height(None)
-            below = screen.bottom() + 1 - 8 - (rect.bottom() + 1 + entry.gap)
-            above = rect.top() - entry.gap - (screen.top() + 8)
-            room = below
-            if content.sizeHint().height() > below and above > below:
-                room = above
+            if beside:
+                room = screen.height() - 16      # beside: the screen's height
+            else:
+                below = screen.bottom() + 1 - 8 - (rect.bottom() + 1 + entry.gap)
+                above = rect.top() - entry.gap - (screen.top() + 8)
+                room = below
+                if content.sizeHint().height() > below and above > below:
+                    room = above
             bound_height(max(1, room))
-        spot = place_popover(rect.translated(-inset, 0), content.sizeHint(),
-                             screen, gap=entry.gap, align=entry.align,
-                             within=surface.client_logical())
-        if hasattr(content, "set_caret_x"):
-            content.set_caret_x(spot.caret_x + inset)
-        if hasattr(content, "set_flipped"):
-            content.set_flipped(spot.flipped)
+        spot = self._spot(wid, content, rect, entry.gap, entry.align, inset)
+        if spot.side in BESIDE:
+            if hasattr(content, "set_caret_y"):
+                content.set_caret_y(spot.caret_y)
+        else:
+            if hasattr(content, "set_caret_x"):
+                content.set_caret_x(spot.caret_x + inset)
+            if hasattr(content, "set_flipped"):
+                content.set_flipped(spot.flipped)
         self._gate_before_present(wid, entry.popover, spot.pos)
         entry.popover.present(spot.pos, int(surface.winId()))
         return True

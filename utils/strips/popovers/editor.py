@@ -129,8 +129,8 @@ class KeysetEditor(QWidget):
         self._style = tokens.style_for(style_name)
         self._scale = float(scale) if scale and scale > 0 else 1.0
         self._colour = tokens.set_color(model.number)
-        self._caret_x: float | None = None
-        self._flipped = False
+        self._caret_at: float | None = None   # design px along the caret's edge
+        self._side = paint.CARD_BELOW
         self._listening = ""              # action waiting for a key, if any
         self._selected = model.actions[0][0] if model.actions else ""
         self._hover: tuple | None = None
@@ -179,14 +179,30 @@ class KeysetEditor(QWidget):
         return self._listening
 
     def set_caret_x(self, widget_x: float) -> None:
-        self._caret_x = widget_x / self._scale
+        """Where the caret points along its edge, in widget px (the anchor's
+        centre): across for a card below or above, down for one beside."""
+        self._caret_at = widget_x / self._scale
         self.update()
+
+    set_caret_y = set_caret_x
+
+    def side(self) -> str:
+        return self._side
+
+    def set_side(self, side: str) -> None:
+        """BELOW, ABOVE, RIGHT_OF or LEFT_OF its anchor (popovers.placement):
+        the caret is on the edge that faces it."""
+        if side != self._side:
+            self._side = side
+            self._relayout()
 
     def set_flipped(self, flipped: bool) -> None:
         """Opened above its anchor: the caret points down from the bottom."""
-        if bool(flipped) != self._flipped:
-            self._flipped = bool(flipped)
-            self._relayout()
+        self.set_side(paint.card_side(flipped))
+
+    @property
+    def _flipped(self) -> bool:
+        return self._side == paint.CARD_ABOVE
 
     # -- capture: the one time the card takes the keyboard --------------------
 
@@ -244,7 +260,7 @@ class KeysetEditor(QWidget):
         self.cancel_capture()
         super().hideEvent(event)
 
-    # -- geometry (design px; the card starts at MARGIN, CARET_RISE) ----------
+    # -- geometry (design px; CARET_RISE on the side facing the anchor) -------
 
     def _fonts(self):
         return {
@@ -261,7 +277,7 @@ class KeysetEditor(QWidget):
         m = self._model
         fonts = self._fonts()
         zones: list[tuple[tuple, QRectF]] = []
-        left, top = MARGIN, (MARGIN if self._flipped else CARET_RISE)
+        left, top, right_pad, bottom_pad = paint.card_pads(self._side, MARGIN, CARET_RISE)
         inner_l = left + BORDER + PAD_X
         inner_w = WIDTH - 2 * (BORDER + PAD_X)
         y = top + BORDER
@@ -345,8 +361,7 @@ class KeysetEditor(QWidget):
         y += 12.0 + BORDER
         self._card = QRectF(left, top, WIDTH, y - top)
         self._zones = zones
-        self._design = QSize(int(round(WIDTH + 2 * MARGIN)), int(round(
-            y + (CARET_RISE if self._flipped else MARGIN))))
+        self._design = QSize(int(round(left + WIDTH + right_pad)), int(round(y + bottom_pad)))
         self.setFixedSize(self.sizeHint())
         self.update()
 
@@ -375,17 +390,11 @@ class KeysetEditor(QWidget):
         from PySide6.QtGui import QRegion
         radius = 10.0 if self._style.is_neon else 5.0
         region = paint.path_region(paint.rounded(self._card, radius), self._scale)
-        k = self._scale
-        cx = self._caret_x if self._caret_x is not None else self._card.center().x()
-        half = CARET * 0.7071
-        cx = max(self._card.left() + radius + 4.0, min(cx, self._card.right() - radius - 4.0))
-        edge = self._card.bottom() if self._flipped else self._card.top()
-        tip = edge + half if self._flipped else edge - half
+        at = paint.caret_along(self._card, self._caret_at, self._side, radius + 4.0)
         caret = QPainterPath()
-        caret.addPolygon(QPolygonF([QPointF(cx, tip), QPointF(cx + half, edge),
-                                    QPointF(cx - half, edge)]))
+        caret.addPolygon(paint.caret_triangle(self._card, at, CARET * 0.7071, self._side))
         caret.closeSubpath()
-        return region.united(paint.path_region(caret, k))
+        return region.united(paint.path_region(caret, self._scale))
 
     def input_rects(self) -> list[QRect]:
         return [self.card_rect().toAlignedRect()]
@@ -421,11 +430,10 @@ class KeysetEditor(QWidget):
             paint.paint_drop_shadow(p, card, radius)
             fill = QBrush(QColor(tokens.POPOVER_BASE))
             caret_fill = QColor(tokens.POPOVER_BASE)
-        cx = self._caret_x if self._caret_x is not None else card.center().x()
-        cx = max(card.left() + radius + CARET, min(cx, card.right() - radius - CARET))
+        at = paint.caret_along(card, self._caret_at, self._side, radius + CARET)
         p.fillPath(paint.rounded(card, radius), fill)
         paint._border(p, paint.rounded, card, radius, BORDER, QColor(c))
-        paint.paint_card_caret(p, card, cx, c, caret_fill, CARET, BORDER, self._flipped)
+        paint.paint_card_caret(p, card, at, c, caret_fill, CARET, BORDER, self._side)
 
         # Header.
         mid = self._header_mid
