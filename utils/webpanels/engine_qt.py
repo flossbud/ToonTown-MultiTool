@@ -509,5 +509,7 @@ def create_engine(settings=None, parent=None):
             return []
 
     panels = QtWebPanels(settings, parent, core, QWebEngineView, PanelPage)
-    panels.engine_stamp += f" render={render}"
+    # The tracker's pages reach only their own toon's game, by WebSocket and
+    # by plain HTTP alike (local_access.guard_game_port).
+    panels.engine_stamp += f" render={render} game-binding=ws+http"
     return panels

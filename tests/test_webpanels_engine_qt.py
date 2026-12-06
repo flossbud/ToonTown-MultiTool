@@ -388,6 +388,157 @@ def test_a_toons_tracker_is_bound_to_that_toons_game(real_engine, local_site, mo
     wait_for(lambda: port(two) == 'null')
 
 
+# -- the binding holds for every request, not only WebSockets ---------------
+
+@pytest.mark.parametrize('host,port,bound,allowed', [
+    ('localhost', 1547, None, False),
+    ('127.0.0.1', 1554, None, False),
+    ('[::1]', 1550, None, False),
+    ('::1', 1550, None, False),
+    ('localhost', 1547, 1547, True),
+    ('localhost', 1548, 1547, False),
+    ('127.0.0.1', 1548, '1548', True),
+    ('LOCALHOST.', 1551, 1547, False),
+    ('game.localhost', 1549, 1547, False),
+    ('127.0.0.2', 1547, None, False),           # any loopback address
+    ('0.0.0.0', 1547, None, False),             # reaches this computer too
+    ('::ffff:127.0.0.1', 1547, None, False),
+    ('127.0.0.1', 1553, 'any', True),           # ANY_GAME
+    ('localhost', 1546, None, True),            # not a Companion port
+    ('localhost', 1555, None, True),
+    ('localhost', -1, None, True),              # no port in the address
+    ('127.0.0.1', 43210, None, True),           # the page's own local server
+    ('ttrtracker.com', 1547, None, True),       # not this computer
+    ('192.168.1.20', 1548, None, True),
+    ('', 1547, None, True),
+])
+def test_only_a_request_to_this_computers_game_ports_is_ever_refused(host, port, bound, allowed):
+    from utils.webpanels import local_access
+    assert local_access.game_request_allowed(host, port, bound) is allowed
+
+
+class _Ports:
+    """Listeners on every Companion port, IPv4 and IPv6 loopback, counting
+    the connections each gets."""
+
+    def __init__(self):
+        import socket
+        self.hits = []
+        self._socks = []
+        self._stop = False
+        for port in range(1547, 1555):
+            for family, address in ((socket.AF_INET, '127.0.0.1'), (socket.AF_INET6, '::1')):
+                sock = socket.socket(family, socket.SOCK_STREAM)
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                if family == socket.AF_INET6:
+                    sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+                try:
+                    sock.bind((address, port))
+                except OSError as exc:
+                    sock.close()
+                    self.close()
+                    pytest.skip(f'{address} port {port} is not free here: {exc}')
+                sock.listen(16)
+                sock.settimeout(0.1)
+                self._socks.append(sock)
+                threading.Thread(target=self._serve, args=(sock, port), daemon=True).start()
+
+    def _serve(self, sock, port):
+        while not self._stop:
+            try:
+                conn, _addr = sock.accept()
+            except OSError:
+                continue
+            conn.settimeout(1)
+            try:
+                line = conn.recv(256).split(b'\r\n', 1)[0].decode('latin1')
+            except OSError:
+                line = ''
+            self.hits.append((port, line))
+            conn.close()
+
+    def ports(self, since=0):
+        return sorted({port for port, _line in self.hits[since:]})
+
+    def close(self):
+        self._stop = True
+        for sock in self._socks:
+            sock.close()
+
+
+@pytest.fixture
+def game_ports():
+    ports = _Ports()
+    yield ports
+    ports.close()
+
+
+_KNOCK = """(() => {
+  window.__knocked = 0;
+  const done = () => { window.__knocked += 1; };
+  for (let p = 1547; p <= 1554; p++) {
+    fetch(`http://localhost:${p}/all.json`, {headers: {Authorization: 'test'}})
+      .catch(() => {}).finally(done);
+    try {
+      const ws = new WebSocket(`ws://localhost:${p}/`);
+      const end = () => { ws.onerror = ws.onclose = null; done(); };
+      ws.onerror = end; ws.onclose = end;
+    } catch (e) { done(); }
+  }
+  return 16;
+})()"""
+
+
+def test_a_tracker_page_reaches_only_its_bound_port_by_any_request(
+        real_engine, local_site, game_ports, monkeypatch):
+    """fetch and WebSocket to every Companion port, from a tracker page: bound
+    to no game none goes out, bound to P only P, and re-pointed to Q while
+    loaded (no reload) only Q. The page's own script is switched off here
+    (its host list matches nothing), so this is the network guard alone."""
+    import shiboken6
+    from utils.webpanels import local_access
+    from utils.webpanels.sites import instance_key
+    monkeypatch.setattr(local_access, 'hosts_for', lambda sid: ('script-off.invalid',))
+    monkeypatch.setattr(engine, 'site', lambda _sid: SimpleNamespace(start_url=local_site + '/', host='127.0.0.1'))
+    key, hq = instance_key(TTRTRACKER, 0), instance_key(TOONHQ, 0)
+    bound = {key: None}
+    ctl = real_engine()
+    seen = _instances(ctl)
+    ctl.game_port = lambda k: bound.get(k)
+    for k in (key, hq):
+        ctl._load(k)
+        wait_for(lambda: seen.get(k, {}).get('load') == S.READY)
+    page = ctl.page_widget(key).page()
+    guard = page.findChild(local_access._guard_type(), local_access.GAME_PORT_GUARD)
+    assert guard is not None
+    assert ctl.page_widget(hq).page().findChild(
+        local_access._guard_type(), local_access.GAME_PORT_GUARD) is None   # ToonHQ: none
+
+    def knock():
+        """What reached which port: {(port, 'http' | 'ws')}."""
+        since = len(game_ports.hits)
+        js(page, _KNOCK)
+        wait_for(lambda: js(page, 'window.__knocked') >= 16)
+        time.sleep(0.3)                     # the listeners note what reached them
+        return {(port, 'ws' if line.startswith('GET / ') else 'http')
+                for port, line in game_ports.hits[since:]}
+
+    assert knock() == set()                 # bound to no game
+
+    bound[key] = 1549                       # the engine's own path: told, reloaded
+    seen[key]['load'] = None
+    ctl._game_port_changed(key)
+    wait_for(lambda: seen[key].get('load') == S.READY)
+    assert knock() == {(1549, 'http'), (1549, 'ws')}
+    assert page.findChild(local_access._guard_type(), local_access.GAME_PORT_GUARD) is guard
+
+    local_access.guard_game_port(page, 1552)   # live, without a reload
+    assert knock() == {(1552, 'http'), (1552, 'ws')}
+
+    ctl._unload(key)                        # the guard goes with its page
+    assert not shiboken6.isValid(guard)
+
+
 class _Game:
     """A stand-in for the game's Companion port: a WebSocket server that
     notes how each client left, with the closing handshake ("goodbye") or
