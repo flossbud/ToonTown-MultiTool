@@ -382,6 +382,164 @@ def test_a_toons_tracker_is_bound_to_that_toons_game(real_engine, local_site, mo
     wait_for(lambda: port(two) == 'null')
 
 
+class _Game:
+    """A stand-in for the game's Companion port: a WebSocket server that
+    notes how each client left, with the closing handshake ("goodbye") or
+    by simply vanishing ("dropped")."""
+
+    def __init__(self):
+        import socket
+        self.sock = socket.socket()
+        self.sock.bind(('127.0.0.1', 0))
+        self.sock.listen(4)
+        self.sock.settimeout(0.1)
+        self.port = self.sock.getsockname()[1]
+        self.events = []
+        self._stop = False
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _serve(self):
+        import base64, hashlib
+        while not self._stop:
+            try:
+                conn, _addr = self.sock.accept()
+            except OSError:
+                continue
+            conn.settimeout(15)
+            try:
+                head = b''
+                while b'\r\n\r\n' not in head:
+                    head += conn.recv(4096)
+                key = [l.split(b':', 1)[1].strip() for l in head.split(b'\r\n')
+                       if l.lower().startswith(b'sec-websocket-key')][0]
+                accept = base64.b64encode(hashlib.sha1(
+                    key + b'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest())
+                conn.sendall(b'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n'
+                             b'Connection: Upgrade\r\nSec-WebSocket-Accept: ' + accept + b'\r\n\r\n')
+                self.events.append('open')
+                while True:
+                    frame = conn.recv(4096)
+                    if not frame:
+                        self.events.append('dropped')
+                        break
+                    if frame[0] & 0x0F == 8:
+                        self.events.append('goodbye')
+                        conn.sendall(b'\x88\x00')
+                        break
+            except OSError:
+                self.events.append('dropped')
+            finally:
+                conn.close()
+
+    def close(self):
+        self._stop = True
+        self._thread.join(2)
+        self.sock.close()
+
+
+@pytest.fixture
+def game():
+    stand_in = _Game()
+    yield stand_in
+    stand_in.close()
+
+
+@pytest.mark.parametrize('how', ['unload', 'disconnect', 'game port changes', 'app quits'])
+def test_a_tracker_page_says_goodbye_to_the_game_before_it_goes(real_engine, local_site, game,
+                                                               monkeypatch, how):
+    """Real games stopped accepting connections when MultiTool quit with
+    tracker pages connected. Every way a page can go ends with the closing
+    handshake, never with a socket that simply vanishes."""
+    from utils.webpanels import local_access
+    from utils.webpanels.sites import instance_key
+    monkeypatch.setattr(local_access, 'hosts_for',
+                        lambda sid: ('127.0.0.1',) if sid == TTRTRACKER else ())
+    monkeypatch.setattr(engine, 'site', lambda _sid: SimpleNamespace(start_url=local_site + '/', host='127.0.0.1'))
+    key = instance_key(TTRTRACKER, 0)
+    ports = {key: game.port}
+    ctl = real_engine()
+    seen = _instances(ctl)
+    ctl.game_port = lambda k: ports.get(k)
+    ctl._load(key)
+    wait_for(lambda: seen.get(key, {}).get('load') == S.READY)
+    page = ctl.page_widget(key).page()
+    js(page, "window.toGame = new WebSocket('ws://127.0.0.1:%d'); true" % game.port)
+    wait_for(lambda: game.events == ['open'])
+    if how == 'unload':
+        ctl._unload(key)
+    elif how == 'disconnect':
+        ctl._clear_session(TTRTRACKER)
+    elif how == 'game port changes':
+        ports[key] = game.port + 1
+        ctl._game_port_changed(key)
+    else:
+        ctl.shutdown()
+    wait_for(lambda: len(game.events) == 2)
+    assert game.events == ['open', 'goodbye']
+
+
+_QUIT_SCRIPT = r"""
+import os, sys, time
+from types import SimpleNamespace
+from PySide6.QtWidgets import QApplication
+from utils.webpanels import engine_qt as engine, local_access, state as S
+from utils.webpanels.sites import TTRTRACKER, instance_key
+
+page_url, port = sys.argv[1], int(sys.argv[2])
+app = QApplication(sys.argv)
+local_access.hosts_for = lambda sid: ('127.0.0.1',) if sid == TTRTRACKER else ()
+engine.site = lambda _sid: SimpleNamespace(start_url=page_url, host='127.0.0.1')
+class Settings(dict):
+    set = dict.__setitem__
+ctl = engine.create_engine(Settings())
+if ctl is None:
+    sys.exit(3)
+key = instance_key(TTRTRACKER, 0)
+seen = {}
+ctl._update = lambda k, **changes: seen.update(changes)
+ctl.game_port = lambda k: port
+
+def spin(until, seconds=20):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline and not until():
+        app.processEvents()
+        time.sleep(.01)
+    return until()
+
+ctl._load(key)
+assert spin(lambda: seen.get('load') == S.READY)
+page = ctl.page_widget(key).page()
+state = []
+page.runJavaScript("window.toGame = new WebSocket('ws://127.0.0.1:%d'); true" % port)
+def opened():
+    page.runJavaScript("window.toGame.readyState", 0, state.append)
+    return bool(state) and state[-1] == 1
+assert spin(opened)
+ctl.shutdown()
+os._exit(0)          # the process is gone the moment the engine has shut down
+"""
+
+
+def test_the_game_gets_its_goodbye_even_when_the_app_is_gone_at_once(local_site, game, tmp_path):
+    """The process ends the moment the engine has shut down, as at quit:
+    the game has had its closing handshake by then."""
+    if sys.platform.startswith('linux') and os.geteuid() == 0:
+        pytest.skip('the sandboxed Chromium renderer requires an unprivileged user')
+    env = dict(os.environ, TTMT_CONFIG_DIR=str(tmp_path), QT_QPA_PLATFORM='offscreen',
+               TTMT_NO_VENV_REEXEC='1', PYTHONPATH=str(Path(__file__).resolve().parent.parent))
+    env.pop('TTMT_WEB_PANELS', None)
+    done = subprocess.run([sys.executable, '-c', _QUIT_SCRIPT, local_site + '/', str(game.port)],
+                          env=env, capture_output=True, text=True, timeout=120)
+    if done.returncode == 3:
+        pytest.skip('QtWebEngine is optional')
+    assert done.returncode == 0, done.stderr[-2000:]
+    deadline = time.monotonic() + 5
+    while len(game.events) < 2 and time.monotonic() < deadline:
+        time.sleep(.02)
+    assert game.events == ['open', 'goodbye']
+
+
 @pytest.mark.skipif(os.environ.get('TTMT_WEB_PANELS_LIVE_TEST') != '1', reason='opt-in external site checks')
 @pytest.mark.parametrize('sid', [TOONHQ, TTRTRACKER])
 def test_real_site_loads_without_showing_a_window(real_engine, sid):
