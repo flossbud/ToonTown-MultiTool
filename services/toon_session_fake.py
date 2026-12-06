@@ -178,6 +178,12 @@ class FakeToonSession(QObject):
             return
         self._set_field(window_id, "click_sync", bool(on))
 
+    def set_instant_action(self, window_id: str, on: bool) -> None:
+        state = self._toons.get(window_id)
+        if state is None or state.game != GAME_TTR:
+            return
+        self._set_field(window_id, "instant_action", bool(on))
+
     def set_keyset(self, window_id: str, keyset_id: str) -> None:
         self._set_field(window_id, "keyset_id", str(keyset_id))
 

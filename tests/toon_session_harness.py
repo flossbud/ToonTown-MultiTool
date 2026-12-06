@@ -192,6 +192,7 @@ class FakeProfiles:
     def __init__(self, profiles=None):
         self.profiles = profiles or {}
         self.saved = []
+        self.saved_instant = []         # instant_action per save, in order
 
     def get_profile(self, index):
         return self.profiles[index]
@@ -200,17 +201,23 @@ class FakeProfiles:
         return f"Profile {index + 1}"
 
     def save_profile(self, index, enabled_toons, movement_modes,
-                     keep_alive=None, rapid_fire=None):
+                     keep_alive=None, rapid_fire=None, instant_action=None):
         self.saved.append((index, list(enabled_toons), list(movement_modes),
                            list(keep_alive), list(rapid_fire)))
+        self.saved_instant.append(
+            None if instant_action is None else list(instant_action))
 
 
-def profile(enabled, modes=None, keep_alive=None, rapid_fire=None):
+def profile(enabled, modes=None, keep_alive=None, rapid_fire=None,
+            instant_action=None):
     return SimpleNamespace(
         enabled_toons=list(enabled),
         movement_modes=list(modes or ["Default"] * 4),
         keep_alive=list(keep_alive or [False] * 4),
         rapid_fire=list(rapid_fire or [False] * 4),
+        instant_action=(list(instant_action) if isinstance(instant_action, list)
+                        else instant_action if instant_action is not None
+                        else [False] * 4),
     )
 
 
