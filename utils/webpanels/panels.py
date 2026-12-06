@@ -84,8 +84,7 @@ def is_instance(key) -> bool:
 def _ttr_port_map() -> dict[str, int]:
     """Window id -> Companion App port, from utils/ttr_api.py's map. It is
     built from the system's listening sockets and the games' process ids,
-    not from the games' answers, so it holds while a page has a game's port
-    (the game answers one client at a time).
+    not from the games' answers, so it holds whether or not a game answers.
 
     Read without ttr_api's lock, which is held for a whole process and socket
     scan and would stall the GUI: ttr_api only ever replaces that dict (it
