@@ -41,6 +41,7 @@ that shows up, and until such a Qt exists there is nothing to grant.
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 from typing import Iterable
 
@@ -103,7 +104,9 @@ def script_source(hosts: Iterable[str]) -> str:
 
 GAME_PORT_SCRIPT = "ttmt-game-port"
 GAME_PORT_VARIABLE = "__ttmtGamePort"
+GAME_PORT_GUARD = "ttmt-game-port-guard"
 ANY_GAME = "any"       # a page bound to no particular game: every port goes through
+COMPANION_PORTS = range(1547, 1555)     # the game's Companion App ports
 
 # Run in a page: hang up on the game (returns how many sockets were open), and
 # how many are still open. See game_port_script().
@@ -194,13 +197,99 @@ def _port_literal(port) -> str:
     return json.dumps(ANY_GAME) if port == ANY_GAME else str(int(port))
 
 
+def this_computer(host: str) -> bool:
+    """A host name or address that reaches this computer: localhost and its
+    subdomains, any loopback address (127.0.0.0/8, ::1, IPv4-mapped), and
+    the unspecified address, which reaches it too."""
+    h = (host or "").strip().lower().rstrip(".")
+    if h.startswith("[") and h.endswith("]"):
+        h = h[1:-1]
+    if h == "localhost" or h.endswith(".localhost"):
+        return True
+    try:
+        ip = ipaddress.ip_address(h)
+    except ValueError:
+        return False
+    if ip.version == 6 and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_loopback or ip.is_unspecified
+
+
+def game_request_allowed(host: str, port, bound) -> bool:
+    """May a tracker page bound to ``bound`` (a port; None: no game;
+    ANY_GAME) send a request to ``host``:``port``? Only a request to this
+    computer on a Companion port is ever refused: it goes through for the
+    bound port, for none when bound is None, for all with ANY_GAME. Nothing
+    else the page loads is touched."""
+    try:
+        port = int(port)
+    except (TypeError, ValueError):
+        return True
+    if port not in COMPANION_PORTS or not this_computer(host):
+        return True
+    if bound == ANY_GAME:
+        return True
+    return bound is not None and port == int(bound)
+
+
+_GUARD_TYPE = None
+
+
+def _guard_type():
+    """The page's network guard (made on first use: nothing of QtWebEngine
+    is imported with this module)."""
+    global _GUARD_TYPE
+    if _GUARD_TYPE is None:
+        from PySide6.QtWebEngineCore import QWebEngineUrlRequestInterceptor
+
+        class GamePortGuard(QWebEngineUrlRequestInterceptor):
+            """Blocks what game_request_allowed() refuses before it leaves
+            the page: fetch, XHR, workers' requests and WebSocket handshakes
+            alike. The page's script gives the page a clean refusal for its
+            WebSockets; this is what makes the binding true. A child of its
+            page, so it lives and goes with it."""
+
+            def __init__(self, port):
+                super().__init__()
+                self.setObjectName(GAME_PORT_GUARD)
+                self.port = port
+
+            def interceptRequest(self, info):
+                url = info.requestUrl()
+                if not game_request_allowed(url.host(), url.port(), self.port):
+                    info.block(True)
+
+        _GUARD_TYPE = GamePortGuard
+    return _GUARD_TYPE
+
+
+def guard_game_port(page, port):
+    """Install the page's guard, or point the one it has at ``port``. The
+    next request the page makes is held to it, without a reload."""
+    kind = _guard_type()
+    guard = page.findChild(kind, GAME_PORT_GUARD)
+    if guard is None:
+        guard = kind(port)
+        # setParent, not the constructor's parent: only setParent hands a
+        # Python-made interceptor to its parent (seen on PySide6 6.8 and
+        # 6.11; otherwise Python deletes it with the last reference).
+        guard.setParent(page)
+        page.setUrlRequestInterceptor(guard)
+    else:
+        guard.port = port
+    return guard
+
+
 def bind_game_port(page, site_id: str, port) -> bool:
     """Bind ``page`` (one toon's copy of ``site_id``; the copies share a
-    profile, so the script is the page's own) to the game on ``port`` (None:
-    to no game). False when the site does not read the game. Takes effect on
-    the next load; a loaded page is told through set_game_port_source()."""
+    profile, so the script and the guard are the page's own) to the game on
+    ``port`` (None: to no game). False when the site does not read the game:
+    other sites' pages get neither. The network guard holds from the next
+    request; the script from the next load (a loaded page is told through
+    set_game_port_source())."""
     if not needs_local_access(site_id):
         return False
+    guard_game_port(page, port)
     from PySide6.QtWebEngineCore import QWebEngineScript
     scripts = page.scripts()
     for old in scripts.find(GAME_PORT_SCRIPT):
