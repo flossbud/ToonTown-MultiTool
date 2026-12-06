@@ -150,7 +150,7 @@ def test_shadow_darkens_the_row_and_round_it_and_stops_at_the_window_edge(style)
     # Between two blocks: much darker than the blocks' own shadows make it.
     assert px(shadow, g.x(), g.y()).red() < px(none, g.x(), g.y()).red() - 60
     # Just above the row: darker; the hue is the game's (only black was added).
-    box = w._box_rect()
+    box = w.row_box_rect()
     above = px(shadow, g.x(), box.top() - 2)
     assert above.red() < 230 and above.green() == 0 and above.red() == above.blue()
     # The window's edges: untouched, nothing is cut off there.
@@ -172,7 +172,7 @@ def test_solid_is_one_bar_in_the_looks_colour_at_the_players_opacity(style, colo
     room = grip_room_centre(w)
     assert near(px(image, room.x(), room.y()), blend(colour, opacity / 100.0))
     bar = w.backdrop_rect()
-    box = w._box_rect()
+    box = w.row_box_rect()
     pad = B.SOLID_PAD
     assert bar == box.adjusted(-pad, -pad, pad, pad)
     # The padding above the grip's room, where no block casts a shadow: the
@@ -223,7 +223,7 @@ def test_the_backdrop_follows_the_size_and_the_narrow_collapse():
     narrow, _ = render("solid", scale=1.0, client_width=300)
     for w in (wide, big, narrow):
         pad = tokens.snap(B.SOLID_PAD, w.device_scale()) * w.scale()
-        assert w.backdrop_rect() == w._box_rect().adjusted(-pad, -pad, pad, pad)
+        assert w.backdrop_rect() == w.row_box_rect().adjusted(-pad, -pad, pad, pad)
         # Always inside the strip's margin: the strip keeps its size.
         assert QRectF(0, 0, w.width(), w.height()).contains(w.backdrop_rect())
     assert narrow.backdrop_rect().width() < wide.backdrop_rect().width()

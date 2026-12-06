@@ -206,8 +206,9 @@ class StripController(QObject):
     user_hidden_changed = Signal(bool)
     _keymaps_changed = Signal()
     _style_changed = Signal(str)
-    _size_changed = Signal(str)
+    _size_changed = Signal(str, object)      # preset, dragged size or None
     _backdrop_changed = Signal(str, int)
+    _places_changed = Signal()
 
     def __init__(self, session, follower: StripFollower | None = None,
                  keymap_manager=None, settings_manager=None,
@@ -243,12 +244,18 @@ class StripController(QObject):
             self._connect(self._portraits.changed, self._portrait_changed)
         if style is None:
             style = self._style_from_settings()
+        custom = None
         if size is None:
             size = self._size_from_settings()
+            custom = self._custom_size_from_settings()
         self._follower = follower if follower is not None else StripFollower(
             style=style, size=size, parent=self)
         self._follower.set_style(style)
-        self._follower.set_size(size)
+        self._follower.set_size(size, custom)
+        # Each strip's seat (0..FLOAT_STRIP_SEATS-1) while its game lives,
+        # and the places kept per seat when there is no settings manager.
+        self._seats: dict[str, int] = {}
+        self._places_mem: dict = {}
         self._follower.set_backdrop(*self._backdrop_from_settings())
         self._today_fn = today_fn
         self._popovers = popovers if popovers is not None else StripPopovers(
@@ -297,6 +304,7 @@ class StripController(QObject):
         self._connect(self._style_changed, self.set_style)
         self._connect(self._size_changed, self.set_size)
         self._connect(self._backdrop_changed, self.set_backdrop)
+        self._connect(self._places_changed, self._apply_places)
         if settings_manager is not None:
             settings_manager.on_change(self._weak_callback("_on_setting"))
 
@@ -418,6 +426,15 @@ class StripController(QObject):
         except Exception:
             return settings_keys.FLOAT_STRIP_SIZE_DEFAULT
 
+    def _custom_size_from_settings(self) -> float | None:
+        if self._settings is None:
+            return None
+        try:
+            return settings_keys.normalize_float_strip_size_custom(
+                self._settings.get(settings_keys.FLOAT_STRIP_SIZE_CUSTOM))
+        except Exception:
+            return None
+
     def _backdrop_from_settings(self) -> tuple[str, int]:
         """(background, solid bar opacity in percent), each read safely."""
         kind = backdrop.NONE
@@ -441,8 +458,13 @@ class StripController(QObject):
     def _on_setting(self, key, value) -> None:
         if key == settings_keys.FLOAT_STRIP_STYLE:
             self._style_changed.emit(tokens.style_for(value).name)
-        elif key == settings_keys.FLOAT_STRIP_SIZE:
-            self._size_changed.emit(settings_keys.normalize_float_strip_size(value))
+        elif key in (settings_keys.FLOAT_STRIP_SIZE, settings_keys.FLOAT_STRIP_SIZE_CUSTOM):
+            # Either key: read both back (a preset picked clears the dragged
+            # size in the same breath).
+            self._size_changed.emit(self._size_from_settings(),
+                                    self._custom_size_from_settings())
+        elif key == settings_keys.FLOAT_STRIP_PLACES:
+            self._places_changed.emit()
         elif key in (settings_keys.FLOAT_STRIP_BACKDROP,
                      settings_keys.FLOAT_STRIP_BACKDROP_OPACITY):
             # Either key: read both back, so the pair always agrees.
@@ -460,14 +482,114 @@ class StripController(QObject):
             return
         self._follower.set_backdrop(kind, opacity_percent)
 
-    def set_size(self, name: str) -> None:
-        """Every strip, and whatever hangs off it, at a new size. Open menus
-        and cards were laid out for the old one: they close first."""
+    def set_size(self, name: str, custom=None) -> None:
+        """Every strip, and whatever hangs off it, at a new size (a preset,
+        or a size dragged on a strip). Open menus and cards were laid out
+        for the old one: they close first."""
         if self._closed:
             return
         self._popovers.close_all()
-        self._follower.set_size(name)
+        self._follower.set_size(name, custom)
         self._popovers.rescale()
+
+    # -- what the player did to a strip, kept ----------------------------------
+
+    def seat_of(self, window_id: str) -> int | None:
+        """The seat a strip's place is kept under, while its game lives."""
+        return self._seats.get(str(window_id))
+
+    def _assign_seats(self, toons) -> list[str]:
+        """Give every new strip a seat; returns the window ids that got
+        one. A strip keeps its seat while its game lives (session slots move
+        up when an earlier game closes); a new one sits at its session slot
+        when that seat is free, else at the lowest free one, so games
+        started in the usual order find their own places again. The same
+        rule as the web panels' seats."""
+        live = {t.window_id for t in toons}
+        for wid in [w for w in self._seats if w not in live]:
+            del self._seats[wid]
+        taken = set(self._seats.values())
+        new = []
+        for toon in toons:
+            if toon.window_id in self._seats:
+                continue
+            seat = toon.slot
+            if seat in taken:
+                seat = next(n for n in range(len(taken) + 1) if n not in taken)
+            self._seats[toon.window_id] = seat
+            taken.add(seat)
+            new.append(toon.window_id)
+        return new
+
+    def _stored_places(self) -> dict:
+        if self._settings is None:
+            return dict(self._places_mem)
+        try:
+            return settings_keys.normalize_float_strip_places(
+                self._settings.get(settings_keys.FLOAT_STRIP_PLACES))
+        except Exception:
+            return {}
+
+    def _stored_place(self, wid: str):
+        seat = self._seats.get(wid)
+        entry = self._stored_places().get(seat) if seat is not None else None
+        if entry is None:
+            return None
+        from utils.strips.position import Place
+        return Place(entry["fx"], entry["fy"])
+
+    def _save_place(self, wid: str) -> None:
+        """The player is done placing a strip: keep its place for its seat
+        (none: back to top centre)."""
+        surface = self._follower.surface(wid)
+        seat = self._seats.get(wid)
+        if surface is None or seat is None or seat >= settings_keys.FLOAT_STRIP_SEATS:
+            return
+        places = self._stored_places()
+        place = surface.place_on_client()
+        if place is None:
+            if seat not in places:
+                return
+            places.pop(seat)
+        else:
+            places[seat] = {"fx": float(place.fx), "fy": float(place.fy)}
+        if self._settings is None:
+            self._places_mem = settings_keys.normalize_float_strip_places(
+                {str(k): v for k, v in places.items()})
+            return
+        self._settings.set(settings_keys.FLOAT_STRIP_PLACES,
+                           settings_keys.float_strip_places_for_storage(places))
+
+    def _apply_places(self) -> None:
+        """The kept places changed (Settings > Reset strips, or our own
+        save): every strip goes where its seat says; one with nothing kept
+        slides back to top centre."""
+        if self._closed:
+            return
+        for wid, surface in self._follower.surfaces().items():
+            if wid not in self._seats or surface.is_dragging() or surface.is_resizing():
+                continue
+            want, have = self._stored_place(wid), surface.place_on_client()
+            if want is None:
+                if have is not None:
+                    surface.reset_place()
+            elif have is None or max(abs(want.fx - have.fx), abs(want.fy - have.fy)) > 1e-3:
+                surface.set_place(want)
+
+    def _player_resized(self, factor: float) -> None:
+        """The player let go of a strip's corner handle: every strip takes
+        that size (the dragged one has it already)."""
+        if self._settings is None:
+            self.set_size(self._follower.size(), factor)
+        else:
+            self._settings.set(settings_keys.FLOAT_STRIP_SIZE_CUSTOM, round(float(factor), 3))
+
+    def _player_size_reset(self) -> None:
+        """A double-click on a corner handle: back to the size in Settings."""
+        if self._settings is None:
+            self.set_size(self._follower.size(), None)
+        else:
+            self._settings.set(settings_keys.FLOAT_STRIP_SIZE_CUSTOM, None)
 
     def set_home_open(self, is_open: bool) -> None:
         """The quick menu opened or closed: the home block shows its ring."""
@@ -494,6 +616,7 @@ class StripController(QObject):
             return
         toons = self._session.toons()
         wanted = {t.window_id for t in toons}
+        self._assign_seats(toons)
         for wid in list(self._follower.surfaces()):
             if wid not in wanted:
                 self._popovers.detach_strip(wid)
@@ -502,7 +625,12 @@ class StripController(QObject):
                 if self._web is not None:
                     self._web.strip_removed(wid)      # its game window closed
         for toon in toons:
+            fresh = self._follower.surface(toon.window_id) is None
             surface = self._follower.add(toon.window_id)
+            if fresh:
+                place = self._stored_place(toon.window_id)
+                if place is not None:
+                    surface.set_place(place)       # where the player left this seat's strip
             surface.set_user_hidden(self._user_hidden)
             if toon.window_id not in self._wired:
                 self._wired.add(toon.window_id)
@@ -530,6 +658,11 @@ class StripController(QObject):
         # The narrow collapse is decided when the strip is placed, and the
         # counters carry the name once the plate is gone.
         self._connect(surface.geometry_applied, lambda wid=wid: self._refresh_counters(wid))
+        # What the player does to a strip is kept: its place per seat, its
+        # size for every strip.
+        self._connect(surface.place_settled, lambda wid=wid: self._save_place(wid))
+        self._connect(surface.resized_by_player, self._player_resized)
+        self._connect(surface.size_reset_requested, self._player_size_reset)
 
     def model_for(self, window_id: str) -> StripModel | None:
         toon = self._session.toon(window_id)

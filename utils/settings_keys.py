@@ -1,4 +1,7 @@
 """Centralized settings key definitions for type-safe access."""
+from __future__ import annotations
+
+import math
 
 THEME = "theme"
 SHOW_DEBUG_TAB = "show_debug_tab"
@@ -152,6 +155,20 @@ FLOAT_STRIP_SIZE_DEFAULT = FLOAT_STRIP_SIZE_MEDIUM
 FLOAT_STRIP_SIZE_FACTORS = {FLOAT_STRIP_SIZE_SMALL: 1.0,
                             FLOAT_STRIP_SIZE_MEDIUM: 1.25,
                             FLOAT_STRIP_SIZE_LARGE: 1.5}
+# A size dragged on a strip (its corner handle): a factor like the presets'
+# (Small is 1.0), 0.8 to 1.75. Unset (None): the preset above. Picking a
+# preset clears it; float_strip_size keeps meaning the preset.
+FLOAT_STRIP_SIZE_CUSTOM = "float_strip_size_custom"
+FLOAT_STRIP_SIZE_CUSTOM_MIN = 0.8
+FLOAT_STRIP_SIZE_CUSTOM_MAX = 1.75
+
+# Where the player put each toon seat's strip, so it comes back there, in
+# this run or the next: {"<seat>": {"fx": 0..1, "fy": 0..1}}, the place as
+# fractions of the free travel on the game window (utils/strips/position.py).
+# Seats are 0..FLOAT_STRIP_SEATS-1, in launch order. A seat with no entry
+# starts at top centre.
+FLOAT_STRIP_PLACES = "float_strip_places"
+FLOAT_STRIP_SEATS = 4
 
 # What is drawn behind a strip's blocks (utils/strips/backdrop.py): nothing
 # (as the strips always were), a soft shadow behind the whole row, or one
@@ -216,6 +233,60 @@ def normalize_float_strip_size(raw) -> str:
 def float_strip_size_factor(raw) -> float:
     """What a stored strip size multiplies the strip's scale by."""
     return FLOAT_STRIP_SIZE_FACTORS[normalize_float_strip_size(raw)]
+
+
+def _finite_number(raw) -> float | None:
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    value = float(raw)
+    return value if math.isfinite(value) else None
+
+
+def normalize_float_strip_size_custom(raw) -> float | None:
+    """A stored dragged size kept in range (3 decimals), or None: unset, or
+    anything that is not a number."""
+    value = _finite_number(raw)
+    if value is None:
+        return None
+    value = max(FLOAT_STRIP_SIZE_CUSTOM_MIN, min(FLOAT_STRIP_SIZE_CUSTOM_MAX, value))
+    return round(value, 3)
+
+
+def float_strip_factor(size, custom=None) -> float:
+    """The factor strips are drawn at: a dragged size if one is set, else
+    the preset's."""
+    value = normalize_float_strip_size_custom(custom)
+    return value if value is not None else float_strip_size_factor(size)
+
+
+def normalize_float_strip_places(raw) -> dict:
+    """{seat: {"fx": f, "fy": f}} from a stored value: seats in range,
+    fractions finite and kept to 0..1; whatever else is dropped, and
+    anything that is not a dict reads as nothing saved."""
+    out = {}
+    if not isinstance(raw, dict):
+        return out
+    for key, entry in raw.items():
+        if isinstance(key, bool) or not isinstance(key, (str, int)):
+            continue
+        text = str(key).strip()
+        if not text.isdigit():
+            continue
+        seat = int(text)
+        if not 0 <= seat < FLOAT_STRIP_SEATS or not isinstance(entry, dict):
+            continue
+        fx, fy = _finite_number(entry.get("fx")), _finite_number(entry.get("fy"))
+        if fx is None or fy is None:
+            continue
+        out[seat] = {"fx": max(0.0, min(1.0, fx)), "fy": max(0.0, min(1.0, fy))}
+    return out
+
+
+def float_strip_places_for_storage(places: dict) -> dict:
+    """The JSON form of places: string seats, fractions to 4 decimals."""
+    clean = normalize_float_strip_places({str(s): e for s, e in places.items()})
+    return {str(seat): {k: round(float(v), 4) for k, v in entry.items()}
+            for seat, entry in sorted(clean.items())}
 
 
 def normalize_float_strip_backdrop(raw, available=FLOAT_STRIP_BACKDROP_VALUES) -> str:

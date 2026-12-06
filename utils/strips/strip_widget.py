@@ -58,6 +58,44 @@ GRIP_POLL_MS = 50
 DRAG_THRESHOLD = 3.0
 GRIP_TIP = "Drag to move. Double-click to put it back."
 
+# The corner handle: a small square at the box's bottom-right corner,
+# under the grip and flush with its right edge, that comes and goes with the
+# grip (same reach, same fades) and takes input only while it shows.
+# Dragging it scales the whole strip. It sits HANDLE_GAP under the grip;
+# where that takes it below the row, the overhang counts as part of the box
+# kept inside the game window. It never reaches past the grip sideways, so
+# the box is no wider than the row and the grip's room (what the narrow
+# collapse and the size step-down measure). HANDLE_HIT is the extra room
+# round it that takes the press.
+HANDLE_SIZE = 10.0
+HANDLE_GAP = 2.0
+HANDLE_HIT = 2.0
+HANDLE_TIP = "Drag to resize. Double-click for the size in Settings."
+
+
+def _grip_rect_for(layout, grid, ds: float) -> QRectF:
+    """The grip's pill for a row `layout` on `grid`, row-local design px."""
+    x = layout.width + grid.gap
+    y = (layout.height - grid.block) / 2.0
+    if ds > 0 and y > 0:
+        y = tokens.snap(y, ds)
+    return QRectF(x, y, tokens.snap(GRIP_W, ds), grid.block)
+
+
+def _handle_rect_for(layout, grid, ds: float) -> QRectF:
+    """The corner handle's square, row-local design px."""
+    grip = _grip_rect_for(layout, grid, ds)
+    size = tokens.snap(HANDLE_SIZE, ds)
+    return QRectF(grip.right() - size, grip.bottom() + tokens.snap(HANDLE_GAP, ds),
+                  size, size)
+
+
+def _box_extent(layout, grid, ds: float) -> tuple[float, float]:
+    """(width, height) of the box kept inside the game window, design px:
+    the row, the grip's room, and the corner handle where it hangs below."""
+    grip = _grip_rect_for(layout, grid, ds)
+    return grip.right(), max(layout.height, _handle_rect_for(layout, grid, ds).bottom())
+
 
 class _ReachPoll(QObject):
     """One pointer read every GRIP_POLL_MS for every strip whose grip may
@@ -170,6 +208,10 @@ class StripWidget(QWidget):
     drag_moved = Signal(QPointF)           # the pointer, global
     drag_finished = Signal()
     reset_requested = Signal()             # the grip was double-clicked
+    resize_started = Signal(QPointF)       # a press on the corner handle, global
+    resize_moved = Signal(QPointF)         # the pointer, global
+    resize_finished = Signal()
+    size_reset_requested = Signal()        # the corner handle was double-clicked
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -210,6 +252,11 @@ class StripWidget(QWidget):
         self._grip_hover = False
         self._grip_press: QPointF | None = None
         self._dragging = False
+        # The corner handle: the pointer on it, a press that may become a
+        # resize, and the resize.
+        self._handle_hover = False
+        self._handle_press: QPointF | None = None
+        self._resizing = False
         self._away_since: float | None = None
         self._grip_armed = False          # on screen: the reach may bring the grip
         self._cursor_fn = QCursor.pos
@@ -388,29 +435,54 @@ class StripWidget(QWidget):
 
     def _grip_row_rect(self) -> QRectF:
         """The grip's pill, row-local design px."""
-        g = self._grid
-        x = self._layout.width + g.gap
-        y = (self._layout.height - g.block) / 2.0
-        ds = self.device_scale()
-        if ds > 0 and y > 0:
-            y = tokens.snap(y, ds)
-        return QRectF(x, y, tokens.snap(GRIP_W, ds), g.block)
+        return _grip_rect_for(self._layout, self._grid, self.device_scale())
 
     def grip_rect(self) -> QRectF:
         """The grip's pill in widget coordinates (where it is, shown or not)."""
         return self._to_widget(self._grip_row_rect())
 
     def box_size(self) -> QSize:
-        """The row and the grip's room, widget px: what is kept inside the
-        game window's client area."""
+        """The row, the grip's room and the corner handle where it hangs
+        below the row, widget px: what is kept inside the game window's
+        client area."""
         k = self._scale
-        return QSize(int(round((self._layout.width + self.grip_extra()) * k)),
-                     int(round(self._layout.height * k)))
+        w, h = _box_extent(self._layout, self._grid, self.device_scale())
+        return QSize(int(round(w * k)), int(round(h * k)))
+
+    def box_size_at(self, scale: float, client_width: float | None) -> tuple[int, int, int]:
+        """(box width, box height, row width), widget px, that this strip
+        would have at `scale` on a client `client_width` logical px wide
+        (None: laid out in full). Nothing about the strip changes: what a
+        resize uses to find the size that puts the handle under the pointer
+        (the blocks snap to the device grid, so sizes are not proportional)."""
+        scale = float(scale) if scale and scale > 0 else 1.0
+        ds = scale * (self.devicePixelRatioF() or 1.0)
+        grid = tokens.snapped_style(self._style, ds)
+        layout = L.fit_strip(
+            self._model, grid, lambda text: paint.measure_name(self._style, text),
+            None if client_width is None else client_width / scale, ds)
+        w, h = _box_extent(layout, grid, ds)
+        return (int(round(w * scale)), int(round(h * scale)),
+                int(round(layout.width * scale)))
 
     def _box_rect(self) -> QRectF:
         k, m = self._scale, self._margin
-        return QRectF(m * k, m * k, (self._layout.width + self.grip_extra()) * k,
-                      self._layout.height * k)
+        w, h = _box_extent(self._layout, self._grid, self.device_scale())
+        return QRectF(m * k, m * k, w * k, h * k)
+
+    def _handle_row_rect(self) -> QRectF:
+        """The corner handle's square, row-local design px."""
+        return _handle_rect_for(self._layout, self._grid, self.device_scale())
+
+    def handle_rect(self) -> QRectF:
+        """The corner handle in widget coordinates (where it is, shown or
+        not)."""
+        return self._to_widget(self._handle_row_rect())
+
+    def handle_hit_rect(self) -> QRectF:
+        """Where a press takes the corner handle, widget px."""
+        r = HANDLE_HIT * self._scale
+        return self.handle_rect().adjusted(-r, -r, r, r)
 
     def reach_rect(self) -> QRectF:
         """Where the pointer brings and keeps the grip, widget px: the row
@@ -423,6 +495,11 @@ class StripWidget(QWidget):
         """The row and the grip's room, row-local design px."""
         return QRectF(0.0, 0.0, self._layout.width + self.grip_extra(),
                       self._layout.height)
+
+    def row_box_rect(self) -> QRectF:
+        """The row and the grip's room in widget coordinates (no handle
+        overhang): what a background wraps."""
+        return self._to_widget(self._box_row_rect())
 
     def backdrop_rect(self) -> QRectF | None:
         """The solid bar in widget coordinates, or None with any other
@@ -453,6 +530,7 @@ class StripWidget(QWidget):
                 out.append(self._to_widget(b.rect).toAlignedRect())
         if self._grip_present:
             out.append(self.grip_rect().toAlignedRect())
+            out.append(self.handle_hit_rect().toAlignedRect())
         if B.takes_input(self._backdrop):
             # The solid bar takes the click (and nothing comes of it): the
             # player cannot see what is under it. Its corners are rounded
@@ -482,6 +560,9 @@ class StripWidget(QWidget):
             region = region.united(paint.path_region(path, k))
         if self._grip_present:
             path = paint.rounded(self._grip_row_rect().translated(m, m), self._grid.radius)
+            region = region.united(paint.path_region(path, k))
+            path = paint.rounded(self._handle_row_rect().translated(m, m),
+                                 paint.HANDLE_RADIUS)
             region = region.united(paint.path_region(path, k))
         if self._backdrop == B.SOLID:
             ds = self.device_scale()
@@ -632,11 +713,13 @@ class StripWidget(QWidget):
                           open_=bool(emblem is not None and emblem.open),
                           grey=bool(emblem is not None and emblem.grey))
 
-        # Pass 5: the move grip, while it shows.
+        # Pass 5: the move grip and the corner handle, while they show.
         if self._grip_opacity > 0.0:
             p.save()
             p.setOpacity(p.opacity() * self._grip_opacity)
             pt.grip(p, self._grip_row_rect(), self._grip_hover or self._dragging)
+            pt.resize_handle(p, self._handle_row_rect(),
+                             self._handle_hover or self._resizing)
             p.restore()
         p.restore()
 
@@ -689,6 +772,10 @@ class StripWidget(QWidget):
             dragged, self._dragging, self._grip_press = self._dragging, False, None
             if dragged:
                 self.drag_finished.emit()
+        if self._handle_press is not None or self._resizing:
+            resized, self._resizing, self._handle_press = self._resizing, False, None
+            if resized:
+                self.resize_finished.emit()
         self.hide_grip(animate=False)
         self._sync_reach_poll()
 
@@ -754,15 +841,22 @@ class StripWidget(QWidget):
         if self._grip_press is not None:
             self._grip_drag_move(event)
             return
+        if self._handle_press is not None:
+            self._handle_drag_move(event)
+            return
         self.show_grip()                    # the pointer is on the strip
         on_grip = self.on_grip(event.position())
         if on_grip != self._grip_hover:
             self._grip_hover = on_grip
             self.update(self.grip_rect().toAlignedRect().adjusted(-2, -2, 2, 2))
-        if on_grip:
+        on_handle = not on_grip and self.on_handle(event.position())
+        if on_handle != self._handle_hover:
+            self._handle_hover = on_handle
+            self.update(self.handle_hit_rect().toAlignedRect().adjusted(-2, -2, 2, 2))
+        if on_grip or on_handle:
             if self._hover is not None:
                 self._set_hover(None)
-            self.setCursor(Qt.OpenHandCursor)
+            self.setCursor(Qt.OpenHandCursor if on_grip else Qt.SizeFDiagCursor)
             return
         block = self._hit(event.position())
         self._set_hover(block.key if block else None)
@@ -776,12 +870,20 @@ class StripWidget(QWidget):
         if self._grip_hover and self._grip_press is None:
             self._grip_hover = False
             self.update()
+        if self._handle_hover and self._handle_press is None:
+            self._handle_hover = False
+            self.update()
         super().leaveEvent(event)
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.LeftButton and self.on_grip(event.position()):
             self._grip_press = QPointF(event.globalPosition())
             self._dragging = False
+            event.accept()
+            return
+        if event.button() == Qt.LeftButton and self.on_handle(event.position()):
+            self._handle_press = QPointF(event.globalPosition())
+            self._resizing = False
             event.accept()
             return
         block = self._hit(event.position())
@@ -802,6 +904,12 @@ class StripWidget(QWidget):
             self.reset_requested.emit()
             event.accept()
             return
+        if event.button() == Qt.LeftButton and self.on_handle(event.position()):
+            self._handle_press = None
+            self._resizing = False
+            self.size_reset_requested.emit()
+            event.accept()
+            return
         super().mouseDoubleClickEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:
@@ -816,6 +924,15 @@ class StripWidget(QWidget):
             if dragged:
                 self.drag_finished.emit()
             return
+        if self._handle_press is not None:
+            resized, self._resizing = self._resizing, False
+            self._handle_press = None
+            self.setCursor(Qt.SizeFDiagCursor if self.on_handle(event.position())
+                           else Qt.ArrowCursor)
+            self.update()
+            if resized:
+                self.resize_finished.emit()
+            return
         pressed, self._pressed = self._pressed, None
         self.update()
         block = self._hit(event.position())
@@ -826,8 +943,10 @@ class StripWidget(QWidget):
         if event.type() == getattr(QEvent, "DevicePixelRatioChange", None):
             self._relayout()        # another screen: another pixel grid
         if event.type() == QEvent.ToolTip:
-            if self.on_grip(QPointF(event.pos())):
-                text = "" if self._dragging else GRIP_TIP
+            on_handle = self.on_handle(QPointF(event.pos()))
+            if self.on_grip(QPointF(event.pos())) or on_handle:
+                busy = self._dragging or self._resizing
+                text = "" if busy else (HANDLE_TIP if on_handle else GRIP_TIP)
                 if text:
                     QToolTip.showText(event.globalPos(), text, self)
                 else:
@@ -858,6 +977,14 @@ class StripWidget(QWidget):
     def on_grip(self, pos) -> bool:
         """A widget-local point on the grip, while the grip is there."""
         return self._grip_present and self.grip_rect().contains(QPointF(pos))
+
+    def on_handle(self, pos) -> bool:
+        """A widget-local point on the corner handle, while it is there."""
+        return (self._grip_present and not self.grip_rect().contains(QPointF(pos))
+                and self.handle_hit_rect().contains(QPointF(pos)))
+
+    def is_resizing(self) -> bool:
+        return self._resizing
 
     def set_cursor_fn(self, fn) -> None:
         """Replace where the pointer is read from (tests)."""
@@ -926,12 +1053,15 @@ class StripWidget(QWidget):
         if self._backdrop == B.SHADOW:
             self.update()       # the row's shadow reaches over the grip's room
         else:
-            self.update(self.grip_rect().toAlignedRect().adjusted(-14, -14, 14, 14))
+            both = self.grip_rect().united(self.handle_rect())
+            self.update(both.toAlignedRect().adjusted(-14, -14, 14, 14))
 
     def _grip_fade_done(self) -> None:
-        if self._grip_opacity <= 0.0 and self._grip_present and not self._dragging:
+        if (self._grip_opacity <= 0.0 and self._grip_present and not self._dragging
+                and not self._resizing):
             self._grip_present = False
             self._grip_hover = False
+            self._handle_hover = False
             self._sync_reach_poll()
             self.update()
             self.grip_changed.emit()
@@ -942,7 +1072,8 @@ class StripWidget(QWidget):
         events: those come only over blocks (the gaps and the hidden grip
         take no input), and the Windows and macOS input arbiters do not
         always send a leave."""
-        if self._dragging or self._grip_press is not None:
+        if (self._dragging or self._grip_press is not None
+                or self._resizing or self._handle_press is not None):
             self._away_since = None
             return
         try:
@@ -973,6 +1104,18 @@ class StripWidget(QWidget):
             self.update()
             self.drag_started.emit(QPointF(self._grip_press))
         self.drag_moved.emit(QPointF(event.globalPosition()))
+
+    def _handle_drag_move(self, event) -> None:
+        if not self._resizing:
+            travel = QPointF(event.globalPosition()) - self._handle_press
+            if max(abs(travel.x()), abs(travel.y())) <= DRAG_THRESHOLD:
+                return
+            self._resizing = True
+            self.setCursor(Qt.SizeFDiagCursor)
+            QToolTip.hideText()
+            self.update()
+            self.resize_started.emit(QPointF(self._handle_press))
+        self.resize_moved.emit(QPointF(event.globalPosition()))
 
     def tooltip_for(self, block: L.Block) -> str:
         m = self._model

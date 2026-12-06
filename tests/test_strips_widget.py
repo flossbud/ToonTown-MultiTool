@@ -275,7 +275,10 @@ def test_scale_keeps_the_strip_true_size(mount):
     # The row, the move grip's room after it (a 6 px gap and a 16 px pill,
     # each on the device grid) and the margin both sides.
     assert strip.width() == strip.row_size().width() + round((6 + 16) * 1.25) + 2 * 18
+    # The box kept inside the game window: the row and the grip's room (the
+    # corner handle sits under the grip, never past it sideways).
     assert strip.box_size().width() == strip.row_size().width() + round((6 + 16) * 1.25)
+    assert strip.box_size().height() >= strip.row_size().height()
     assert MARGIN == 14.0
     image = grab(host)
     assert close(at(image, strip, strip.block_rect(L.KEYSET, 1), 8, 8), "#4A8FE7")

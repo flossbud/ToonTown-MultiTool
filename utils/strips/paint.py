@@ -204,6 +204,8 @@ SHADOW_ALPHA = 0.45
 HAIRLINE_SHADOW = (1.0, 2.0, 0.40)
 # A disabled toon's blocks keep their shadow, weaker.
 SHADOW_DIMMED = 0.55
+# The corner handle's square (strip_widget.HANDLE_SIZE) is rounded this much.
+HANDLE_RADIUS = 3.0
 # How far past a block a shadow reaches (3 sigma, plus the drop): the room a
 # surface must leave around what it paints.
 SHADOW_REACH = SHADOW_DY + 1.5 * SHADOW_BLUR
@@ -498,6 +500,32 @@ class StripPainter:
                 p.drawEllipse(QRectF(left + col * pitch, top + row * pitch, d, d))
         p.restore()
 
+    # -- the corner handle --
+
+    HANDLE_DOT = 2.0
+    HANDLE_PITCH = 3.0
+
+    def resize_handle(self, p: QPainter, rect: QRectF, hover: bool = False) -> None:
+        """The corner handle: a small square in the grip's fill with three
+        dots in an L pointing at the corner it drags, casting the
+        separators' light shadow (it sits in the strip's margin)."""
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing, True)
+        dy, blur, alpha = HAIRLINE_SHADOW
+        paint_drop_shadow(p, rect, HANDLE_RADIUS, 1.0, dy, blur, alpha)
+        self.handle_fill(p, rect)
+        p.setPen(Qt.NoPen)
+        p.setBrush(tokens.rgba(255, 255, 255, self.GRIP_DOTS[1 if hover else 0]))
+        d, pitch = self.HANDLE_DOT, self.HANDLE_PITCH
+        right = rect.center().x() + (pitch + d) / 2.0
+        bottom = rect.center().y() + (pitch + d) / 2.0
+        for dx, dy_ in ((0, 0), (1, 0), (0, 1)):
+            p.drawEllipse(QRectF(right - d - dx * pitch, bottom - d - dy_ * pitch, d, d))
+        p.restore()
+
+    def handle_fill(self, p: QPainter, rect: QRectF) -> None:
+        """The handle's square: the grip's fill, at the handle's radius."""
+
     def warning_dot(self, p: QPainter, rect: QRectF, tone: Tone = identity) -> None:
         """Marks a block whose feature is switched on but not working."""
         self._dot(p, rect, QColor(tokens.WARNING), tone)
@@ -679,6 +707,10 @@ class NeonPainter(StripPainter):
         p.fillPath(rounded(rect, s.radius), tokens.rgba(0, 0, 0, 0.45))
         _border(p, rounded, rect, s.radius, 1.5, tokens.rgba(255, 255, 255, 0.45))
 
+    def handle_fill(self, p, rect):
+        p.fillPath(rounded(rect, HANDLE_RADIUS), tokens.rgba(0, 0, 0, 0.55))
+        _border(p, rounded, rect, HANDLE_RADIUS, 1.0, tokens.rgba(255, 255, 255, 0.45))
+
     def add(self, p, rect, hidden_sets, tone=identity, hover=False):
         s = self.style
         path = rounded(rect, s.radius)
@@ -792,6 +824,9 @@ class FlatPainter(StripPainter):
 
     def grip_fill(self, p, rect):
         p.fillPath(rounded(rect, self.style.radius), QColor("#2e2e2e"))
+
+    def handle_fill(self, p, rect):
+        p.fillPath(rounded(rect, HANDLE_RADIUS), QColor("#2e2e2e"))
 
     def add(self, p, rect, hidden_sets, tone=identity, hover=False):
         path = rounded(rect, self.style.radius)

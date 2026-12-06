@@ -53,29 +53,77 @@ CLIENT_MARGIN = 24.0
 SIZE_HYSTERESIS = 4.0   # logical px of spare client width before stepping up
 
 
+def size_ladder(maximum: float) -> tuple[float, ...]:
+    """The factors a strip may be drawn at under `maximum`: the presets below
+    it, then `maximum` itself (a preset, or a size dragged on a strip)."""
+    presets = sorted(settings_keys.FLOAT_STRIP_SIZE_FACTORS.values())
+    return tuple([f for f in presets if f < maximum - 1e-6] + [float(maximum)])
+
+
+def needed_width(model: StripModel, look: str, factor: float, base_scale: float,
+                 dpr: float) -> float:
+    """Client width (logical px) the strip needs at `factor`: its most
+    collapsed row and the margin it leaves."""
+    scale = base_scale * factor
+    ds = scale * dpr
+    grid = snapped_style(style_for(look), ds)
+    row = layout_strip(model, grid, lambda _text: 0.0, ACTIVE_SET_ONLY, ds)
+    return (row.width + CLIENT_MARGIN) * scale
+
+
+def fitted_factor(model: StripModel, look: str, maximum: float, previous: float | None,
+                  client_width: float, base_scale: float, dpr: float) -> float:
+    """Largest factor of the ladder under `maximum` that fits the client,
+    with hysteresis when restoring. The smallest rung stays even on a client
+    too narrow for it (the collapse goes on below it)."""
+    ladder = size_ladder(maximum)
+    limit = len(ladder) - 1
+    if previous is None:
+        index = limit
+    else:
+        index = max([i for i, f in enumerate(ladder) if f <= previous + 1e-6] or [0])
+
+    def needed(i):
+        return needed_width(model, look, ladder[i], base_scale, dpr)
+
+    while index > 0 and needed(index) > client_width + 1e-6:
+        index -= 1
+    while index < limit and needed(index + 1) + SIZE_HYSTERESIS <= client_width + 1e-6:
+        index += 1
+    return ladder[index]
+
+
+def largest_fitting_factor(model: StripModel, look: str, client_width: float,
+                           base_scale: float, dpr: float, low: float, high: float) -> float:
+    """The largest factor in [low, high] whose strip fits the client (to a
+    thousandth), or `low` when none does: the cap a strip being resized
+    by the player stops at."""
+    if needed_width(model, look, high, base_scale, dpr) <= client_width + 1e-6:
+        return high
+    if needed_width(model, look, low, base_scale, dpr) > client_width + 1e-6:
+        return low
+    lo, hi = low, high
+    while hi - lo > 0.001:
+        mid = (lo + hi) / 2.0
+        if needed_width(model, look, mid, base_scale, dpr) <= client_width + 1e-6:
+            lo = mid
+        else:
+            hi = mid
+    return lo
+
+
 def fitted_size(model: StripModel, look: str, maximum: str, previous: str,
                 client_width: float, base_scale: float, dpr: float) -> str:
     """Largest allowed preset that fits, with hysteresis when restoring.
 
     Only the final collapsed row decides a step. Small keeps the existing
     collapse behaviour even on a client too narrow for that minimum row.
-    """
-    sizes = settings_keys.FLOAT_STRIP_SIZE_VALUES
-    limit = sizes.index(settings_keys.normalize_float_strip_size(maximum))
-    index = min(limit, sizes.index(settings_keys.normalize_float_strip_size(previous)))
-
-    def needed(i):
-        scale = base_scale * settings_keys.float_strip_size_factor(sizes[i])
-        ds = scale * dpr
-        grid = snapped_style(style_for(look), ds)
-        row = layout_strip(model, grid, lambda _text: 0.0, ACTIVE_SET_ONLY, ds)
-        return (row.width + CLIENT_MARGIN) * scale
-
-    while index > 0 and needed(index) > client_width + 1e-6:
-        index -= 1
-    while index < limit and needed(index + 1) + SIZE_HYSTERESIS <= client_width + 1e-6:
-        index += 1
-    return sizes[index]
+    (fitted_factor with preset names.)"""
+    factors = settings_keys.FLOAT_STRIP_SIZE_FACTORS
+    got = fitted_factor(model, look, settings_keys.float_strip_size_factor(maximum),
+                        settings_keys.float_strip_size_factor(previous),
+                        client_width, base_scale, dpr)
+    return next(name for name, f in factors.items() if abs(f - got) < 1e-6)
 
 
 @dataclass(frozen=True)
