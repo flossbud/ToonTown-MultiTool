@@ -388,6 +388,11 @@ class LaunchpadHeader(QFrame):
         self.status.set_suppressed(chip is not None)
         self._place()
 
+    def set_sheet_buttons_shown(self, shown: bool) -> None:
+        """The Accounts / Keysets / Settings pills: hidden while the extras
+        chooser stands in front of the launcher."""
+        self.buttons.setVisible(bool(shown))
+
     def set_hints_enabled(self, enabled: bool) -> None:
         self._hints_enabled = bool(enabled)
         self._refresh_hint_icon()
