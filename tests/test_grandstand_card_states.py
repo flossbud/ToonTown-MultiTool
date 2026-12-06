@@ -144,9 +144,20 @@ def test_a_clipped_summary_is_still_reachable(card):
 
 
 def test_the_longest_action_label_fits_between_the_chips(card):
+    """Inside the button's own padding, at the smallest card: the default
+    style pads about 13 px a side, which clipped "Enter 2FA →" to "nter 2FA"
+    on a tall card (seen in a render, 2026-12-06)."""
+    from PySide6.QtGui import QFont
+    from utils.widgets.grandstand.roster_card import ACTION_PAD, CARD_H, CARD_W
+    assert card.size().toTuple() == (CARD_W, CARD_H)
     card.set_state("need_2fa")
-    metrics = QFontMetrics(card.action.font())
-    assert metrics.horizontalAdvance(card.action.text()) <= card.action.width()
+    font = QFont(card.action.font())
+    font.setPixelSize(11)
+    font.setBold(True)
+    metrics = QFontMetrics(font)
+    room = card.action.width() - 2 * ACTION_PAD
+    assert metrics.horizontalAdvance(card.action.text()) <= room
+    assert f"padding: 0 {ACTION_PAD}px" in card.action.styleSheet()
 
 
 def test_no_two_visible_children_ever_overlap(card, qapp):
@@ -180,13 +191,18 @@ def test_the_action_never_covers_the_name_or_the_footer(card):
     assert not card.action.geometry().intersects(card.footer.geometry())
 
 
-def test_the_username_yields_to_the_action(card):
+def test_the_username_stays_when_the_action_shows(card):
+    """Tall cards: the action sits in the art's bottom lane, between the
+    pencil and the gear, so nothing under the art has to make way for it.
+    (The old 148x216 card hid the user name to make room.)"""
     card.set_state("idle")
     card.set_selected(False)
     assert card.user.isVisibleTo(card) is True
     card.enterEvent(None)
     assert card.action_visible() is True
-    assert card.user.isVisibleTo(card) is False
+    assert card.user.isVisibleTo(card) is True
+    assert card.layout_rects().art.contains(card.action.geometry())
+    assert not card.action.geometry().intersects(card.user.geometry())
     card.leaveEvent(None)
     assert card.user.isVisibleTo(card) is True
 

@@ -1299,7 +1299,8 @@ class LaunchTab(QWidget):
             username=acct.username or "", rec=rec, entry=cust,
             state=st, message=msg, raw_error=raw,
             is_primary=(rec is not None and rec.toon_name == primary),
-            login_failed=self._shows_login_failed(acct.id))
+            login_failed=self._shows_login_failed(acct.id),
+            toons=self._recent_toons.list(acct.id))
 
     def _shows_login_failed(self, account_id: str) -> bool:
         """Whether this account's card is the "Fix login" card: its last

@@ -12,7 +12,8 @@ failure this architecture exists to prevent.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
 from typing import Optional
 
 from PySide6.QtGui import QColor
@@ -34,8 +35,10 @@ _GAME_PORTRAITS = {"ttr": "rendition", "cc": "species"}
 # bust that sits lower and smaller (handoff §8).
 FULL_BODY_POSES = frozenset({"waving", "crying", "cake-topper"})
 
-# Shelf cards always draw the same pose so the row reads as one rank, whatever
-# each toon's saved pose is (handoff §4.1d).
+# The small portraits outside the shelf (the account sheet's toon row) draw
+# one pose for every toon. The shelf's tall cards do not: each draws its
+# toon's saved pose on its saved backdrop (tall cards, 2026-12-06), so an
+# Appearance edit shows where toons are picked.
 CARD_POSE = "head"
 
 # The hero stage likewise draws one pose for every toon, so the crew reads as
@@ -51,6 +54,23 @@ def portrait_mode(game: str, has_dna: bool) -> str:
     if _GAME_PORTRAITS.get(game) == "species":
         return PORTRAIT_SPECIES
     return PORTRAIT_RENDER if has_dna else PORTRAIT_WAITING
+
+
+def played_text(played_at: Optional[float], now: Optional[float] = None) -> str:
+    """"Played today", "Played yesterday", "Played 4d ago"; empty when no
+    toon of the account was ever stamped. The Accounts sheet's wording
+    (accounts_model.played_text), capitalised to start a line."""
+    from utils.widgets.launchpad.accounts_model import played_text as sheet_text
+    text = sheet_text(played_at, time.time() if now is None else now)
+    return text[:1].upper() + text[1:] if text else ""
+
+
+def toons_text(count: int) -> str:
+    """"1 toon", "3 toons"; empty at 0. The toons MultiTool has seen played
+    on the account, which is the list the card can show and switch between."""
+    if count <= 0:
+        return ""
+    return "1 toon" if count == 1 else f"{count} toons"
 
 
 def footer_text(state: str, has_toon: bool, is_primary: bool) -> str:
@@ -83,6 +103,18 @@ class RosterEntry:
     # The last sign-in was rejected and there is an Accounts sheet to fix it
     # in: the card shows a "Fix login" pill instead of its status line.
     login_failed: bool = False
+    # The shown toon's stored look (backdrop, pattern, accent, pose), as the
+    # Appearance editor saved it. Not part of identity or equality: it is a
+    # plain dict, and the card repaints from it on every set_entry.
+    look: dict = field(default_factory=dict, compare=False, hash=False)
+    # The footer's "Played yesterday" (empty when never stamped), from the
+    # newest played stamp among the account's seen toons, and how many toons
+    # it has been seen with. Equality follows the words, not the stamp: a
+    # playing toon is re-stamped every ten minutes, and a capture that
+    # changes nothing the card shows must not rebuild the shelf.
+    played: str = ""
+    played_at: Optional[float] = field(default=None, compare=False)
+    toon_count: int = 0
 
     @property
     def display_name(self) -> str:
@@ -111,9 +143,11 @@ class LineupEntry:
 
 def roster_entry(*, account_id: str, game: str, label: str, username: str,
                  rec, entry: dict, state: str, message: str, raw_error: str,
-                 is_primary: bool, login_failed: bool = False) -> RosterEntry:
+                 is_primary: bool, login_failed: bool = False,
+                 toons=None) -> RosterEntry:
     """Build a card's entry from an account plus its ToonRecord (or None) and
-    its resolved customization dict."""
+    its resolved customization dict. `toons` is every ToonRecord seen on the
+    account (the footer's count and last-played time); None when unknown."""
     toon_name = getattr(rec, "toon_name", None) if rec is not None else None
     species = getattr(rec, "species", None) if rec is not None else None
     dna = (getattr(rec, "dna", "") if rec is not None else "") or ""
@@ -131,6 +165,10 @@ def roster_entry(*, account_id: str, game: str, label: str, username: str,
         entry if isinstance(entry, dict) else {}, account_accent
     ).name()
     pose = resolve_pose(entry if isinstance(entry, dict) else {})
+    seen = [t for t in (toons or ()) if t is not None]
+    stamps = [t.played_at for t in seen
+              if isinstance(getattr(t, "played_at", None), (int, float))
+              and not isinstance(t.played_at, bool)]
 
     return RosterEntry(
         account_id=account_id, game=game, label=label, username=username,
@@ -139,6 +177,10 @@ def roster_entry(*, account_id: str, game: str, label: str, username: str,
         portrait_mode=portrait_mode(game, bool(dna)),
         state=state, message=message, raw_error=raw_error,
         pose=pose, login_failed=bool(login_failed),
+        look=dict(entry) if isinstance(entry, dict) and toon_name is not None else {},
+        played=played_text(max(stamps)) if stamps else "",
+        played_at=max(stamps) if stamps else None,
+        toon_count=len({t.toon_name for t in seen}),
     )
 
 

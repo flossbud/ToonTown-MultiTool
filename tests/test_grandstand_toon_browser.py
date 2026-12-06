@@ -14,7 +14,7 @@ from tests._render_fixtures import complete_set
 from utils.recent_toons import ToonRecord
 from utils.toon_renders import AWAITING_RENDER_TOOLTIP
 from utils.widgets.grandstand import palette as gp
-from utils.widgets.grandstand.roster_card import CARD_H, CARD_W
+from utils.widgets.grandstand.toon_browser import CARD_H, CARD_W
 from utils.widgets.grandstand.toon_browser import (
     BROWSE_POSE, EMPTY_BODY, EMPTY_TITLE, FIGURE_H, FIGURE_MAX_W, RIBBON_CHECK,
     RIBBON_PLUS, ToonBrowser, laff_line, subtitle_for, title_for,

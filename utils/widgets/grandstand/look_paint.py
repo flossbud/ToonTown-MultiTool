@@ -1,4 +1,4 @@
-"""The one disc painter of the Appearance editor (handoff §4.2).
+"""The look painters of the Appearance editor (handoff §4.2) and the shelf.
 
 The framing canvas, the eight Look swatches and the small portraits are the
 same disc at different sizes: backdrop, pattern, the toon, the accent ring.
@@ -82,6 +82,67 @@ def _silhouette_effects(art: QPixmap, scaled: QPixmap, entry: dict) -> tuple:
         _effects_cache.move_to_end(key)
     dx, dy = (shadow[2], shadow[3]) if shadow else (0, 0)
     return (hit[0], hit[1], dx, dy)
+
+
+def _paint_backdrop(painter: QPainter, rect: QRectF, clip: QPainterPath,
+                    entry: dict, fill_fallback: QColor, tile_basis: float) -> None:
+    """The look's brush over `clip`, then its pattern tiled from the
+    rectangle's top-left corner, clipped to it. Leaves the clip set."""
+    painter.setPen(Qt.NoPen)
+    painter.setBrush(resolve_portrait_brush(entry, fill_fallback))
+    painter.drawPath(clip)
+    painter.setClipPath(clip, Qt.IntersectClip)
+    pattern = resolve_portrait_pattern(entry)
+    if pattern is not None:
+        name, color = pattern
+        tile = pattern_tile_for(tile_basis)
+        pm = tinted_pattern_pixmap(name, color, tile_size=tile)
+        if not pm.isNull():
+            top, left = int(rect.top()), int(rect.left())
+            for y in range(top, int(rect.bottom()) + 1, tile):
+                for x in range(left, int(rect.right()) + 1, tile):
+                    painter.drawPixmap(x, y, pm)
+
+
+def paint_look_panel(painter: QPainter, rect: QRectF, radius: float,
+                     entry: dict, *, fill_fallback: QColor,
+                     art: Optional[QPixmap] = None,
+                     art_rect: Optional[QRectF] = None) -> None:
+    """Paint one look into a rounded rectangle: the tall shelf card's art
+    area (tall cards, 2026-12-06).
+
+    Same backdrop, pattern and silhouette rules as the disc, so the card
+    shows what the Appearance editor saved. The pattern tile follows the
+    rectangle's width as the disc's follows its diameter. `art` is drawn into
+    `art_rect`, which the caller frames (it may reach past `rect`: the art is
+    clipped to the rounded rectangle, so a bust is cut by its bottom edge).
+    The stored framing transform is not applied: it places a toon in a
+    circle, and the card frames its toon per pose instead."""
+    rect = QRectF(rect)
+    if rect.width() <= 0 or rect.height() <= 0:
+        return
+    entry = entry if isinstance(entry, dict) else {}
+    clip = QPainterPath()
+    clip.addRoundedRect(rect, radius, radius)
+    painter.save()
+    painter.setRenderHint(QPainter.Antialiasing, True)
+    painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+    _paint_backdrop(painter, rect, clip, entry, fill_fallback, rect.width())
+    if art is not None and not art.isNull() and art_rect is not None:
+        target = QRectF(art_rect)
+        size = QSize(max(1, round(target.width())), max(1, round(target.height())))
+        scaled = art.scaled(size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        x = round(target.center().x() - scaled.width() / 2.0)
+        y = round(target.center().y() - scaled.height() / 2.0)
+        outline_pm, shadow_pm, dx, dy = _silhouette_effects(art, scaled, entry)
+        if shadow_pm is not None and not shadow_pm.isNull():
+            pad_x = (shadow_pm.width() - scaled.width()) // 2
+            pad_y = (shadow_pm.height() - scaled.height()) // 2
+            painter.drawPixmap(x - pad_x + dx, y - pad_y + dy, shadow_pm)
+        if outline_pm is not None and not outline_pm.isNull():
+            painter.drawPixmap(x, y, outline_pm)
+        painter.drawPixmap(x, y, scaled)
+    painter.restore()
 
 
 def paint_look_disc(painter: QPainter, rect: QRectF, entry: dict, *,

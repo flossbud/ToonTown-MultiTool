@@ -164,13 +164,50 @@ def card_placeholder(is_dark: bool) -> dict:
 
 
 def card_ink(selected: bool, is_dark: bool) -> dict:
+    """Card text, and the hairline between the user name and the footer."""
     if is_dark:
         return {"name": QColor("#ffffff"),
                 "user": QColor("#888888"),      # --text-muted
-                "foot": QColor("#9fc9f5") if selected else QColor("#888888")}
+                "foot": QColor("#9fc9f5") if selected else QColor("#888888"),
+                "rule": with_alpha("#ffffff", 0.09)}
     return {"name": QColor("#0f172a"),          # text_primary (light)
             "user": QColor("#475569"),          # text_muted (light)
-            "foot": QColor("#0058c0") if selected else QColor("#475569")}
+            "foot": QColor("#0058c0") if selected else QColor("#475569"),
+            "rule": with_alpha("#0f172a", 0.12)}
+
+
+def art_chip(is_dark: bool, *, hover: bool = False, enabled: bool = True,
+             gold: bool = False) -> dict:
+    """A card control that sits on the toon's own backdrop (tall cards: the
+    star, the party chip before it is blue, the pencil and the gear). The
+    backdrop can be any colour, so the chip brings its own glass: dark glass
+    with near-white ink in dark, frosted white with slate ink in light. The
+    star's ink turns gold once it marks the game-wide main."""
+    if is_dark:
+        bg = with_alpha("#000000", 0.62 if hover else 0.46)
+        if not enabled:
+            ink = with_alpha("#ffffff", 0.38)
+        elif gold:
+            ink = QColor("#e8c14d")                   # --v2-yellow-b
+        else:
+            ink = QColor("#ffffff") if hover else with_alpha("#ffffff", 0.86)
+        return {"bg": bg, "ink": ink, "border": with_alpha("#ffffff", 0.16)}
+    bg = with_alpha("#ffffff", 0.96 if hover else 0.84)
+    if not enabled:
+        ink = QColor("#94a3b8")
+    elif gold:
+        ink = QColor("#8a6100")
+    else:
+        ink = QColor("#0f172a") if hover else QColor("#475569")
+    return {"bg": bg, "ink": ink, "border": with_alpha("#0f172a", 0.16)}
+
+
+def card_art_empty(is_dark: bool) -> QColor:
+    """The tall card's art area for an account with no toon yet: a quiet
+    neutral under the placeholder ring, a step off the card's own wash."""
+    if is_dark:
+        return QColor("#2e2e2e")
+    return QColor("#e8edf3")
 
 
 def control_chip(hover: bool, is_dark: bool, enabled: bool = True) -> dict:

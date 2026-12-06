@@ -1,4 +1,7 @@
-"""Roster card identity: portrait pose, controls, selection, star."""
+"""Roster card identity: portrait pose, controls, selection, star.
+
+Tall cards (2026-12-06): the card draws the toon's saved pose. An entry with
+no saved pose carries the default, "portrait" (POSE below)."""
 import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -13,10 +16,12 @@ from PySide6.QtWidgets import QApplication, QPushButton, QWidget
 from tests._render_fixtures import complete_set
 from utils.toon_renders import PREVIOUS_LOOK_TOOLTIP, ToonRenders
 from utils.widgets.grandstand import palette as gp
-from utils.widgets.grandstand.model import CARD_POSE, RosterEntry
+from utils.widgets.grandstand.model import RosterEntry
 from utils.widgets.grandstand.roster_card import (
-    CARD_H, CARD_W, HEAD_FIT, RosterCard,
+    CARD_H, CARD_W, RosterCard,
 )
+
+POSE = "portrait"       # what a card draws for a toon with no saved pose
 
 
 def _entry(aid="a", *, toon="Flossbud", species="cat", game="ttr",
@@ -62,8 +67,9 @@ def hosted(qapp, render_cache):
     qapp.processEvents()
 
 
-def test_fixed_card_geometry(card):
-    assert (CARD_W, CARD_H) == (148, 216)
+def test_a_new_card_is_the_smallest_card(card):
+    """The shelf sizes its cards; until it does, a card is the smallest one."""
+    assert (CARD_W, CARD_H) == (164, 216)
     assert card.size().width() == CARD_W
     assert card.size().height() == CARD_H
 
@@ -80,21 +86,15 @@ def test_falls_back_to_the_label_when_there_is_no_toon(qapp):
     assert c.footer_text() == "No toon yet"
 
 
-def test_cards_always_request_the_head_pose(card):
-    """Handoff §4.1d: the shelf reads as one uniform row, whatever pose each
-    toon has saved."""
-    assert card.requested_pose() == CARD_POSE == "head"
-
-
-def test_head_fit_covers_the_species_the_handoff_lists():
-    for species in ("cat", "dog", "duck", "mouse", "rabbit", "horse",
-                    "monkey", "bear", "pig", "deer", "crocodile"):
-        assert species in HEAD_FIT
-    assert HEAD_FIT["dog"] == (1.08, 11)
-
-
-def test_unknown_species_gets_a_neutral_fit(card):
-    assert card.head_fit_for("wombat") == (1.0, 0)
+def test_cards_request_the_toons_saved_pose(card):
+    """Tall cards reverse handoff §4.1d's 'always the head pose': the card
+    draws the pose the Appearance editor saved, so an edit shows on the
+    shelf. With no saved pose, the default."""
+    assert card.requested_pose() == POSE
+    e = _entry()
+    card.set_entry(RosterEntry(**{**e.__dict__, "pose": "waving",
+                                  "look": {"pose": "waving"}}))
+    assert card.requested_pose() == "waving"
 
 
 def test_selection_toggles_and_reports(card):
@@ -384,19 +384,29 @@ def test_selected_ribbon_takes_the_palette_blue(card):
     assert blue not in card.ribbon.styleSheet()
 
 
+def _qss(colour):
+    return colour.name(QColor.HexArgb)
+
+
 def test_star_is_gold_only_while_it_marks_the_main(card):
+    """The star sits on the toon's backdrop (tall cards): its own glass,
+    gold ink only while it marks the main."""
     card.set_starred(True)
-    assert gp.card_star(True, True)["ink"].name() in card.star.styleSheet()
+    assert _qss(gp.art_chip(True, gold=True)["ink"]) in card.star.styleSheet()
     card.set_starred(False)
-    assert gp.card_star(False, True)["ink"].name() in card.star.styleSheet()
+    assert _qss(gp.art_chip(True)["ink"]) in card.star.styleSheet()
+    assert _qss(gp.art_chip(True, gold=True)["ink"]) not in card.star.styleSheet()
 
 
 def test_pencil_and_gear_brighten_on_their_own_hover(card):
-    """Handoff §4.1d: hover bg rgba(0,0,0,.55), icon #fff."""
+    """Handoff §4.1d: a brighter backing and ink under the pointer, now on
+    the art's own glass."""
+    hot = _qss(gp.art_chip(True, hover=True)["bg"])
     card.pencil.enterEvent(None)
-    assert gp.control_chip(True, True)["ink"].name() in card.pencil.styleSheet()
+    assert hot in card.pencil.styleSheet()
+    assert hot not in card.gear.styleSheet()
     card.pencil.leaveEvent(None)
-    assert gp.control_chip(True, True)["ink"].name() not in card.pencil.styleSheet()
+    assert hot not in card.pencil.styleSheet()
 
 
 def test_render_mode_draws_the_cached_head_immediately(render_cache, qapp):
@@ -409,13 +419,13 @@ def test_render_mode_draws_the_cached_head_immediately(render_cache, qapp):
     assert c.toolTip() == ""
 
 
-def test_render_mode_with_nothing_cached_wants_the_head_pose(render_cache, qapp):
+def test_render_mode_with_nothing_cached_wants_its_pose(render_cache, qapp):
     facade, store, pf = render_cache
     store.note_dna("ttr", "Flossbud", "7400")          # discovered, not yet fetched
     c = RosterCard()
     c.set_entry(_entry())
     assert c.portrait_pixmap() is None
-    key = ("ttr", "Flossbud", "7400", CARD_POSE)
+    key = ("ttr", "Flossbud", "7400", POSE)
     assert key in pf._queue or key in pf._in_flight        # the want went in
 
 
@@ -465,9 +475,9 @@ def test_card_repaints_when_its_own_pose_lands(render_cache, qapp):
     c.set_entry(_entry())
     assert c.portrait_pixmap() is None
     complete_set(store, "ttr", "Flossbud", "7400", "#00ff00")
-    pf.render_landed.emit("ttr", "Flossbud", "portrait")   # not our pose
+    pf.render_landed.emit("ttr", "Flossbud", "crying")     # not our pose
     assert c.portrait_pixmap() is None
-    pf.render_landed.emit("ttr", "Flossbud", CARD_POSE)
+    pf.render_landed.emit("ttr", "Flossbud", POSE)
     assert c.portrait_pixmap() is not None
 
 
@@ -481,7 +491,7 @@ def test_a_card_built_without_render_cache_still_gets_the_offline_facade(qapp):
     assert c._renders is facade
     assert isinstance(facade.prefetcher._executor, _NeverRuns)
     with pytest.raises(Exception, match="offline"):
-        facade.prefetcher._download("7400", CARD_POSE)
+        facade.prefetcher._download("7400", POSE)
 
 
 def test_a_destroyed_card_no_longer_receives_the_caches_signals(render_cache, qapp):
@@ -506,7 +516,7 @@ def test_a_destroyed_card_no_longer_receives_the_caches_signals(render_cache, qa
 
     assert pf.receivers(landed_sig) == before[0]
     assert pf.receivers(promoted_sig) == before[1]
-    facade.render_landed.emit("ttr", "Flossbud", CARD_POSE)     # must not raise
+    facade.render_landed.emit("ttr", "Flossbud", POSE)     # must not raise
     facade.set_promoted.emit("ttr", "Flossbud")
 
 
@@ -527,12 +537,12 @@ def test_a_landing_that_is_not_yet_servable_keeps_the_picture(render_cache, qapp
     c = RosterCard()
     c.set_entry(_entry())
     assert _pixel(c.portrait_pixmap()) == QColor("#ff0000")
-    os.remove(store.path_for("ttr", "Flossbud", "7400", CARD_POSE))   # lost; nothing told the card
+    os.remove(store.path_for("ttr", "Flossbud", "7400", POSE))   # lost; nothing told the card
     store.note_dna("ttr", "Flossbud", "dna2")      # ...and the toon changed outfit meanwhile
-    real_png(store.path_for("ttr", "Flossbud", "dna2", CARD_POSE), "#00ff00")
-    assert store.mark_landed("ttr", "Flossbud", "dna2", CARD_POSE)
-    assert facade.pixmap_for("ttr", "Flossbud", CARD_POSE) is None   # landed, not servable
-    pf.render_landed.emit("ttr", "Flossbud", CARD_POSE)
+    real_png(store.path_for("ttr", "Flossbud", "dna2", POSE), "#00ff00")
+    assert store.mark_landed("ttr", "Flossbud", "dna2", POSE)
+    assert facade.pixmap_for("ttr", "Flossbud", POSE) is None   # landed, not servable
+    pf.render_landed.emit("ttr", "Flossbud", POSE)
     assert c.portrait_pixmap() is not None, "a landing cleared the head"
     assert _pixel(c.portrait_pixmap()) == QColor("#ff0000")
     complete_set(store, "ttr", "Flossbud", "dna2", "#00ff00")
@@ -548,8 +558,8 @@ def test_a_toon_with_nothing_else_paints_what_has_landed(render_cache, qapp):
 
     facade, store, pf = render_cache
     store.note_dna("ttr", "Flossbud", "7400")
-    real_png(store.path_for("ttr", "Flossbud", "7400", CARD_POSE), "#ff0000")
-    assert store.mark_landed("ttr", "Flossbud", "7400", CARD_POSE)
+    real_png(store.path_for("ttr", "Flossbud", "7400", POSE), "#ff0000")
+    assert store.mark_landed("ttr", "Flossbud", "7400", POSE)
     c = RosterCard()
     c.set_entry(_entry())
     assert c.portrait_pixmap() is not None
@@ -577,7 +587,7 @@ def test_a_card_with_no_toon_name_never_reads_the_facade(render_cache, qapp, mon
         message="", raw_error=""))
     assert asked == []
     assert c.portrait_pixmap() is None
-    pf.render_landed.emit("ttr", "", CARD_POSE)
+    pf.render_landed.emit("ttr", "", POSE)
     pf.set_promoted.emit("ttr", "")
     assert asked == []
 
@@ -617,14 +627,16 @@ def test_a_toonless_card_draws_a_ring_with_the_account_initial(qapp, render_cach
     """Seen live: two thirds of a toonless card was blank. No species means
     no silhouette either, so the card draws the hero's empty-slot vocabulary
     (dashed ring, initial) at card size."""
-    from utils.widgets.grandstand.roster_card import PLACEHOLDER_D, PORTRAIT
+    from utils.widgets.grandstand.roster_card import PLACEHOLDER_D
     card = RosterCard()
     card.set_entry(_entry(toon=None, species=None, mode="waiting",
                           footer="No toon yet"))
     host, img = _render_card_in_host(card, is_dark)
-    cx, cy = CARD_W // 2, 12 + PORTRAIT // 2
-    # The wash at the ring's centre row, well left of the ring.
-    wash = img.pixelColor(12, cy)
+    art = card.layout_rects().art
+    cx, cy = art.center().x(), art.center().y()
+    # The art area's neutral at the ring's centre row, left of the ring.
+    wash = img.pixelColor(art.x() + 4, cy)
+    assert wash == gp.card_art_empty(is_dark)
     half = PLACEHOLDER_D // 2
     painted = _ink_pixels(img, cx - half - 2, cy - half - 2,
                           cx + half + 2, cy + half + 2, wash)

@@ -28,7 +28,9 @@ from utils.widgets.grandstand.draft import (
 from utils.widgets.grandstand.model import (
     CARD_POSE, PORTRAIT_RENDER, RosterEntry, portrait_mode, roster_entry,
 )
-from utils.widgets.grandstand.roster_card import RosterCard
+from utils.widgets.grandstand.roster_card import (
+    PREVIEW_CARD_H, RosterCard, card_size_for,
+)
 
 # Focus-mode measurements (handoff §4.4).
 PREVIEW_COL_W = 184
@@ -275,6 +277,7 @@ class AccountSheet(QWidget):
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(8)
         self.preview = RosterCard(self.preview_column)
+        self.preview.set_card_size(card_size_for(PREVIEW_CARD_H))
         # The card is a picture here: no clicks, no hover reveal, never in
         # the tab chain — on the card and on every chip it owns.
         self.preview.setAttribute(Qt.WA_TransparentForMouseEvents, True)
@@ -556,13 +559,21 @@ class AccountSheet(QWidget):
             return None
         rec = self.primary_record()
         base = self._base
+        # The shelf's look when the preview shows the shelf's toon; another
+        # toon picked here keeps the roster's accent on a plain backdrop.
+        same_toon = (base is not None and rec is not None
+                     and base.toon_name == rec.toon_name)
+        look = dict(base.look) if same_toon else {}
+        if base is not None:
+            look["accent"] = base.accent
         return roster_entry(
             account_id=d.id, game=d.game, label=d.label, username=d.username,
-            rec=rec, entry={"accent": base.accent} if base is not None else {},
+            rec=rec, entry=look,
             state=base.state if base is not None else "idle",
             message=base.message if base is not None else "",
             raw_error=base.raw_error if base is not None else "",
-            is_primary=(rec is not None and rec.toon_name == self._primary))
+            is_primary=(rec is not None and rec.toon_name == self._primary),
+            toons=self._toons)
 
     def _rebuild_preview(self) -> None:
         """Full rebuild: the identity changed (open, a toon change, a state
