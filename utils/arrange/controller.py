@@ -70,7 +70,6 @@ class _Win:
     expected: Optional[Rect] = None  # where it settled; None = not checked
     refused: bool = False            # the window manager did not move it
     candidate: Optional[Rect] = None  # moved on the last tick, to here
-    shape_state: tuple = (False, False)   # (maximized, fullscreen) when placed
     fullscreen_skipped: bool = False
     hidden: bool = False
 
@@ -193,7 +192,7 @@ class ArrangeCore:
         times = [self._next_screens]
         if self._due is not None:
             times.append(self._due)
-        if self._managed():
+        if self._watched():
             times.append(self._next_tick)
         return max(0.0, min(times) - now)
 
@@ -213,7 +212,7 @@ class ArrangeCore:
             else:
                 self._run_pass()
         now = self._clock()
-        if self._managed() and now >= self._next_tick:
+        if self._watched() and now >= self._next_tick:
             self._next_tick = now + TICK_S
             self._check_moved(now)
 
@@ -248,6 +247,28 @@ class ArrangeCore:
         wm = getattr(self.backend, "wm_name", lambda: "")()
         self._log(f"[Arrange] on backend={getattr(self.backend, 'name', '?')} wm={wm or '?'}"
                   f" main={main.id if main else '-'} screens={describe_screens(self.screens)}")
+
+    def name(self, wid: str) -> str:
+        """'toon 2 (0x1400007)': the window's place in launch order (its
+        strip's toon number for the first four) and its X id, so a log can
+        be read against what the player did."""
+        try:
+            n = self.order.index(wid) + 1
+        except ValueError:
+            n = 0
+        try:
+            hexid = hex(int(wid))
+        except (TypeError, ValueError):
+            hexid = str(wid)
+        return f"toon {n} ({hexid})" if n else f"window {hexid}"
+
+    def _short(self, wid: str) -> str:
+        """'2:0x1400007' for a pass line."""
+        name = self.name(wid)
+        if name.startswith("toon "):
+            n, _, rest = name[5:].partition(" ")
+            return f"{n}:{rest.strip('()')}"
+        return name
 
     # ── passes ─────────────────────────────────────────────────────────
 
@@ -302,7 +323,6 @@ class ArrangeCore:
             info.candidate = None
             if not st.maximized and cur == placement.rect:
                 info.target, info.expected, info.refused = placement.rect, cur, False
-                info.shape_state = (False, False)
                 continue
             if (not st.maximized and info.target == placement.rect
                     and info.expected == cur):
@@ -318,10 +338,12 @@ class ArrangeCore:
         past = len(windows) - len(plan)
         if past > 0:
             extra.append(f"{past} past the cap")
+        moving = ", ".join(self._short(w) for w in self.order if w in to_place)
         self._log(f"[Arrange] {len(plan)} window{'s' if len(plan) != 1 else ''}"
                   f"{': ' + describe_plan(plan, screens) if plan else ''}"
                   f"{' (' + ', '.join(extra) + ')' if extra else ''}"
-                  f" moved={len(to_place)} on {', '.join(dict.fromkeys(reasons)) or 'request'}")
+                  f" moved={len(to_place)}{' [' + moving + ']' if moving else ''}"
+                  f" on {', '.join(dict.fromkeys(reasons)) or 'request'}")
         if to_place:
             self._place_all(to_place)
 
@@ -347,7 +369,6 @@ class ArrangeCore:
                 continue
             info.target = rect
             info.candidate = None
-            info.shape_state = (False, False)
             if hidden:
                 info.expected, info.refused = None, False
                 continue
@@ -356,12 +377,12 @@ class ArrangeCore:
                 info.expected = None
             elif now == before and before != rect:
                 info.expected, info.refused = None, True
-                self._log(f"[Arrange] window {wid} refused: asked for {rect},"
+                self._log(f"[Arrange] {self.name(wid)} refused: asked for {rect},"
                           f" stays at {before}; left alone until the next pass")
             else:
                 info.expected, info.refused = now, False
                 if now != rect:
-                    self._log(f"[Arrange] window {wid} settled at {now}"
+                    self._log(f"[Arrange] {self.name(wid)} settled at {now}"
                               f" (asked for {rect})")
 
     def _settle(self, wids) -> dict[str, Optional[Rect]]:
@@ -386,9 +407,88 @@ class ArrangeCore:
 
     # ── hands ──────────────────────────────────────────────────────────
 
+    def _watched(self) -> bool:
+        """Anything for the tick to look at: a placed window, a fullscreen
+        one waiting to leave fullscreen, a minimized one placed unchecked."""
+        for info in self.wins.values():
+            if info.floating:
+                continue
+            if (info.expected is not None or info.fullscreen_skipped
+                    or (info.hidden and info.target is not None)):
+                return True
+        return False
+
     def _check_moved(self, now: float, immediate: bool = False) -> None:
-        """Milestone 1: nothing yet (re-homing and floating come next)."""
-        return
+        """Did the player move or resize a window? It counts when it is not
+        where it settled on two ticks in a row, at the same rectangle, with
+        no pointer button down, more than GRACE_S after our own last move;
+        or when it became maximized or fullscreen. ``immediate`` (at the
+        start of a pass): one look is enough, so the pass does not put a
+        window back that the player just dropped somewhere."""
+        if now - self._last_place <= GRACE_S:
+            return
+        if not immediate and self.backend.pointer_down():
+            for wid in self._managed():       # still at it: look again later
+                info = self.wins[wid]
+                rect = self.backend.outer_rect(wid)
+                if rect is not None and info.expected is not None \
+                        and layout.moved(info.expected, rect):
+                    info.candidate = rect
+            return
+        rehome = False
+        returning = False
+        for wid in list(self.order):
+            info = self.wins.get(wid)
+            if info is None or info.floating:
+                continue
+            if info.expected is None:
+                if info.fullscreen_skipped or (info.hidden and info.target is not None):
+                    st = self.backend.state(wid)
+                    if info.fullscreen_skipped and not st.fullscreen:
+                        info.fullscreen_skipped = False
+                        returning = True
+                    elif info.hidden and not st.hidden:
+                        info.hidden = False
+                        returning = True
+                continue
+            st = self.backend.state(wid)
+            if st.hidden:
+                info.candidate = None
+                continue
+            rect = self.backend.outer_rect(wid)
+            if rect is None:
+                continue
+            how = None
+            if st.fullscreen:
+                how = "went fullscreen"
+            elif st.maximized:
+                how = "was maximized"
+            elif layout.moved(info.expected, rect):
+                if immediate or info.candidate == rect:
+                    how = "was moved"
+                else:
+                    info.candidate = rect
+                    continue
+            else:
+                info.candidate = None
+                continue
+            info.candidate = None
+            info.expected = None
+            on = layout.screen_of(rect, self.screens)
+            if on is not None and info.screen is not None and on != info.screen:
+                info.home = on
+                rehome = True
+                self._log(f"[Arrange] {self.name(wid)} {how} onto {on}: it lives there now")
+            else:
+                info.floating = True
+                info.home = None
+                self._log(f"[Arrange] {self.name(wid)} {how}: left where it is"
+                          " until Arrange now")
+        if not immediate:
+            if rehome:
+                self._schedule("re-home")
+            elif returning:
+                self._schedule("window back")
 
 
 # ── the Qt side ────────────────────────────────────────────────────────────

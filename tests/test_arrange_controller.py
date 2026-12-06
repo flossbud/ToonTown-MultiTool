@@ -251,7 +251,7 @@ def test_a_window_that_does_not_move_is_asked_twice_then_left(rig):
     run(core, clock, 5)
     assert [w for w, _r in wm.placed] == ["1", "1"]
     assert core.wins["1"].refused and core.wins["1"].expected is None
-    assert any("window 1 refused" in line for line in lines)
+    assert any("toon 1 (0x1) refused" in line for line in lines)
     run(core, clock, 5)
     assert len(wm.placed) == 2                                 # until the next pass
     core.arrange_now()
@@ -404,3 +404,171 @@ def test_the_qt_side_feeds_the_core_and_drives_launch_order(qapp):
         assert wait(lambda: "[Arrange] off (switch)" in lines)
     finally:
         arr.shutdown()
+
+
+# ── windows the player moves ───────────────────────────────────────────
+
+def two_up(rig):
+    core, wm, clock, lines = rig
+    start(core, wm, ["1", "2"])
+    run(core, clock, C.GRACE_S + 1)
+    return core, wm, clock, lines
+
+
+def test_a_window_moved_within_its_screen_floats_and_the_others_stay(rig):
+    core, wm, clock, lines = two_up(rig)
+    two = wm.rects["2"]
+    wm.rects["1"] = (300, 300, 900, 600)
+    run(core, clock, C.TICK_S + 0.01)
+    assert not core.wins["1"].floating                 # one look is not enough
+    run(core, clock, C.TICK_S)
+    assert core.wins["1"].floating
+    assert wm.rects["1"] == (300, 300, 900, 600) and wm.rects["2"] == two
+    assert any(line == "[Arrange] toon 1 (0x1) was moved: left where it is until Arrange now"
+               for line in lines)
+    # A new window: the others re-tile without the floating one.
+    wm.add("3")
+    core.set_windows(["1", "2", "3"])
+    run(core, clock, 2)
+    assert at_plan(wm, ["2", "3"]) and wm.rects["1"] == (300, 300, 900, 600)
+    assert "(1 floating)" in [l for l in lines if " windows" in l][-1]
+
+
+def test_arrange_now_brings_a_floating_window_back(rig):
+    core, wm, clock, lines = two_up(rig)
+    wm.rects["1"] = (300, 300, 900, 600)
+    run(core, clock, 2)
+    assert core.wins["1"].floating
+    core.arrange_now()
+    run(core, clock, 2)
+    assert not core.wins["1"].floating and core.wins["1"].home == "A"
+    assert at_plan(wm, ["1", "2"])
+
+
+def test_a_window_still_moving_or_held_is_not_taken_yet(rig):
+    core, wm, clock, lines = two_up(rig)
+    for i in range(6):                                 # a new place every tick
+        wm.rects["1"] = (100 + 50 * i, 100, 900, 600)
+        run(core, clock, C.TICK_S)
+    assert not core.wins["1"].floating
+    wm.pointer = True                                  # held still, button down
+    run(core, clock, 3 * C.TICK_S)
+    assert not core.wins["1"].floating
+    wm.pointer = False
+    run(core, clock, C.TICK_S + 0.01)
+    assert core.wins["1"].floating
+
+
+def test_our_own_moves_are_not_hand_moves(rig):
+    core, wm, clock, lines = rig
+    start(core, wm, ["1"])
+    run(core, clock, 0.5)
+    # The window manager is still easing it in, inside the grace.
+    wm.rects["1"] = (5, 5, 2500, 1350)
+    run(core, clock, C.GRACE_S - 0.6)
+    assert not core.wins["1"].floating
+    wm.rects["1"] = (0, 0, 2560, 1400)
+    run(core, clock, 3)
+    assert not core.wins["1"].floating
+
+
+def test_maximizing_or_fullscreen_by_hand_floats_it(rig):
+    core, wm, clock, lines = two_up(rig)
+    wm.states["1"] = wm.states["1"]._replace(maximized=True)
+    wm.states["2"] = wm.states["2"]._replace(fullscreen=True)
+    run(core, clock, C.TICK_S + 0.01)
+    assert core.wins["1"].floating and core.wins["2"].floating
+    assert any("toon 1 (0x1) was maximized" in l for l in lines)
+    assert any("toon 2 (0x2) went fullscreen" in l for l in lines)
+
+
+def test_a_window_dropped_on_another_screen_lives_there(rig):
+    core, wm, clock, lines = rig
+    wm._screens = [WIDE, SIDE]
+    start(core, wm, ["1", "2", "3"])
+    run(core, clock, C.GRACE_S + 1)
+    assert all(wm.rects[w][0] < 2560 for w in "123")
+    wm.rects["2"] = (3000, 200, 1000, 700)             # dragged onto B
+    run(core, clock, 2 * C.TICK_S + 0.01)
+    assert core.wins["2"].home == "B" and not core.wins["2"].floating
+    run(core, clock, 2)
+    plan = layout.arrange([layout.Window("1"), layout.Window("2", "B"), layout.Window("3")],
+                          [WIDE, SIDE])
+    assert all(wm.rects[w] == plan[w].rect for w in "123")
+    assert wm.rects["2"] == SIDE.area                   # alone on B: fills it
+    assert wm.rects["1"] == (0, 0, 1280, 1400)          # A re-tiled: halves
+    assert any("toon 2 (0x2) was moved onto B: it lives there now" in l for l in lines)
+    assert "re-home" in [l for l in lines if " windows" in l][-1]
+
+
+def test_a_pass_does_not_put_back_a_window_just_dropped(rig):
+    core, wm, clock, lines = two_up(rig)
+    wm.rects["1"] = (300, 300, 900, 600)
+    wm.add("3")
+    core.set_windows(["1", "2", "3"])                  # before two ticks saw it
+    run(core, clock, 2)
+    assert core.wins["1"].floating and wm.rects["1"] == (300, 300, 900, 600)
+    assert at_plan(wm, ["2", "3"])
+
+
+def test_a_home_on_a_screen_that_went_away_is_forgotten(rig):
+    core, wm, clock, lines = rig
+    wm._screens = [WIDE, SIDE]
+    start(core, wm, ["1", "2"])
+    run(core, clock, C.GRACE_S + 1)
+    wm.rects["2"] = (3000, 200, 1000, 700)
+    run(core, clock, 4)
+    assert core.wins["2"].home == "B"
+    wm._screens = [WIDE]
+    run(core, clock, C.SCREENS_EVERY_S + 2)
+    assert core.wins["2"].home is None and at_plan(wm, ["1", "2"])
+    assert not core.wins["2"].floating                  # the window manager moved it
+
+
+def test_a_fullscreen_window_joins_when_it_leaves_fullscreen(rig):
+    core, wm, clock, lines = rig
+    wm.add("1")
+    wm.add("2", (0, 0, 2560, 1400), fullscreen=True)
+    start(core, wm, ["1", "2"])
+    run(core, clock, 2)
+    assert wm.rects["1"] == (0, 0, 2560, 1400)
+    wm.states["2"] = wm.states["2"]._replace(fullscreen=False)
+    run(core, clock, 2)
+    assert at_plan(wm, ["1", "2"])
+
+
+def test_a_minimized_window_is_checked_once_it_is_back(rig):
+    core, wm, clock, lines = rig
+    wm.add("1")
+    wm.add("2", hidden=True)
+    start(core, wm, ["1", "2"])
+    run(core, clock, 2)
+    assert core.wins["2"].expected is None
+    wm.states["2"] = wm.states["2"]._replace(hidden=False)
+    run(core, clock, 2)
+    assert core.wins["2"].expected == wm.rects["2"]
+
+
+def test_switching_off_forgets_homes_and_floating(rig):
+    core, wm, clock, lines = rig
+    wm._screens = [WIDE, SIDE]
+    start(core, wm, ["1", "2"])
+    run(core, clock, C.GRACE_S + 1)
+    wm.rects["2"] = (3000, 200, 1000, 700)
+    run(core, clock, 4)
+    wm.rects["1"] = (300, 300, 900, 600)
+    run(core, clock, 2)
+    assert core.wins["1"].floating and core.wins["2"].home == "B"
+    core.set_enabled(False)
+    assert not core.wins["1"].floating and core.wins["2"].home is None
+    core.set_enabled(True)
+    run(core, clock, 2)
+    assert at_plan(wm, ["1", "2"], (WIDE, SIDE))
+
+
+def test_pass_lines_name_the_windows_they_move(rig):
+    core, wm, clock, lines = rig
+    start(core, wm, ["4194311", "6291463"])
+    run(core, clock, 1)
+    assert lines[-1] == ("[Arrange] 2 windows: A 2 moved=2 [1:0x400007, 2:0x600007]"
+                         " on switch on")
