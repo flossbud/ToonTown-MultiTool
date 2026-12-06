@@ -215,6 +215,11 @@ class LaunchpadWindow(QMainWindow):
         from utils.webpanels.panels import create_web_panels
         self.web_panels = create_web_panels(self.settings_manager, parent=self)
         self.strips = self._build_strips()
+        # Game windows arranged on the screens (utils/arrange): X11 and
+        # Xwayland for now; elsewhere available() is False.
+        from utils.arrange.controller import create_arranger
+        self.arranger = create_arranger(self.settings_manager, self.window_manager,
+                                        parent=self)
 
         # ── Layout: header, banners, the launcher ─────────────────────────
         root = QVBoxLayout()
@@ -278,6 +283,7 @@ class LaunchpadWindow(QMainWindow):
 
         if self.strips is not None:
             self.strips.start()
+        self.arranger.start()
         # The web windows (docked under an emblem, popped out), when an
         # engine can show a site.
         from utils.webpanels.presenter import create_presenter
@@ -1355,6 +1361,7 @@ class LaunchpadWindow(QMainWindow):
         # partway through.
         for label, attribute, method in (
             ("strips", "strips", "shutdown"),
+            ("arranger", "arranger", "shutdown"),
             ("web_presenter", "web_presenter", "shutdown"),
             ("web_panels", "web_panels", "shutdown"),
             ("tray", "tray", "shutdown"),

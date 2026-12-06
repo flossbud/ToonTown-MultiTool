@@ -177,6 +177,13 @@ WEB_PANELS_PRELOAD_DEFAULT = True
 WEB_PANELS_CLOSE_ON_CLICK_AWAY = "web_panels_close_on_click_away"
 WEB_PANELS_CLOSE_ON_CLICK_AWAY_DEFAULT = True
 
+# Arrange the game windows: one fills the main screen, two share it, and so
+# on (utils/arrange/). The main screen is a screen name ("" = the primary).
+ARRANGE_WINDOWS = "arrange_windows"
+ARRANGE_WINDOWS_DEFAULT = True
+ARRANGE_MAIN_SCREEN = "arrange_main_screen"
+ARRANGE_MAIN_SCREEN_DEFAULT = ""
+
 
 def normalize_float_strip_style(raw) -> str:
     """A stored strip style, or the default for anything unknown."""
