@@ -767,7 +767,7 @@ def test_the_anchor_and_the_strips_come_from_the_strip_host(fake):
 
 def test_a_toon_keeps_its_copy_when_an_earlier_game_closes(fake):
     """Session slots move up when a game closes. A strip's seat does not: the
-    second toon's open page stays its own, sign-in and all."""
+    second toon's open page and window stay its own."""
     panels = fake()
     host = Host([("1", "ttr", 0, "Flossbud"), ("2", "ttr", 1, "Hector")])
     panels.set_strip_host(host)
