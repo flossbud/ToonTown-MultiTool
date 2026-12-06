@@ -281,15 +281,19 @@ class StripSurface(QWidget):
         client = self.client_logical()
         if client is None:
             return
+        vertical = self.strip.is_vertical()
         if self._size_policy is not None and self._resize is None:
             maximum, base = self._size_policy
             factor = L.fitted_factor(self.strip.model(), self.strip.style_name(), maximum,
-                                     self._effective, client.width(), base,
-                                     self.devicePixelRatioF() or 1.0)
+                                     self._effective,
+                                     client.height() if vertical else client.width(), base,
+                                     self.devicePixelRatioF() or 1.0, vertical)
             self._set_effective_scale(factor, base * factor)
         k = self.strip.scale()
-        # Client width in strip design px decides the narrow collapse.
+        # The client in strip design px decides the collapse: its width a
+        # row's, its height a column's.
         self.strip.set_client_width(client.width() / k)
+        self.strip.set_client_height(client.height() / k)
         size = self.strip.sizeHint()
         # The offset stays fractional: rounding it first would shift a
         # scaled strip by a pixel.
@@ -313,10 +317,15 @@ class StripSurface(QWidget):
         self._apply_geometry()
 
     def reset_place(self) -> None:
-        """Back to the default place, top centre: a 150 ms slide, or at once
-        under reduced motion, while hidden, or with no game window."""
+        """Back to the default place, top centre, as a row: a 150 ms slide,
+        or at once under reduced motion, while hidden, or with no game
+        window. A column first turns into a row where it stands."""
         client = self.client_logical()
-        if self._place is None or self._drag is not None:
+        if self._drag is not None:
+            return
+        if self.strip.is_vertical():
+            self.set_vertical(False)
+        if self._place is None:
             return
         if self.strip.motion_reduced() or client is None or not self.is_presented():
             self.set_place(None)
@@ -383,16 +392,51 @@ class StripSurface(QWidget):
         self.dragging_changed.emit(True)
 
     def _drag_moved(self, pointer: QPointF) -> None:
-        """The box follows the pointer 1:1, kept inside the client area."""
+        """The box follows the pointer 1:1, kept inside the client area.
+        Near the left or right edge it turns into a column, and back."""
         client = self.client_logical()
         if self._drag is None or client is None:
             return
+        pointer = QPointF(pointer)
+        vertical = self.strip.is_vertical()
+        if P.column_wanted(vertical, client, pointer.x(), pointer.y()) != vertical:
+            self._turn(not vertical, pointer)
+            return
         box, press = self._drag
-        want = box + (QPointF(pointer) - press)
+        want = box + (pointer - press)
         size = self.strip.box_size()
         self._place = P.place_for(client, size.width(), size.height(), want.x(), want.y())
         self._apply_geometry()
         self.moved_by_player.emit()
+
+    # -- a row or a column ---------------------------------------------------
+
+    def is_vertical(self) -> bool:
+        return self.strip.is_vertical()
+
+    def set_vertical(self, vertical: bool) -> None:
+        """Lay the strip out as a column or a row where it stands (its place
+        kept as fractions, re-clamped for the new box)."""
+        if self.strip.set_vertical(vertical):
+            self._fit()
+
+    def _turn(self, vertical: bool, pointer: QPointF) -> None:
+        """Mid-drag: the strip turns under the hand, its grip (a row's end,
+        a column's foot) brought under the pointer, and the drag goes on
+        1:1 from there."""
+        client = self.client_logical()
+        self.strip.set_vertical(vertical)
+        self._apply_geometry()                 # the size that fits this form
+        size = self.strip.box_size()
+        grip = self.strip.grip_rect().center() - self.strip.row_offset()
+        want = pointer - grip
+        self._place = P.place_for(client, size.width(), size.height(), want.x(), want.y())
+        self._drag = (want, QPointF(pointer))
+        self._apply_geometry()
+        self._present()                        # a new shape: cut the window again
+        self.moved_by_player.emit()
+        print(f"[Strips] window={self._game_wid} turned "
+              f"{'vertical' if vertical else 'horizontal'}", flush=True)
 
     def _drag_finished(self) -> None:
         if self._drag is None:
@@ -438,12 +482,14 @@ class StripSurface(QWidget):
         lo = settings_keys.FLOAT_STRIP_SIZE_CUSTOM_MIN
         if client is None:
             return hi
+        vertical = self.strip.is_vertical()
         return max(lo, L.largest_fitting_factor(
-            self.strip.model(), self.strip.style_name(), client.width(), base,
-            self.devicePixelRatioF() or 1.0, lo, hi))
+            self.strip.model(), self.strip.style_name(),
+            client.height() if vertical else client.width(), base,
+            self.devicePixelRatioF() or 1.0, lo, hi, vertical))
 
     def _resize_factor(self, base: float, fixed: QPointF, corner: QPointF,
-                       want: QPointF, centred: bool, client_width: float) -> float:
+                       want: QPointF, centred: bool, client) -> float:
         """The size factor that brings the box's corner nearest `want`
         along the line the drag started on (fixed point to corner), between
         the smallest size and the largest that fits the client. Sizes are
@@ -460,7 +506,7 @@ class StripSurface(QWidget):
         target = d.x() * ux + d.y() * uy
 
         def reach(factor: float) -> float:
-            w, h, row = self.strip.box_size_at(base * factor, client_width)
+            w, h, row = self.strip.box_size_at(base * factor, client.width(), client.height())
             # From the row's top centre (a strip at the default place grows
             # both ways) or from the box's top-left.
             return ((w - row / 2.0) if centred else w) * ux + h * uy
@@ -490,7 +536,7 @@ class StripSurface(QWidget):
         base, fixed, corner, grab, top_left = self._resize
         factor = round(self._resize_factor(base, fixed, corner,
                                            QPointF(pointer) - grab, top_left is None,
-                                           client.width()), 3)
+                                           client), 3)
         self._size_policy = (factor, base)
         self._set_effective_scale(factor, base * factor, quiet=True)
         if top_left is not None:

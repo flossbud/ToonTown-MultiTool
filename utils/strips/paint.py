@@ -493,10 +493,13 @@ class StripPainter:
         p.setPen(Qt.NoPen)
         p.setBrush(tokens.rgba(255, 255, 255, self.GRIP_DOTS[1 if hover else 0]))
         d, pitch = self.GRIP_DOT, self.GRIP_PITCH
-        left = rect.center().x() - (pitch + d) / 2.0
-        top = rect.center().y() - (2 * pitch + d) / 2.0
-        for col in range(2):
-            for row in range(3):
+        # Two across and three down in the upright pill; three across and
+        # two down in the pill turned across (under a column).
+        cols, rows = (3, 2) if rect.width() > rect.height() else (2, 3)
+        left = rect.center().x() - ((cols - 1) * pitch + d) / 2.0
+        top = rect.center().y() - ((rows - 1) * pitch + d) / 2.0
+        for col in range(cols):
+            for row in range(rows):
                 p.drawEllipse(QRectF(left + col * pitch, top + row * pitch, d, d))
         p.restore()
 

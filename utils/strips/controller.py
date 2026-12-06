@@ -531,12 +531,13 @@ class StripController(QObject):
             return {}
 
     def _stored_place(self, wid: str):
+        """(Place, is a column) kept for this strip's seat, or None."""
         seat = self._seats.get(wid)
         entry = self._stored_places().get(seat) if seat is not None else None
         if entry is None:
             return None
         from utils.strips.position import Place
-        return Place(entry["fx"], entry["fy"])
+        return Place(entry["fx"], entry["fy"]), entry.get("o") == "v"
 
     def _save_place(self, wid: str) -> None:
         """The player is done placing a strip: keep its place for its seat
@@ -553,6 +554,8 @@ class StripController(QObject):
             places.pop(seat)
         else:
             places[seat] = {"fx": float(place.fx), "fy": float(place.fy)}
+            if surface.is_vertical():
+                places[seat]["o"] = "v"
         if self._settings is None:
             self._places_mem = settings_keys.normalize_float_strip_places(
                 {str(k): v for k, v in places.items()})
@@ -569,11 +572,16 @@ class StripController(QObject):
         for wid, surface in self._follower.surfaces().items():
             if wid not in self._seats or surface.is_dragging() or surface.is_resizing():
                 continue
-            want, have = self._stored_place(wid), surface.place_on_client()
-            if want is None:
-                if have is not None:
+            stored, have = self._stored_place(wid), surface.place_on_client()
+            if stored is None:
+                if have is not None or surface.is_vertical():
                     surface.reset_place()
-            elif have is None or max(abs(want.fx - have.fx), abs(want.fy - have.fy)) > 1e-3:
+                continue
+            want, vertical = stored
+            if vertical != surface.is_vertical():
+                surface.set_vertical(vertical)
+                have = None
+            if have is None or max(abs(want.fx - have.fx), abs(want.fy - have.fy)) > 1e-3:
                 surface.set_place(want)
 
     def _player_resized(self, factor: float) -> None:
@@ -628,9 +636,11 @@ class StripController(QObject):
             fresh = self._follower.surface(toon.window_id) is None
             surface = self._follower.add(toon.window_id)
             if fresh:
-                place = self._stored_place(toon.window_id)
-                if place is not None:
-                    surface.set_place(place)       # where the player left this seat's strip
+                stored = self._stored_place(toon.window_id)
+                if stored is not None:
+                    # Where the player left this seat's strip, row or column.
+                    surface.set_vertical(stored[1])
+                    surface.set_place(stored[0])
             surface.set_user_hidden(self._user_hidden)
             if toon.window_id not in self._wired:
                 self._wired.add(toon.window_id)
