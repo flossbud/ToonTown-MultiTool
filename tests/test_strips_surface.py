@@ -74,6 +74,13 @@ def make(qapp):
         s.deleteLater()
 
 
+def row_centre(surface) -> float:
+    """The row's centre, global x (the surface also holds the move grip's
+    room on the row's right)."""
+    return (surface.geometry().x() + surface.strip.row_offset().x()
+            + surface.strip.row_size().width() / 2)
+
+
 def settle():
     for _ in range(4):
         QApplication.processEvents()
@@ -216,8 +223,7 @@ def test_a_wider_strip_stays_centred(make):
     before = surface.width()
     surface.set_model(FLOSSBUD.with_(name="Captain Fluffy McSparkle"))
     assert surface.width() > before
-    centre = surface.geometry().x() + surface.width() / 2
-    assert abs(centre - 500) <= 1
+    assert abs(row_centre(surface) - 500) <= 1
 
 
 def test_narrow_client_collapses_the_name(make):
@@ -267,7 +273,7 @@ def test_follower_places_hides_and_removes(qapp, capsys):
     follower.tracker.sample_now()
     settle()
     assert surface.is_presented()
-    assert abs(surface.geometry().x() + surface.width() / 2 - 560) <= 1
+    assert abs(row_centre(surface) - 560) <= 1
     del rects["7"]
     follower.tracker.sample_now()
     assert not surface.is_presented()
@@ -286,4 +292,4 @@ def test_stamp_names_the_strategy_and_look_once(qapp, capsys, monkeypatch):
     a.shutdown(), b.shutdown()
     out = capsys.readouterr().out
     assert out.count("[Strips] ") == 1
-    assert "[Strips] attach=test style=flat size=small" in out
+    assert "[Strips] attach=test style=flat size=small move=grip" in out

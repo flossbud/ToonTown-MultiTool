@@ -173,7 +173,9 @@ def test_home_block_moves_on_when_toon_ones_window_closes(rig):
     # The strip grew by the home block and is still centred on its window.
     surface = controller.follower.surface("102")
     assert surface.width() == before + 28 + 3 + 6
-    assert abs(surface.geometry().x() + surface.width() / 2 - (1000 + 400)) <= 1
+    row_centre = (surface.geometry().x() + surface.strip.row_offset().x()
+                  + surface.strip.row_size().width() / 2)
+    assert abs(row_centre - (1000 + 400)) <= 1
 
 
 def test_home_block_follows_the_lowest_slot_not_arrival_order(rig):

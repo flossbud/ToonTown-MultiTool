@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QPoint, QPointF, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QRegion
 from PySide6.QtWidgets import QWidget
 
@@ -21,9 +21,8 @@ from utils.strips.attach import AttachStrategy, pick_attach_strategy
 from utils.strips.model import StripModel
 from utils.strips.strip_widget import StripWidget
 from utils.strips import layout as L
-
-# The row's top edge sits this far inside the top of the client area.
-ANCHOR_INSET = 10.0
+from utils.strips import position as P
+from utils.strips.position import ANCHOR_INSET  # noqa: F401  (re-exported)
 
 
 def strip_scale(environ=os.environ, size: str | None = None) -> float:
@@ -40,15 +39,21 @@ def strip_scale(environ=os.environ, size: str | None = None) -> float:
     return (1.0 / active if 0.3 <= active <= 3.0 else 1.0) * factor
 
 
-def strip_origin(client: QRect, row: QSize, row_offset, scale: float) -> QPoint:
-    """Top-left of the surface so the ROW is centred on the client area with
-    its top edge ANCHOR_INSET inside it. All Qt logical px. Keep the row's
-    edges on pixels: an odd row width may leave its centre half a pixel
-    from the client's centre. Halo/surface bounds do not decide placement.
+def strip_origin(client: QRect, row: QSize, row_offset, scale: float,
+                 box: QSize | None = None, place: P.Place | None = None) -> QPoint:
+    """Top-left of the surface for its strip's place on the client area.
+
+    The default (`place` None): the ROW centred on the client area with its
+    top edge ANCHOR_INSET inside it. A moved place: fractions of the free
+    travel (utils/strips/position.py). Either way the BOX (the row and the
+    move grip's room on its right; the row alone when `box` is None) stays
+    inside the client area. All Qt logical px. Keep the row's edges on
+    pixels: an odd row width may leave its centre half a pixel from the
+    client's centre. Halo/surface bounds do not decide placement.
     """
-    x = client.x() + (client.width() - row.width()) / 2.0 - row_offset.x()
-    y = client.y() + ANCHOR_INSET * scale - row_offset.y()
-    return QPoint(int(round(x)), int(round(y)))
+    box = box if box is not None else row
+    x, y = P.box_origin(client, row.width(), box.width(), box.height(), scale, place)
+    return QPoint(int(round(x - row_offset.x())), int(round(y - row_offset.y())))
 
 
 class StripSurface(QWidget):
@@ -57,6 +62,10 @@ class StripSurface(QWidget):
     presentation_changed = Signal(bool)
     geometry_applied = Signal()
     scale_changing = Signal()     # dismiss popovers/capture before a preset step
+    # The player is dragging the strip by its grip (True), or let go (False).
+    # What hangs off a strip closes or hides for the drag, as for a moving
+    # game window, and anchors to the new place afterwards.
+    dragging_changed = Signal(bool)
 
     # Read by the macOS backend when it picks a window level: anything that
     # is not the cluster's type gets the floating panel level.
@@ -93,6 +102,16 @@ class StripSurface(QWidget):
         self._covered = False                  # gate: nothing may show
         self._visible: QRegion | None = None   # gate: strip-local mask
         self._shown = False
+        # Where the player put the strip (None: the default, top centre), and
+        # the drag that is moving it: the box's top-left and the pointer, both
+        # global, when the drag began.
+        self._place: P.Place | None = None
+        self._drag: tuple[QPointF, QPointF] | None = None
+        self.strip.grip_changed.connect(self._present)
+        self.strip.drag_started.connect(self._drag_started)
+        self.strip.drag_moved.connect(self._drag_moved)
+        self.strip.drag_finished.connect(self._drag_finished)
+        self.strip.reset_requested.connect(self.reset_place)
         self.resize(self.strip.sizeHint())
 
     # -- what it shows ------------------------------------------------------
@@ -216,11 +235,61 @@ class StripSurface(QWidget):
         # The offset stays fractional: rounding it first would shift a
         # scaled strip by a pixel.
         origin = strip_origin(client, self.strip.row_size(),
-                              self.strip.row_offset(), k)
+                              self.strip.row_offset(), k,
+                              self.strip.box_size(), self._place)
         target = QRect(origin, size)
         if target != self.geometry():
             self.setGeometry(target)
         self.geometry_applied.emit()
+
+    # -- moved by the player ------------------------------------------------
+
+    def place_on_client(self) -> P.Place | None:
+        """Where the player put the strip (None: the default place)."""
+        return self._place
+
+    def set_place(self, place: P.Place | None) -> None:
+        self._place = None if place is None else P.Place(*place)
+        self._apply_geometry()
+
+    def reset_place(self) -> None:
+        """Back to the default place, top centre."""
+        self.set_place(None)
+
+    def is_dragging(self) -> bool:
+        return self._drag is not None
+
+    def box_rect(self) -> QRect:
+        """The row and the grip's room, global logical px."""
+        off = self.strip.row_offset()
+        top_left = self.pos() + QPoint(int(round(off.x())), int(round(off.y())))
+        return QRect(top_left, self.strip.box_size())
+
+    def _drag_started(self, press: QPointF) -> None:
+        if self.client_logical() is None:
+            return
+        off = self.strip.row_offset()
+        box = QPointF(self.pos()) + off
+        self._drag = (box, QPointF(press))
+        self.dragging_changed.emit(True)
+
+    def _drag_moved(self, pointer: QPointF) -> None:
+        """The box follows the pointer 1:1, kept inside the client area."""
+        client = self.client_logical()
+        if self._drag is None or client is None:
+            return
+        box, press = self._drag
+        want = box + (QPointF(pointer) - press)
+        size = self.strip.box_size()
+        self._place = P.place_for(client, size.width(), size.height(), want.x(), want.y())
+        self._apply_geometry()
+
+    def _drag_finished(self) -> None:
+        if self._drag is None:
+            return
+        self._drag = None
+        self.dragging_changed.emit(False)
+        self.geometry_applied.emit()        # hangers anchor to the new place
 
     @property
     def strategy(self) -> AttachStrategy:
@@ -378,6 +447,8 @@ class StripSurface(QWidget):
                  and not self._user_hidden
                  and self.isVisible())
         changed, self._shown = shown != self._shown, shown
+        if not shown and self.strip.grip_shown():
+            self.strip.hide_grip(animate=False)   # nothing to grab on a hidden strip
         if changed:
             self.presentation_changed.emit(shown)
         if not self.isVisible():

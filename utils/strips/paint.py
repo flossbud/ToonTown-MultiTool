@@ -472,6 +472,32 @@ class StripPainter:
     def _hidden_dot(self, p: QPainter, rect: QRectF, tone: Tone) -> None:
         self._dot(p, rect, WHITE, tone)
 
+    # -- the move grip --
+
+    GRIP_DOT = 3.0
+    GRIP_PITCH = 6.0        # dot to dot, both ways: 2 columns x 3 rows
+    GRIP_DOTS = (0.62, 0.85)  # white, idle and under the pointer
+
+    def grip_fill(self, p: QPainter, rect: QRectF) -> None:
+        """The grip's pill: the strip's neutral control (the Add block's
+        fill), without the Add block's dashed edge."""
+
+    def grip(self, p: QPainter, rect: QRectF, hover: bool = False) -> None:
+        """The move grip: a pill with six dots, casting the blocks' shadow."""
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing, True)
+        self.shadow(p, "grip", rect)
+        self.grip_fill(p, rect)
+        p.setPen(Qt.NoPen)
+        p.setBrush(tokens.rgba(255, 255, 255, self.GRIP_DOTS[1 if hover else 0]))
+        d, pitch = self.GRIP_DOT, self.GRIP_PITCH
+        left = rect.center().x() - (pitch + d) / 2.0
+        top = rect.center().y() - (2 * pitch + d) / 2.0
+        for col in range(2):
+            for row in range(3):
+                p.drawEllipse(QRectF(left + col * pitch, top + row * pitch, d, d))
+        p.restore()
+
     def warning_dot(self, p: QPainter, rect: QRectF, tone: Tone = identity) -> None:
         """Marks a block whose feature is switched on but not working."""
         self._dot(p, rect, QColor(tokens.WARNING), tone)
@@ -648,6 +674,11 @@ class NeonPainter(StripPainter):
         self._veil(p, rounded(rect, self.style.radius), hover)
         self._number(p, rect, number, ink)
 
+    def grip_fill(self, p, rect):
+        s = self.style
+        p.fillPath(rounded(rect, s.radius), tokens.rgba(0, 0, 0, 0.45))
+        _border(p, rounded, rect, s.radius, 1.5, tokens.rgba(255, 255, 255, 0.45))
+
     def add(self, p, rect, hidden_sets, tone=identity, hover=False):
         s = self.style
         path = rounded(rect, s.radius)
@@ -758,6 +789,9 @@ class FlatPainter(StripPainter):
             _border(p, rounded, rect, s.radius, 2.0, WHITE)   # inset ring
         self._number(p, rect, number,
                      WHITE if active else tokens.rgba(255, 255, 255, 0.72))
+
+    def grip_fill(self, p, rect):
+        p.fillPath(rounded(rect, self.style.radius), QColor("#2e2e2e"))
 
     def add(self, p, rect, hidden_sets, tone=identity, hover=False):
         path = rounded(rect, self.style.radius)
