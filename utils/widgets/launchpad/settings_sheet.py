@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QHBoxLayout, QLabel, QScrollArea, QToolButton, QWidget,
@@ -43,8 +43,8 @@ from utils.color_math import alpha
 from utils.icon_factory import make_bolt_icon, make_strip_icon, make_window_icon
 from utils.theme_manager import V2_ACCENTS, is_dark_palette
 from utils.widgets.launchpad.material import (
-    GLOW_PAD, GroupCard, PlainCard, SheetRow, SheetSegmented, SheetToggle,
-    note_label, sheet_palette, sheet_stack,
+    GLOW_PAD, GroupCard, PlainCard, SheetRow, SheetSegmented, SheetSlider,
+    SheetToggle, note_label, sheet_palette, sheet_stack,
 )
 from utils.widgets.settings_rows import SettingsRows
 
@@ -321,6 +321,71 @@ class SettingsSheet(QWidget):
         if row is not None and w is not None:
             w.ensureWidgetVisible(row, 0, 40)
 
+    # -- Float strips: the background behind the strips --
+
+    BACKDROP_LABELS = {"none": "None", "shadow": "Shadow", "solid": "Solid", "blur": "Blur"}
+    # While the opacity slider is dragged the strips follow it, through the
+    # setting, at most this often (each set writes settings.json).
+    BACKDROP_PREVIEW_MS = 80
+
+    def _backdrop_rows(self):
+        """'Strip background' (the choices this platform can draw: a fourth,
+        Blur, shows only where backdrop.available() has it) and the solid
+        bar's opacity, a row shown only while Solid is picked."""
+        from utils.strips import backdrop
+        self._backdrop_values = list(backdrop.available())
+        row = SheetRow("Strip background", "What is drawn behind each strip's buttons.",
+                       is_dark=self._is_dark)
+        self._strip_backdrop = SheetSegmented(
+            [self.BACKDROP_LABELS[v] for v in self._backdrop_values], STRIPS[0],
+            is_dark=self._is_dark)
+        current = backdrop.normalize(self._sm.get(sk.FLOAT_STRIP_BACKDROP))
+        self._strip_backdrop.setCurrentIndex(self._backdrop_values.index(current))
+        self._strip_backdrop.index_changed.connect(self._pick_backdrop)
+        row.set_control(self._strip_backdrop)
+        opacity_row = SheetRow("Background opacity",
+                               "How much of the game shows through the bar.",
+                               is_dark=self._is_dark)
+        self._backdrop_opacity = SheetSlider(
+            sk.normalize_float_strip_backdrop_opacity(self._sm.get(
+                sk.FLOAT_STRIP_BACKDROP_OPACITY, sk.FLOAT_STRIP_BACKDROP_OPACITY_DEFAULT)),
+            sk.FLOAT_STRIP_BACKDROP_OPACITY_MIN, sk.FLOAT_STRIP_BACKDROP_OPACITY_MAX,
+            step=5, accent=STRIPS[0], is_dark=self._is_dark)
+        self._backdrop_opacity.setAccessibleName("Background opacity")
+        self._backdrop_opacity.value_changed.connect(self._preview_backdrop_opacity)
+        self._backdrop_opacity.value_committed.connect(self._commit_backdrop_opacity)
+        opacity_row.set_control(self._backdrop_opacity)
+        self._backdrop_opacity_row = opacity_row
+        self._opacity_pending = None
+        self._opacity_timer = QTimer(self)
+        self._opacity_timer.setSingleShot(True)
+        self._opacity_timer.setInterval(self.BACKDROP_PREVIEW_MS)
+        self._opacity_timer.timeout.connect(self._flush_backdrop_opacity)
+        return row, opacity_row
+
+    def _pick_backdrop(self, index: int) -> None:
+        self._sm.set(sk.FLOAT_STRIP_BACKDROP, self._backdrop_values[index])
+        self._sync_backdrop_rows()
+
+    def _sync_backdrop_rows(self) -> None:
+        solid = self._backdrop_values[self._strip_backdrop.currentIndex()] == "solid"
+        self._backdrop_opacity_row.setVisible(solid)
+
+    def _preview_backdrop_opacity(self, value: int) -> None:
+        self._opacity_pending = int(value)
+        if not self._opacity_timer.isActive():
+            self._opacity_timer.start()
+
+    def _flush_backdrop_opacity(self) -> None:
+        value, self._opacity_pending = self._opacity_pending, None
+        if value is not None and self._sm.get(sk.FLOAT_STRIP_BACKDROP_OPACITY) != value:
+            self._sm.set(sk.FLOAT_STRIP_BACKDROP_OPACITY, value)
+
+    def _commit_backdrop_opacity(self, value: int) -> None:
+        self._opacity_timer.stop()
+        self._opacity_pending = int(value)
+        self._flush_backdrop_opacity()
+
     def apply_theme(self, is_dark: bool) -> None:
         self._is_dark = bool(is_dark)
         pal = sheet_palette(self._is_dark)
@@ -333,6 +398,8 @@ class SettingsSheet(QWidget):
             row.apply_theme(self._is_dark)
         self._strip_style.apply_sheet_theme(self._is_dark)
         self._strip_size.apply_sheet_theme(self._is_dark)
+        self._strip_backdrop.apply_sheet_theme(self._is_dark)
+        self._backdrop_opacity.apply_theme(self._is_dark)
         for t in (self._hide_toggle, self._tray_toggle):
             t.apply_theme(self._is_dark)
         for lbl in self._captions:
@@ -443,6 +510,7 @@ class SettingsSheet(QWidget):
         self._strip_size.index_changed.connect(
             lambda i: self._sm.set(sk.FLOAT_STRIP_SIZE, sk.FLOAT_STRIP_SIZE_VALUES[i]))
         size_row.set_control(self._strip_size)
+        backdrop_row, opacity_row = self._backdrop_rows()
         hide_row = SheetRow("Hide this window once toons are up",
                             "Bring it back from the home block or the tray icon.",
                             is_dark=self._is_dark)
@@ -461,9 +529,11 @@ class SettingsSheet(QWidget):
             is_dark=self._is_dark)
         self._tray_toggle.toggled.connect(lambda v: self._sm.set(sk.TRAY_ICON, bool(v)))
         tray_row.set_control(self._tray_toggle)
-        self._strip_rows = [style_row, size_row, hide_row, tray_row]
+        self._strip_rows = [style_row, size_row, backdrop_row, opacity_row,
+                            hide_row, tray_row]
         for row in self._strip_rows:
             strips.add_row(row)
+        self._sync_backdrop_rows()
         lay.addWidget(strips)
         self._cards["strips"] = strips
 
