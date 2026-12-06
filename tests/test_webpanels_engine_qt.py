@@ -52,6 +52,21 @@ def test_root_on_linux_gets_no_engine_instead_of_a_dead_app(monkeypatch, platfor
         assert engine.create_engine() is None
 
 
+@pytest.mark.parametrize('platform,env,render,backend', [
+    ('linux', {}, 'software', 'software'),
+    ('linux', {'TTMT_WEB_PANELS_GPU': '1'}, 'gpu', None),
+    ('linux', {'QT_QUICK_BACKEND': 'rhi'}, 'gpu', 'rhi'),
+    ('win32', {}, 'gpu', None),
+    ('darwin', {}, 'gpu', None),
+    ('darwin', {'QT_QUICK_BACKEND': 'software'}, 'software', 'software'),
+])
+def test_pages_are_drawn_in_software_on_linux(monkeypatch, platform, env, render, backend):
+    monkeypatch.setattr(sys, 'platform', platform)
+    env = dict(env)
+    assert engine.prepare_rendering(env) == render
+    assert env.get('QT_QUICK_BACKEND') == backend
+
+
 class Permission(Enum):
     LoopbackNetworkAccess = auto()
     LocalNetworkAccess = auto()
