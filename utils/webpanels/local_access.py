@@ -24,7 +24,8 @@ MultiTool is the consent, and the answer the page gets is made to match what
 this browser really does, for that site's own pages only:
 
 - a Qt that does have a local-network permission type is asked properly
-  (grant_request); nothing is injected;
+  (the engine grants it: engine_qt.QtWebPanels.handle_permission); nothing
+  is injected;
 - otherwise one script, run before the page's own scripts, answers "granted"
   to that single question when, and only when, the page is the site's.
 
@@ -53,7 +54,7 @@ PERMISSION_NAMES = ("local-network-access", "local-network", "loopback-network")
 
 SCRIPT_NAME = "ttmt-local-access"
 
-_QT_PERMISSION_TYPES = ("LocalNetworkAccess", "LocalNetwork", "LoopbackNetwork")
+_QT_PERMISSION_TYPES = ("LoopbackNetworkAccess", "LocalNetworkAccess")
 
 
 def needs_local_access(site_id: str) -> bool:
@@ -115,30 +116,11 @@ def real_permission():
     return None
 
 
-def grant_request(permission, site_id: str) -> bool:
-    """For a page's permissionRequested: grant a local-network request that
-    comes from this site's own pages. True when it was granted; any other
-    request is left for the caller (which denies it)."""
-    kind = real_permission()
-    if kind is None or not needs_local_access(site_id):
-        return False
-    try:
-        if permission.permissionType() != kind:
-            return False
-        if not host_allowed(permission.origin().host(), hosts_for(site_id)):
-            return False
-        permission.grant()
-        return True
-    except Exception:  # noqa: BLE001
-        return False
-
-
 def install(profile, site_id: str) -> str:
     """Prepare ``profile`` (the QWebEngineProfile that shows ``site_id`` and
     nothing else) and say how: "none" (the site does not read the game),
-    "qt-permission" (this Qt asks; route permissionRequested through
-    grant_request) or "page-answer" (the script is installed). Safe to call
-    again."""
+    "qt-permission" (this Qt asks; the engine's permission handler grants
+    it) or "page-answer" (the script is installed). Safe to call again."""
     if not needs_local_access(site_id):
         return "none"
     if real_permission() is not None:
