@@ -28,6 +28,7 @@ from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QTimer, Si
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QWidget
 
+from utils.widgets.native_window_filter import filter_native_window
 from utils.strips.attach import pick_attach_strategy
 from utils.strips.popovers.placement import CENTER, place_popover
 from utils.strips.popovers.pointer_watch import PointerWatch
@@ -259,8 +260,7 @@ class WebPanelsPresenter(QObject):
         # window gets them (before the widget under the pointer does). Never
         # an application event filter: with one, the pointer events
         # QtWebEngine forwards to its internal window crash the process.
-        surface.winId()
-        surface.windowHandle().installEventFilter(self)
+        filter_native_window(surface, self)
         d = _Docked(site_id, strip, card, surface, strip_surface)
         self._docked = d
         panels = self._panels

@@ -8,8 +8,8 @@ startSystemResize(), which is the only reliable cross-platform path
 move()/resize() — that breaks on Wayland."""
 
 from PySide6.QtCore import Qt, QObject, QEvent, QPointF, QRectF, Property, QPropertyAnimation, QEasingCurve
-from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QWindow
-from PySide6.QtWidgets import QAbstractButton, QApplication, QWidget, QHBoxLayout
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen
+from PySide6.QtWidgets import QAbstractButton, QWidget, QHBoxLayout
 from utils.widgets.window_chrome_style import (
     DOT_DIAMETER, TRAFFIC, glyph_pixel_size,
     hover_targets, brighten, inactive_grey,
@@ -343,11 +343,10 @@ class WindowChromeController(QObject):
 
     _RESIZE_MARGIN = 6
 
-    def __init__(self, window, header, parent=None, *, app_wide=True):
+    def __init__(self, window, header, parent=None):
         super().__init__(parent or window)
         self._win = window
         self._header = header
-        self._app_wide = bool(app_wide)
         self._is_maximized = bool(window.isMaximized())
         self._logged_move_fail = False
         self._logged_resize_fail = False
@@ -371,26 +370,17 @@ class WindowChromeController(QObject):
         self.btn_max.clicked.connect(self._toggle_max_restore)
         self.btn_close.clicked.connect(self._win.close)
 
-        # App-level filter so we see presses delivered to child widgets too
-        # (a QMainWindow is fully covered by its central widget, so a
-        # window-level filter would never receive edge-resize presses).
-        # app_wide=False watches only this window: the widget, its header,
-        # and its native window (QWidgetWindow), which sees every press
-        # before Qt hands it to the child under the pointer. A window that
-        # hosts a QWebEngineView must use it: with any Python event filter
-        # on the application, the pointer events QtWebEngine forwards to its
-        # internal window crash the process (PySide6 6.11 and 6.12).
-        if self._app_wide:
-            app = QApplication.instance()
-            if app is not None:
-                app.installEventFilter(self)
-        else:
-            window.winId()
-            window.installEventFilter(self)
-            header.installEventFilter(self)
-            handle = window.windowHandle()
-            if handle is not None:
-                handle.installEventFilter(self)
+        # Watched on this window only: the widget (state, activation), its
+        # header (resize), and its native window (QWidgetWindow), which gets
+        # every press before Qt hands it to the child under the pointer, so
+        # edge presses are seen even where the central widget covers the
+        # window. Never an event filter on the application: with one, the
+        # pointer events QtWebEngine forwards to its internal window crash
+        # the process (PySide6 6.8 to 6.12).
+        from utils.widgets.native_window_filter import filter_native_window
+        window.installEventFilter(self)
+        header.installEventFilter(self)
+        filter_native_window(window, self)
 
     def _toggle_max_restore(self):
         if self._is_maximized:
@@ -462,22 +452,12 @@ class WindowChromeController(QObject):
             self.set_window_focused(bool(win.isActiveWindow()))
             return False
         if et in (QEvent.MouseButtonPress, QEvent.MouseButtonDblClick):
-            if event.button() != Qt.LeftButton:
+            # The press as the native window got it, aimed at the widget
+            # under the pointer (the one Qt will hand it to).
+            if event.button() != Qt.LeftButton or obj is not win.windowHandle():
                 return False
-            if isinstance(obj, QWindow):
-                # Window-only mode: the press as the native window got it,
-                # aimed at the child under the pointer. (App-wide, presses
-                # are taken at the widget they reach, as always.)
-                if self._app_wide or obj is not win.windowHandle():
-                    return False
-                win_pos = event.position().toPoint()
-                obj = win.childAt(win_pos) or win
-            elif not isinstance(obj, QWidget) or not self._app_wide:
-                return False
-            elif obj.window() is not win:
-                return False
-            else:
-                win_pos = obj.mapTo(win, event.position().toPoint())
+            win_pos = event.position().toPoint()
+            obj = win.childAt(win_pos) or win
             if et == QEvent.MouseButtonDblClick:
                 if not isinstance(obj, QAbstractButton) and (
                     obj is header or header.isAncestorOf(obj)
