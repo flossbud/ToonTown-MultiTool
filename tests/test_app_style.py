@@ -21,10 +21,16 @@ from utils import app_style
 from utils.app_style import ALWAYS_TOOLTIP, AppStyle
 
 
-@pytest.fixture
-def styled(qapp):
+@pytest.fixture(params=["widget sheet", "application sheet"])
+def styled(qapp, request):
+    """Both ways a stylesheet wraps the style: on a widget, and on the
+    application (the themes set one; Qt then puts its stylesheet style in
+    front of the application style)."""
     before = qapp.style().objectName()
+    sheet_before = qapp.styleSheet()
     qapp.setStyle(AppStyle(qapp.style().objectName() or "fusion"))
+    if request.param == "application sheet":
+        qapp.setStyleSheet("QPushButton { color: #0c0; } QToolTip { color: #fff; }")
     top = QWidget()
     top.setStyleSheet("QPushButton { color: #c00; }")    # widgets with a sheet too
     lay = QVBoxLayout(top)
@@ -43,6 +49,7 @@ def styled(qapp):
     QToolTip.hideText()
     app_style.set_hints_enabled(True)
     top.close()
+    qapp.setStyleSheet(sheet_before)
     qapp.setStyle(before or "fusion")
 
 
