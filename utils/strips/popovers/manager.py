@@ -77,6 +77,8 @@ class StripPopovers(QObject):
             lambda shown, wid=wid: self._on_presentation(wid, shown))
         surface.geometry_applied.connect(lambda wid=wid: self._on_geometry(wid))
         surface.scale_changing.connect(lambda wid=wid: self.close(wid))
+        surface.dragging_changed.connect(
+            lambda on, wid=wid: self._on_dragging(wid, on))
 
     def detach_strip(self, wid: str) -> None:
         entry = self._entries.pop(str(wid), None)
@@ -172,7 +174,7 @@ class StripPopovers(QObject):
 
     def _wants_counters(self, wid: str, entry: _Entry) -> bool:
         surface = self._follower.surface(wid)
-        if surface is None or not surface.is_presented():
+        if surface is None or not surface.is_presented() or surface.is_dragging():
             return False
         model = entry.counters_model
         if model is None:
@@ -203,7 +205,8 @@ class StripPopovers(QObject):
             view.deleteLater()
         elif view.model() != entry.counters_model:
             view.set_model(entry.counters_model)
-        spot = place_popover(anchor, view.sizeHint(), self._screen_rect(anchor), gap=0)
+        spot = place_popover(anchor, view.sizeHint(), self._screen_rect(anchor), gap=0,
+                             within=surface.client_logical())
         pill = view.pill_rect().toAlignedRect().translated(spot.pos)
         content = entry.popover.content
         rects = getattr(content, "input_rects", None)
@@ -220,7 +223,8 @@ class StripPopovers(QObject):
                 was = not entry.counters_surface._concealed
                 strip = self._follower.surface(wid)
                 entry.counters_surface.conceal(
-                    immediate=strip is None or not strip.is_presented())
+                    immediate=strip is None or not strip.is_presented()
+                    or strip.is_dragging())
                 if was:
                     self.counters_changed.emit(wid, False)
             return
@@ -255,7 +259,8 @@ class StripPopovers(QObject):
         if anchor is None or surface is None or entry.counters_surface is None:
             return
         size = entry.counters_view.sizeHint()
-        spot = place_popover(anchor, size, self._screen_rect(anchor), gap=0)
+        spot = place_popover(anchor, size, self._screen_rect(anchor), gap=0,
+                             within=surface.client_logical())
         if self._wants_counters(wid, entry):
             self._gate_before_present(wid, entry.counters_surface, spot.pos)
             entry.counters_surface.present(spot.pos, int(surface.winId()))
@@ -350,7 +355,8 @@ class StripPopovers(QObject):
                 room = above
             bound_height(max(1, room))
         spot = place_popover(rect.translated(-inset, 0), content.sizeHint(),
-                             screen, gap=entry.gap, align=entry.align)
+                             screen, gap=entry.gap, align=entry.align,
+                             within=surface.client_logical())
         if hasattr(content, "set_caret_x"):
             content.set_caret_x(spot.caret_x + inset)
         if hasattr(content, "set_flipped"):
@@ -413,6 +419,19 @@ class StripPopovers(QObject):
         if not shown:
             # The window is moving, minimized or covered: nothing hangs in
             # mid-air. Counters come back with the strip; a menu does not.
+            self._drop_popover(wid, entry)
+            entry.hover_identity = entry.hover_counters = False
+            self._sync_watch()
+        self._update_counters(wid)
+
+    def _on_dragging(self, wid: str, dragging: bool) -> None:
+        """The player is dragging the strip: as for a moving game window, a
+        menu closes and the counters step away; they come back with the
+        pointer once the strip is let go."""
+        entry = self._entries.get(wid)
+        if entry is None:
+            return
+        if dragging:
             self._drop_popover(wid, entry)
             entry.hover_identity = entry.hover_counters = False
             self._sync_watch()

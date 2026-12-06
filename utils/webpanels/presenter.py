@@ -304,8 +304,12 @@ class WebPanelsPresenter(QObject):
         surface.minimized.connect(lambda s=strip: self._game_gone(s))
         presented = lambda shown, s=strip: self._strip_presented(s, shown)  # noqa: E731
         moved = lambda s=strip: self._place_docked(s, fresh_screen=True)    # noqa: E731
-        for signal, slot in ((strip_surface.presentation_changed, presented),
-                             (strip_surface.geometry_applied, moved)):
+        dragged = lambda _on, s=strip: self._place_docked(s, fresh_screen=True)  # noqa: E731
+        signals = [(strip_surface.presentation_changed, presented),
+                   (strip_surface.geometry_applied, moved)]
+        if hasattr(strip_surface, "dragging_changed"):
+            signals.append((strip_surface.dragging_changed, dragged))
+        for signal, slot in signals:
             signal.connect(slot)
             d.connections.append((signal, slot))
         self._ensure_companion(getattr(host, "follower", None))
@@ -377,7 +381,10 @@ class WebPanelsPresenter(QObject):
         if not _alive(strip_surface):
             self._panels.close_docked(strip)
             return
-        if not strip_surface.is_presented():
+        dragging = getattr(strip_surface, "is_dragging", None)
+        if not strip_surface.is_presented() or (callable(dragging) and dragging()):
+            # Moving or covered (the game window, or the player dragging the
+            # strip): hidden until the strip settles, then placed again.
             if d.surface.isVisible():
                 d.surface.conceal(immediate=True)
             return
@@ -390,11 +397,15 @@ class WebPanelsPresenter(QObject):
         if fresh_screen or d.screen is None:
             d.screen = self._screen_rect(anchor)
         gap = int(round(DockedCard.ANCHOR_GAP))
+        client = getattr(strip_surface, "client_logical", None)
+        within = client() if callable(client) else None
         d.card.set_flipped(False)
-        spot = place_popover(anchor, d.card.sizeHint(), d.screen, gap=gap, align=CENTER)
+        spot = place_popover(anchor, d.card.sizeHint(), d.screen, gap=gap, align=CENTER,
+                             within=within)
         if spot.flipped:
             d.card.set_flipped(True)
-            spot = place_popover(anchor, d.card.sizeHint(), d.screen, gap=gap, align=CENTER)
+            spot = place_popover(anchor, d.card.sizeHint(), d.screen, gap=gap, align=CENTER,
+                                 within=within)
         d.card.set_caret_x(spot.caret_x)
         self._gate_before_present(d, spot.pos)
         d.surface.present(spot.pos, int(strip_surface.winId()))
@@ -481,6 +492,12 @@ class WebPanelsPresenter(QObject):
         for d in self._docked.values():
             card = d.card.card_rect().toAlignedRect().adjusted(0, -8, 0, 8)   # and its caret
             if QRect(d.surface.mapToGlobal(card.topLeft()), card.size()).contains(point):
+                return True
+            # The move grip of the strip it hangs from: a drag hides the
+            # window and puts it back under the strip's new place.
+            grip = getattr(d.strip_surface, "grip_global", None)
+            grip = grip() if callable(grip) and _alive(d.strip_surface) else None
+            if grip is not None and grip.adjusted(-2, -2, 2, 2).contains(point):
                 return True
         for strip in self._panels.strips():
             for sid in self._panels.strip_sites(strip.game):
