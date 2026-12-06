@@ -49,6 +49,44 @@ jobs:
     needs: build-windows
     uses: ./.github/workflows/test-windows.yml
 
+  # Arranging game windows on the runner's real desktop, from source:
+  # stand-in game windows, the Win32 backend and the controller rules,
+  # PASS/FAIL per item (scripts/arrange_win32_check.py). CI only: the
+  # release workflow does not run it.
+  test-windows-arrange:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Install from source
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Arrange check (real mouse drag included)
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP "arrange-check\result.txt"
+          New-Item -ItemType Directory -Force (Split-Path $out) | Out-Null
+          python scripts/arrange_win32_check.py --out $out --drag
+          $code = $LASTEXITCODE
+          Get-Content $out
+          if ($code -ne 0) { throw "arrange check failed ($code)" }
+
+      - name: Upload the result
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: arrange-windows-check
+          path: ${{ runner.temp }}/arrange-check
+          if-no-files-found: warn
+
   build-macos:
     uses: ./.github/workflows/build-macos.yml
     with:
