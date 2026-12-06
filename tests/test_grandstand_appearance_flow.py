@@ -171,11 +171,16 @@ def test_cancel_and_back_drop_the_draft_and_emit_nothing(roster, qapp):
 def test_escape_closes_an_open_popover_first_and_then_the_sheet(roster, qapp):
     roster.open_appearance_sheet("ttr", _look(), _records(), "Flossbud")
     editor = roster.appearance_sheet
-    QTest.mouseClick(editor.wells["accent"], Qt.LeftButton)
-    QTest.keyClick(editor.wells["accent"], Qt.Key_Escape)
+    handle = editor.window().windowHandle()
+    well = editor.wells["accent"]
+    QTest.mouseClick(handle, Qt.LeftButton, Qt.NoModifier,
+                     well.mapTo(editor.window(), well.rect().center()))
+    assert editor.swatch_popover.isVisible() is True
+    well.setFocus()
+    QTest.keyClick(handle, Qt.Key_Escape)                 # as the system sends it
     assert editor.swatch_popover.isVisible() is False
     assert roster.in_focus_mode() is True                 # Esc did not go Back
-    QTest.keyClick(editor.wells["accent"], Qt.Key_Escape)
+    QTest.keyClick(handle, Qt.Key_Escape)
     assert roster.in_focus_mode() is False
 
 
