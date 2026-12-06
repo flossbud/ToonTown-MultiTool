@@ -455,8 +455,8 @@ def test_press_on_header_button_not_routed_to_move(qapp):
 def test_doubleclick_on_header_button_does_not_maximize(qapp, monkeypatch):
     # The dblclick guard must also exclude buttons: double-clicking a header
     # QAbstractButton must NOT toggle maximize, while the header bg still does.
-    from PySide6.QtCore import QPoint, QPointF, QEvent
-    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtCore import QPoint
+    from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QMainWindow, QFrame, QPushButton
     from utils.widgets.window_chrome import WindowChromeController
     win = QMainWindow(); header = QFrame(); win.setCentralWidget(header)
@@ -465,16 +465,17 @@ def test_doubleclick_on_header_button_does_not_maximize(qapp, monkeypatch):
     calls = []
     monkeypatch.setattr(c, "_toggle_max_restore", lambda: calls.append(True))
     btn = QPushButton(header)
+    btn.setGeometry(40, 40, 60, 30)
+    win.show()
+    QTest.qWait(10)
+    handle = win.windowHandle()
+    handle.startSystemMove = lambda: True
 
-    def dblclick(obj, local):
-        ev = QMouseEvent(QEvent.MouseButtonDblClick, QPointF(local), QPointF(local),
-                         Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
-        c.eventFilter(obj, ev)
-
-    dblclick(btn, QPoint(5, 5))            # button: must NOT maximize
-    assert calls == []
-    dblclick(header, QPoint(100, 100))     # header bg: must maximize
-    assert calls == [True]
+    QTest.mouseDClick(handle, Qt.LeftButton, Qt.NoModifier, QPoint(50, 50))
+    assert calls == []                      # button: must NOT maximize
+    QTest.mouseDClick(handle, Qt.LeftButton, Qt.NoModifier, QPoint(300, 150))
+    assert calls == [True]                  # header bg: must maximize
+    win.close()
 
 
 def test_window_deactivate_does_not_dim_app_icon(qapp, monkeypatch):
@@ -513,19 +514,15 @@ def test_window_only_chrome_watches_its_window_not_the_application(qapp):
         return target in seen
 
     elsewhere = QWidget()
-    for app_wide in (True, False):
-        win = QWidget()
-        header = QWidget(win)
-        QVBoxLayout(win).addWidget(header)
-        chrome = WindowChromeController(win, header, app_wide=app_wide)
-        assert sees(chrome, elsewhere) is app_wide
-        assert sees(chrome, header)
-        if not app_wide:
-            assert win.windowHandle() is None        # not made early
-            win.winId()
-            assert sees(chrome, win.windowHandle())
-        if app_wide:
-            qapp.removeEventFilter(chrome)
+    win = QWidget()
+    header = QWidget(win)
+    QVBoxLayout(win).addWidget(header)
+    chrome = WindowChromeController(win, header)
+    assert not sees(chrome, elsewhere)
+    assert sees(chrome, header)
+    assert win.windowHandle() is None            # not made early
+    win.winId()
+    assert sees(chrome, win.windowHandle())
 
 
 def test_window_only_chrome_follows_a_new_native_window(qapp):
@@ -543,7 +540,7 @@ def test_window_only_chrome_follows_a_new_native_window(qapp):
     lay.addWidget(header)
     lay.addStretch(1)
     win.resize(400, 300)
-    chrome = WindowChromeController(win, header, app_wide=False)
+    chrome = WindowChromeController(win, header)
     win.show()
     QTest.qWait(10)
     win.destroy()
@@ -575,7 +572,7 @@ def test_window_only_chrome_resizes_a_main_window_covered_by_its_centre(qapp):
     lay.addStretch(1)
     win.setCentralWidget(central)
     win.resize(500, 300)
-    WindowChromeController(win, header, app_wide=False)
+    WindowChromeController(win, header)
     win.show()
     QTest.qWait(10)
     handle = win.windowHandle()

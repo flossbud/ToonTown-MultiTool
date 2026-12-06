@@ -1063,8 +1063,7 @@ class MultiToonTool(QMainWindow):
         else:
             self.setAttribute(Qt.WA_TranslucentBackground, True)
         from utils.widgets.window_chrome import WindowChromeController
-        # Window-only: no event filter on the application (web panels).
-        self._chrome = WindowChromeController(self, self.header, app_wide=False)
+        self._chrome = WindowChromeController(self, self.header)
         self._chrome.reposition()
         self._apply_window_corner_state(self.isMaximized(), force=True)
         self._update_window_mask()
