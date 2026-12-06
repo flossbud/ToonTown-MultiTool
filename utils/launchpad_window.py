@@ -656,7 +656,8 @@ class LaunchpadWindow(QMainWindow):
             self.launch_tab.cred_manager,
             logs_widget=getattr(self.debug_tab, "card", None),
             is_dark=self._is_dark(),
-            web_panels=getattr(self, "web_panels", None))
+            web_panels=getattr(self, "web_panels", None),
+            arranger=getattr(self, "arranger", None))
         self.settings_sheet = sheet
         rows = sheet.rows
         # main.py reaches the settings rows through this name (the Corporate

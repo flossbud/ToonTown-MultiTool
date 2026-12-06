@@ -9,6 +9,8 @@ page uses (utils/widgets/settings_rows.SettingsRows) and regrouped:
   Chat handling.
 - Float strips: strip style, strip size, hide this window once toons are up,
   tray icon.
+- Game windows: arranging the game windows (utils/widgets/launchpad/
+  game_windows.py), only where an arranging backend exists.
 - Integrations: the web panel sites (utils/widgets/launchpad/integrations.py),
   only while the web panels controller has an engine.
 - Toontown Rewritten / Corporate Clash: the game rows that exist today.
@@ -230,10 +232,11 @@ class SettingsSheet(QWidget):
 
     def __init__(self, settings_manager, keymap_manager=None, credentials_manager=None,
                  logs_widget: QWidget | None = None, is_dark: bool | None = None,
-                 parent=None, web_panels=None):
+                 parent=None, web_panels=None, arranger=None):
         super().__init__(parent)
         self._sm = settings_manager
         self._web_panels = web_panels
+        self._arranger = arranger
         self._is_dark = is_dark_palette() if is_dark is None else bool(is_dark)
         self._tab = "settings"
         self._sinks: dict[str, _CardSink] = {}
@@ -463,6 +466,14 @@ class SettingsSheet(QWidget):
             strips.add_row(row)
         lay.addWidget(strips)
         self._cards["strips"] = strips
+
+        # Game windows: arranging them, after Float strips. Hidden where
+        # there is no arranging backend.
+        if self._arranger is not None:
+            from utils.widgets.launchpad.game_windows import GameWindowsCard
+            game_windows = GameWindowsCard(self._arranger, self._sm, is_dark=self._is_dark)
+            lay.addWidget(game_windows)
+            self._cards["game_windows"] = game_windows
 
         # Integrations: the web panel sites, after Float strips. Hidden
         # while there is no engine to show them.
