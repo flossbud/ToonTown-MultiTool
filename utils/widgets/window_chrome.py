@@ -385,10 +385,12 @@ class WindowChromeController(QObject):
             if app is not None:
                 app.installEventFilter(self)
         else:
-            from utils.widgets.native_window_filter import filter_native_window
+            window.winId()
             window.installEventFilter(self)
             header.installEventFilter(self)
-            filter_native_window(window, self)
+            handle = window.windowHandle()
+            if handle is not None:
+                handle.installEventFilter(self)
 
     def _toggle_max_restore(self):
         if self._is_maximized:

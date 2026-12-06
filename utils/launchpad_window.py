@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 import utils.ttr_api as ttr_api
 from services.toon_session import ToonSession
 from services.window_manager import WindowManager
-from utils import perf_trace
+from utils import app_style, perf_trace
 from utils.build_flavor import app_name, window_title
 from utils.game_registry import GameRegistry
 from utils.keymap_manager import KeymapManager
@@ -152,6 +152,7 @@ class LaunchpadWindow(QMainWindow):
         GameRegistry.instance()          # warm up before any launcher
         self.settings_manager = SettingsManager()
         self._hints_enabled = bool(self.settings_manager.get("hints_enabled", True))
+        app_style.set_hints_enabled(self._hints_enabled)
         from utils.update_defaults import apply_first_launch_defaults
         apply_first_launch_defaults(self.settings_manager)
 
@@ -265,9 +266,6 @@ class LaunchpadWindow(QMainWindow):
 
         self._setup_update_checker()
         self._maybe_kick_off_startup_check()
-
-        # Tooltips are blocked app-wide while hover hints are off.
-        QApplication.instance().installEventFilter(self)
 
         self._wire_hotkeys()
         self._build_settings_sheet()
@@ -899,14 +897,9 @@ class LaunchpadWindow(QMainWindow):
         self._hints_enabled = not self._hints_enabled
         self.settings_manager.set("hints_enabled", self._hints_enabled)
         self.header.set_hints_enabled(self._hints_enabled)
-
-    def eventFilter(self, obj, event):
-        if event.type() == QEvent.ToolTip and not self._hints_enabled:
-            # The hints toggle's own tooltip always shows.
-            if hasattr(obj, "property") and obj.property("_always_tooltip"):
-                return False
-            return True
-        return False
+        # Tooltips stay hidden while hints are off: the application style
+        # does it (utils/app_style.py), never an application event filter.
+        app_style.set_hints_enabled(self._hints_enabled)
 
     # ── Theme ──────────────────────────────────────────────────────────────
 
@@ -1383,9 +1376,6 @@ class LaunchpadWindow(QMainWindow):
                 print(f"[shutdown]    {label}.{method}() returned")
             except Exception as e:  # noqa: BLE001
                 print(f"[CloseEvent] {label} shutdown error: {e}")
-        app = QApplication.instance()
-        if app is not None:
-            app.removeEventFilter(self)     # installed app-wide for hover hints
         self._release_references()
         print(f"[shutdown] complete pid={os.getpid()}")
 

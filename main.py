@@ -143,7 +143,7 @@ import subprocess
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget,
     QVBoxLayout, QHBoxLayout, QStackedWidget,
-    QLabel, QPushButton, QToolButton, QProxyStyle, QStyle, QFrame,
+    QLabel, QPushButton, QToolButton, QFrame,
     QSpacerItem, QSizePolicy,
 )
 from PySide6.QtCore import QRect, Qt, QSize, QEvent, Signal, Slot, QTimer
@@ -235,13 +235,6 @@ def _decide_layout_mode(current: str, width: int, height: int) -> str:
     if width <= W_FULL - DEADBAND_W or height <= H_FULL - DEADBAND_H:
         return "compact"
     return "full"
-
-
-class NoFocusProxyStyle(QProxyStyle):
-    def drawPrimitive(self, element, option, painter, widget=None):
-        if element == QStyle.PE_FrameFocusRect:
-            return
-        super().drawPrimitive(element, option, painter, widget)
 
 
 def _desktop_file_exists(desktop_id: str) -> bool:
@@ -2646,7 +2639,9 @@ if __name__ == "__main__":
     if sys.platform == "win32":
         print(_elevation.stamp())
     app.setWindowIcon(_resolve_app_icon())
-    app.setStyle(NoFocusProxyStyle(app.style()))
+    # No focus rectangles, and the hover-hints switch (utils/app_style.py).
+    from utils.app_style import AppStyle
+    app.setStyle(AppStyle(app.style()))
     if os.environ.get("TTMT_CLICK_DIAG"):
         # Click/activation delivery diagnostics. Earned its keep in the
         # 2026-07-04 eaten-clicks investigation (exposed window-level

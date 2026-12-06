@@ -264,18 +264,37 @@ def test_session_status_follows_the_toons(window, qapp):
 
 
 def test_hints_toggle_persists_and_blocks_tooltips(window):
-    from PySide6.QtCore import QEvent
-    from PySide6.QtWidgets import QPushButton
-    assert window._hints_enabled is True
-    window.header.hint_btn.click()
-    assert window._hints_enabled is False
-    assert window.settings_manager.get("hints_enabled") is False
-    tip = QEvent(QEvent.ToolTip)
+    """Hints off: the application style says "never" to every tooltip but
+    the toggle's own (no application event filter; utils/app_style.py)."""
+    from PySide6.QtWidgets import QPushButton, QStyle
+    from utils import app_style
+    wake = QStyle.StyleHint.SH_ToolTip_WakeUpDelay
     plain = QPushButton()
-    assert window.eventFilter(plain, tip) is True                   # blocked
-    assert window.eventFilter(window.header.hint_btn, tip) is False  # its own shows
-    window.header.hint_btn.click()
-    assert window.eventFilter(plain, tip) is False
+    try:
+        assert window._hints_enabled is True and app_style.hints_enabled()
+        window.header.hint_btn.click()
+        assert window._hints_enabled is False
+        assert window.settings_manager.get("hints_enabled") is False
+        assert app_style.hints_enabled() is False
+        assert app_style.tooltip_timing(wake, plain, 700) == app_style.NEVER_MS
+        assert app_style.tooltip_timing(wake, window.header.hint_btn, 700) == 700
+        window.header.hint_btn.click()
+        assert app_style.tooltip_timing(wake, plain, 700) == 700
+    finally:
+        app_style.set_hints_enabled(True)
+
+
+def test_the_window_puts_no_event_filter_on_the_application(window, qapp):
+    from PySide6.QtCore import QEvent, QObject
+    seen = []
+    probe = QObject()
+    real = window.eventFilter
+    window.eventFilter = lambda obj, ev: (seen.append(obj), real(obj, ev))[1]
+    try:
+        qapp.sendEvent(probe, QEvent(QEvent.Type.User))
+    finally:
+        del window.eventFilter
+    assert probe not in seen
 
 
 # ── Sheets ─────────────────────────────────────────────────────────────────
