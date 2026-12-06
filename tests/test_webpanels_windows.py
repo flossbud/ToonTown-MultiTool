@@ -1,0 +1,779 @@
+"""Web panels: the windows (handoff sections 2, 3 and 5). The docked card
+and its page-area cards, the popped-out window, the focus rules per
+platform, and the presenter that keeps them in step with the controller,
+on real strips."""
+import os
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from types import SimpleNamespace
+
+import pytest
+import shiboken6
+from PySide6.QtCore import QPoint, QRect, QSize, Qt
+from PySide6.QtGui import QColor, QPainter
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QWidget
+
+from services.toon_session_fake import DEMO_KEYSET_IDS, FakeToonSession
+from utils import settings_keys as sk
+from utils.overlay import key_session
+from utils.overlay.backend import OverlayBackend
+from utils.strips import tokens
+from utils.strips.attach import AttachStrategy
+from utils.strips.controller import StripController
+from utils.strips.follow import StripFollower
+from utils.webpanels import focus as F
+from utils.webpanels import presenter as P
+from utils.webpanels import state as S
+from utils.webpanels.panels import FakeWebPanels, WebPanels
+from utils.webpanels.presenter import WebPanelsPresenter, create_presenter
+from utils.webpanels.sites import site
+from utils.webpanels.window import (CardView, DockedCard, ElidedLabel, LoadingBar,
+                                    PoppedWindow, address_line)
+
+WIDS = ["101", "102", "103", "104"]      # 103 is Moe, the Corporate Clash toon
+MAGENTA = QColor(255, 0, 255)
+
+
+class Settings:
+    def __init__(self, **values):
+        self.values = dict(values)
+
+    def get(self, key, default=None):
+        return self.values.get(key, default)
+
+    def set(self, key, value):
+        self.values[key] = value
+
+    def on_change(self, cb):
+        pass
+
+
+def settle():
+    for _ in range(6):
+        QApplication.processEvents()
+
+
+def close(a, b, tolerance=12):
+    b = QColor(b)
+    return (abs(a.red() - b.red()) <= tolerance and abs(a.green() - b.green()) <= tolerance
+            and abs(a.blue() - b.blue()) <= tolerance)
+
+
+# ── pieces ─────────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("url, line", [
+    ("https://toonhq.org/groups/", "toonhq.org/groups"),
+    ("https://ttrtracker.com/", "ttrtracker.com"),
+    ("https://ttrtracker.com/tracker/?toon=2", "ttrtracker.com/tracker/?toon=2"),
+    ("", ""),
+    ("not a url", "not a url"),
+])
+def test_the_address_line_drops_the_scheme_and_the_trailing_slash(url, line):
+    assert address_line(url) == line
+
+
+def test_a_long_address_ends_in_an_ellipsis_and_keeps_the_rest_in_its_tooltip(qapp):
+    label = ElidedLabel(10, "#8cc2ff")
+    label.show()
+    label.resize(60, 16)
+    label.set_full_text("toonhq.org/groups/a-very-long-path/that-goes-on")
+    assert label.text().endswith("…") and len(label.text()) < 30
+    assert label.toolTip() == "toonhq.org/groups/a-very-long-path/that-goes-on"
+    label.resize(600, 16)
+    assert label.text() == label.full_text()
+
+
+@pytest.mark.parametrize("site_id, view, texts", [
+    ("toonhq", S.V_CONNECT, [
+        "Connect ToonHQ",
+        "Sign in once on toonhq.org. After that, groups open here from any toon's strip.",
+        "Sign in on toonhq.org", "Not now",
+        "You sign in on the site itself, inside this window."]),
+    ("ttrtracker", S.V_CONNECT, [
+        "Connect TTR Tracker",
+        "Sign in once on ttrtracker.com. After that, your tracker opens here from any "
+        "toon's strip.",
+        "Sign in on ttrtracker.com", "Not now",
+        "You sign in on the site itself, inside this window."]),
+    ("toonhq", S.V_LOADING, ["Loading toonhq.org"]),
+    ("ttrtracker", S.V_ERROR, [
+        "Can't reach ttrtracker.com",
+        "Check your connection, or open the site in your browser.",
+        "Try again", "Open in browser"]),
+    # The reduced Allow card: title, body and footnote, no per-toon rows.
+    ("ttrtracker", S.V_ALLOW, [
+        "Allow TTR Tracker in game",
+        "Toontown Rewritten asks before it shares toon info. Click Allow on the prompt "
+        "in each game window.",
+        "MultiTool asks the same way, so expect two prompts per toon."]),
+])
+def test_the_page_area_cards_say_exactly_this(qapp, site_id, view, texts):
+    card = CardView(site(site_id), view)
+    assert card.plain_texts() == texts
+
+
+def test_the_loading_bar_slides_unless_motion_is_reduced(qapp, monkeypatch):
+    monkeypatch.setattr("utils.motion.is_reduced", lambda: False)
+    bar = LoadingBar()
+    bar.show()
+    assert bar.is_running() and bar.size() == QSize(120, 3)
+    bar.hide()
+    assert not bar.is_running()
+    monkeypatch.setattr("utils.motion.is_reduced", lambda: True)
+    bar.show()
+    assert not bar.is_running()
+
+
+# ── the docked card ─────────────────────────────────────────────────────────────────
+
+def test_the_docked_card_is_the_panel_size_plus_its_header_and_padding(qapp):
+    card = DockedCard(site("toonhq"), page_size=(380, 500))
+    c = card.card_rect()
+    assert (c.width(), c.height()) == (380, 2 + 34 + 500 + 4 + 2)
+    page = card.page_rect()
+    assert (page.width(), page.height()) == (380 - 12, 500)
+    assert (page.left() - c.left(), page.top() - c.top()) == (6, 36)
+    assert card.host.geometry() == page.toRect()
+    assert card.sizeHint() == QSize(380 + 36, int(8 + c.height() + 18))
+    card.set_page_size(9999, 1)                             # kept within the limits
+    assert card.page_size() == (720, 320)
+
+
+def test_the_header_runs_emblem_name_address_then_three_buttons(qapp):
+    card = DockedCard(site("ttrtracker"))
+    c = card.card_rect()
+    xs = [w.geometry().x() for w in (card.emblem, card.name, card.address,
+                                     card.pop_button, card.browser_button, card.close_button)]
+    assert xs == sorted(xs)
+    assert card.close_button.geometry().right() + 1 == int(c.right() - 2 - 5)
+    assert card.address.full_text() == "ttrtracker.com"
+    assert [b.toolTip() for b in (card.pop_button, card.browser_button, card.close_button)] == [
+        "Pop out to its own window", "Open in browser", "Close (Esc)"]
+    assert card.grip.geometry().bottomRight() == QPoint(int(c.right() - 2 - 1) - 1,
+                                                        int(c.bottom() - 2 - 1) - 1)
+
+
+def test_the_caret_stays_on_the_card(qapp):
+    card = DockedCard(site("toonhq"))
+    c = card.card_rect()
+    card.set_caret_x(c.center().x() + 50)
+    assert card.caret_x() == c.center().x() + 50
+    card.set_caret_x(-100)                                  # clamped clear of the corner
+    assert card.caret_x() == c.left() + 10 + 4
+
+
+def test_flipped_the_card_moves_down_and_the_caret_goes_under_it(qapp):
+    card = DockedCard(site("toonhq"))
+    top = card.card_rect().top()
+    card.set_flipped(True)
+    assert card.card_rect().top() == 18 and top == 8
+    assert card.shape_region().contains(QPoint(int(card.caret_x()),
+                                               int(card.card_rect().bottom()) + 3))
+
+
+def test_the_grip_drags_the_size_within_the_limits(qapp):
+    card = DockedCard(site("toonhq"), page_size=(380, 500))
+    asked, released = [], []
+    card.resize_dragged.connect(lambda w, h: asked.append((w, h)))
+    card.resize_released.connect(lambda: released.append(1))
+    QTest.mousePress(card.grip, Qt.LeftButton, Qt.NoModifier, QPoint(7, 7))
+    QTest.mouseMove(card.grip, QPoint(7 + 120, 7 + 100))
+    QTest.mouseMove(card.grip, QPoint(7 + 2000, 7 - 2000))
+    QTest.mouseRelease(card.grip, Qt.LeftButton, Qt.NoModifier, QPoint(7 + 2000, 7 - 2000))
+    assert asked == [(500, 600), (720, 320)] and released == [1]
+    card.set_flipped(True)                     # opened above: dragging up grows it
+    QTest.mousePress(card.grip, Qt.LeftButton, Qt.NoModifier, QPoint(7, 7))
+    QTest.mouseMove(card.grip, QPoint(7, 7 - 100))
+    QTest.mouseRelease(card.grip, Qt.LeftButton, Qt.NoModifier, QPoint(7, 7 - 100))
+    assert asked[-1] == (380, 600)
+
+
+class Host(QWidget):
+    def paintEvent(self, _event):
+        p = QPainter(self)
+        p.fillRect(self.rect(), MAGENTA)
+        p.end()
+
+
+def grab_card(card):
+    host = Host()
+    host.resize(card.sizeHint())
+    card.setParent(host)
+    card.move(0, 0)
+    host.show()
+    settle()
+    return host.grab().toImage()
+
+
+@pytest.mark.parametrize("look, fill", [("neon", tokens.dk(tokens.BRAND_BLUE, 24)),
+                                        ("flat", tokens.POPOVER_BASE)])
+def test_the_card_is_brand_blue_with_its_caret(qapp, look, fill):
+    card = DockedCard(site("toonhq"), look)
+    c = card.card_rect()
+    card.set_caret_x(c.center().x() - 80)
+    image = grab_card(card)
+    y = int(c.top() + 120)
+    assert close(image.pixelColor(int(c.left()), y), tokens.BRAND_BLUE, 16)     # border
+    assert close(image.pixelColor(int(c.left()) + 3, int(c.top()) + 20), fill, 24)
+    caret = image.pixelColor(int(card.caret_x()), int(c.top()) - 3)
+    assert caret.red() < 60                                 # the caret covers the magenta
+    if look == "flat":                         # only where the caret is
+        away = image.pixelColor(int(c.center().x() + 80), int(c.top()) - 3)
+        assert away.red() > 150
+
+
+# ── the popped-out window ───────────────────────────────────────────────────────────────
+
+def test_the_popped_window_title_bar_and_its_controls(qapp):
+    win = PoppedWindow(site("toonhq"))
+    t = win.title
+    assert t.height() == 38 and win.chrome is not None
+    assert win.windowFlags() & Qt.FramelessWindowHint
+    assert t.dock.toolTip() == "Dock back under the strip" and t.dock.text() == "Dock"
+    assert t.address.full_text() == "toonhq.org/groups"
+    win.set_can_dock(False)
+    assert not t.dock.isEnabled()
+    assert win.page_size_for(368, 500) == QSize(368 + 10, 500 + 38 + 10)
+    native = PoppedWindow(site("toonhq"), native_title_bar=True)
+    assert native.chrome is None and not native.windowFlags() & Qt.FramelessWindowHint
+    for w in (win, native):
+        w.dispose()
+
+
+def test_closing_the_popped_window_asks_and_does_not_close_it_itself(qapp):
+    win = PoppedWindow(site("toonhq"))
+    win.show()
+    asked = []
+    win.close_requested.connect(lambda: asked.append(1))
+    assert win.close() is False and win.isVisible() and asked == [1]
+    QTest.mouseClick(win.chrome.btn_close, Qt.LeftButton)
+    assert asked == [1, 1]
+    win.dispose()
+    assert not win.isVisible()
+
+
+# ── focus ──────────────────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("name, kind", [
+    ("x11-transient", F.X11Focus), ("win32-topmost-gate", F.KeySessionFocus),
+    ("cocoa-panel-gate", F.KeySessionFocus), ("floating", F.FocusPolicy),
+])
+def test_one_focus_policy_per_strip_platform(name, kind):
+    policy = F.pick_focus_policy(SimpleNamespace(name=name))
+    assert type(policy) is kind
+    flags = Qt.Window | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus
+    kept = bool(policy.window_flags(flags) & Qt.WindowDoesNotAcceptFocus)
+    # X11 and floating: the window manager may focus it. Windows and macOS:
+    # it stays non-activating and takes the keyboard through a key session.
+    assert kept is (kind is F.KeySessionFocus)
+
+
+def test_x11_hands_the_keyboard_back_only_when_it_still_has_it(qapp, monkeypatch):
+    sent = []
+    monkeypatch.setattr(F, "x11_activate", lambda game, requester=0: sent.append(game))
+    policy = F.X11Focus()
+    window = QWidget()
+    monkeypatch.setattr(F.X11Focus, "holds", lambda self, w: True)
+    policy.release(window, "102", give_back=True)
+    policy.release(window, "102", give_back=False)          # clicked elsewhere
+    monkeypatch.setattr(F.X11Focus, "holds", lambda self, w: False)
+    policy.release(window, "102", give_back=True)           # never had it
+    assert sent == ["102"]
+
+
+def test_windows_and_macos_use_a_key_session_and_end_it_on_close(qapp, monkeypatch):
+    calls = []
+    monkeypatch.setattr(key_session, "begin", lambda w: calls.append("begin") or True)
+    monkeypatch.setattr(key_session, "end", lambda w, restore=True: calls.append(("end", restore)))
+    policy = F.KeySessionFocus()
+    window = QWidget()
+    policy.release(window, "102", True)                     # no session: nothing
+    assert calls == []
+    monkeypatch.setattr(F.KeySessionFocus, "holds",
+                        lambda self, w: id(w) in self._held)
+    policy.take(window)
+    policy.take(window)                                     # held already: once
+    policy.release(window, "102", True)
+    policy.take(window)
+    policy.release(window, "102", False)                    # click-away: stays there
+    assert calls == ["begin", ("end", True), "begin", ("end", False)]
+
+
+def test_ending_a_key_session_without_handing_the_foreground_back(qapp, monkeypatch):
+    seen = []
+
+    class New:
+        def end_key_session(self, window, restore=True):
+            seen.append(restore)
+
+    class Old:
+        def end_key_session(self, window):
+            seen.append("old")
+
+    window = QWidget(None, Qt.Window | Qt.WindowDoesNotAcceptFocus)
+    for backend in (New(), Old()):
+        monkeypatch.setattr(key_session, "_get_backend", lambda b=backend: b)
+        key_session.end(window, restore=False)
+        key_session.end(window)
+    assert seen == [False, True, "old", "old"]
+
+
+# ── the presenter, on real strips ──────────────────────────────────────────────────────────
+
+class _Backend(OverlayBackend):
+    def apply_input_region(self, window, region):
+        pass
+
+
+class _Strategy(AttachStrategy):
+    name = "test"
+    logical_native = True
+
+
+class Recorder(F.FocusPolicy):
+    name = "recorder"
+
+    def __init__(self):
+        self.calls = []
+
+    def take(self, window):
+        self.calls.append("take")
+
+    def release(self, window, game_wid, give_back):
+        self.calls.append(("release", game_wid, give_back))
+
+
+class Probe:
+    """Stands in for the pointer: no grab, buttons as the test says."""
+
+    def __init__(self):
+        self.down = False
+
+    def buttons_down(self):
+        return self.down
+
+    def grab_escape(self, on):
+        pass
+
+    def escape_pressed(self):
+        return False
+
+    def close(self):
+        pass
+
+
+@pytest.fixture
+def world(qapp, monkeypatch):
+    monkeypatch.setattr("utils.motion._TEST_DURATION_SCALE", 0.0)
+    screen = [QRect(0, 0, 4000, 2000)]
+    monkeypatch.setattr(WebPanelsPresenter, "_screen_rect",
+                        staticmethod(lambda anchor: QRect(screen[0])))
+    monkeypatch.setattr(WebPanelsPresenter, "_on_screen",
+                        staticmethod(lambda rect: screen[0].contains(rect.center())))
+    made = []
+
+    def _world(pins=None, settings=None):
+        sm = settings or Settings()
+        web = FakeWebPanels(sm, pins=pins if pins is not None
+                            else {"toonhq": "ready", "ttrtracker": "ready"}, load_ms=10_000)
+        session = FakeToonSession.demo(window_ids=WIDS)
+        rects = {wid: (100 + 900 * i, 300, 800, 600) for i, wid in enumerate(WIDS)}
+        follower = StripFollower(_Strategy(), _Backend(), geometry_fn=rects.get, scale=1.0)
+        controller = StripController(session, follower, keyset_ids=DEMO_KEYSET_IDS,
+                                     size="small", settings_manager=Settings(),
+                                     web_panels=web)
+        controller.start()
+        follower.tracker.stop()
+        follower.tracker.sample_now()
+        follower.tracker.sample_now()
+        settle()
+        shown = []
+        pres = WebPanelsPresenter(web, sm, strategy=_Strategy(), focus=Recorder(),
+                                  show_popped=lambda w: (w.show(), shown.append(w)),
+                                  popped_mode="plain")
+        w = SimpleNamespace(web=web, session=session, controller=controller, follower=follower,
+                            rects=rects, pres=pres, focus=pres.focus_policy(), shown=shown,
+                            screen=screen, settings=sm)
+        made.append(w)
+        return w
+
+    yield _world
+    for w in made:
+        w.pres.shutdown()
+        w.controller.shutdown()
+        w.web.shutdown()
+    settle()
+
+
+def card_on_screen(d):
+    r = d.card.card_rect().toAlignedRect()
+    return QRect(d.surface.mapToGlobal(r.topLeft()), r.size())
+
+
+def caret_on_screen(d):
+    return d.surface.mapToGlobal(QPoint(int(d.card.caret_x()), 0)).x()
+
+
+def open_docked(w, site_id="toonhq", strip="102"):
+    w.web.toggle(site_id, strip)
+    settle()
+    return w.pres.docked()
+
+
+def test_the_docked_window_hangs_11px_under_its_emblem_with_the_caret_at_it(world):
+    w = world()
+    d = open_docked(w)
+    assert (d.site, d.strip) == ("toonhq", "102") and d.surface.isVisible()
+    anchor = w.web.anchor_rect("toonhq", "102")
+    card = card_on_screen(d)
+    assert card.top() == anchor.y() + anchor.height() + 11
+    assert abs(caret_on_screen(d) - (anchor.x() + anchor.width() / 2)) <= 1
+    assert (card.width(), d.card.page_size()) == (380, (380, 500))
+    assert d.card.host.view() == S.V_LIVE
+
+
+def test_clamped_sideways_the_caret_still_points_at_the_emblem(world):
+    w = world()
+    anchor = w.web.anchor_rect("toonhq", "102")
+    w.screen[0] = QRect(0, 0, anchor.right() + 40, 2000)
+    d = open_docked(w)
+    card = card_on_screen(d)
+    assert card.right() < anchor.x() + anchor.width() / 2 + 190 - 10   # moved left
+    assert abs(caret_on_screen(d) - (anchor.x() + anchor.width() / 2)) <= 1
+
+
+def test_it_flips_above_only_with_no_room_below(world):
+    w = world()
+    w.rects["102"] = (1000, 900, 800, 600)                  # low on the screen
+    w.follower.tracker.sample_now()
+    w.follower.tracker.sample_now()
+    settle()
+    anchor = w.web.anchor_rect("toonhq", "102")
+    w.screen[0] = QRect(0, 0, 4000, anchor.bottom() + 300)
+    d = open_docked(w)
+    card = card_on_screen(d)
+    assert d.card.is_flipped()
+    assert card.top() + card.height() == anchor.y() - 11
+
+
+def test_a_second_emblem_swaps_the_window_and_a_strip_move_takes_it_along(world):
+    w = world()
+    first = open_docked(w)
+    w.web.toggle("ttrtracker", "102")
+    settle()
+    d = w.pres.docked()
+    assert d is not first and d.site == "ttrtracker"
+    assert not shiboken6.isValid(first.surface) or not first.surface.isVisible()
+    w.web.toggle("ttrtracker", "101")                       # another strip: it moves
+    settle()
+    d = w.pres.docked()
+    anchor = w.web.anchor_rect("ttrtracker", "101")
+    assert d.strip == "101" and abs(caret_on_screen(d) - (anchor.x() + 14)) <= 1
+    x, y, ww, hh = w.rects["101"]
+    w.rects["101"] = (x + 60, y + 40, ww, hh)               # the game window moved
+    w.follower.tracker.sample_now()
+    w.follower.tracker.sample_now()
+    settle()
+    moved = w.web.anchor_rect("ttrtracker", "101")
+    assert moved.topLeft() == anchor.topLeft() + QPoint(60, 40)
+    assert card_on_screen(w.pres.docked()).top() == moved.y() + 28 + 11
+
+
+def test_a_minimised_or_closed_game_closes_it_a_moving_one_only_hides_it(world):
+    w = world()
+    d = open_docked(w)
+    d.strip_surface.presentation_changed.emit(False)        # moving or covered
+    assert w.web.docked() == ("toonhq", "102") and not d.surface.is_presented()
+    d.strip_surface.presentation_changed.emit(True)
+    settle()
+    assert d.surface.is_presented()
+    w.rects["102"] = None                                   # minimised
+    w.follower.tracker.sample_now()
+    w.follower.tracker.sample_now()
+    settle()
+    assert w.web.docked() is None and w.pres.docked() is None
+    d = open_docked(w, strip="104")
+    d.surface.minimized.emit()                              # X11: minimised with its game
+    assert w.web.docked() is None
+
+
+def test_an_emblem_dropped_from_a_narrow_strip_closes_it(world, monkeypatch):
+    w = world()
+    d = open_docked(w)
+    monkeypatch.setattr(w.web, "anchor_rect", lambda site_id, strip: None)
+    d.strip_surface.geometry_applied.emit()
+    assert w.web.docked() is None
+
+
+def test_the_page_moves_between_windows_and_is_never_destroyed(world):
+    w = world()
+    d = open_docked(w)
+    page = w.web.page_widget("toonhq")
+    assert d.card.host.page() is page and page.window() is d.surface
+    assert d.card.host.current() is page
+    w.web.toggle("toonhq", "102")                           # closed: parked
+    settle()
+    assert page.parent() is w.pres.park() and shiboken6.isValid(page)
+    w.web.pop_out("toonhq")
+    settle()
+    win = w.pres.popped("toonhq")
+    assert page.window() is win and win.host.current() is page
+    assert win in w.shown
+    w.web.dock("toonhq")
+    settle()
+    assert w.pres.popped("toonhq") is None and page.window() is w.pres.docked().surface
+
+
+def test_a_not_connected_emblem_docks_the_connect_card_and_asks_for_no_page(world, monkeypatch):
+    w = world(pins={"toonhq": "ready", "ttrtracker": "not_connected"})
+    asked = []
+    real = w.web.page_widget
+    monkeypatch.setattr(w.web, "page_widget", lambda sid: (asked.append(sid), real(sid))[1])
+    d = open_docked(w, "ttrtracker", "101")
+    assert d.card.host.view() == S.V_CONNECT and "ttrtracker" not in asked
+    QTest.mouseClick(d.card.host.card(S.V_CONNECT).primary, Qt.LeftButton)
+    settle()
+    assert w.web.state("ttrtracker").connected and d.card.host.view() == S.V_LOADING
+    assert "ttrtracker" in asked and w.pres.docked() is d            # same window
+    w.web.disconnect_site("ttrtracker")                              # stays, on Connect
+    settle()
+    assert w.pres.docked() is d and d.card.host.view() == S.V_CONNECT
+    QTest.mouseClick(d.card.host.card(S.V_CONNECT).secondary, Qt.LeftButton)   # Not now
+    settle()
+    assert w.web.docked() is None
+
+
+def test_disconnect_deletes_the_page_under_the_window_and_connect_brings_a_new_one(world):
+    w = world()
+    d = open_docked(w)
+    page = w.web.page_widget("toonhq")
+    assert d.card.host.page() is page
+    w.web.disconnect_site("toonhq")             # the engine deletes the view first
+    settle()
+    assert not shiboken6.isValid(page)
+    assert w.pres.docked() is d and d.card.host.view() == S.V_CONNECT
+    assert d.card.host.page() is None
+    QTest.mouseClick(d.card.host.card(S.V_CONNECT).primary, Qt.LeftButton)
+    settle()
+    fresh = w.web.page_widget("toonhq")
+    assert fresh is not None and d.card.host.page() is fresh
+    assert d.card.host.view() == S.V_LOADING
+
+
+def test_a_page_deleted_while_parked_is_never_touched(world):
+    w = world()
+    open_docked(w)
+    page = w.web.page_widget("toonhq")
+    w.web.toggle("toonhq", "102")
+    settle()
+    assert page.parent() is w.pres.park()
+    w.web.disconnect_site("toonhq")
+    settle()
+    assert not shiboken6.isValid(page)
+    w.web.pop_out("toonhq")                     # on the Connect card, no page
+    settle()
+    assert w.pres.popped("toonhq").host.page() is None
+    w.pres.shutdown()                           # nothing dead is reparented
+
+
+def test_an_unloaded_site_has_no_page_in_its_window(world):
+    w = world(pins={"toonhq": "not_connected", "ttrtracker": "ready"})
+    w.web.pop_out("toonhq")
+    settle()
+    win = w.pres.popped("toonhq")
+    assert win.host.view() == S.V_CONNECT and win.host.page() is None
+
+
+def test_cant_load_tries_again_or_opens_the_browser(world, monkeypatch):
+    opened = []
+    monkeypatch.setattr("PySide6.QtGui.QDesktopServices.openUrl",
+                        lambda url: opened.append(url.toString()) or True)
+    w = world(pins={"toonhq": "error"})
+    d = open_docked(w)
+    card = d.card.host.card(S.V_ERROR)
+    assert d.card.host.view() == S.V_ERROR
+    QTest.mouseClick(card.secondary, Qt.LeftButton)
+    QTest.mouseClick(card.primary, Qt.LeftButton)
+    settle()
+    assert opened == ["https://toonhq.org/groups/"]
+    assert d.card.host.view() == S.V_LOADING
+
+
+def test_the_header_buttons(world, monkeypatch):
+    opened = []
+    monkeypatch.setattr("PySide6.QtGui.QDesktopServices.openUrl",
+                        lambda url: opened.append(url.toString()) or True)
+    w = world()
+    d = open_docked(w)
+    w.web.page_widget("toonhq").set_path("/invasions/")
+    settle()
+    assert d.card.address.full_text() == "toonhq.org/invasions"     # follows the page
+    QTest.mouseClick(d.card.browser_button, Qt.LeftButton)
+    assert opened == ["https://toonhq.org/invasions/"] and w.web.docked() is not None
+    QTest.mouseClick(d.card.close_button, Qt.LeftButton)
+    settle()
+    assert w.web.docked() is None
+    d = open_docked(w)
+    QTest.mouseClick(d.card.pop_button, Qt.LeftButton)
+    settle()
+    assert w.web.state("toonhq").presentation == S.WINDOW and w.pres.docked() is None
+    assert w.pres.popped("toonhq").title.address.full_text() == "toonhq.org/invasions"
+
+
+def test_escape_in_the_window_closes_it_and_gives_the_keyboard_back(world):
+    w = world()
+    d = open_docked(w)
+    field = w.web.page_widget("toonhq").field
+    QTest.mousePress(field, Qt.LeftButton, Qt.NoModifier, QPoint(5, 5))
+    QTest.mouseRelease(field, Qt.LeftButton, Qt.NoModifier, QPoint(5, 5))
+    assert w.focus.calls == ["take"]                         # a press inside takes it
+    QTest.keyClick(field, Qt.Key_Escape)
+    settle()
+    assert w.web.docked() is None
+    assert w.focus.calls[-1] == ("release", "102", True)
+
+
+def test_a_click_away_closes_it_and_leaves_the_keyboard_where_it_went(world):
+    w = world()
+    d = open_docked(w)
+    watch = w.pres._watch
+    assert watch.is_watching()
+    probe, where = Probe(), [QPoint()]
+    watch._probe, watch._cursor_fn = probe, lambda: where[0]
+
+    def press(point):
+        where[0] = point
+        probe.down = True
+        watch.tick()
+        probe.down = False
+        watch.tick()
+        settle()
+
+    press(card_on_screen(d).center())                        # inside: stays
+    press(w.web.anchor_rect("toonhq", "102").center())       # its emblem: its own click
+    assert w.web.docked() == ("toonhq", "102")
+    press(QPoint(5, 5))
+    assert w.web.docked() is None and not watch.is_watching()
+    assert w.focus.calls[-1] == ("release", "102", False)
+
+
+def test_with_click_away_off_only_esc_or_close_closes_it(world):
+    w = world(settings=Settings(**{sk.WEB_PANELS_CLOSE_ON_CLICK_AWAY: False}))
+    open_docked(w)
+    assert not w.pres._watch.is_watching()
+    w.web.set_close_on_click_away(True)
+    assert w.pres._watch.is_watching()
+
+
+def test_resizing_follows_the_grip_and_is_remembered_per_site(world):
+    w = world()
+    d = open_docked(w)
+    d.card.resize_dragged.emit(500, 600)
+    settle()
+    assert d.card.page_size() == (500, 600) and d.surface.width() == 500 + 36
+    assert w.web.state("toonhq").panel_size == (380, 500)     # saved on release
+    d.card.resize_released.emit()
+    assert w.web.state("toonhq").panel_size == (500, 600)
+    w.web.toggle("toonhq", "102")
+    d = open_docked(w)
+    assert d.card.page_size() == (500, 600)
+    d = open_docked(w, "ttrtracker")
+    assert d.card.page_size() == (380, 500)
+
+
+def test_popped_out_opens_where_the_docked_window_was_and_saves_its_place(world):
+    w = world()
+    d = open_docked(w)
+    was = card_on_screen(d)
+    w.web.pop_out("toonhq")
+    settle()
+    win = w.pres.popped("toonhq")
+    assert win.geometry() == was
+    assert w.focus.calls[-1] == ("release", "102", False)   # the keyboard goes to it
+    win.move(win.x() + 30, win.y() + 20)
+    win.geometry_settled.emit()
+    g = win.geometry()
+    assert w.web.state("toonhq").window_geometry == (g.x(), g.y(), g.width(), g.height())
+    w.web.close_site("toonhq")
+    settle()
+    assert w.pres.popped("toonhq") is None
+    w.web.pop_out("toonhq")
+    settle()
+    assert w.pres.popped("toonhq").geometry() == g           # where it was last
+
+
+def test_the_popped_window_closes_docks_and_is_raised(world):
+    w = world()
+    w.web.pop_out("toonhq")
+    settle()
+    win = w.pres.popped("toonhq")
+    win.showMinimized()
+    w.web.toggle("toonhq", "101")                            # its emblem raises it
+    assert not win.isMinimized()
+    QTest.mouseClick(win.title.dock, Qt.LeftButton)
+    settle()
+    assert w.web.docked() == ("toonhq", "101") and w.pres.popped("toonhq") is None
+    w.web.pop_out("toonhq")
+    settle()
+    win = w.pres.popped("toonhq")
+    QTest.mouseClick(win.chrome.btn_close, Qt.LeftButton)
+    settle()
+    st = w.web.state("toonhq")
+    assert st.presentation == S.BACKGROUND and st.load == S.READY   # back to the background
+
+
+def test_dock_is_off_while_no_strip_draws_the_site(world):
+    w = world()
+    w.web.pop_out("toonhq")
+    settle()
+    win = w.pres.popped("toonhq")
+    assert win.title.dock.isEnabled()
+    w.web.set_show_on_strips("toonhq", False)
+    settle()
+    assert not win.title.dock.isEnabled()
+
+
+def test_settings_connect_opens_it_popped_out_on_loading(world):
+    w = world(pins={"toonhq": "not_connected", "ttrtracker": "ready"})
+    w.web.connect_site("toonhq")
+    w.web.pop_out("toonhq")
+    settle()
+    win = w.pres.popped("toonhq")
+    assert win.host.view() == S.V_LOADING and win.isVisible()
+
+
+def test_a_pinned_popped_out_site_opens_its_window_at_once(world):
+    w = world(pins={"toonhq": "popped_out"})
+    assert w.pres.popped("toonhq") is not None
+
+
+def test_shutdown_closes_everything_and_hands_the_pages_back_alive(world):
+    w = world()
+    open_docked(w)
+    w.web.pop_out("ttrtracker")
+    settle()
+    pages = [w.web.page_widget(s) for s in ("toonhq", "ttrtracker")]
+    follower = w.follower
+    w.pres.shutdown()
+    assert w.pres.docked() is None and w.pres.popped("ttrtracker") is None
+    for page in pages:
+        assert shiboken6.isValid(page) and page.parent() is None
+    assert all(fn != w.pres._own_ids for fn in follower._extra_own)
+
+
+def test_no_engine_no_presenter_and_the_stamp_once(qapp, capsys, monkeypatch):
+    assert create_presenter(WebPanels(Settings())) is None
+    monkeypatch.setattr(P, "_stamped", False)
+    web = FakeWebPanels(Settings(), pins={})
+    first = WebPanelsPresenter(web, None, strategy=_Strategy(), focus=Recorder(),
+                               popped_mode="plain")
+    second = WebPanelsPresenter(web, None, strategy=_Strategy(), focus=Recorder(),
+                                popped_mode="plain")
+    out = capsys.readouterr().out
+    assert out.count("[WebPanels] window=") == 1
+    assert "[WebPanels] window=docked=test (recorder) popped=plain" in out
+    for p in (first, second):
+        p.shutdown()
+    web.shutdown()
