@@ -208,8 +208,9 @@ class LaunchpadWindow(QMainWindow):
         # The launcher as the strips' compact launcher sees it.
         from utils.launcher_port import LauncherPort
         self.launcher_port = LauncherPort(self.launch_tab, parent=self)
-        # ToonHQ / TTR Tracker on the strips and in Settings. No engine ships
-        # yet, so the group is not drawn; TTMT_WEB_PANELS_FAKE=1 fakes one.
+        # ToonHQ / TTR Tracker on the strips and in Settings, shown by the
+        # QtWebEngine engine when it can start (TTMT_WEB_PANELS=0: off,
+        # TTMT_WEB_PANELS_FAKE=1: a stand-in engine with no web view).
         from utils.webpanels.panels import create_web_panels
         self.web_panels = create_web_panels(self.settings_manager, parent=self)
         self.strips = self._build_strips()
