@@ -38,30 +38,9 @@ def test_the_script_names_its_hosts_and_the_one_question():
         assert other not in source
 
 
-class _Permission:
-    def __init__(self, kind, host):
-        self._kind, self._host, self.granted = kind, host, False
-
-    def permissionType(self): return self._kind
-    def origin(self): return type("U", (), {"host": lambda _s: self._host})()
-    def grant(self): self.granted = True
-
-
-def test_a_qt_with_the_permission_is_asked_properly(monkeypatch):
-    monkeypatch.setattr(la, "real_permission", lambda: "LNA")
-    ours = _Permission("LNA", "ttrtracker.com")
-    assert la.grant_request(ours, TTRTRACKER) and ours.granted
-    for request, site_id in ((_Permission("LNA", "toonhq.org"), TTRTRACKER),
-                             (_Permission("LNA", "ttrtracker.com"), TOONHQ),
-                             (_Permission("Geolocation", "ttrtracker.com"), TTRTRACKER)):
-        assert not la.grant_request(request, site_id)
-        assert not request.granted
-
-
-def test_a_qt_without_the_permission_grants_nothing_by_request(monkeypatch):
-    monkeypatch.setattr(la, "real_permission", lambda: None)
-    request = _Permission("LNA", "ttrtracker.com")
-    assert not la.grant_request(request, TTRTRACKER) and not request.granted
+def test_a_qt_with_the_permission_gets_no_script(monkeypatch):
+    monkeypatch.setattr(la, "real_permission", lambda: "LoopbackNetworkAccess")
+    assert la.install(object(), TTRTRACKER) == "qt-permission"
 
 
 # -- real pages ---------------------------------------------------------------

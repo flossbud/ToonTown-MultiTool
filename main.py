@@ -2466,6 +2466,9 @@ if __name__ == "__main__":
     # and it runs for the helper renderer too so both processes agree.
     from utils.ui_scale import apply_startup_ui_scale, release_qt_env
     _ui_scale = apply_startup_ui_scale()
+    # QtWebEngine may be selected after the application has started. Its
+    # views need a shared graphics context established before QApplication.
+    QApplication.setAttribute(Qt.AA_ShareOpenGLContexts)
 
     if "--ghost-renderer" in sys.argv:
         # Ghost-renderer helper process (ledger CP17): a dedicated Qt loop
