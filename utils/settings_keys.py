@@ -220,6 +220,12 @@ ARRANGE_WINDOWS_DEFAULT = True
 ARRANGE_MAIN_SCREEN = "arrange_main_screen"
 ARRANGE_MAIN_SCREEN_DEFAULT = ""
 
+# Instant action as a whole: the bolt block on the strips and the taps it
+# asks for. Each toon's own flag is kept underneath (ToonSession, profiles);
+# with this off nothing taps and no strip shows the block.
+INSTANT_ACTION_ENABLED = "instant_action_enabled"
+INSTANT_ACTION_ENABLED_DEFAULT = True
+
 
 def normalize_float_strip_style(raw) -> str:
     """A stored strip style, or the default for anything unknown."""

@@ -88,13 +88,19 @@ class KeysetView:
         return self._km is not None and len(self.entries(game)) < tokens.MAX_SETS
 
 
+def _instant_action_available(session) -> bool:
+    read = getattr(session, "instant_action_available", None)
+    return bool(read()) if callable(read) else True
+
+
 def build_model(toon, *, home: bool, running: bool,
                 keep_alive_available: bool, click_sync_available: bool,
                 keysets: KeysetView, portrait=None,
                 home_open: bool = False, click_sync_state: str = "",
                 click_sync_error: str = "",
                 portrait_frame: tuple = (1.0, 0.0, 0.0, 0.0),
-                web: tuple = ()) -> StripModel:
+                web: tuple = (),
+                instant_action_available: bool = True) -> StripModel:
     """What one toon's strip shows. Pure: same inputs, same model. `web` is
     the web panel emblems, (site id, Button) pairs in strip order (see
     utils/webpanels/state.py)."""
@@ -116,11 +122,12 @@ def build_model(toon, *, home: bool, running: bool,
                     else None),
         click_sync_state=click_sync_state,
         click_sync_error=click_sync_error if click_sync_state == "error" else "",
-        # Instant action is TTR's: a Corporate Clash strip has no block.
+        # Instant action is TTR's: a Corporate Clash strip has no block, and
+        # nor does any strip while it is off app-wide.
         instant_action=(bool(getattr(toon, "instant_action", False))
-                        if toon.game == "ttr" else None),
+                        if toon.game == "ttr" and instant_action_available else None),
         instant_action_note=(getattr(toon, "instant_action_note", "") or ""
-                             if toon.game == "ttr" else ""),
+                             if toon.game == "ttr" and instant_action_available else ""),
         keysets=keysets.visible_numbers(toon.game),
         active=keysets.number_for(toon.game, toon.keyset_id),
         show_add=keysets.can_add(toon.game) or bool(hidden),
@@ -705,6 +712,7 @@ class StripController(QObject):
             running=self._session.is_running(),
             keep_alive_available=self._session.keep_alive_available(),
             click_sync_available=self._session.click_sync_available(),
+            instant_action_available=_instant_action_available(self._session),
             keysets=self._keysets,
             portrait=portrait,
             home_open=self._home_open,

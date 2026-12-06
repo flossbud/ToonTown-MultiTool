@@ -364,8 +364,37 @@ class SettingsSheet(QWidget):
         self._sync_size_row()
 
     def _on_strip_setting(self, key, _value) -> None:
-        if key in (sk.FLOAT_STRIP_SIZE, sk.FLOAT_STRIP_SIZE_CUSTOM):
+        if key in (sk.FLOAT_STRIP_SIZE, sk.FLOAT_STRIP_SIZE_CUSTOM,
+                   sk.INSTANT_ACTION_ENABLED):
             self._strip_setting.emit(key)     # to this thread before touching widgets
+
+    # -- Features: Instant action (the launchpad's own; the classic window
+    # has no Instant action) --
+
+    INSTANT_ACTION_ACCENT = "#2ec4c6"
+    INSTANT_ACTION_HELP = ("Each toon's bolt button on its strip sends the Perform "
+                           "Action key as a quick tap, never held. Toontown "
+                           "Rewritten only.")
+
+    def _add_instant_action(self, card) -> None:
+        card.add_row(self._caption("Instant action"))
+        row = SheetRow("Enable Instant action", self.INSTANT_ACTION_HELP,
+                       is_dark=self._is_dark)
+        self._instant_toggle = SheetToggle(
+            bool(self._sm.get(sk.INSTANT_ACTION_ENABLED, sk.INSTANT_ACTION_ENABLED_DEFAULT)),
+            self.INSTANT_ACTION_ACCENT, is_dark=self._is_dark)
+        self._instant_toggle.setObjectName("instant_action_switch")
+        self._instant_toggle.toggled.connect(
+            lambda v: self._sm.set(sk.INSTANT_ACTION_ENABLED, bool(v)))
+        row.set_control(self._instant_toggle)
+        self._instant_row = row
+        card.add_row(row)
+
+    def _sync_instant_action(self) -> None:
+        on = bool(self._sm.get(sk.INSTANT_ACTION_ENABLED, sk.INSTANT_ACTION_ENABLED_DEFAULT))
+        toggle = getattr(self, "_instant_toggle", None)
+        if toggle is not None and toggle.isChecked() != on:
+            toggle.setChecked(on)
 
     # -- Float strips: the background behind the strips --
 
@@ -449,6 +478,9 @@ class SettingsSheet(QWidget):
         self._reset_strips.apply_theme(self._is_dark)
         for t in (self._hide_toggle, self._tray_toggle):
             t.apply_theme(self._is_dark)
+        if getattr(self, "_instant_row", None) is not None:
+            self._instant_row.apply_theme(self._is_dark)
+            self._instant_toggle.apply_theme(self._is_dark)
         for lbl in self._captions:
             lbl.setStyleSheet(
                 f"QLabel {{ font-size: 10px; font-weight: 700; color: {pal['text_muted']};"
@@ -534,6 +566,8 @@ class SettingsSheet(QWidget):
                 features.add_row(note_label(sink.sub, self._is_dark))
             for row in self._take_rows(card_id):
                 features.add_row(row)
+            if card_id == "click_sync":
+                self._add_instant_action(features)
         lay.addWidget(features)
         self._cards["features"] = features
 
@@ -582,7 +616,9 @@ class SettingsSheet(QWidget):
                             reset_row, hide_row, tray_row]
         # A strip resized by its corner handle while this is open: Strip
         # size shows Custom at once.
-        self._strip_setting.connect(lambda _key: self._sync_size_row())
+        self._strip_setting.connect(
+            lambda key: self._sync_instant_action() if key == sk.INSTANT_ACTION_ENABLED
+            else self._sync_size_row())
         self._sm.on_change(self._on_strip_setting)
         for row in self._strip_rows:
             strips.add_row(row)

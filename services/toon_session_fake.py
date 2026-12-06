@@ -41,6 +41,7 @@ class FakeToonSession(QObject):
     def __init__(self, toons=(), *, running: bool = False,
                  keep_alive_available: bool = True,
                  click_sync_available: bool = True,
+                 instant_action_available: bool = True,
                  parent: QObject | None = None):
         super().__init__(parent)
         self._toons: dict[str, ToonState] = {}
@@ -51,6 +52,7 @@ class FakeToonSession(QObject):
         self._running = bool(running)
         self._keep_alive_available = bool(keep_alive_available)
         self._click_sync_available = bool(click_sync_available)
+        self._instant_action_available = bool(instant_action_available)
         self._profiles: dict[int, dict[int, dict]] = {}
         self._key_event_queue: queue.Queue = queue.Queue()
         self._toon_capture_sink = None
@@ -136,6 +138,9 @@ class FakeToonSession(QObject):
 
     def click_sync_available(self) -> bool:
         return self._click_sync_available
+
+    def instant_action_available(self) -> bool:
+        return self._instant_action_available
 
     @property
     def active_profile(self) -> int:
@@ -288,7 +293,8 @@ class FakeToonSession(QObject):
         self._apply(window_id, fields)
 
     def set_features(self, *, keep_alive_available: bool | None = None,
-                     click_sync_available: bool | None = None) -> None:
+                     click_sync_available: bool | None = None,
+                     instant_action_available: bool | None = None) -> None:
         """An app-wide flag changed. Per-toon toggles are left as they are,
         as in the app: a toon keeps its keep-alive choice while the feature
         is switched off."""
@@ -301,6 +307,10 @@ class FakeToonSession(QObject):
         if (click_sync_available is not None
                 and bool(click_sync_available) != self._click_sync_available):
             self._click_sync_available = bool(click_sync_available)
+            changed = True
+        if (instant_action_available is not None
+                and bool(instant_action_available) != self._instant_action_available):
+            self._instant_action_available = bool(instant_action_available)
             changed = True
         if changed:
             self.features_changed.emit()
