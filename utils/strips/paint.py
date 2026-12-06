@@ -495,7 +495,8 @@ class StripPainter:
     def _glyph(self, p: QPainter, rect: QRectF, kind: str, colour: QColor) -> None:
         s = self.style
         if kind == "keep_alive":
-            glyphs.paint_bolt(p, glyphs.centred_square(rect, s.glyph_bolt), colour)
+            glyphs.paint_stopwatch(p, glyphs.centred_square(rect, s.glyph_stopwatch),
+                                   colour)
         elif kind == "click_sync":
             glyphs.paint_mouse(p, glyphs.centred_square(rect, s.glyph_mouse), colour)
         elif kind == "enable":

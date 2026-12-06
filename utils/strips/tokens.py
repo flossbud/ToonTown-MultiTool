@@ -160,6 +160,7 @@ class StripStyle:
     font_name_px: float = 13.0
     font_set_px: float = 14.0
     glyph_bolt: float = 14.0
+    glyph_stopwatch: float = 16.0
     glyph_mouse: float = 15.0
     glyph_power: float = 15.0
     glyph_plus: float = 13.0
