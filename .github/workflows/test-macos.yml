@@ -97,6 +97,13 @@ jobs:
           set +e
           TTMT_NO_VENV_REEXEC=1 "$APP/Contents/MacOS/ToonTownMultiTool" --self-check
           code=$?
+          # The web panels' browser engine: its helper app has to start in the
+          # merged, signed bundle and render a page. No window is shown.
+          if [ $code -eq 0 ]; then
+            TTMT_NO_VENV_REEXEC=1 "$APP/Contents/MacOS/ToonTownMultiTool" --self-check-web
+            code=$?
+            echo "self-check-web exit=$code"
+          fi
           set -e
           echo "self-check exit=$code" | tee "$DIAG/exit_codes.txt"
           cp -f "$XDG_CACHE_HOME/toontown-multitool/faulthandler.log" "$DIAG/faulthandler.log" 2>/dev/null || true

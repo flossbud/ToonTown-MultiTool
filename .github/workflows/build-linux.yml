@@ -56,6 +56,14 @@ jobs:
             libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-render0 \
             libxcb-shape0 libxcb-shm0 libxcb-sync1 libxcb-util1 libxcb-xfixes0 \
             libxcb-xinerama0 libxcb-xkb1 libxkbcommon0 libxkbcommon-x11-0
+          # What Qt WebEngine (the web panels' browser engine) links on top of
+          # that. PyInstaller can only bundle a library that is installed
+          # here, and its WebEngine hook has to import the module to collect
+          # it. libdrm2 is the one the binary leaves to the host.
+          apt-get -o Acquire::Retries=5 install -y \
+            libnss3 libnspr4 libasound2 libxcomposite1 libxdamage1 libxfixes3 \
+            libxrandr2 libxtst6 libxkbfile1 libxshmfence1 libgbm1 libdrm2 \
+            libgssapi-krb5-2 libexpat1 libatomic1
 
       - uses: actions/checkout@v6
         with:
@@ -86,6 +94,14 @@ jobs:
           /tmp/build-venv/bin/pip install --upgrade pip
           /tmp/build-venv/bin/pip install -r requirements.txt
           /tmp/build-venv/bin/pyinstaller --noconfirm ToonTownMultiTool.spec
+
+      - name: Web engine check on the raw binary
+        # Fails the build when the binary has no usable browser engine. This
+        # container runs as root, where Chromium only starts with its sandbox
+        # off. No window: the offscreen platform.
+        run: |
+          QTWEBENGINE_DISABLE_SANDBOX=1 QT_QPA_PLATFORM=offscreen \
+            dist/ToonTownMultiTool --self-check-web
 
       - name: Upload raw Linux binary
         uses: actions/upload-artifact@v7

@@ -23,7 +23,7 @@ env:
     libxcb1 libxcb-cursor0 libxcb-glx0 libxcb-icccm4 libxcb-image0
     libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-render0
     libxcb-shape0 libxcb-shm0 libxcb-sync1 libxcb-util1 libxcb-xfixes0
-    libxcb-xinerama0 libxcb-xkb1 libxkbcommon0 libxkbcommon-x11-0
+    libxcb-xinerama0 libxcb-xkb1 libxkbcommon0 libxkbcommon-x11-0 libdrm2
 
 jobs:
   test-linux-source:
@@ -162,7 +162,8 @@ jobs:
           pacman -Syu --noconfirm xorg-server-xvfb xorg-fonts-misc glib2 libglvnd dbus \
             fontconfig freetype2 libx11 libxext libxrender libxi libsm libice \
             libxcb xcb-util-cursor xcb-util-image xcb-util-keysyms \
-            xcb-util-renderutil xcb-util-wm libxkbcommon libxkbcommon-x11
+            xcb-util-renderutil xcb-util-wm libxkbcommon libxkbcommon-x11 \
+            libdrm ttf-dejavu
 
       - name: Install host Qt runtime libraries (dnf)
         if: ${{ startsWith(matrix.image, 'fedora') }}
@@ -171,7 +172,7 @@ jobs:
             dbus-libs fontconfig freetype libX11 libX11-xcb libXext libXrender \
             libXi libSM libICE libxcb xcb-util-cursor xcb-util-image \
             xcb-util-keysyms xcb-util-renderutil xcb-util-wm libxkbcommon \
-            libxkbcommon-x11
+            libxkbcommon-x11 libdrm dejavu-sans-fonts
 
       - name: Run self-check via AppImage (extract-and-run)
         run: |
@@ -180,6 +181,14 @@ jobs:
           # without it xvfb-run discards it to /dev/null and an Xvfb startup
           # failure shows only as an opaque "could not connect to display".
           xvfb-run -a -e /dev/stdout ./ToonTownMultiTool-*.AppImage --appimage-extract-and-run --self-check
+
+      - name: Web engine check via AppImage
+        # The AppImage must bring its browser engine with it: this container
+        # has only the host libraries above. Root here, so Chromium's sandbox
+        # is off.
+        run: |
+          QTWEBENGINE_DISABLE_SANDBOX=1 xvfb-run -a -e /dev/stdout \
+            ./ToonTownMultiTool-*.AppImage --appimage-extract-and-run --self-check-web
 
   test-flatpak:
     if: ${{ inputs.include_flatpak }}
@@ -203,6 +212,12 @@ jobs:
       - name: Run self-check via Flatpak
         run: |
           xvfb-run -a flatpak run io.github.flossbud.ToonTownMultiTool --self-check
+
+      - name: Web engine check via Flatpak
+        # Not root, and inside the Flatpak sandbox: the engine as a player
+        # gets it.
+        run: |
+          xvfb-run -a flatpak run io.github.flossbud.ToonTownMultiTool --self-check-web
 
   test-deb:
     runs-on: ubuntu-latest
@@ -250,6 +265,10 @@ jobs:
 
       - name: Run self-check via the installed .deb
         run: xvfb-run -a toontown-multitool --self-check
+
+      - name: Web engine check via the installed .deb
+        # Root in this container, so Chromium's sandbox is off.
+        run: QTWEBENGINE_DISABLE_SANDBOX=1 xvfb-run -a toontown-multitool --self-check-web
 
   test-keyring:
     runs-on: ubuntu-latest

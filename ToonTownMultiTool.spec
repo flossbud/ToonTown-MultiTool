@@ -109,7 +109,12 @@ def _without_unused_web_engine_files(toc, label):
         return toc
     kept, dropped, size = [], 0, 0
     for entry in toc:
-        if _WEB_UNUSED.search(entry[0]):
+        # On macOS every collected framework also gets a top-level link
+        # (QtCharts -> PySide6/Qt/lib/QtCharts.framework/...): a link to a
+        # file left out goes with it, or codesign refuses the bundle.
+        link_to_unused = (len(entry) > 2 and entry[2] == "SYMLINK"
+                          and _WEB_UNUSED.search(str(entry[1])))
+        if _WEB_UNUSED.search(entry[0]) or link_to_unused:
             dropped += 1
             try:
                 size += _os.path.getsize(entry[1])
