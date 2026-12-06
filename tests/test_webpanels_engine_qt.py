@@ -52,19 +52,25 @@ def test_root_on_linux_gets_no_engine_instead_of_a_dead_app(monkeypatch, platfor
         assert engine.create_engine() is None
 
 
-@pytest.mark.parametrize('platform,env,render,backend', [
-    ('linux', {}, 'software', 'software'),
-    ('linux', {'TTMT_WEB_PANELS_GPU': '1'}, 'gpu', None),
-    ('linux', {'QT_QUICK_BACKEND': 'rhi'}, 'gpu', 'rhi'),
-    ('win32', {}, 'gpu', None),
-    ('darwin', {}, 'gpu', None),
-    ('darwin', {'QT_QUICK_BACKEND': 'software'}, 'software', 'software'),
+@pytest.mark.parametrize('platform,env,render,backend,gl', [
+    ('linux', {}, 'software', 'software', 'none'),
+    ('linux', {'QT_XCB_GL_INTEGRATION': 'xcb_egl'}, 'software', 'software', 'xcb_egl'),
+    ('linux', {'TTMT_WEB_PANELS_GPU': '1'}, 'gpu', None, None),
+    ('linux', {'QT_QUICK_BACKEND': 'rhi'}, 'gpu', 'rhi', None),
+    ('win32', {}, 'gpu', None, None),
+    ('darwin', {}, 'gpu', None, None),
+    ('darwin', {'QT_QUICK_BACKEND': 'software'}, 'software', 'software', None),
 ])
-def test_pages_are_drawn_in_software_on_linux(monkeypatch, platform, env, render, backend):
+def test_pages_are_drawn_in_software_on_linux(monkeypatch, platform, env, render, backend, gl):
+    """In software mode on Linux Qt's X11 plugin loads no OpenGL integration:
+    Qt 6.8's engine asks it for a GLX context and ends the app where the
+    display has none to give."""
     monkeypatch.setattr(sys, 'platform', platform)
     env = dict(env)
     assert engine.prepare_rendering(env) == render
     assert env.get('QT_QUICK_BACKEND') == backend
+    assert env.get('QT_XCB_GL_INTEGRATION') == gl
+    assert engine.prepare_rendering(env) == render      # safe to call again
 
 
 class Permission(Enum):

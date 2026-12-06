@@ -2563,8 +2563,12 @@ if __name__ == "__main__":
     # prepare_rendering) and the app must stay away from OpenGL: with this
     # attribute Qt makes a context at start-up, and on a display whose GLX
     # has no usable configuration that alone ends the app ("Could not
-    # initialize GLX"; seen in a bare Fedora 45 container, where the same
-    # binary starts with QT_XCB_GL_INTEGRATION=none).
+    # initialize GLX"; seen in a bare Fedora 45 container). prepare_rendering
+    # also tells Qt's X11 plugin to load no OpenGL integration, which Qt 6.8's
+    # engine would otherwise ask for a context; it has to be said before the
+    # QApplication exists.
+    from utils.webpanels.engine_qt import prepare_rendering
+    prepare_rendering()
     if not sys.platform.startswith("linux") or os.environ.get("TTMT_WEB_PANELS_GPU") == "1":
         QApplication.setAttribute(Qt.AA_ShareOpenGLContexts)
 
