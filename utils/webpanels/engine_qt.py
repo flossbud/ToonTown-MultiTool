@@ -287,7 +287,10 @@ def create_engine(settings=None, parent=None):
     try:
         from PySide6 import QtWebEngineCore as core
         from PySide6.QtWebEngineWidgets import QWebEngineView
-    except (ImportError, OSError):
+    except (ImportError, OSError) as exc:
+        # Say why: on a packaged build this is the only trace of a library
+        # the engine could not find.
+        print(f"[WebPanels] no engine: {type(exc).__name__}: {exc}")
         return None
 
     class PanelPage(core.QWebEnginePage):
