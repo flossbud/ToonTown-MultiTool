@@ -30,6 +30,9 @@ MAIN_HELP = "Where the first toon goes. With more toons than fit, the next scree
 NOW_TITLE = "Arrange now"
 NOW_HELP = "Puts the windows you moved back in the layout, each on the screen it is on."
 NOW_BUTTON = "Arrange now"
+# Wider than this (long monitor names on Windows), the picker goes under
+# the row's text instead of beside it.
+WIDE_PICKER_PX = 240
 
 # Four tiles, stroke 2.3 in a 24 box.
 _TILES = ('<rect x="3" y="3" width="8" height="8" rx="1.5"/>'
@@ -116,6 +119,12 @@ class GameWindowsCard(GroupCard):
     def screen_names(self) -> list[str]:
         return [s.id for s in self._screens]
 
+    def screen_labels(self) -> list[str]:
+        """What the picker shows: the arranger's names for people (Windows:
+        the monitors' own names), else the ids."""
+        label = getattr(self._arranger, "screen_label", None)
+        return [(label(s.id) if label else s.id) or s.id for s in self._screens]
+
     def set_screens(self, screens) -> None:
         """Rebuild the picker for these screens; hide its row with one."""
         screens = list(screens)
@@ -123,12 +132,19 @@ class GameWindowsCard(GroupCard):
             return
         self._screens = screens
         old = self.main_picker
-        picker = SheetSegmented([s.id for s in screens] or ["-"], COLOR,
-                                is_dark=self._is_dark)
+        labels = self.screen_labels() or ["-"]
+        picker = SheetSegmented(labels, COLOR, is_dark=self._is_dark)
+        wide = picker.sizeHint().width() > WIDE_PICKER_PX
+        if wide:                      # under the text, across the row
+            picker.deleteLater()
+            picker = SheetSegmented(labels, COLOR, is_dark=self._is_dark, stretch=True)
         picker.setAccessibleName(MAIN_TITLE)
         picker.setCurrentIndex(chosen_index(screens, self._main()))
         picker.index_changed.connect(self._pick)
-        self.main_row.set_control(picker)
+        if wide:
+            self.main_row.set_full_width_control(picker)
+        else:
+            self.main_row.set_control(picker)
         self.main_picker = picker
         if old is not None:
             old.hide()
