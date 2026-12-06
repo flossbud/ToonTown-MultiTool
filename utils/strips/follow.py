@@ -59,6 +59,7 @@ class StripFollower(QObject):
         self._style = tokens.style_for(style).name
         self._base_scale = scale
         self._size = settings_keys.normalize_float_strip_size(size)
+        self._custom: float | None = None      # a size dragged on a strip
         self._backdrop = backdrop.NONE
         self._backdrop_opacity = settings_keys.FLOAT_STRIP_BACKDROP_OPACITY_DEFAULT
         self._surfaces: dict[str, StripSurface] = {}
@@ -97,9 +98,11 @@ class StripFollower(QObject):
             _stamped = True
             # move=grip: a strip can be dragged by its grip (strip_widget.py).
             # backdrop=: what is drawn behind the row (backdrop.py).
+            # resize=corner: the corner handle scales the strips; places=seat:
+            # a strip's place is kept per toon seat in settings.
             print(f"[Strips] attach={self._strategy.name} style={self._style}"
-                  f" size={self._size} move=grip reach=zone"
-                  f" backdrop={self.backdrop_stamp()}"
+                  f" size={self.size_stamp()} move=grip reach=zone"
+                  f" backdrop={self.backdrop_stamp()} resize=corner places=seat"
                   + (" compositor=none (shaped windows)" if self._strategy.shaped() else ""),
                   flush=True)
         self._tracker.start()
@@ -161,7 +164,7 @@ class StripFollower(QObject):
         surface = self._surfaces.get(wid)
         if surface is None:
             surface = StripSurface(self._strategy, self._backend, self.scale())
-            surface.set_size_policy(self._size, self.scale() / settings_keys.float_strip_size_factor(self._size))
+            surface.set_size_policy(self.factor(), self.base_scale())
             surface.set_style(self._style)
             surface.set_backdrop(self._backdrop, self._backdrop_opacity)
             surface.set_game_window(wid)
@@ -208,24 +211,44 @@ class StripFollower(QObject):
             surface.set_backdrop(kind, opacity)
 
     def size(self) -> str:
+        """The preset picked in Settings."""
         return self._size
+
+    def custom_size(self) -> float | None:
+        """A size dragged on a strip, which wins over the preset; None."""
+        return self._custom
+
+    def factor(self) -> float:
+        return settings_keys.float_strip_factor(self._size, self._custom)
+
+    def size_stamp(self) -> str:
+        if self._custom is None:
+            return self._size
+        return f"custom:{self._custom:.3g}({self._size})"
+
+    def base_scale(self) -> float:
+        """The true-size scale every size factor multiplies."""
+        if self._base_scale is None:
+            return strip_scale()
+        return float(self._base_scale)
 
     def scale(self) -> float:
         """Configured maximum scale; a narrow strip may step down a preset."""
-        factor = settings_keys.float_strip_size_factor(self._size)
-        if self._base_scale is None:
-            return strip_scale(size=self._size)
-        return float(self._base_scale) * factor
+        return self.base_scale() * self.factor()
 
-    def set_size(self, name: str) -> None:
-        """Small, medium or large, applied to every strip where it stands."""
+    def set_size(self, name: str, custom=None) -> None:
+        """Small, medium or large, and a size dragged on a strip (None:
+        the preset), applied to every strip where it stands."""
         size = settings_keys.normalize_float_strip_size(name)
-        if size == self._size:
+        custom = settings_keys.normalize_float_strip_size_custom(custom)
+        if (size, custom) == (self._size, self._custom):
             return
-        self._size = size
-        scale = self.scale()
+        self._size, self._custom = size, custom
+        if self._running:
+            print(f"[Strips] size={self.size_stamp()}", flush=True)
+        factor, base = self.factor(), self.base_scale()
         for surface in self._surfaces.values():
-            surface.set_size_policy(size, scale / settings_keys.float_strip_size_factor(size))
+            surface.set_size_policy(factor, base)
 
     def own_window_ids(self) -> list[int]:
         ids = [int(s.winId()) for s in self._surfaces.values() if s.isVisible()]

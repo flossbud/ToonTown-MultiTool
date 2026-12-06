@@ -8,9 +8,10 @@ remap would drop the tie to the game window and land on top of the stack.
 """
 from __future__ import annotations
 
+import math
 import os
 
-from PySide6.QtCore import (QEasingCurve, QPoint, QPointF, QRect, QSize, Qt,
+from PySide6.QtCore import (QEasingCurve, QPoint, QPointF, QRect, QRectF, QSize, Qt,
                             QTimer, QVariantAnimation, Signal)
 from PySide6.QtGui import QRegion
 from PySide6.QtWidgets import QWidget
@@ -74,6 +75,13 @@ class StripSurface(QWidget):
     # The player moved the strip (a drag step or the reset slide), as
     # opposed to its game window moving: gated platforms re-gate at once.
     moved_by_player = Signal()
+    # The player is done placing it (a drag let go, a reset finished): where
+    # it is now is worth keeping (place_on_client()).
+    place_settled = Signal()
+    # The player let go of the corner handle at this size factor, or
+    # double-clicked it (back to the size in Settings).
+    resized_by_player = Signal(float)
+    size_reset_requested = Signal()
 
     # Read by the macOS backend when it picks a window level: anything that
     # is not the cluster's type gets the floating panel level.
@@ -97,9 +105,15 @@ class StripSurface(QWidget):
         self.strip = StripWidget(self)
         self.strip.move(0, 0)
         self.strip.set_scale(strip_scale() if scale is None else scale)
-        self._size_policy: tuple[str, float] | None = None
-        self._effective_size: str | None = None
+        # The size: the largest factor it may be drawn at and the true-size
+        # base scale (None: a fixed scale), and the factor it is drawn at
+        # (a narrow game window may step it down).
+        self._size_policy: tuple[float, float] | None = None
+        self._effective: float | None = None
         self._sizing = False
+        # A resize by the corner handle: (base, the fixed point, the box's
+        # corner, the grab offset, the top-left kept for a moved strip).
+        self._resize: tuple | None = None
 
         self._game_wid: str | None = None
         self._client: tuple | None = None      # native client rect, if placed
@@ -120,6 +134,10 @@ class StripSurface(QWidget):
         self.strip.drag_moved.connect(self._drag_moved)
         self.strip.drag_finished.connect(self._drag_finished)
         self.strip.reset_requested.connect(self.reset_place)
+        self.strip.resize_started.connect(self._resize_started)
+        self.strip.resize_moved.connect(self._resize_moved)
+        self.strip.resize_finished.connect(self._resize_finished)
+        self.strip.size_reset_requested.connect(self.size_reset_requested)
         self._slide = QVariantAnimation(self)
         self._slide.setDuration(RESET_SLIDE_MS)
         self._slide.setEasingCurve(QEasingCurve.OutCubic)
@@ -154,36 +172,54 @@ class StripSurface(QWidget):
         """A new strip size: same place on the game window, larger or
         smaller around the row's centre."""
         self._size_policy = None
-        self._effective_size = None
+        self._effective = None
         self.strip.set_scale(scale)
         self._fit()
 
-    def set_size_policy(self, maximum: str, base_scale: float) -> None:
-        """Configured size is a maximum; a narrow client may use a lower preset."""
-        maximum = settings_keys.normalize_float_strip_size(maximum)
-        policy = (maximum, float(base_scale))
+    def set_size_policy(self, maximum, base_scale: float) -> None:
+        """The size picked (a preset name, or a factor: a size dragged on a
+        strip) is a maximum; a narrow client may use a lower preset."""
+        if isinstance(maximum, str):
+            maximum = settings_keys.float_strip_size_factor(maximum)
+        policy = (float(maximum), float(base_scale))
         if policy == self._size_policy:
             return
         self._size_policy = policy
-        if self._effective_size is None:
-            self._effective_size = maximum
+        if self._effective is None:
+            self._effective = policy[0]
         if self._client is None:
-            self._set_effective_scale(maximum, base_scale * settings_keys.float_strip_size_factor(maximum))
+            self._set_effective_scale(policy[0], policy[1] * policy[0])
         self._fit()
 
-    def _set_effective_scale(self, name: str, scale: float) -> None:
+    def size_factor(self) -> float | None:
+        """The factor the strip is drawn at now (None: a fixed scale)."""
+        return self._effective
+
+    @staticmethod
+    def size_label(factor: float | None) -> str:
+        """A factor as the log names it: a preset, or custom:<factor>."""
+        if factor is None:
+            return "None"
+        for name, f in settings_keys.FLOAT_STRIP_SIZE_FACTORS.items():
+            if abs(f - factor) < 1e-6:
+                return name
+        return f"custom:{factor:.3g}"
+
+    def _set_effective_scale(self, factor: float, scale: float, quiet: bool = False) -> None:
         if abs(self.strip.scale() - scale) < 1e-6:
-            self._effective_size = name
+            self._effective = factor
             return
-        previous = self._effective_size
+        previous = self._effective
         self._sizing = True
         try:
             self.scale_changing.emit()
             self.strip.set_scale(scale)
-            self._effective_size = name
+            self._effective = factor
         finally:
             self._sizing = False
-        print(f"[Strips] window={self._game_wid} size {previous} -> {name}", flush=True)
+        if not quiet:
+            print(f"[Strips] window={self._game_wid} size {self.size_label(previous)}"
+                  f" -> {self.size_label(factor)}", flush=True)
 
     def _fit(self) -> None:
         """The strip changed size: keep it centred where it was placed."""
@@ -245,12 +281,12 @@ class StripSurface(QWidget):
         client = self.client_logical()
         if client is None:
             return
-        if self._size_policy is not None:
+        if self._size_policy is not None and self._resize is None:
             maximum, base = self._size_policy
-            name = L.fitted_size(self.strip.model(), self.strip.style_name(), maximum,
-                                 self._effective_size, client.width(), base,
-                                 self.devicePixelRatioF() or 1.0)
-            self._set_effective_scale(name, base * settings_keys.float_strip_size_factor(name))
+            factor = L.fitted_factor(self.strip.model(), self.strip.style_name(), maximum,
+                                     self._effective, client.width(), base,
+                                     self.devicePixelRatioF() or 1.0)
+            self._set_effective_scale(factor, base * factor)
         k = self.strip.scale()
         # Client width in strip design px decides the narrow collapse.
         self.strip.set_client_width(client.width() / k)
@@ -285,6 +321,7 @@ class StripSurface(QWidget):
         if self.strip.motion_reduced() or client is None or not self.is_presented():
             self.set_place(None)
             self.moved_by_player.emit()
+            self.place_settled.emit()
             return
         box = self.strip.box_size()
         x, y = P.box_origin(client, self.strip.row_size().width(), box.width(),
@@ -316,6 +353,7 @@ class StripSurface(QWidget):
         self._place = None              # exactly the default, not its fractions
         self._apply_geometry()
         self.moved_by_player.emit()
+        self.place_settled.emit()
 
     def is_dragging(self) -> bool:
         return self._drag is not None
@@ -362,6 +400,122 @@ class StripSurface(QWidget):
         self._drag = None
         self.dragging_changed.emit(False)
         self.geometry_applied.emit()        # hangers anchor to the new place
+        self.place_settled.emit()
+
+    # -- resized by the player ---------------------------------------------
+
+    def is_resizing(self) -> bool:
+        return self._resize is not None
+
+    def _resize_started(self, press: QPointF) -> None:
+        """A drag on the corner handle: the whole strip scales so the
+        handle stays under the pointer. A moved strip keeps its top-left
+        where it is; one at the default place stays at the default (top
+        centre), growing both ways."""
+        if self.client_logical() is None or self._drag is not None:
+            return
+        if self.is_sliding():
+            self._slide.stop()
+            self._slide_from = self._slide_to = None
+        base = (self._size_policy[1] if self._size_policy is not None
+                else self.strip.scale())
+        box = QRectF(self.box_rect())
+        corner = box.bottomRight()
+        if self._place is None:
+            off = self.strip.row_offset()
+            fixed = QPointF(self.x() + off.x() + self.strip.row_size().width() / 2.0,
+                            box.top())
+        else:
+            fixed = box.topLeft()
+        self._resize = (base, fixed, corner, QPointF(press) - corner,
+                        box.topLeft() if self._place is not None else None)
+        self.dragging_changed.emit(True)
+
+    def _resize_cap(self, base: float) -> float:
+        """The largest factor the strip may be dragged to on this client."""
+        client = self.client_logical()
+        hi = settings_keys.FLOAT_STRIP_SIZE_CUSTOM_MAX
+        lo = settings_keys.FLOAT_STRIP_SIZE_CUSTOM_MIN
+        if client is None:
+            return hi
+        return max(lo, L.largest_fitting_factor(
+            self.strip.model(), self.strip.style_name(), client.width(), base,
+            self.devicePixelRatioF() or 1.0, lo, hi))
+
+    def _resize_factor(self, base: float, fixed: QPointF, corner: QPointF,
+                       want: QPointF, centred: bool, client_width: float) -> float:
+        """The size factor that brings the box's corner nearest `want`
+        along the line the drag started on (fixed point to corner), between
+        the smallest size and the largest that fits the client. Sizes are
+        not proportional (every block snaps to the device grid), so the
+        corner's reach is measured at each candidate, by bisection."""
+        lo = settings_keys.FLOAT_STRIP_SIZE_CUSTOM_MIN
+        hi = self._resize_cap(base)
+        v = corner - fixed
+        length = math.hypot(v.x(), v.y())
+        if length <= 0.0:
+            return lo
+        ux, uy = v.x() / length, v.y() / length
+        d = want - fixed
+        target = d.x() * ux + d.y() * uy
+
+        def reach(factor: float) -> float:
+            w, h, row = self.strip.box_size_at(base * factor, client_width)
+            # From the row's top centre (a strip at the default place grows
+            # both ways) or from the box's top-left.
+            return ((w - row / 2.0) if centred else w) * ux + h * uy
+
+        # On whole thousandths, the precision the size is kept at: a factor
+        # rounded after the search could fall back across a pixel step.
+        lo_i, hi_i = int(math.ceil(lo * 1000 - 1e-6)), int(math.floor(hi * 1000 + 1e-6))
+        if hi_i <= lo_i:
+            return lo_i / 1000.0
+        if reach(hi_i / 1000.0) <= target:
+            return hi_i / 1000.0
+        if reach(lo_i / 1000.0) >= target:
+            return lo_i / 1000.0
+        while hi_i - lo_i > 1:
+            mid = (lo_i + hi_i) // 2
+            if reach(mid / 1000.0) < target:
+                lo_i = mid
+            else:
+                hi_i = mid
+        a, b = lo_i / 1000.0, hi_i / 1000.0
+        return a if target - reach(a) <= reach(b) - target else b
+
+    def _resize_moved(self, pointer: QPointF) -> None:
+        client = self.client_logical()
+        if self._resize is None or client is None:
+            return
+        base, fixed, corner, grab, top_left = self._resize
+        factor = round(self._resize_factor(base, fixed, corner,
+                                           QPointF(pointer) - grab, top_left is None,
+                                           client.width()), 3)
+        self._size_policy = (factor, base)
+        self._set_effective_scale(factor, base * factor, quiet=True)
+        if top_left is not None:
+            box = self.strip.box_size()
+            self._place = P.place_for(client, box.width(), box.height(),
+                                      top_left.x(), top_left.y())
+        self._apply_geometry()
+        # The strip changed size: cut the window's shape and input again
+        # (the grip stays shown throughout, so nothing else would).
+        self._present()
+        self.moved_by_player.emit()
+
+    def _resize_finished(self) -> None:
+        if self._resize is None:
+            return
+        self._resize = None
+        factor = self._effective if self._effective is not None else 1.0
+        self._apply_geometry()
+        self._present()
+        self.dragging_changed.emit(False)
+        self.geometry_applied.emit()
+        print(f"[Strips] window={self._game_wid} resized by the player to"
+              f" {self.size_label(factor)}", flush=True)
+        self.resized_by_player.emit(float(factor))
+        self.place_settled.emit()
 
     @property
     def strategy(self) -> AttachStrategy:
