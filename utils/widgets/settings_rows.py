@@ -1111,26 +1111,8 @@ class SettingsRowsMixin:
     def _show_keep_alive_warning_dialog(self) -> bool:
         """Returns True if the user clicked Enable, False otherwise. Factored
         so tests can monkeypatch."""
-        box = QMessageBox(self._dialog_window())
-        box.setIcon(QMessageBox.Warning)
-        box.setWindowTitle("Enable Keep-Alive?")
-        box.setText(
-            "Keep-Alive sends periodic input to your toon windows even while "
-            "you are not actively playing.\n\n"
-            "Both Toontown Rewritten and Corporate Clash prohibit automation "
-            "tools of this kind in their Terms of Service. Use of Keep-Alive, "
-            "particularly in public areas of either game, may result in "
-            "warnings, account suspension, or permanent termination at the "
-            "discretion of those games' moderation teams.\n\n"
-            "ToonTown MultiTool is provided as-is and accepts no responsibility "
-            "for any consequences arising from its use."
-        )
-        enable_btn = box.addButton("Enable", QMessageBox.DestructiveRole)
-        cancel_btn = box.addButton("Cancel", QMessageBox.RejectRole)
-        box.setDefaultButton(cancel_btn)
-        box.setEscapeButton(cancel_btn)
-        box.exec()
-        return box.clickedButton() is enable_btn
+        from utils.widgets.keep_alive_consent import ask_keep_alive_consent
+        return ask_keep_alive_consent(self._dialog_window())
 
     def _on_keep_alive_action_changed(self, i: int):
         if i < len(self._ka_actions):
