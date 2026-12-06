@@ -247,6 +247,35 @@ def refused_here(environ=None):
     return None
 
 
+RENDER_ENV = "TTMT_WEB_PANELS_GPU"
+
+
+def prepare_rendering(environ=None):
+    """Choose how pages are drawn, before anything of the engine exists, and
+    say which: "software" or "gpu".
+
+    On Linux the pages are drawn in software. Chromium ends the whole
+    process when its GPU set-up fails, and that is not something a check
+    beforehand can rule out: on an X display without GLX, Qt itself still
+    makes a working OpenGL context (through EGL) and Qt 6.11's engine then
+    aborts with "GLOzone not found"; on a display that has GLX but no usable
+    configuration, Qt 6.8's aborts with "Could not initialize GLX". With Qt
+    Quick's software backend the engine never sets a GPU up, so neither can
+    happen, and a window that gets a page keeps its plain surface. The two
+    sites are small, mostly static pages.
+
+    TTMT_WEB_PANELS_GPU=1 asks for GPU drawing on Linux; a QT_QUICK_BACKEND
+    already in the environment is left alone. Windows and macOS keep Qt's
+    default."""
+    environ = os.environ if environ is None else environ
+    if not sys.platform.startswith("linux"):
+        return "software" if environ.get("QT_QUICK_BACKEND") == "software" else "gpu"
+    if environ.get(RENDER_ENV) == "1":
+        return "software" if environ.get("QT_QUICK_BACKEND") == "software" else "gpu"
+    environ.setdefault("QT_QUICK_BACKEND", "software")
+    return "software" if environ["QT_QUICK_BACKEND"] == "software" else "gpu"
+
+
 def create_engine(settings=None, parent=None):
     """Return the real controller, or None if the optional bindings cannot load
     or the engine must not be started here (refused_here)."""
@@ -254,6 +283,7 @@ def create_engine(settings=None, parent=None):
     if reason:
         print(f"[WebPanels] no engine: {reason}")
         return None
+    render = prepare_rendering()
     try:
         from PySide6 import QtWebEngineCore as core
         from PySide6.QtWebEngineWidgets import QWebEngineView
@@ -284,4 +314,6 @@ def create_engine(settings=None, parent=None):
                 return super().chooseFiles(mode, old_files, accepted_mimes)
             return []
 
-    return QtWebPanels(settings, parent, core, QWebEngineView, PanelPage)
+    panels = QtWebPanels(settings, parent, core, QWebEngineView, PanelPage)
+    panels.engine_stamp += f" render={render}"
+    return panels
