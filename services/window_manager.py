@@ -52,6 +52,11 @@ class WindowManager(QObject):
         # so self-focus is detected by frontmost PID instead.
         self._self_frontmost = False
         self._detection_enabled = False
+        # While game windows are arranged (utils/arrange), the list is in
+        # LAUNCH ORDER instead of on-screen cell order: arranging moves the
+        # windows, and a list that followed them would renumber every toon.
+        self._launch_mode = False
+        self._launch_order: list[str] = []
 
         self._lock = threading.Lock()
         self._running = False
@@ -88,6 +93,23 @@ class WindowManager(QObject):
             snapshot = list(self.ttr_window_ids)
         if had_ids:
             self.window_ids_updated.emit(snapshot)
+
+    def set_launch_order(self, on: bool) -> None:
+        """On: the window list keeps first-seen order (the windows there
+        now keep today's order; a new window goes last), and slot_cells
+        still says which 2x2 cell each of the first four slots is in. Off:
+        the list follows the on-screen cells again. Applied on the next
+        detection pass."""
+        with self._lock:
+            on = bool(on)
+            if on == self._launch_mode:
+                return
+            self._launch_mode = on
+            self._launch_order = list(self.ttr_window_ids) if on else []
+
+    def launch_order(self) -> bool:
+        with self._lock:
+            return self._launch_mode
 
     def stop(self):
         self._running = False
@@ -317,6 +339,8 @@ class WindowManager(QObject):
                 wids = []
 
         ordered, slot_cells = self._assign_cells_to_wids(wids)
+        if self.launch_order():
+            ordered, slot_cells = self._launch_ordered(ordered)
         new_ids = ordered[:16]
 
         with self._lock:
@@ -389,6 +413,40 @@ class WindowManager(QObject):
         while len(slot_cells) < 4:  # belt: placed+empty already == 4
             slot_cells.append(len(slot_cells))
         return ordered, slot_cells
+
+    def _launch_ordered(self, cell_ordered):
+        """``(ordered, slot_cells)`` in launch order: the windows already
+        known keep their places, new ones follow in today's (cell) order;
+        slot_cells from where the first four windows are on screen."""
+        with self._lock:
+            keep = [w for w in self._launch_order if w in cell_ordered]
+            ordered = keep + [w for w in cell_ordered if w not in keep]
+            if self._launch_mode:
+                self._launch_order = list(ordered)
+        return ordered, self._slot_cells_for(ordered)
+
+    def _slot_cells_for(self, ordered):
+        """The 2x2 cell (0=TL, 1=TR, 2=BL, 3=BR) of each of the first four
+        windows in ``ordered``, matched from their on-screen centres; slots
+        with no window, or no geometry, take the free cells in order. With
+        ``ordered`` sorted by cell this is what _assign_cells_to_wids gives."""
+        backend = _geometry_backend()
+        slots: list = [None, None, None, None]
+        known, centers = [], []
+        for i, w in enumerate(ordered[:4]):
+            try:
+                g = backend.get_window_geometry(w)
+            except Exception:
+                g = None
+            if g is not None:
+                x, y, cw, ch = g
+                known.append(i)
+                centers.append((x + cw // 2, y + ch // 2))
+        for i, cell in zip(known, assign_window_cells(centers)):
+            if cell is not None and cell >= 0:
+                slots[i] = cell
+        free = [c for c in range(4) if c not in slots]
+        return [c if c is not None else free.pop(0) for c in slots]
 
     def _order_wids_by_cell(self, wids):
         """Detected window ids ordered by 2x2 cluster cell (just the ordered ids;
