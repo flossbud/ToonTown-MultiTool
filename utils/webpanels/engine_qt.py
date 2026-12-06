@@ -32,7 +32,7 @@ import shutil
 import sys
 import time
 
-from PySide6.QtCore import Qt, QUrl, qVersion
+from PySide6.QtCore import QCoreApplication, QEventLoop, Qt, QUrl, qVersion
 from PySide6.QtGui import QDesktopServices
 from shiboken6 import delete, isValid
 
@@ -64,6 +64,7 @@ class _Tab:
 
 
 _ERASE_TRIES = 20      # 50 ms apart: a second at most
+_HANG_UP_MS = 600      # how long a page going away waits for the game to hang up
 
 
 class _ByInstance(dict):
@@ -220,34 +221,77 @@ class QtWebPanels(WebPanels):
         return profile
 
     def _game_port(self, key):
-        """(does the controller bind instances to games, this one's port)."""
+        """The Companion port this instance's page may reach: its own toon's
+        game (None while unknown), or any when the controller knows no
+        ports."""
         ask = getattr(self, "game_port", None)
         if not callable(ask):
-            return False, None       # a controller that knows no ports: unbound
+            return local_access.ANY_GAME
         try:
             port = ask(key)
         except Exception:  # noqa: BLE001
             port = None
-        return True, (int(port) if port else None)
+        return int(port) if port else None
 
     def _bind(self, key, page):
         """Each instance's page reaches only the game of its own toon."""
-        binds, port = self._game_port(key)
-        if binds and local_access.bind_game_port(page, site_of(key), port):
+        port = self._game_port(key)
+        if local_access.bind_game_port(page, site_of(key), port):
             self._bound[key] = port
+
+    def _hang_up(self, keys):
+        """Close these pages' connections to the game with the WebSocket
+        closing handshake, and wait (briefly) for the game's answer.
+
+        Games have gone deaf to every program when MultiTool quit with
+        tracker pages connected (utils/webpanels/local_access.py). Left to
+        itself the engine says goodbye on its own schedule and does not
+        wait; here the page closes each socket and nothing is torn down
+        until the game has answered or the wait is over. Every way a
+        tracker page can go passes through here first."""
+        pending = {}
+        for key in keys:
+            tab = self._tabs.get(key)
+            if (tab is not None and tab.has_document and isValid(tab.page)
+                    and local_access.needs_local_access(site_of(key))):
+                pending[key] = None                 # not answered yet
+                tab.page.runJavaScript(local_access.HANG_UP, 0,
+                                       partial(self._still_open, pending, key))
+        deadline = time.monotonic() + _HANG_UP_MS / 1000.0
+        loop = QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents
+        while pending and time.monotonic() < deadline:
+            QCoreApplication.processEvents(loop, 10)
+            for key, left in list(pending.items()):
+                tab = self._tabs.get(key)
+                if left == 0 or tab is None or not isValid(tab.page):
+                    del pending[key]
+                elif left is not None:              # asked; look again
+                    pending[key] = None
+                    tab.page.runJavaScript(local_access.STILL_OPEN, 0,
+                                           partial(self._still_open, pending, key))
+            time.sleep(0.005)
+        if pending:
+            print(f"[WebPanels] the game did not hang up in {_HANG_UP_MS} ms: "
+                  + ", ".join(sorted(str(k) for k in pending)))
+
+    @staticmethod
+    def _still_open(pending, key, count):
+        if key in pending:
+            pending[key] = int(count or 0)
 
     def _game_port_changed(self, key):
         """The game on this instance's strip got, lost or changed its
         Companion port: later loads are bound to it, and a page that is
         already there is told and loaded again so it looks for the game."""
         tab = self._tabs.get(key)
-        binds, port = self._game_port(key)
-        if tab is None or not binds or self._bound.get(key, "unbound") == port:
+        port = self._game_port(key)
+        if tab is None or self._bound.get(key, "unbound") == port:
             return
         if not local_access.bind_game_port(tab.page, site_of(key), port):
             return
         self._bound[key] = port
         if tab.has_document:
+            self._hang_up([key])
             tab.page.runJavaScript(local_access.set_game_port_source(port))
             tab.page.triggerAction(tab.page.WebAction.Reload)
 
@@ -317,7 +361,9 @@ class QtWebPanels(WebPanels):
         if self._tabs.get(key) is tab:
             tab.page.load(QUrl(site(sid).start_url))
 
-    def _release(self, key):
+    def _release(self, key, hung_up=False):
+        if not hung_up:
+            self._hang_up([key])
         tab = self._tabs.pop(key, None)
         self._bound.pop(key, None)
         if tab and isValid(tab.view):
@@ -341,8 +387,10 @@ class QtWebPanels(WebPanels):
         if not is_site(site_id) or self._closed:
             return
         self._pending_clear.add(site_id)
-        for key in [k for k in self._tabs if site_of(k) == site_id]:
-            self._release(key)
+        keys = [k for k in self._tabs if site_of(k) == site_id]
+        self._hang_up(keys)
+        for key in keys:
+            self._release(key, hung_up=True)
         self._release_profile(site_id)
         try:
             self._root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -354,9 +402,10 @@ class QtWebPanels(WebPanels):
     def shutdown(self):
         if self._closed:
             return
+        self._hang_up(list(self._tabs))      # before anything is torn down
         super().shutdown()
         for key in list(self._tabs):
-            self._release(key)
+            self._release(key, hung_up=True)
         for sid in list(self._profiles):
             self._release_profile(sid)
 

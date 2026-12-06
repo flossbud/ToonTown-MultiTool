@@ -103,6 +103,12 @@ def script_source(hosts: Iterable[str]) -> str:
 
 GAME_PORT_SCRIPT = "ttmt-game-port"
 GAME_PORT_VARIABLE = "__ttmtGamePort"
+ANY_GAME = "any"       # a page bound to no particular game: every port goes through
+
+# Run in a page: hang up on the game (returns how many sockets were open), and
+# how many are still open. See game_port_script().
+HANG_UP = "(window.__ttmtHangUp ? window.__ttmtHangUp() : 0)"
+STILL_OPEN = "(window.__ttmtGameSockets ? window.__ttmtGameSockets() : 0)"
 
 
 def game_port_script(hosts: Iterable[str], port) -> str:
@@ -113,8 +119,16 @@ def game_port_script(hosts: Iterable[str], port) -> str:
     The tracker's page opens every port from 1547 to 1554 at once and keeps
     whatever answers, so each toon's copy of the page would track every
     game. Bound like this, a toon's copy tracks that toon's game and
-    nothing else. ``port`` None binds the page to no game. The app changes
-    the port of a live page through window.__ttmtGamePort."""
+    nothing else. ``port`` None binds the page to no game, ANY_GAME to none
+    in particular. The app changes the port of a live page through
+    window.__ttmtGamePort.
+
+    The script also keeps count of the page's sockets to the game, so the app
+    can hang up before a page goes and wait for the game's answer (HANG_UP,
+    STILL_OPEN). Seen live, 2026-12-06: both games of a session stopped
+    accepting connections, from every program and until they were
+    restarted, the second MultiTool quit with a tracker page connected to
+    each. How a client leaves is the one thing in that MultiTool controls."""
     hosts = [h.lower() for h in hosts]
     return """(() => {
   const hosts = %s;
@@ -148,10 +162,22 @@ def game_port_script(hosts: Iterable[str], port) -> str:
     send() { throw new DOMException('Still in CONNECTING state.', 'InvalidStateError'); }
     close() { this.readyState = 3; }
   }
+  const open = new Set();
+  window.__ttmtGameSockets = () => open.size;
+  window.__ttmtHangUp = () => {
+    const n = open.size;
+    for (const socket of Array.from(open)) { try { socket.close(1000); } catch (e) {} }
+    return n;
+  };
   function Bound(url, protocols) {
     const port = localPort(url);
-    if (port !== null && port !== window.%s) return new Refused(url);
-    return protocols === undefined ? new Real(url) : new Real(url, protocols);
+    if (port === null) return protocols === undefined ? new Real(url) : new Real(url, protocols);
+    const bound = window.%s;
+    if (bound !== 'any' && port !== bound) return new Refused(url);
+    const socket = protocols === undefined ? new Real(url) : new Real(url, protocols);
+    open.add(socket);
+    socket.addEventListener('close', () => open.delete(socket));
+    return socket;
   }
   Bound.prototype = Real.prototype;
   for (const k of ['CONNECTING', 'OPEN', 'CLOSING', 'CLOSED']) {
@@ -159,8 +185,13 @@ def game_port_script(hosts: Iterable[str], port) -> str:
   }
   window.WebSocket = Bound;
 })();
-""" % (json.dumps(hosts), GAME_PORT_VARIABLE,
-       "null" if port is None else int(port), GAME_PORT_VARIABLE)
+""" % (json.dumps(hosts), GAME_PORT_VARIABLE, _port_literal(port), GAME_PORT_VARIABLE)
+
+
+def _port_literal(port) -> str:
+    if port is None:
+        return "null"
+    return json.dumps(ANY_GAME) if port == ANY_GAME else str(int(port))
 
 
 def bind_game_port(page, site_id: str, port) -> bool:
@@ -186,7 +217,7 @@ def bind_game_port(page, site_id: str, port) -> bool:
 
 def set_game_port_source(port) -> str:
     """JavaScript that gives a loaded page its new port."""
-    return "window.%s = %s;" % (GAME_PORT_VARIABLE, "null" if port is None else int(port))
+    return "window.%s = %s;" % (GAME_PORT_VARIABLE, _port_literal(port))
 
 
 def real_permission():
