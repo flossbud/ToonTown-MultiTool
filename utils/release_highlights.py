@@ -1,13 +1,13 @@
-"""Structured release notes: three highlights and a list of fixes.
+"""Structured release notes: up to three highlights and a list of fixes.
 
-The update sheet and the What's new sheet show three highlights (a title of
+The update sheet and the What's new sheet show up to three highlights (a title of
 one to three words and one sentence) and a count of fixes, not the raw
 release markdown. The structure is authored once per release, in
 ``assets/whats_new.json``:
 
     {
       "version": "v0.8.0-alpha.2",
-      "highlights": [{"title": "Light theme", "text": "One sentence."}, ...],
+      "highlights": [{"title": "Logs console", "text": "One sentence."}, ...],
       "fixes": ["One line per fix.", ...]
     }
 

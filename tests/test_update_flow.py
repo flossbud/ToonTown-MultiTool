@@ -117,7 +117,7 @@ def test_the_shipped_file_round_trips_through_the_body_block():
     path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                         "assets", "whats_new.json")
     shipped = release_highlights.from_file(path)
-    assert shipped and len(shipped.highlights) == 3 and shipped.version.startswith("v")
+    assert shipped and 1 <= len(shipped.highlights) <= 3 and shipped.version.startswith("v")
     again = release_highlights.from_release_body(release_highlights.body_block(path))
     assert again.highlights == shipped.highlights and again.fix_count == shipped.fix_count
 

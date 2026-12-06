@@ -2,10 +2,6 @@
   "version": "v0.8.0-alpha.2",
   "highlights": [
     {
-      "title": "Light theme",
-      "text": "The whole interface now follows your system when it is set to light. Dark mode looks exactly as before."
-    },
-    {
       "title": "Logs console",
       "text": "Every part of the app in one live console, with each line tagged by source and severity."
     },

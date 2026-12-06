@@ -256,6 +256,24 @@ def test_whats_new_pages_through_the_highlights(standin):
     assert not sheet.is_open() and closed == ["whats_new"]
 
 
+def test_whats_new_with_two_highlights_has_two_pages(standin):
+    """A release may have fewer than three highlights (the shipped file has
+    two): the sheet counts and pages what there is."""
+    notes = release_highlights._parse({**NOTES, "highlights": NOTES["highlights"][1:]})
+    closed = []
+    standin.sheet.closed.connect(closed.append)
+    standin.sheet.show_whats_new(notes, "https://example.invalid/tag")
+    sheet = standin.sheet
+    assert sheet.texts()[:3] == ["New in v0.8.0-alpha.2 \u00b7 1 of 2", "Logs console",
+                                 "One live console."]
+    {c.text(): c for c in sheet.stage.copy.controls()}["Next"].click()
+    assert sheet.page() == 1 and "Feature discovery" in sheet.texts()
+    assert "Next" not in {c.text() for c in sheet.stage.copy.controls()}
+    {c.text(): c for c in sheet.stage.copy.controls()}["Got it"].click()
+    _settle(sheet)
+    assert not sheet.is_open() and closed == ["whats_new"]
+
+
 # ── In the real window ─────────────────────────────────────────────────────
 
 
