@@ -1,0 +1,582 @@
+"""Keeps the game windows arranged: one fills the main screen, two share
+it, and so on (utils/arrange/layout.py says where; a backend moves them).
+
+Two parts:
+
+- ArrangeCore holds every rule and calls the backend directly. It has no
+  thread and no Qt: the clock and the sleep are injected, so a test drives
+  it with a fake backend and a fake clock.
+- WindowArranger is the Qt side the launchpad starts. It runs the core on
+  its own worker thread (an X round trip can stall under Wayland, so never
+  on the GUI thread) and feeds it the window list, the two settings and
+  "Arrange now".
+
+Windows are kept in LAUNCH ORDER: the order the window manager reports them
+in (services/window_manager.py keeps first-seen order while arranging is on,
+so the list does not follow the windows around as they move).
+
+A pass = arrange() over the windows that take part, then a move for every
+window that is not already where it goes. Passes run on: a window appearing
+or going, the screens changing, the switch turned on, the main screen
+changing, Arrange now. They wait DEBOUNCE_S after the last such event and
+while a pointer button is down (at most POINTER_WAIT_S).
+
+After a move the window is read until two reads SETTLE_STEP_S apart agree
+(at most SETTLE_MAX_S) and THAT is where it is expected to stay: a window
+manager may clamp a size. A window that is not where it was asked for is
+asked once more (frame extents can arrive late); if it still has not moved
+at all, it is left alone until the next pass. A window manager that refuses
+is not fought.
+
+Fullscreen windows are never touched. A maximized one is unmaximized and
+placed. A minimized one is placed, unchecked.
+
+A window the player moves (TICK_S checks; see _check_moved) leaves the
+layout: dropped on another screen it makes that screen its home and joins
+that screen's layout; anywhere else it floats and is never moved again until
+Arrange now, which brings every floating window back on the screen it is on.
+"""
+from __future__ import annotations
+
+import queue
+import sys
+import threading
+import time
+from dataclasses import dataclass
+from typing import Callable, Optional
+
+from PySide6.QtCore import QObject, Signal
+
+from utils import settings_keys as sk
+from utils.arrange import layout
+from utils.arrange.layout import Rect, Screen
+
+DEBOUNCE_S = 0.3
+POINTER_POLL_S = 0.1
+POINTER_WAIT_S = 10.0
+SETTLE_STEP_S = 0.1
+SETTLE_MAX_S = 1.5
+SCREENS_EVERY_S = 2.0
+TICK_S = 0.5
+GRACE_S = 1.5
+
+
+@dataclass
+class _Win:
+    home: Optional[str] = None       # a screen the player dragged it to
+    floating: bool = False           # out of the layout until Arrange now
+    screen: Optional[str] = None     # where the last pass put it
+    target: Optional[Rect] = None    # where the last pass asked for it
+    expected: Optional[Rect] = None  # where it settled; None = not checked
+    refused: bool = False            # the window manager did not move it
+    candidate: Optional[Rect] = None  # moved on the last tick, to here
+    shape_state: tuple = (False, False)   # (maximized, fullscreen) when placed
+    fullscreen_skipped: bool = False
+    hidden: bool = False
+
+
+def describe_plan(plan: dict, screens) -> str:
+    """'DP-4 2+1, DP-5 2' for a pass's stamp line."""
+    counts: dict[str, int] = {}
+    for placement in plan.values():
+        counts[placement.screen] = counts.get(placement.screen, 0) + 1
+    by_id = {s.id: s for s in screens}
+    parts = []
+    for s in layout.screen_order(screens):
+        n = counts.get(s.id, 0)
+        if n:
+            rows = layout.rows_for(n, by_id[s.id].area[2], by_id[s.id].area[3])
+            parts.append(f"{s.id} {'+'.join(str(r) for r in rows)}")
+    return ", ".join(parts)
+
+
+class ArrangeCore:
+    """Every rule, single-threaded. Call the event methods and step() from
+    the one thread that owns the backend; wake_in() says when step() wants
+    to run next (None: only when an event comes)."""
+
+    def __init__(self, backend, *, clock: Callable[[], float] = time.monotonic,
+                 sleep: Callable[[float], None] = time.sleep,
+                 log: Callable[[str], None] = print,
+                 on_screens: Callable[[list], None] | None = None) -> None:
+        self.backend = backend
+        self._clock = clock
+        self._sleep = sleep
+        self._log = log
+        self._on_screens = on_screens
+        self.enabled = False
+        self.main = ""
+        self.order: list[str] = []
+        self.wins: dict[str, _Win] = {}
+        self.screens: list[Screen] = []
+        self.passes = 0
+        self._due: Optional[float] = None
+        self._due_first: Optional[float] = None
+        self._reasons: list[str] = []
+        self._skip_moved_check = False
+        self._next_screens = 0.0
+        self._next_tick = 0.0
+        self._last_place = float("-inf")
+        self._switch_known = False
+
+    # ── events ─────────────────────────────────────────────────────────
+
+    def set_enabled(self, on: bool) -> None:
+        on = bool(on)
+        if self._switch_known and on == self.enabled:
+            return
+        self._switch_known = True
+        self.enabled = on
+        if not on:
+            for info in self.wins.values():
+                info.home, info.floating = None, False
+                info.expected = info.target = info.candidate = None
+                info.refused = False
+            self._due = self._due_first = None
+            self._reasons = []
+            self._log("[Arrange] off (switch)")
+            return
+        self.screens = []                # read afresh, with the stamp
+        self._refresh_screens(stamp=True)
+        self._next_screens = self._clock() + SCREENS_EVERY_S
+        self._schedule("switch on")
+
+    def set_main(self, name: str) -> None:
+        name = name or ""
+        if name == self.main:
+            return
+        self.main = name
+        if self.enabled:
+            self._stamp()
+            self._schedule("main screen")
+
+    def set_windows(self, wids) -> None:
+        wids = [str(w) for w in wids]
+        seen = set()
+        wids = [w for w in wids if not (w in seen or seen.add(w))]
+        added = [w for w in wids if w not in self.wins]
+        gone = [w for w in self.wins if w not in wids]
+        for w in gone:
+            del self.wins[w]
+        for w in added:
+            self.wins[w] = _Win()
+        changed = wids != self.order
+        self.order = wids
+        if changed and self.enabled:
+            self._schedule("windows" if not (added or gone)
+                           else ("window appeared" if added else "window gone"))
+
+    def arrange_now(self) -> None:
+        """Every floating window comes back, on the screen it is on now."""
+        if not self.enabled:
+            return
+        if not self.screens:
+            self._refresh_screens()
+        screens = self.screens
+        for wid, info in self.wins.items():
+            if info.floating:
+                rect = self.backend.outer_rect(wid)
+                info.floating = False
+                info.home = layout.screen_of(rect, screens) if rect else None
+                info.expected = info.candidate = None
+        self._schedule("arrange now")
+
+    def screens_maybe_changed(self) -> None:
+        self._next_screens = 0.0
+
+    # ── time ───────────────────────────────────────────────────────────
+
+    def wake_in(self) -> Optional[float]:
+        if not self.enabled:
+            return None
+        now = self._clock()
+        times = [self._next_screens]
+        if self._due is not None:
+            times.append(self._due)
+        if self._managed():
+            times.append(self._next_tick)
+        return max(0.0, min(times) - now)
+
+    def step(self) -> None:
+        if not self.enabled:
+            return
+        now = self._clock()
+        if now >= self._next_screens:
+            self._next_screens = now + SCREENS_EVERY_S
+            if self._refresh_screens(stamp=True):
+                self._skip_moved_check = True
+                self._schedule("screens changed")
+        if self._due is not None and now >= self._due:
+            if (self.backend.pointer_down()
+                    and now - (self._due_first or now) < POINTER_WAIT_S):
+                self._due = now + POINTER_POLL_S
+            else:
+                self._run_pass()
+        now = self._clock()
+        if self._managed() and now >= self._next_tick:
+            self._next_tick = now + TICK_S
+            self._check_moved(now)
+
+    # ── screens ────────────────────────────────────────────────────────
+
+    def _refresh_screens(self, stamp: bool = False) -> bool:
+        """Read the screens; True when they changed."""
+        try:
+            screens = list(self.backend.screens())
+        except Exception as e:  # noqa: BLE001
+            self._log(f"[Arrange] screens unreadable: {e!r}")
+            return False
+        if screens == self.screens:
+            return False
+        self.screens = screens
+        ids = {s.id for s in screens}
+        for info in self.wins.values():
+            if info.home is not None and info.home not in ids:
+                info.home = None          # its screen went away: auto again
+        if stamp:
+            self._stamp()
+        if self._on_screens is not None:
+            try:
+                self._on_screens(list(screens))
+            except Exception:
+                pass
+        return True
+
+    def _stamp(self) -> None:
+        from utils.arrange.x11 import describe_screens
+        main = layout.main_screen(self.screens, self.main or None)
+        wm = getattr(self.backend, "wm_name", lambda: "")()
+        self._log(f"[Arrange] on backend={getattr(self.backend, 'name', '?')} wm={wm or '?'}"
+                  f" main={main.id if main else '-'} screens={describe_screens(self.screens)}")
+
+    # ── passes ─────────────────────────────────────────────────────────
+
+    def _schedule(self, reason: str) -> None:
+        now = self._clock()
+        if self._due_first is None:
+            self._due_first = now
+        self._due = now + DEBOUNCE_S
+        self._reasons.append(reason)
+
+    def _managed(self) -> list[str]:
+        return [w for w in self.order if w in self.wins
+                and self.wins[w].expected is not None and not self.wins[w].floating]
+
+    def _run_pass(self) -> None:
+        reasons = self._reasons
+        self._due = self._due_first = None
+        self._reasons = []
+        self._refresh_screens(stamp=True)
+        screens = self.screens
+        if not self._skip_moved_check:
+            # A window the player moved since the last tick is theirs before
+            # this pass can put it back.
+            self._check_moved(self._clock(), immediate=True)
+        self._skip_moved_check = False
+        self.passes += 1
+        states = {}
+        windows = []
+        for wid in self.order:
+            info = self.wins.get(wid)
+            if info is None or info.floating:
+                continue
+            st = self.backend.state(wid)
+            states[wid] = st
+            info.fullscreen_skipped = bool(st.fullscreen)
+            if st.fullscreen:
+                continue                 # never touched
+            windows.append(layout.Window(wid, info.home))
+        plan = layout.arrange(windows, screens, main=self.main or None)
+        to_place: dict[str, tuple[Rect, Optional[Rect], bool]] = {}
+        for wid, info in self.wins.items():
+            placement = plan.get(wid)
+            if placement is None:
+                info.screen = info.target = info.expected = info.candidate = None
+                continue
+            st = states[wid]
+            info.screen = placement.screen
+            info.hidden = bool(st.hidden)
+            cur = self.backend.outer_rect(wid)
+            if cur is None:
+                continue
+            info.candidate = None
+            if not st.maximized and cur == placement.rect:
+                info.target, info.expected, info.refused = placement.rect, cur, False
+                info.shape_state = (False, False)
+                continue
+            if (not st.maximized and info.target == placement.rect
+                    and info.expected == cur):
+                continue                 # placed before, settled elsewhere
+            to_place[wid] = (placement.rect, cur, bool(st.hidden))
+        floating = sum(1 for i in self.wins.values() if i.floating)
+        skipped = sum(1 for i in self.wins.values() if i.fullscreen_skipped and not i.floating)
+        extra = []
+        if floating:
+            extra.append(f"{floating} floating")
+        if skipped:
+            extra.append(f"{skipped} fullscreen")
+        past = len(windows) - len(plan)
+        if past > 0:
+            extra.append(f"{past} past the cap")
+        self._log(f"[Arrange] {len(plan)} window{'s' if len(plan) != 1 else ''}"
+                  f"{': ' + describe_plan(plan, screens) if plan else ''}"
+                  f"{' (' + ', '.join(extra) + ')' if extra else ''}"
+                  f" moved={len(to_place)} on {', '.join(dict.fromkeys(reasons)) or 'request'}")
+        if to_place:
+            self._place_all(to_place)
+
+    def _place_all(self, to_place: dict) -> None:
+        for wid, (rect, _before, _hidden) in to_place.items():
+            self.backend.place(wid, rect)
+        self._last_place = self._clock()
+        checked = [w for w, (_r, _b, hidden) in to_place.items() if not hidden]
+        settled = self._settle(checked)
+        # Not where it was asked for: once more (frame extents can arrive
+        # late, or change as a window leaves its maximized state). A window
+        # manager that clamps the size answers the same the second time.
+        retry = [w for w in checked
+                 if settled.get(w) is not None and settled[w] != to_place[w][0]]
+        if retry:
+            for wid in retry:
+                self.backend.place(wid, to_place[wid][0])
+            self._last_place = self._clock()
+            settled.update(self._settle(retry))
+        for wid, (rect, before, hidden) in to_place.items():
+            info = self.wins.get(wid)
+            if info is None:
+                continue
+            info.target = rect
+            info.candidate = None
+            info.shape_state = (False, False)
+            if hidden:
+                info.expected, info.refused = None, False
+                continue
+            now = settled.get(wid)
+            if now is None:
+                info.expected = None
+            elif now == before and before != rect:
+                info.expected, info.refused = None, True
+                self._log(f"[Arrange] window {wid} refused: asked for {rect},"
+                          f" stays at {before}; left alone until the next pass")
+            else:
+                info.expected, info.refused = now, False
+                if now != rect:
+                    self._log(f"[Arrange] window {wid} settled at {now}"
+                              f" (asked for {rect})")
+
+    def _settle(self, wids) -> dict[str, Optional[Rect]]:
+        """Each window's rectangle once two reads SETTLE_STEP_S apart agree
+        (at most SETTLE_MAX_S)."""
+        last: dict[str, Optional[Rect]] = {w: None for w in wids}
+        pending = set(wids)
+        first = True
+        start = self._clock()
+        while pending and (first or self._clock() - start < SETTLE_MAX_S):
+            self._sleep(SETTLE_STEP_S)
+            for wid in list(pending):
+                now = self.backend.outer_rect(wid)
+                if now is None:
+                    last[wid] = None
+                    pending.discard(wid)
+                elif not first and now == last[wid]:
+                    pending.discard(wid)
+                last[wid] = now
+            first = False
+        return last
+
+    # ── hands ──────────────────────────────────────────────────────────
+
+    def _check_moved(self, now: float, immediate: bool = False) -> None:
+        """Milestone 1: nothing yet (re-homing and floating come next)."""
+        return
+
+
+# ── the Qt side ────────────────────────────────────────────────────────────
+
+_STOP = object()
+
+
+class WindowArranger(QObject):
+    """Runs an ArrangeCore on its own thread for the launchpad.
+
+    available() is False where there is no backend (Windows and macOS for
+    now): then nothing runs and Settings hides its card."""
+
+    screens_changed = Signal(list)       # [Screen], from the worker thread
+
+    def __init__(self, backend, settings_manager, window_manager=None,
+                 parent: QObject | None = None, platform: str | None = None,
+                 log: Callable[[str], None] | None = None) -> None:
+        super().__init__(parent)
+        self._backend = backend
+        self._settings = settings_manager
+        self._wm = window_manager
+        self._platform = sys.platform if platform is None else platform
+        self._log = log or (lambda text: print(text, flush=True))
+        self._queue: queue.Queue = queue.Queue()
+        self._thread: threading.Thread | None = None
+        self._screens_lock = threading.Lock()
+        self._screens: list[Screen] = []
+        self._started = False
+        self._core = None
+        if backend is not None:
+            self._core = ArrangeCore(backend, log=self._log, on_screens=self._screens_seen)
+
+    # -- public ------------------------------------------------------------
+
+    def available(self) -> bool:
+        return self._backend is not None
+
+    def enabled(self) -> bool:
+        return bool(self._settings.get(sk.ARRANGE_WINDOWS, sk.ARRANGE_WINDOWS_DEFAULT))
+
+    def screens(self) -> list[Screen]:
+        """The screens as last read (empty until the worker has read them)."""
+        with self._screens_lock:
+            return list(self._screens)
+
+    def arrange_now(self) -> None:
+        self._post(("now",))
+
+    def core(self):
+        return self._core
+
+    def start(self) -> None:
+        if self._started:
+            return
+        self._started = True
+        if self._backend is None:
+            self._log(f"[Arrange] off (no backend on {self._platform})")
+            return
+        on = self.enabled()
+        self._settings.on_change(self._on_setting)
+        if self._wm is not None:
+            self._set_launch_order(on)
+            self._wm.window_ids_updated.connect(self._on_windows)
+            try:
+                self._post(("windows", list(self._wm.get_window_ids())))
+            except Exception:
+                pass
+        self._post(("main", str(self._settings.get(sk.ARRANGE_MAIN_SCREEN,
+                                                    sk.ARRANGE_MAIN_SCREEN_DEFAULT) or "")))
+        self._post(("enabled", on))
+        try:
+            from PySide6.QtGui import QGuiApplication
+            app = QGuiApplication.instance()
+            if app is not None:
+                for sig in (app.screenAdded, app.screenRemoved, app.primaryScreenChanged):
+                    sig.connect(self._on_qt_screens)
+        except Exception:
+            pass
+        self._thread = threading.Thread(target=self._run, name="ttmt-arrange", daemon=True)
+        self._thread.start()
+
+    def shutdown(self) -> None:
+        if self._thread is not None:
+            self._queue.put(_STOP)
+            self._thread.join(timeout=3.0)
+            self._thread = None
+        if self._wm is not None and self._started and self._backend is not None:
+            try:
+                self._wm.window_ids_updated.disconnect(self._on_windows)
+            except Exception:
+                pass
+
+    # -- GUI thread -> worker ------------------------------------------------
+
+    def _post(self, event) -> None:
+        if self._core is not None:
+            self._queue.put(event)
+
+    def _on_windows(self, wids) -> None:
+        self._post(("windows", list(wids)))
+
+    def _on_qt_screens(self, *_args) -> None:
+        self._post(("screens",))
+
+    def _on_setting(self, key, value) -> None:
+        if key == sk.ARRANGE_WINDOWS:
+            self._set_launch_order(bool(value))
+            self._post(("enabled", bool(value)))
+        elif key == sk.ARRANGE_MAIN_SCREEN:
+            self._post(("main", str(value or "")))
+
+    def _set_launch_order(self, on: bool) -> None:
+        set_order = getattr(self._wm, "set_launch_order", None)
+        if set_order is not None:
+            set_order(bool(on))
+
+    def _screens_seen(self, screens) -> None:
+        with self._screens_lock:
+            self._screens = list(screens)
+        self.screens_changed.emit(list(screens))
+
+    # -- worker thread -------------------------------------------------------
+
+    def _handle(self, event) -> None:
+        kind = event[0]
+        core = self._core
+        if kind == "windows":
+            core.set_windows(event[1])
+        elif kind == "enabled":
+            core.set_enabled(event[1])
+        elif kind == "main":
+            core.set_main(event[1])
+        elif kind == "now":
+            core.arrange_now()
+        elif kind == "screens":
+            core.screens_maybe_changed()
+
+    def _run(self) -> None:
+        core = self._core
+        try:
+            while True:
+                wait = core.wake_in()
+                try:
+                    event = self._queue.get(timeout=wait) if wait is not None else self._queue.get()
+                except queue.Empty:
+                    event = None
+                while event is not None:
+                    if event is _STOP:
+                        return
+                    try:
+                        self._handle(event)
+                    except Exception as e:  # noqa: BLE001
+                        self._log(f"[Arrange] {event[0]} failed: {e!r}")
+                    try:
+                        event = self._queue.get_nowait()
+                    except queue.Empty:
+                        event = None
+                try:
+                    core.step()
+                except Exception as e:  # noqa: BLE001
+                    self._log(f"[Arrange] step failed: {e!r}")
+                    time.sleep(0.5)
+        finally:
+            close = getattr(self._backend, "close", None)
+            if close is not None:
+                try:
+                    close()
+                except Exception:
+                    pass
+
+
+def create_arranger(settings_manager, window_manager=None, parent=None,
+                    platform: str | None = None, environ=None,
+                    qt_platform: str | None = None) -> WindowArranger:
+    """The launchpad's arranger: an X11 backend on Linux while Qt itself is
+    on X (xcb), none elsewhere (Windows and macOS for now; offscreen, as in
+    the tests and --self-check, never moves a window on any display)."""
+    from utils.arrange.x11 import create_backend
+    platform = sys.platform if platform is None else platform
+    if qt_platform is None:
+        from PySide6.QtGui import QGuiApplication
+        qt_platform = QGuiApplication.platformName() if QGuiApplication.instance() else ""
+    backend = None
+    label = platform
+    if platform.startswith("linux") and qt_platform != "xcb":
+        label = f"{platform} (Qt {qt_platform or 'none'})"
+    else:
+        backend = create_backend(platform, environ)
+    return WindowArranger(backend, settings_manager, window_manager,
+                          parent=parent, platform=label)
