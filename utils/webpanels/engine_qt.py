@@ -442,16 +442,29 @@ def prepare_rendering(environ=None):
     happen, and a window that gets a page keeps its plain surface. The two
     sites are small, mostly static pages.
 
+    Qt 6.8's engine (the packaged builds) still asks Qt's X11 plugin for a
+    GLX context while it starts, software backend or not, and where the
+    display's GLX has no configuration to offer (Xvfb with Mesa 25: Ubuntu
+    24.04, Fedora, Arch) Qt ends the process there: "Could not initialize
+    GLX". Nothing else in the app draws with OpenGL, so in software mode the
+    plugin is told to load no OpenGL integration at all
+    (QT_XCB_GL_INTEGRATION=none): with no GLX to ask, that cannot happen.
+    Qt reads it when OpenGL is first wanted; main.py calls this before the
+    QApplication exists, so it is always in time.
+
     TTMT_WEB_PANELS_GPU=1 asks for GPU drawing on Linux; a QT_QUICK_BACKEND
-    already in the environment is left alone. Windows and macOS keep Qt's
-    default."""
+    or QT_XCB_GL_INTEGRATION already in the environment is left alone.
+    Windows and macOS keep Qt's default."""
     environ = os.environ if environ is None else environ
     if not sys.platform.startswith("linux"):
         return "software" if environ.get("QT_QUICK_BACKEND") == "software" else "gpu"
     if environ.get(RENDER_ENV) == "1":
         return "software" if environ.get("QT_QUICK_BACKEND") == "software" else "gpu"
     environ.setdefault("QT_QUICK_BACKEND", "software")
-    return "software" if environ["QT_QUICK_BACKEND"] == "software" else "gpu"
+    if environ["QT_QUICK_BACKEND"] != "software":
+        return "gpu"
+    environ.setdefault("QT_XCB_GL_INTEGRATION", "none")
+    return "software"
 
 
 def create_engine(settings=None, parent=None):
