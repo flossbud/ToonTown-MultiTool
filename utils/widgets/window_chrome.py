@@ -8,7 +8,7 @@ startSystemResize(), which is the only reliable cross-platform path
 move()/resize() — that breaks on Wayland."""
 
 from PySide6.QtCore import Qt, QObject, QEvent, QPointF, QRectF, Property, QPropertyAnimation, QEasingCurve
-from PySide6.QtGui import QColor, QIcon, QPainter, QPen
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QWindow
 from PySide6.QtWidgets import QAbstractButton, QApplication, QWidget, QHBoxLayout
 from utils.widgets.window_chrome_style import (
     DOT_DIAMETER, TRAFFIC, glyph_pixel_size,
@@ -343,10 +343,11 @@ class WindowChromeController(QObject):
 
     _RESIZE_MARGIN = 6
 
-    def __init__(self, window, header, parent=None):
+    def __init__(self, window, header, parent=None, *, app_wide=True):
         super().__init__(parent or window)
         self._win = window
         self._header = header
+        self._app_wide = bool(app_wide)
         self._is_maximized = bool(window.isMaximized())
         self._logged_move_fail = False
         self._logged_resize_fail = False
@@ -373,9 +374,23 @@ class WindowChromeController(QObject):
         # App-level filter so we see presses delivered to child widgets too
         # (a QMainWindow is fully covered by its central widget, so a
         # window-level filter would never receive edge-resize presses).
-        app = QApplication.instance()
-        if app is not None:
-            app.installEventFilter(self)
+        # app_wide=False watches only this window: the widget, its header,
+        # and its native window (QWidgetWindow), which sees every press
+        # before Qt hands it to the child under the pointer. A window that
+        # hosts a QWebEngineView must use it: with any Python event filter
+        # on the application, the pointer events QtWebEngine forwards to its
+        # internal window crash the process (PySide6 6.11 and 6.12).
+        if self._app_wide:
+            app = QApplication.instance()
+            if app is not None:
+                app.installEventFilter(self)
+        else:
+            window.winId()
+            window.installEventFilter(self)
+            header.installEventFilter(self)
+            handle = window.windowHandle()
+            if handle is not None:
+                handle.installEventFilter(self)
 
     def _toggle_max_restore(self):
         if self._is_maximized:
@@ -447,11 +462,22 @@ class WindowChromeController(QObject):
             self.set_window_focused(bool(win.isActiveWindow()))
             return False
         if et in (QEvent.MouseButtonPress, QEvent.MouseButtonDblClick):
-            if not isinstance(obj, QWidget) or event.button() != Qt.LeftButton:
+            if event.button() != Qt.LeftButton:
                 return False
-            if obj.window() is not win:
+            if isinstance(obj, QWindow):
+                # Window-only mode: the press as the native window got it,
+                # aimed at the child under the pointer. (App-wide, presses
+                # are taken at the widget they reach, as always.)
+                if self._app_wide or obj is not win.windowHandle():
+                    return False
+                win_pos = event.position().toPoint()
+                obj = win.childAt(win_pos) or win
+            elif not isinstance(obj, QWidget) or not self._app_wide:
                 return False
-            win_pos = obj.mapTo(win, event.position().toPoint())
+            elif obj.window() is not win:
+                return False
+            else:
+                win_pos = obj.mapTo(win, event.position().toPoint())
             if et == QEvent.MouseButtonDblClick:
                 if not isinstance(obj, QAbstractButton) and (
                     obj is header or header.isAncestorOf(obj)

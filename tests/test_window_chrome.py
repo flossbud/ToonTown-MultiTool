@@ -493,3 +493,34 @@ def test_window_deactivate_does_not_dim_app_icon(qapp, monkeypatch):
     assert icon.icon_opacity == 0.75                     # focus change does not dim it
     icon._set_hovered(True)                              # sanity: opacity IS responsive
     assert icon.icon_opacity == 1.0
+
+
+def test_window_only_chrome_watches_its_window_not_the_application(qapp):
+    """A window that hosts a web view must not put a Python event filter on
+    the application (QtWebEngine's forwarded pointer events crash it)."""
+    from PySide6.QtCore import QEvent
+    from PySide6.QtWidgets import QVBoxLayout, QWidget
+    from utils.widgets.window_chrome import WindowChromeController
+
+    def sees(controller, target):
+        seen = []
+        real = controller.eventFilter
+        controller.eventFilter = lambda obj, ev: (seen.append(obj), real(obj, ev))[1]
+        try:
+            qapp.sendEvent(target, QEvent(QEvent.Type.User))
+        finally:
+            del controller.eventFilter
+        return target in seen
+
+    elsewhere = QWidget()
+    for app_wide in (True, False):
+        win = QWidget()
+        header = QWidget(win)
+        QVBoxLayout(win).addWidget(header)
+        chrome = WindowChromeController(win, header, app_wide=app_wide)
+        assert sees(chrome, elsewhere) is app_wide
+        assert sees(chrome, header)
+        if not app_wide:
+            assert sees(chrome, win.windowHandle())
+        if app_wide:
+            qapp.removeEventFilter(chrome)
