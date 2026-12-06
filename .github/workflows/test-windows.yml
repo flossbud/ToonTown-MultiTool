@@ -114,6 +114,20 @@ jobs:
           if (Test-Path exe-err.txt) { Get-Content exe-err.txt }
           Write-Host "--- EXE exit code: $($proc.ExitCode) ---"
           if ($proc.ExitCode -ne 0) { throw "EXE --self-check failed ($($proc.ExitCode))" }
+          # The web panels' browser engine: the frozen build has to carry one
+          # that starts its helper process and renders a page. A timed wait,
+          # so a helper that lingers cannot hang the job.
+          $web = Start-Process -FilePath $exe -ArgumentList "--self-check-web" -PassThru `
+            -RedirectStandardOutput web-out.txt -RedirectStandardError web-err.txt
+          $null = $web.Handle
+          $done = $web.WaitForExit(180000)
+          Write-Host "--- web engine stdout ---"
+          if (Test-Path web-out.txt) { Get-Content web-out.txt }
+          Write-Host "--- web engine stderr ---"
+          if (Test-Path web-err.txt) { Get-Content web-err.txt }
+          if (-not $done) { $web.Kill(); throw "EXE --self-check-web hung" }
+          Write-Host "--- web engine exit code: $($web.ExitCode) ---"
+          if ($web.ExitCode -ne 0) { throw "EXE --self-check-web failed ($($web.ExitCode))" }
 
   test-windows-installer:
     runs-on: windows-latest
