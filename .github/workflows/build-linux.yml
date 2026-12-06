@@ -59,7 +59,8 @@ jobs:
           # What Qt WebEngine (the web panels' browser engine) links on top of
           # that. PyInstaller can only bundle a library that is installed
           # here, and its WebEngine hook has to import the module to collect
-          # it. libdrm2 is the one the binary leaves to the host.
+          # it. libdrm2 and libgbm1 are the two the binary leaves to the host
+          # (ToonTownMultiTool.spec).
           apt-get -o Acquire::Retries=5 install -y \
             libnss3 libnspr4 libasound2 libxcomposite1 libxdamage1 libxfixes3 \
             libxrandr2 libxtst6 libxkbfile1 libxshmfence1 libgbm1 libdrm2 \

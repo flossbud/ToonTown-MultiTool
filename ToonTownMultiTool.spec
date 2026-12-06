@@ -104,6 +104,15 @@ _WEB_UNUSED = _re.compile(
 )
 
 
+# libgbm belongs to the host's graphics stack, like libGL, libEGL and libdrm,
+# which PyInstaller already leaves to the host: Mesa's drivers only work with
+# their own libgbm, and the build container's copy (Debian 11) also wants
+# libwayland-server, which a system without it then cannot satisfy - the
+# engine failed to import on a bare Fedora 45 for exactly that. Every Mesa
+# EGL package brings the host's own.
+_HOST_GRAPHICS = _re.compile(r"^libgbm\.so(?:\.\d+)*$")
+
+
 def _without_unused_web_engine_files(toc, label):
     if _os.environ.get("TTMT_WEB_ENGINE_FULL") == "1":
         return toc
@@ -114,7 +123,8 @@ def _without_unused_web_engine_files(toc, label):
         # file left out goes with it, or codesign refuses the bundle.
         link_to_unused = (len(entry) > 2 and entry[2] == "SYMLINK"
                           and _WEB_UNUSED.search(str(entry[1])))
-        if _WEB_UNUSED.search(entry[0]) or link_to_unused:
+        if (_WEB_UNUSED.search(entry[0]) or link_to_unused
+                or _HOST_GRAPHICS.match(entry[0])):
             dropped += 1
             try:
                 size += _os.path.getsize(entry[1])

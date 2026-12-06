@@ -23,7 +23,7 @@ env:
     libxcb1 libxcb-cursor0 libxcb-glx0 libxcb-icccm4 libxcb-image0
     libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-render0
     libxcb-shape0 libxcb-shm0 libxcb-sync1 libxcb-util1 libxcb-xfixes0
-    libxcb-xinerama0 libxcb-xkb1 libxkbcommon0 libxkbcommon-x11-0 libdrm2
+    libxcb-xinerama0 libxcb-xkb1 libxkbcommon0 libxkbcommon-x11-0 libdrm2 libgbm1
 
 jobs:
   test-linux-source:
@@ -163,7 +163,7 @@ jobs:
             fontconfig freetype2 libx11 libxext libxrender libxi libsm libice \
             libxcb xcb-util-cursor xcb-util-image xcb-util-keysyms \
             xcb-util-renderutil xcb-util-wm libxkbcommon libxkbcommon-x11 \
-            libdrm ttf-dejavu
+            libdrm mesa ttf-dejavu
 
       - name: Install host Qt runtime libraries (dnf)
         if: ${{ startsWith(matrix.image, 'fedora') }}
@@ -172,7 +172,7 @@ jobs:
             dbus-libs fontconfig freetype libX11 libX11-xcb libXext libXrender \
             libXi libSM libICE libxcb xcb-util-cursor xcb-util-image \
             xcb-util-keysyms xcb-util-renderutil xcb-util-wm libxkbcommon \
-            libxkbcommon-x11 libdrm dejavu-sans-fonts
+            libxkbcommon-x11 libdrm mesa-libgbm dejavu-sans-fonts
 
       - name: Run self-check via AppImage (extract-and-run)
         run: |
