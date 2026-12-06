@@ -2571,9 +2571,16 @@ if __name__ == "__main__":
     # and it runs for the helper renderer too so both processes agree.
     from utils.ui_scale import apply_startup_ui_scale, release_qt_env
     _ui_scale = apply_startup_ui_scale()
-    # QtWebEngine may be selected after the application has started. Its
-    # views need a shared graphics context established before QApplication.
-    QApplication.setAttribute(Qt.AA_ShareOpenGLContexts)
+    # Qt WebEngine's views (the web panels) want a shared OpenGL context set
+    # up before the QApplication exists - where a GPU draws the pages. On
+    # Linux they are drawn in software (utils/webpanels/engine_qt.py,
+    # prepare_rendering) and the app must stay away from OpenGL: with this
+    # attribute Qt makes a context at start-up, and on a display whose GLX
+    # has no usable configuration that alone ends the app ("Could not
+    # initialize GLX"; seen in a bare Fedora 45 container, where the same
+    # binary starts with QT_XCB_GL_INTEGRATION=none).
+    if not sys.platform.startswith("linux") or os.environ.get("TTMT_WEB_PANELS_GPU") == "1":
+        QApplication.setAttribute(Qt.AA_ShareOpenGLContexts)
 
     if "--ghost-renderer" in sys.argv:
         # Ghost-renderer helper process (ledger CP17): a dedicated Qt loop
