@@ -35,6 +35,7 @@ class ProfileManager:
             "movement_modes": ["Default", "Default", "Default", "Default"],
             "keep_alive": [False, False, False, False],
             "rapid_fire": [False, False, False, False],
+            "instant_action": [False, False, False, False],
         }
 
     def _load(self):
@@ -64,6 +65,8 @@ class ProfileManager:
                 p["keep_alive"] = [False, False, False, False]
             if "rapid_fire" not in p:
                 p["rapid_fire"] = [False, False, False, False]
+            if "instant_action" not in p:
+                p["instant_action"] = [False, False, False, False]
 
     def _save(self):
         try:
@@ -90,7 +93,8 @@ class ProfileManager:
     # ── Write API ──────────────────────────────────────────────────────────
 
     def save_profile(self, index: int, enabled_toons: list, movement_modes: list,
-                     keep_alive: list = None, rapid_fire: list = None):
+                     keep_alive: list = None, rapid_fire: list = None,
+                     instant_action: list = None):
         """Overwrite the data portion of a profile. Preserves its name."""
         if 0 <= index < NUM_PROFILES:
             self._profiles[index]["enabled_toons"] = list(enabled_toons)
@@ -99,6 +103,8 @@ class ProfileManager:
                 self._profiles[index]["keep_alive"] = list(keep_alive)
             if rapid_fire is not None:
                 self._profiles[index]["rapid_fire"] = list(rapid_fire)
+            if instant_action is not None:
+                self._profiles[index]["instant_action"] = list(instant_action)
             self._save()
 
     def rename_profile(self, index: int, name: str):

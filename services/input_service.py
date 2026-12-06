@@ -17,6 +17,15 @@ from utils.input_trace import trace as _itrace, ENABLED as _ITRACE
 # call sites keep working; the canonical home is utils/settings_keys.py.
 from utils.settings_keys import STRICT_TTR_SEPARATION
 
+# Instant action (per toon, TTR): the toon's Perform Action key goes out as
+# one tap at the moment of the press, whatever the player's finger does.
+INSTANT_ACTION = "action"
+# Seconds between the tap's keydown and keyup. 0 = one call to the backend's
+# send_key (press and release back to back, the shape MultiTool's earliest
+# releases used: `xdotool key`); the game takes a zero-length tap. Any other
+# value sends keydown, waits on the input thread, then keyup.
+INSTANT_ACTION_TAP_GAP_S = 0.0
+
 WASD_KEYS     = frozenset({'w', 'a', 's', 'd'})
 MOVEMENT_KEYS = WASD_KEYS | frozenset({'Up', 'Down', 'Left', 'Right', 'space'})
 ARROW_KEYS    = frozenset({'Up', 'Down', 'Left', 'Right'})
@@ -164,6 +173,9 @@ class InputService(QObject):
         # Wired post-construction (main.py) like get_chat_block_list;
         # resolves TTR's configured chat/groupChat chords per event.
         self.get_chat_open_chords = None
+        # Per-slot Instant action flags (ToonSession wires it after
+        # construction). None: no toon taps.
+        self.get_instant_action = None
 
         self.holds = HeldKeyRegistry()
         self.bg_typing_held = set()
@@ -1414,6 +1426,22 @@ class InputService(QObject):
                             or not self._focused_native_key_suppressed(key):
                         continue
                 keysym = self._resolve_keysym(outbound)
+                if keysym and toon_action == INSTANT_ACTION and self._instant_action_for(i):
+                    # Instant action: a tap now, and nothing recorded, so no
+                    # hold exists for this toon: the player's keyup, a drain
+                    # and auto-repeat (the hold dedups it) send it nothing.
+                    # A keyup re-translated here (a hold with no record)
+                    # sends nothing to it either.
+                    if action == "keydown":
+                        self._send_instant_tap(win, keysym, key)
+                        if win != active_window:
+                            self._note_blocked_movement(win, toon_action, key)
+                        if self.logging_enabled and key != outbound:
+                            self.input_log.emit(
+                                f"[Input] '{key}' -> '{outbound}' tap "
+                                f"(instant action, {toon_game} set {set_idx + 1})"
+                            )
+                    continue
                 if keysym:
                     self._send_via_backend(action, win, keysym)
                     sent.append((win, keysym))
@@ -1425,6 +1453,31 @@ class InputService(QObject):
                             f"(action: {toon_action}, {toon_game} set {set_idx + 1})"
                         )
         return sent
+
+    def _instant_action_for(self, toon_index: int) -> bool:
+        """Whether the toon at `toon_index` has Instant action on."""
+        get = self.get_instant_action
+        if get is None:
+            return False
+        try:
+            flags = get()
+            return 0 <= toon_index < len(flags) and bool(flags[toon_index])
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _send_instant_tap(self, win, keysym: str, key: str) -> None:
+        """One tap of `keysym` to `win`: keydown and keyup back to back (or
+        INSTANT_ACTION_TAP_GAP_S apart)."""
+        gap = INSTANT_ACTION_TAP_GAP_S
+        if _ITRACE:
+            _itrace("instant", f"tap target={win} key={key} keysym={keysym} "
+                               f"gap_ms={gap * 1000:g}")
+        if gap > 0:
+            self._send_via_backend("keydown", win, keysym)
+            time.sleep(gap)
+            self._send_via_backend("keyup", win, keysym)
+        else:
+            self._send_via_backend("key", win, keysym)
 
     def _dispatch_keyup_for_entry(self, entry, enabled, assignments) -> None:
         """Single-site keyup routing by HoldKind. Used by _dispatch_keyup

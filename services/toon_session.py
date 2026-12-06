@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import queue
 import re
+import sys
 import threading
 import time
 from dataclasses import dataclass, replace
@@ -49,6 +50,7 @@ from utils.settings_keys import (
     CLICK_SYNC_ENABLED,
     KEEP_ALIVE_CONSENT_ACKNOWLEDGED,
     KEEP_ALIVE_ENABLED,
+    STRICT_TTR_SEPARATION,
 )
 from utils.ttr_api import (
     clear_stale_names,
@@ -62,6 +64,29 @@ GAME_CC = "cc"
 # The routing layer (InputService, click sync, ghost cursors) addresses toons
 # by position in WindowManager's window list and handles this many.
 MAX_TOONS = 4
+
+# Instant action's focused-window caveat (the strip's tooltip): where the
+# game reads the player's own key, MultiTool cannot shorten their hold.
+INSTANT_NOTE_STRICT_OFF = (
+    "While its own window has focus it gets your real key, held as long as "
+    "you hold it: Strict keyset separation is off.")
+INSTANT_NOTE_KEYSET = (
+    "While its own window has focus it gets your real key, held as long as "
+    "you hold it: its keyset moves with neither WASD nor the arrow keys.")
+INSTANT_NOTE_PLATFORM = (
+    "While its own window has focus it gets your real key, held as long as "
+    "you hold it.")
+
+
+def slot_flags(values) -> list[bool]:
+    """A profile's per-seat flags, read defensively: MAX_TOONS entries, True
+    only where the stored value is the JSON true. Anything else (a missing
+    or short list, a string, a number, null) reads as off."""
+    if not isinstance(values, (list, tuple)):
+        values = ()
+    flags = [v is True for v in list(values)[:MAX_TOONS]]
+    return flags + [False] * (MAX_TOONS - len(flags))
+
 
 # Colour a toon gets before it has one of its own.
 GAME_ACCENTS = {GAME_TTR: "#4a8fe7", GAME_CC: "#f26d21"}
@@ -106,6 +131,10 @@ class ToonState:
     tokens: int | None        # Cartoonival; None when the API has no value
     laff: int | None
     max_laff: int | None
+    # Instant action (TTR only): this toon's Perform Action key goes out as a
+    # tap. The note is the focused-window caveat, "" where it taps there too.
+    instant_action: bool = False
+    instant_action_note: str = ""
 
     @property
     def identity(self) -> str | None:
@@ -177,7 +206,7 @@ class _Toon:
     __slots__ = (
         "window_id", "slot", "game", "name", "named_as", "species", "dna", "color",
         "enabled", "chat", "keep_alive", "rapid_fire", "click_sync",
-        "keyset_id", "keyset_chosen", "counters_locked", "counters_chosen",
+        "instant_action", "keyset_id", "keyset_chosen", "counters_locked", "counters_chosen",
         "beans", "bank", "tokens", "laff", "max_laff", "state",
     )
 
@@ -195,6 +224,7 @@ class _Toon:
         self.keep_alive = False
         self.rapid_fire = False
         self.click_sync = False
+        self.instant_action = False
         self.keyset_id = keyset_id
         self.keyset_chosen = False   # set by the user in this window's life
         self.counters_locked = False
@@ -299,6 +329,7 @@ class ToonSession(QObject):
         self._slot_modes = ["Default"] * MAX_TOONS
         self._slot_keep_alive = [False] * MAX_TOONS
         self._slot_rapid_fire = [False] * MAX_TOONS
+        self._slot_instant_action = [False] * MAX_TOONS
 
         self._key_event_queue: queue.Queue = queue.Queue(maxsize=200)
 
@@ -344,6 +375,9 @@ class ToonSession(QObject):
         )
         # Foreground-game cache default until a game window has had focus.
         self._input_service._last_known_foreground_game = GAME_TTR
+        # Wired after construction, like get_chat_open_chords: a service built
+        # without it (the classic window's) never taps.
+        self._input_service.get_instant_action = self._get_instant_action
         input_log = getattr(self._input_service, "input_log", None)
         if input_log is not None:
             input_log.connect(self._on_input_log)
@@ -398,6 +432,7 @@ class ToonSession(QObject):
         self._window_manager.enable_detection()
         self._input_service.start()
         self._log("[Service] Multitoon service started.", level="ok")
+        self._stamp(self._instant_action_stamp())
         self._poll_timer.start()
         self._schedule_fetch()
 
@@ -462,6 +497,21 @@ class ToonSession(QObject):
         # A save point, like the enabled toggle: under a profile a window
         # that reappears (a refresh re-detects them all) takes the profile's
         # keep-alive, and what the user switched off must not come back on.
+        self._autosave_active_profile()
+
+    def set_instant_action(self, window_id: str, on: bool) -> None:
+        """Instant action for one toon: its Perform Action key goes out as a
+        tap (InputService). TTR toons only; a Corporate Clash toon has no
+        Perform Action binding and no block."""
+        toon = self._toons.get(window_id)
+        on = bool(on)
+        if toon is None or toon.game != GAME_TTR or toon.instant_action == on:
+            return
+        toon.instant_action = on
+        self._stamp(f"[Input] {self._label(toon)}: instant action "
+                    f"{'on' if on else 'off'}")
+        self._publish()
+        # Saved per seat with the profile, like keep-alive.
         self._autosave_active_profile()
 
     def set_click_sync(self, window_id: str, on: bool) -> None:
@@ -608,6 +658,8 @@ class ToonSession(QObject):
         # the loop only runs once the feature is on.
         toon.keep_alive = bool(keep_alive[slot]) if slot < len(keep_alive) else False
         toon.rapid_fire = bool(rapid_fire[slot]) if slot < len(rapid_fire) else False
+        toon.instant_action = slot_flags(
+            getattr(profile, "instant_action", None))[slot] if slot < MAX_TOONS else False
 
     def customization_changed(self, game: str | None = None,
                               name: str | None = None) -> None:
@@ -671,6 +723,9 @@ class ToonSession(QObject):
     def _get_keymap_assignments(self):
         return self._slot_assignments
 
+    def _get_instant_action(self):
+        return self._slot_instant_action
+
     def _get_chat_handling_mode(self) -> str:
         from utils.settings_keys import (
             CHAT_HANDLING_MODE, CHAT_HANDLING_MODE_DEFAULT,
@@ -704,7 +759,45 @@ class ToonSession(QObject):
             keyset_id=toon.keyset_id, counters_locked=toon.counters_locked,
             beans=toon.beans, bank=toon.bank, tokens=toon.tokens,
             laff=toon.laff, max_laff=toon.max_laff,
+            instant_action=toon.instant_action and toon.game == GAME_TTR,
+            instant_action_note=self._instant_action_note(toon),
         )
+
+    def _instant_action_note(self, toon: _Toon) -> str:
+        """Why the focused toon would not tap, or "". The routing synthesizes
+        the focused window's keys only under strict keyset separation
+        (services/input_service.py _strict_ttr_active), which arms only for a
+        keyset that moves with WASD or the arrows; anywhere else the game
+        reads the player's real key. Dynamic gates (a Windows game running as
+        administrator, macOS without Accessibility, a capture in progress)
+        are not shown here."""
+        if toon.game != GAME_TTR:
+            return ""
+        if sys.platform not in ("linux", "win32", "darwin"):
+            return INSTANT_NOTE_PLATFORM
+        strict = True
+        if self._settings is not None:
+            try:
+                strict = bool(self._settings.get(STRICT_TTR_SEPARATION, True))
+            except Exception:  # noqa: BLE001
+                strict = True
+        if not strict:
+            return INSTANT_NOTE_STRICT_OFF
+        manager = self._keymap_manager
+        if manager is None:
+            return ""
+        try:
+            forward = manager.get_key_for_action(
+                toon.game, self._keysets.index(toon.game, toon.keyset_id), "forward")
+        except Exception:  # noqa: BLE001
+            return ""
+        return "" if forward in ("w", "Up") else INSTANT_NOTE_KEYSET
+
+    def _instant_action_stamp(self) -> str:
+        from services.input_service import INSTANT_ACTION_TAP_GAP_S
+        seats = [i + 1 for i, on in enumerate(self._slot_instant_action) if on]
+        return (f"[Input] instant action: seats={seats} "
+                f"gap={INSTANT_ACTION_TAP_GAP_S * 1000:g}ms")
 
     def _accent(self, toon: _Toon) -> str:
         """The toon's own colour: the user's choice, else the colour the game
@@ -757,6 +850,7 @@ class ToonSession(QObject):
         modes = [self._keysets.name(GAME_TTR, self._keysets.lowest_visible(GAME_TTR))] * MAX_TOONS
         keep_alive = [False] * MAX_TOONS
         rapid_fire = [False] * MAX_TOONS
+        instant = [False] * MAX_TOONS
         for wid in self._order:
             toon = self._toons[wid]
             slot = toon.slot
@@ -766,12 +860,17 @@ class ToonSession(QObject):
             modes[slot] = self._keysets.name(toon.game, toon.keyset_id)
             keep_alive[slot] = toon.keep_alive
             rapid_fire[slot] = toon.rapid_fire and toon.keep_alive
+            instant[slot] = toon.instant_action and toon.game == GAME_TTR
         self._slot_enabled = enabled
         self._slot_chat = chat
         self._slot_assignments = assignments
         self._slot_modes = modes
         self._slot_keep_alive = keep_alive
         self._slot_rapid_fire = rapid_fire
+        if instant != self._slot_instant_action:
+            self._slot_instant_action = instant
+            if self._activated:
+                self._stamp(self._instant_action_stamp())
 
     def _label(self, toon: _Toon) -> str:
         name = toon.name or f"Toon {toon.slot + 1}"
@@ -782,6 +881,14 @@ class ToonSession(QObject):
             self._logger.append_log(msg, level=level)
         else:
             print(msg)
+
+    def _stamp(self, msg: str) -> None:
+        """A line a live check starts from: always on stdout, where the other
+        start-up stamps are (the log console drops lines while logging is
+        off), and in the log console as well."""
+        print(msg, flush=True)
+        if self._logger:
+            self._logger.append_log(msg)
 
     @Slot(str)
     def _on_input_log(self, msg: str) -> None:
@@ -973,6 +1080,9 @@ class ToonSession(QObject):
         if key in ("keep_alive_delay", "keep_alive_action"):
             if any(self._slot_keep_alive):
                 self._reset_ka_cycle()
+            return
+        if key == STRICT_TTR_SEPARATION:
+            self._publish()             # Instant action's tooltip caveat
             return
         if key == CLICK_SYNC_ENABLED:
             self._apply_click_sync_master()
@@ -1204,15 +1314,19 @@ class ToonSession(QObject):
             GAME_TTR, self._keysets.lowest_visible(GAME_TTR)))
         keep_alive = kept("keep_alive", False)
         rapid_fire = kept("rapid_fire", False)
+        instant = slot_flags(getattr(stored, "instant_action", None))
         for wid in self._order:
             slot = self._toons[wid].slot
             enabled[slot] = self._toons[wid].enabled
             modes[slot] = self._slot_modes[slot]
             keep_alive[slot] = self._slot_keep_alive[slot]
             rapid_fire[slot] = self._slot_rapid_fire[slot]
+            if self._toons[wid].game == GAME_TTR:
+                instant[slot] = self._toons[wid].instant_action
         manager.save_profile(
             self._active_profile, enabled, modes,
             keep_alive=keep_alive, rapid_fire=rapid_fire,
+            instant_action=instant,
         )
 
     # ── Keep-alive engine ──────────────────────────────────────────────────
