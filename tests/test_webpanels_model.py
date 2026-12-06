@@ -180,8 +180,8 @@ def test_app_wide_switches_default_on():
 
 def test_without_an_engine_nothing_is_available_and_nothing_happens(qapp, capsys):
     sm = Settings()
-    panels = create_web_panels(sm, environ={})
-    assert "[WebPanels] engine=none" in capsys.readouterr().out
+    panels = create_web_panels(sm, environ={"TTMT_WEB_PANELS": "0"})
+    assert "[WebPanels] engine=none (switched off)" in capsys.readouterr().out
     assert type(panels) is WebPanels and panels.engine == "none"
     assert not panels.available()
     assert panels.strip_sites("ttr") == () and panels.strip_sites("cc") == ()
@@ -193,6 +193,63 @@ def test_without_an_engine_nothing_is_available_and_nothing_happens(qapp, capsys
     panels.disconnect_site("ttrtracker")
     panels.raise_window("toonhq")
     assert panels._states == before and seen == [] and sm.writes == []
+
+
+# ── which engine ────────────────────────────────────────────────────────────────
+
+class _Engine(WebPanels):
+    ENGINE = "qtwebengine"
+    engine_stamp = "qtwebengine 6.11.2 chromium 140.0"
+
+    def available(self):
+        return True
+
+
+def test_the_real_engine_when_it_starts_with_its_stamp(qapp, capsys, monkeypatch):
+    made = []
+    monkeypatch.setattr("utils.webpanels.engine_qt.create_engine",
+                        lambda settings=None, parent=None: made.append(1) or _Engine(settings))
+    panels = create_web_panels(Settings(), environ={})
+    assert isinstance(panels, _Engine) and made == [1]
+    assert "[WebPanels] engine=qtwebengine 6.11.2 chromium 140.0" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("engine", [lambda settings=None, parent=None: None,      # no bindings
+                                    lambda settings=None, parent=None: 1 / 0])    # it broke
+def test_no_engine_when_it_cannot_start(qapp, capsys, monkeypatch, engine):
+    monkeypatch.setattr("utils.webpanels.engine_qt.create_engine", engine)
+    panels = create_web_panels(Settings(), environ={})
+    assert type(panels) is WebPanels and not panels.available()
+    assert "[WebPanels] engine=none" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("off", ["0", "off", "false"])
+def test_switched_off_wins_over_the_fake_and_the_engine(qapp, capsys, monkeypatch, off):
+    monkeypatch.setattr("utils.webpanels.engine_qt.create_engine",
+                        lambda settings=None, parent=None: pytest.fail("engine started"))
+    panels = create_web_panels(Settings(), environ={"TTMT_WEB_PANELS": off,
+                                                    "TTMT_WEB_PANELS_FAKE": "1"})
+    assert type(panels) is WebPanels
+    assert "[WebPanels] engine=none (switched off)" in capsys.readouterr().out
+
+
+def test_the_fake_wins_over_the_engine(qapp, monkeypatch):
+    monkeypatch.setattr("utils.webpanels.engine_qt.create_engine",
+                        lambda settings=None, parent=None: pytest.fail("engine started"))
+    panels = create_web_panels(Settings(), environ={"TTMT_WEB_PANELS_FAKE": "1"})
+    assert isinstance(panels, FakeWebPanels)
+    panels.shutdown()
+
+
+def test_importing_the_controller_loads_no_web_engine():
+    import subprocess
+    import sys
+    code = ("import sys; import utils.webpanels.panels, utils.webpanels.presenter; "
+            "print(any(m.startswith('PySide6.QtWebEngine') for m in sys.modules))")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                         cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                         env=dict(os.environ, QT_QPA_PLATFORM="offscreen"), timeout=60)
+    assert out.stdout.strip() == "False", out.stderr
 
 
 # ── the fake engine ─────────────────────────────────────────────────────────

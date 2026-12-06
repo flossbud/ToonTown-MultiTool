@@ -37,6 +37,7 @@ from utils import settings_keys as sk
 from utils.webpanels import state as S
 from utils.webpanels.sites import SITES, SITE_IDS, TTRTRACKER, is_site, site
 
+ENGINE_ENV = "TTMT_WEB_PANELS"          # 0: no web panels at all
 FAKE_ENV = "TTMT_WEB_PANELS_FAKE"
 
 
@@ -565,15 +566,39 @@ class FakeWebPanels(WebPanels):
 
 def create_web_panels(settings=None, parent: QObject | None = None,
                       environ=None) -> WebPanels:
-    """The app's controller, and its startup stamp. Today there is no
-    engine: the fake when TTMT_WEB_PANELS_FAKE is set, else none."""
+    """The app's controller, and its startup stamp "[WebPanels] engine=...".
+
+    TTMT_WEB_PANELS=0 switches the web panels off (no engine, "none"). Else
+    TTMT_WEB_PANELS_FAKE gives the fake engine. Else the QtWebEngine engine
+    (utils/webpanels/engine_qt.py, imported only here: nothing of
+    QtWebEngine loads with this module), or no engine when its bindings are
+    missing or it must not start in this process."""
     environ = os.environ if environ is None else environ
+    if _switched_off(environ.get(ENGINE_ENV)):
+        return _no_engine(settings, parent, "switched off")
     pins = parse_fake_env(environ.get(FAKE_ENV))
     if pins is not None:
         panels: WebPanels = FakeWebPanels(settings, pins=pins, parent=parent)
         pinned = ",".join(f"{k}={v}" for k, v in pins.items())
         print(f"[WebPanels] engine={panels.engine}" + (f" pins={pinned}" if pinned else ""))
-    else:
-        panels = WebPanels(settings, parent=parent)
-        print(f"[WebPanels] engine={panels.engine}")
+        return panels
+    try:
+        from utils.webpanels.engine_qt import create_engine
+        panels = create_engine(settings, parent=parent)
+    except Exception as exc:  # noqa: BLE001 - never stop the app over this
+        print(f"[WebPanels] engine failed to start: {exc!r}")
+        panels = None
+    if panels is None:
+        return _no_engine(settings, parent)
+    print(f"[WebPanels] engine={getattr(panels, 'engine_stamp', panels.engine)}")
+    return panels
+
+
+def _switched_off(value) -> bool:
+    return (value or "").strip().lower() in ("0", "false", "no", "off")
+
+
+def _no_engine(settings, parent, why: str = "") -> WebPanels:
+    panels = WebPanels(settings, parent=parent)
+    print(f"[WebPanels] engine={panels.engine}" + (f" ({why})" if why else ""))
     return panels

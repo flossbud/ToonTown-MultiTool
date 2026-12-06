@@ -145,3 +145,13 @@ def _previous_launcher_unless_asked(monkeypatch):
     shipped = view.GRANDSTAND_DEFAULT
     monkeypatch.setattr(view, "GRANDSTAND_DEFAULT", False)
     return shipped
+
+
+@pytest.fixture(autouse=True)
+def _no_web_engine_unless_asked(monkeypatch):
+    """The app starts QtWebEngine for its web panels when the bindings are
+    installed. No test should build a Chromium engine by accident (every
+    window test would): the web panels are off unless a test asks, by
+    passing its own environment to create_web_panels or by building an
+    engine itself."""
+    monkeypatch.setenv("TTMT_WEB_PANELS", "0")
