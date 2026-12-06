@@ -110,12 +110,11 @@ def game_port_script(hosts: Iterable[str], port) -> str:
     a WebSocket to this computer goes through only for ``port``; one to any
     other port fails the way a closed port does.
 
-    The game's Companion port serves one client at a time, and the tracker's
-    page opens every port from 1547 to 1554 at once and keeps whatever
-    answers. Two copies of the page, one per toon, would each take every
-    game. Bound like this, a toon's copy holds that toon's game and nothing
-    else. ``port`` None binds the page to no game. The app changes the port
-    of a live page through window.__ttmtGamePort."""
+    The tracker's page opens every port from 1547 to 1554 at once and keeps
+    whatever answers, so each toon's copy of the page would track every
+    game. Bound like this, a toon's copy tracks that toon's game and
+    nothing else. ``port`` None binds the page to no game. The app changes
+    the port of a live page through window.__ttmtGamePort."""
     hosts = [h.lower() for h in hosts]
     return """(() => {
   const hosts = %s;
