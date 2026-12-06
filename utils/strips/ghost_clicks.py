@@ -90,6 +90,11 @@ class GhostClicks(QObject):
                 continue
             if not any(r.contains(local) for r in widget.input_rects()):
                 continue
+            on_grip = getattr(widget, "on_grip", None)
+            if on_grip is not None and on_grip(QPointF(local)):
+                # The move grip takes the press and does nothing with it: a
+                # ghost never moves a strip, and the game never gets it.
+                return True
             where = QPointF(local)
             for etype in (QEvent.MouseButtonPress, QEvent.MouseButtonRelease):
                 held = Qt.LeftButton if etype == QEvent.MouseButtonPress else Qt.NoButton

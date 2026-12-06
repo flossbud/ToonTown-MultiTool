@@ -272,7 +272,10 @@ def test_scale_keeps_the_strip_true_size(mount):
     assert strip.block_rect(L.ENABLE).width() == pytest.approx(35.0)
     # The margin is a whole number of pixels too: 14 * 1.25 = 17.5 -> 18.
     assert strip.row_offset() == QPointF(18.0, 18.0)
-    assert strip.width() == strip.row_size().width() + 2 * 18
+    # The row, the move grip's room after it (a 6 px gap and a 16 px pill,
+    # each on the device grid) and the margin both sides.
+    assert strip.width() == strip.row_size().width() + round((6 + 16) * 1.25) + 2 * 18
+    assert strip.box_size().width() == strip.row_size().width() + round((6 + 16) * 1.25)
     assert MARGIN == 14.0
     image = grab(host)
     assert close(at(image, strip, strip.block_rect(L.KEYSET, 1), 8, 8), "#4A8FE7")
