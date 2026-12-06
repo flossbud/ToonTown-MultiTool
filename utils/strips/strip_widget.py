@@ -49,7 +49,7 @@ SPIN_MS = 900
 # reach for GRIP_LINGER_MS it fades out. A press becomes a drag after
 # DRAG_THRESHOLD px of travel.
 GRIP = "grip"
-GRIP_W = 16.0
+GRIP_W = L.GRIP_W
 GRIP_REACH = 6.0
 GRIP_IN_MS = 120
 GRIP_OUT_MS = 200
@@ -67,14 +67,20 @@ GRIP_TIP = "Drag to move. Double-click to put it back."
 # the box is no wider than the row and the grip's room (what the narrow
 # collapse and the size step-down measure). HANDLE_HIT is the extra room
 # round it that takes the press.
-HANDLE_SIZE = 10.0
-HANDLE_GAP = 2.0
+HANDLE_SIZE = L.HANDLE_SIZE
+HANDLE_GAP = L.HANDLE_GAP
 HANDLE_HIT = 2.0
 HANDLE_TIP = "Drag to resize. Double-click for the size in Settings."
 
 
 def _grip_rect_for(layout, grid, ds: float) -> QRectF:
-    """The grip's pill for a row `layout` on `grid`, row-local design px."""
+    """The grip's pill for `layout` on `grid`, row-local design px: after a
+    row, upright; under a column, turned across."""
+    if layout.vertical:
+        x = (layout.width - grid.block) / 2.0
+        if ds > 0 and x > 0:
+            x = tokens.snap(x, ds)
+        return QRectF(x, layout.height + grid.gap, grid.block, tokens.snap(GRIP_W, ds))
     x = layout.width + grid.gap
     y = (layout.height - grid.block) / 2.0
     if ds > 0 and y > 0:
@@ -94,7 +100,8 @@ def _box_extent(layout, grid, ds: float) -> tuple[float, float]:
     """(width, height) of the box kept inside the game window, design px:
     the row, the grip's room, and the corner handle where it hangs below."""
     grip = _grip_rect_for(layout, grid, ds)
-    return grip.right(), max(layout.height, _handle_rect_for(layout, grid, ds).bottom())
+    return (max(layout.width, grip.right()),
+            max(layout.height, _handle_rect_for(layout, grid, ds).bottom()))
 
 
 class _ReachPoll(QObject):
@@ -228,6 +235,9 @@ class StripWidget(QWidget):
         self._backdrop = B.NONE
         self._backdrop_opacity = sk.FLOAT_STRIP_BACKDROP_OPACITY_DEFAULT / 100.0
         self._client_width: float | None = None
+        self._client_height: float | None = None
+        # A column (the blocks top to bottom) rather than a row.
+        self._vertical = False
         self._layout = None
         self._hover: tuple[str, int] | None = None
         self._pressed: tuple[str, int] | None = None
@@ -381,7 +391,30 @@ class StripWidget(QWidget):
         if width == self._client_width:
             return
         self._client_width = width
+        if not self._vertical:
+            self._relayout()
+
+    def set_client_height(self, height: float | None) -> None:
+        """Height of the client area in strip design px: what a column
+        collapses by."""
+        if height == self._client_height:
+            return
+        self._client_height = height
+        if self._vertical:
+            self._relayout()
+
+    def set_vertical(self, vertical: bool) -> bool:
+        """Lay the blocks out as a column (True) or a row. Returns whether
+        anything changed."""
+        vertical = bool(vertical)
+        if vertical == self._vertical:
+            return False
+        self._vertical = vertical
         self._relayout()
+        return True
+
+    def is_vertical(self) -> bool:
+        return self._vertical
 
     # -- geometry -----------------------------------------------------------
 
@@ -403,7 +436,8 @@ class StripWidget(QWidget):
         self._layout = L.fit_strip(
             self._model, grid,
             lambda text: paint.measure_name(self._style, text),
-            self._client_width, ds)
+            self._client_width, ds, vertical=self._vertical,
+            client_height=self._client_height)
         hint = self.sizeHint()
         if self.size() != hint:
             self.setFixedSize(hint)
@@ -412,9 +446,9 @@ class StripWidget(QWidget):
 
     def sizeHint(self) -> QSize:
         k = self._scale
-        return QSize(int(round((self._layout.width + self.grip_extra()
-                                + 2 * self._margin) * k)),
-                     int(round((self._layout.height + 2 * self._margin) * k)))
+        box = self._box_row_rect()
+        return QSize(int(round((box.width() + 2 * self._margin) * k)),
+                     int(round((box.height() + 2 * self._margin) * k)))
 
     def minimumSizeHint(self) -> QSize:
         return self.sizeHint()
@@ -430,7 +464,8 @@ class StripWidget(QWidget):
                      int(round(self._layout.height * k)))
 
     def grip_extra(self) -> float:
-        """The grip's room after the row, design px: a gap and the pill."""
+        """The grip's room after the row (under a column), design px: a gap
+        and the pill's short side."""
         return self._grid.gap + tokens.snap(GRIP_W, self.device_scale())
 
     def _grip_row_rect(self) -> QRectF:
@@ -449,18 +484,22 @@ class StripWidget(QWidget):
         w, h = _box_extent(self._layout, self._grid, self.device_scale())
         return QSize(int(round(w * k)), int(round(h * k)))
 
-    def box_size_at(self, scale: float, client_width: float | None) -> tuple[int, int, int]:
+    def box_size_at(self, scale: float, client_width: float | None,
+                    client_height: float | None = None) -> tuple[int, int, int]:
         """(box width, box height, row width), widget px, that this strip
-        would have at `scale` on a client `client_width` logical px wide
-        (None: laid out in full). Nothing about the strip changes: what a
-        resize uses to find the size that puts the handle under the pointer
-        (the blocks snap to the device grid, so sizes are not proportional)."""
+        would have at `scale` on a client `client_width` x `client_height`
+        logical px (None: laid out in full). Nothing about the strip
+        changes: what a resize uses to find the size that puts the handle
+        under the pointer (the blocks snap to the device grid, so sizes are
+        not proportional)."""
         scale = float(scale) if scale and scale > 0 else 1.0
         ds = scale * (self.devicePixelRatioF() or 1.0)
         grid = tokens.snapped_style(self._style, ds)
         layout = L.fit_strip(
             self._model, grid, lambda text: paint.measure_name(self._style, text),
-            None if client_width is None else client_width / scale, ds)
+            None if client_width is None else client_width / scale, ds,
+            vertical=self._vertical,
+            client_height=None if client_height is None else client_height / scale)
         w, h = _box_extent(layout, grid, ds)
         return (int(round(w * scale)), int(round(h * scale)),
                 int(round(layout.width * scale)))
@@ -492,7 +531,11 @@ class StripWidget(QWidget):
         return self._box_rect().adjusted(-r, -r, r, r)
 
     def _box_row_rect(self) -> QRectF:
-        """The row and the grip's room, row-local design px."""
+        """The row and the grip's room (a column and the grip's room under
+        it), row-local design px."""
+        if self._layout.vertical:
+            return QRectF(0.0, 0.0, self._layout.width,
+                          self._layout.height + self.grip_extra())
         return QRectF(0.0, 0.0, self._layout.width + self.grip_extra(),
                       self._layout.height)
 

@@ -23,6 +23,13 @@ from typing import NamedTuple
 # the strip's scale) at the default place.
 ANCHOR_INSET = 10.0
 
+# A strip dragged near the left or right edge turns into a column: within
+# TURN_IN of the client width it turns, and it turns back only past
+# TURN_OUT (hysteresis). Within TURN_IN of the top or bottom as well (a
+# corner) it keeps the form it has.
+TURN_IN = 0.12
+TURN_OUT = 0.16
+
 
 class Place(NamedTuple):
     """A moved strip: fractions of the free travel, each 0..1."""
@@ -79,3 +86,22 @@ def default_place(client, row_w: float, box_w: float, box_h: float,
     """The default place as fractions (where a reset slides to)."""
     x, y = box_origin(client, row_w, box_w, box_h, scale, None)
     return place_for(client, box_w, box_h, x, y)
+
+
+def column_wanted(vertical: bool, client, x: float, y: float) -> bool:
+    """Whether a strip being dragged with its grip at (x, y) should be a
+    column. Read at the grip, the hand: a column's grip is on its centre
+    line, and a row's grip is the end that would become the column's foot
+    (a wide row's own centre could never get that close to an edge, its
+    box being kept inside the client area)."""
+    if client.width() <= 0 or client.height() <= 0:
+        return vertical
+    fx = (x - client.x()) / client.width()
+    fy = (y - client.y()) / client.height()
+    near_side = fx < TURN_IN or fx > 1.0 - TURN_IN
+    near_end = fy < TURN_IN or fy > 1.0 - TURN_IN
+    if near_side and near_end:
+        return vertical                      # a corner keeps what it is
+    if not vertical:
+        return near_side
+    return not (TURN_OUT <= fx <= 1.0 - TURN_OUT)

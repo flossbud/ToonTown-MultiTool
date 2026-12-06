@@ -96,11 +96,12 @@ def solid_radius(style, ds: float) -> float:
 
 
 def glow_rect(row: QRectF, box: QRectF, grip_opacity: float) -> QRectF:
-    """What the shadow is cast by: the row, reaching over the grip's room as
-    far as the grip has faded in."""
+    """What the shadow is cast by: the row, reaching over the grip's room
+    (after a row, under a column) as far as the grip has faded in."""
     t = max(0.0, min(1.0, grip_opacity))
     right = row.right() + t * (box.right() - row.right())
-    return QRectF(row.left(), row.top(), right - row.left(), row.height())
+    bottom = row.bottom() + t * (box.bottom() - row.bottom())
+    return QRectF(row.left(), row.top(), right - row.left(), bottom - row.top())
 
 
 _glow_tiles: dict[tuple, tuple] = {}
@@ -148,7 +149,7 @@ def paint_backdrop(p: QPainter, kind: str, opacity: float, style, row: QRectF,
         rect = glow_rect(row, box, grip_opacity)
         if rect.width() <= 0.0 or rect.height() <= 0.0:
             return
-        radius = min(rect.height() / 2.0, style.radius + GLOW_INSET)
+        radius = min(min(rect.width(), rect.height()) / 2.0, style.radius + GLOW_INSET)
         tile, pad = _glow_tile(rect.width(), rect.height(), radius,
                                paint._device_scale(p))
         p.save()

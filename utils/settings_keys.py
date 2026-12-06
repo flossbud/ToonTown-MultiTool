@@ -164,9 +164,10 @@ FLOAT_STRIP_SIZE_CUSTOM_MAX = 1.75
 
 # Where the player put each toon seat's strip, so it comes back there, in
 # this run or the next: {"<seat>": {"fx": 0..1, "fy": 0..1}}, the place as
-# fractions of the free travel on the game window (utils/strips/position.py).
-# Seats are 0..FLOAT_STRIP_SEATS-1, in launch order. A seat with no entry
-# starts at top centre.
+# fractions of the free travel on the game window (utils/strips/position.py),
+# plus "o": "v" for a strip turned into a column (no "o": a row). Seats are
+# 0..FLOAT_STRIP_SEATS-1, in launch order. A seat with no entry starts at
+# top centre, as a row.
 FLOAT_STRIP_PLACES = "float_strip_places"
 FLOAT_STRIP_SEATS = 4
 
@@ -279,13 +280,15 @@ def normalize_float_strip_places(raw) -> dict:
         if fx is None or fy is None:
             continue
         out[seat] = {"fx": max(0.0, min(1.0, fx)), "fy": max(0.0, min(1.0, fy))}
+        if entry.get("o") == "v":
+            out[seat]["o"] = "v"
     return out
 
 
 def float_strip_places_for_storage(places: dict) -> dict:
     """The JSON form of places: string seats, fractions to 4 decimals."""
     clean = normalize_float_strip_places({str(s): e for s, e in places.items()})
-    return {str(seat): {k: round(float(v), 4) for k, v in entry.items()}
+    return {str(seat): {k: (v if k == "o" else round(float(v), 4)) for k, v in entry.items()}
             for seat, entry in sorted(clean.items())}
 
 
