@@ -67,7 +67,7 @@ def test_stamp_names_the_size(qapp, capsys, monkeypatch):
                              style="flat", size="large")
     follower.start()
     follower.shutdown()
-    assert "[Strips] attach=test style=flat size=large move=grip" in capsys.readouterr().out
+    assert "[Strips] attach=test style=flat size=large move=grip reach=zone" in capsys.readouterr().out
 
 
 def test_a_new_size_reaches_placed_strips_where_they_stand(qapp):

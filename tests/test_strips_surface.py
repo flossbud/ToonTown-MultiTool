@@ -292,4 +292,4 @@ def test_stamp_names_the_strategy_and_look_once(qapp, capsys, monkeypatch):
     a.shutdown(), b.shutdown()
     out = capsys.readouterr().out
     assert out.count("[Strips] ") == 1
-    assert "[Strips] attach=test style=flat size=small move=grip" in out
+    assert "[Strips] attach=test style=flat size=small move=grip reach=zone" in out

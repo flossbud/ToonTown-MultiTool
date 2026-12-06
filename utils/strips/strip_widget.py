@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import time
 
-from PySide6.QtCore import (QAbstractAnimation, QEvent, QPointF, QRect, QRectF,
-                            QSize, Qt, QTimer, Signal, QVariantAnimation)
+import shiboken6
+from PySide6.QtCore import (QAbstractAnimation, QEvent, QObject, QPointF, QRect,
+                            QRectF, QSize, Qt, QTimer, Signal, QVariantAnimation)
 from PySide6.QtGui import QColor, QCursor, QPainter, QPixmap
 from PySide6.QtWidgets import QSizePolicy, QToolTip, QWidget
 
@@ -38,17 +39,74 @@ SPIN_MS = 900
 # The move grip, at the row's right end: its pill is GRIP_W wide and a block
 # high, one gap after Enable. Its room is always part of the strip (showing
 # it never moves the row), but while hidden nothing is painted there and it
-# takes no input. It shows while the pointer is over the strip or the grip;
-# once the pointer has been off both for GRIP_LINGER_MS it fades out. A
-# press becomes a drag after DRAG_THRESHOLD px of travel.
+# takes no input. It shows while the pointer is in the strip's REACH: the
+# row, the grip's room, and GRIP_REACH px around them, gaps between blocks
+# included. That is read from the pointer (one shared poll), not from the
+# strip's own pointer events, which only come over blocks: a player going
+# for the grip's spot gets it there. Once the pointer has been out of the
+# reach for GRIP_LINGER_MS it fades out. A press becomes a drag after
+# DRAG_THRESHOLD px of travel.
 GRIP = "grip"
 GRIP_W = 16.0
+GRIP_REACH = 6.0
 GRIP_IN_MS = 120
 GRIP_OUT_MS = 200
 GRIP_LINGER_MS = 300
 GRIP_POLL_MS = 50
 DRAG_THRESHOLD = 3.0
 GRIP_TIP = "Drag to move. Double-click to put it back."
+
+
+class _ReachPoll(QObject):
+    """One pointer read every GRIP_POLL_MS for every strip whose grip may
+    come or go, however many strips there are."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._widgets: list = []
+        self._cursor_fn = QCursor.pos
+        self._timer = QTimer(self)
+        self._timer.setInterval(GRIP_POLL_MS)
+        self._timer.timeout.connect(self._tick)
+
+    def add(self, widget) -> None:
+        if widget not in self._widgets:
+            self._widgets.append(widget)
+        if not self._timer.isActive():
+            self._timer.start()
+
+    def discard(self, widget) -> None:
+        if widget in self._widgets:
+            self._widgets.remove(widget)
+        if not self._widgets:
+            self._timer.stop()
+
+    def watching(self, widget) -> bool:
+        return widget in self._widgets
+
+    def _tick(self) -> None:
+        try:
+            pos = self._cursor_fn()
+        except Exception:
+            return
+        for widget in list(self._widgets):
+            if not shiboken6.isValid(widget):
+                self.discard(widget)
+                continue
+            try:
+                widget._grip_tick(pos)
+            except RuntimeError:
+                self.discard(widget)
+
+
+_reach_poll: _ReachPoll | None = None
+
+
+def reach_poll() -> _ReachPoll:
+    global _reach_poll
+    if _reach_poll is None or not shiboken6.isValid(_reach_poll):
+        _reach_poll = _ReachPoll()
+    return _reach_poll
 
 
 def _motion_reduced() -> bool:
@@ -147,14 +205,12 @@ class StripWidget(QWidget):
         self._grip_press: QPointF | None = None
         self._dragging = False
         self._away_since: float | None = None
+        self._grip_armed = False          # on screen: the reach may bring the grip
         self._cursor_fn = QCursor.pos
         self._clock = time.monotonic
         self._grip_fade = QVariantAnimation(self)
         self._grip_fade.valueChanged.connect(self._grip_fade_step)
         self._grip_fade.finished.connect(self._grip_fade_done)
-        self._grip_poll = QTimer(self)
-        self._grip_poll.setInterval(GRIP_POLL_MS)
-        self._grip_poll.timeout.connect(self._grip_tick)
         self.setAttribute(Qt.WA_NoSystemBackground, True)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setAutoFillBackground(False)
@@ -323,6 +379,13 @@ class StripWidget(QWidget):
         k, m = self._scale, self._margin
         return QRectF(m * k, m * k, (self._layout.width + self.grip_extra()) * k,
                       self._layout.height * k)
+
+    def reach_rect(self) -> QRectF:
+        """Where the pointer brings and keeps the grip, widget px: the row
+        and the grip's room, gaps included, and GRIP_REACH around them. No
+        input is taken there for it."""
+        r = GRIP_REACH * self._scale
+        return self._box_rect().adjusted(-r, -r, r, r)
 
     def _to_widget(self, rect: QRectF) -> QRectF:
         k, m = self._scale, self._margin
@@ -556,6 +619,7 @@ class StripWidget(QWidget):
     def showEvent(self, event) -> None:
         super().showEvent(event)
         self._sync_spinner()
+        self._sync_reach_poll()
 
     def hideEvent(self, event) -> None:
         super().hideEvent(event)
@@ -565,6 +629,7 @@ class StripWidget(QWidget):
             if dragged:
                 self.drag_finished.emit()
         self.hide_grip(animate=False)
+        self._sync_reach_poll()
 
     def _nudged(self, block: L.Block) -> QRectF:
         """A pressed block sits one pixel lower (a whole device pixel)."""
@@ -741,16 +806,32 @@ class StripWidget(QWidget):
         """Replace the clock the grip's linger is timed with (tests)."""
         self._clock = fn
 
+    def set_grip_armed(self, armed: bool) -> None:
+        """The strip is on screen (its surface presents it): the pointer in
+        its reach brings the grip. Not armed, only the strip's own pointer
+        events do (a strip outside a surface, in tests)."""
+        self._grip_armed = bool(armed)
+        self._sync_reach_poll()
+
+    def grip_armed(self) -> bool:
+        return self._grip_armed
+
+    def _sync_reach_poll(self) -> None:
+        poll = reach_poll()
+        if (self._grip_armed and self.isVisible()) or self._grip_present:
+            poll.add(self)
+        else:
+            poll.discard(self)
+
     def show_grip(self) -> None:
         """The pointer is on the strip: the grip comes (or stays)."""
         self._away_since = None
-        if not self._grip_poll.isActive():
-            self._grip_poll.start()
         if self._grip_present and (self._grip_fade.state() != QAbstractAnimation.Running
                                    or self._grip_fade.endValue() == 1.0):
             return
         if not self._grip_present:
             self._grip_present = True
+            self._sync_reach_poll()
             self.grip_changed.emit()
         self._fade_grip_to(1.0, GRIP_IN_MS)
 
@@ -758,7 +839,6 @@ class StripWidget(QWidget):
         """The pointer has left the strip and the grip: it fades out, and
         takes no input once gone."""
         self._away_since = None
-        self._grip_poll.stop()
         if not self._grip_present:
             return
         if animate:
@@ -793,22 +873,29 @@ class StripWidget(QWidget):
         if self._grip_opacity <= 0.0 and self._grip_present and not self._dragging:
             self._grip_present = False
             self._grip_hover = False
+            self._sync_reach_poll()
             self.update()
             self.grip_changed.emit()
 
-    def _grip_tick(self) -> None:
-        """While the grip is there: is the pointer still over the strip or
-        the grip? Read from the cursor, not from leave events, which the
-        Windows and macOS input arbiters do not always send."""
+    def _grip_tick(self, pos=None) -> None:
+        """Is the pointer (global, logical; read here when None) in the
+        strip's reach? Read from the pointer, not from the strip's pointer
+        events: those come only over blocks (the gaps and the hidden grip
+        take no input), and the Windows and macOS input arbiters do not
+        always send a leave."""
         if self._dragging or self._grip_press is not None:
             self._away_since = None
             return
         try:
-            here = self.mapFromGlobal(self._cursor_fn())
+            here = self.mapFromGlobal(pos if pos is not None else self._cursor_fn())
         except Exception:
             return
-        if self._box_rect().adjusted(-2, -2, 2, 2).contains(QPointF(here)):
+        if self.reach_rect().contains(QPointF(here)):
             self._away_since = None
+            if self._grip_armed and self.isVisible():
+                self.show_grip()
+            return
+        if not self._grip_present:
             return
         now = self._clock()
         if self._away_since is None:

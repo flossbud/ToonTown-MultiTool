@@ -449,6 +449,7 @@ class StripSurface(QWidget):
         changed, self._shown = shown != self._shown, shown
         if not shown and self.strip.grip_shown():
             self.strip.hide_grip(animate=False)   # nothing to grab on a hidden strip
+        self.strip.set_grip_armed(shown)
         if changed:
             self.presentation_changed.emit(shown)
         if not self.isVisible():
