@@ -95,7 +95,7 @@ class StripFollower(QObject):
             _stamped = True
             # move=grip: a strip can be dragged by its grip (strip_widget.py).
             print(f"[Strips] attach={self._strategy.name} style={self._style}"
-                  f" size={self._size} move=grip"
+                  f" size={self._size} move=grip reach=zone"
                   + (" compositor=none (shaped windows)" if self._strategy.shaped() else ""),
                   flush=True)
         self._tracker.start()
