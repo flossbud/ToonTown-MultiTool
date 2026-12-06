@@ -15,7 +15,7 @@ import random
 from typing import Optional
 
 from PySide6.QtCore import QEvent, Qt, Signal
-from PySide6.QtGui import QColor, QPixmap
+from PySide6.QtGui import QColor, QPixmap, QWindow
 from PySide6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QLabel, QScrollArea, QVBoxLayout,
     QWidget,
@@ -725,35 +725,47 @@ class AppearanceSheet(QWidget):
         self._watch(False)
 
     def _watch(self, on: bool) -> None:
-        """The application event filter is installed only while a popover is
-        open, and always removed when it closes."""
-        app = QApplication.instance()
-        if app is None or on == self._watching:
+        """Presses and keys are watched only while a popover is open, in
+        every MultiTool window, on each one's own native window (it gets
+        them before any widget does). Never an application event filter:
+        a QtWebEngine page crashes the process under one. The filters stay
+        on the windows but do nothing while no popover is open."""
+        if on == self._watching:
             return
-        if on:
-            app.installEventFilter(self)
-        else:
-            app.removeEventFilter(self)
         self._watching = on
+        if on:
+            for top in QApplication.topLevelWidgets():
+                handle = top.windowHandle() if top.isVisible() else None
+                if handle is not None:
+                    handle.installEventFilter(self)     # once per window
 
     def eventFilter(self, obj, event) -> bool:
+        if not self._watching or not isinstance(obj, QWindow):
+            return False
         kind = event.type()
-        if kind == QEvent.MouseButtonPress and isinstance(obj, QWidget):
+        if kind == QEvent.MouseButtonPress:
             popover = self._open_popover()
-            if popover is not None:
-                anchor = popover.anchor()
-                inside = (obj is popover or popover.isAncestorOf(obj)
-                          or obj is anchor
-                          or (anchor is not None and anchor.isAncestorOf(obj)))
-                if not inside:
-                    # The click still lands where it was aimed, as a click
-                    # outside a web popover does.
-                    self._close_popovers()
+            if popover is not None and not self._aimed_inside(obj, event, popover):
+                # The click still lands where it was aimed, as a click
+                # outside a web popover does.
+                self._close_popovers()
         elif (kind == QEvent.KeyPress and event.key() == Qt.Key_Escape
               and self._open_popover() is not None):
             self._close_popovers()       # Esc closes the popover, not the sheet
             return True
         return False
+
+    def _aimed_inside(self, handle, event, popover) -> bool:
+        """True if a press on `handle` goes to the popover or its anchor:
+        the widget Qt will hand it to is the one under the pointer."""
+        top = self.window()
+        if top.windowHandle() is not handle:
+            return False                 # another MultiTool window
+        target = top.childAt(event.position().toPoint()) or top
+        anchor = popover.anchor()
+        return (target is popover or popover.isAncestorOf(target)
+                or target is anchor
+                or (anchor is not None and anchor.isAncestorOf(target)))
 
     def hideEvent(self, event) -> None:
         self._close_popovers()

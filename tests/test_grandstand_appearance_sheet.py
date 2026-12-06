@@ -365,21 +365,75 @@ def test_the_solid_popover_can_return_to_the_automatic_backdrop(host):
     assert editor.draft().apply_to({"portrait": {"color": "#56c856"}}) == {}
 
 
+def _click(widget, pos=None):
+    """A click as the system delivers it: to the window, at a point."""
+    top = widget.window()
+    at = widget.mapTo(top, widget.rect().center() if pos is None else pos)
+    QTest.mouseClick(top.windowHandle(), Qt.LeftButton, Qt.NoModifier, at)
+
+
+def _key(widget, key):
+    QTest.keyClick(widget.window().windowHandle(), key)
+
+
 def test_a_click_anywhere_else_closes_the_popover_and_still_lands(host):
     editor = _mount(host, _draft())
-    QTest.mouseClick(editor.wells["accent"], Qt.LeftButton)
+    _click(editor.wells["accent"])
     assert editor.swatch_popover.isVisible() is True
-    QTest.mouseClick(editor.pattern_chips.chip("dots"), Qt.LeftButton)
+    _click(editor.pattern_chips.chip("dots"))
     assert editor.swatch_popover.isVisible() is False
     assert editor.draft().pat_name == "dots"                  # the click was not eaten
     assert editor.draft().accent is None
 
 
+def test_a_click_in_the_popover_or_on_its_well_keeps_it(host):
+    editor = _mount(host, _draft())
+    _click(editor.wells["accent"])
+    pop = editor.swatch_popover
+    _click(pop, pop.rect().topLeft() + QPoint(3, 3))
+    assert pop.isVisible() is True
+    _click(editor.wells["accent"])                            # its own well toggles
+    assert pop.isVisible() is False
+
+
+def test_a_click_in_another_multitool_window_closes_the_popover(host):
+    """As before, a press in any MultiTool window that is up (a strip, a web
+    window) closes it, not only one in the sheet's own window."""
+    other = QWidget()
+    other.resize(120, 80)
+    other.show()
+    try:
+        editor = _mount(host, _draft())
+        _click(editor.wells["accent"])
+        assert editor.swatch_popover.isVisible() is True
+        QTest.mouseClick(other.windowHandle(), Qt.LeftButton, Qt.NoModifier, QPoint(10, 10))
+        assert editor.swatch_popover.isVisible() is False
+    finally:
+        other.close()
+
+
 def test_escape_closes_an_open_popover(host):
     editor = _mount(host, _draft())
-    QTest.mouseClick(editor.wells["accent"], Qt.LeftButton)
-    QTest.keyClick(editor.wells["accent"], Qt.Key_Escape)
+    _click(editor.wells["accent"])
+    _key(editor, Qt.Key_Escape)
     assert editor.swatch_popover.isVisible() is False
+
+
+def test_the_sheet_never_filters_the_application(host):
+    """A QtWebEngine page crashes the process under any application event
+    filter: the sheet watches windows, and only while a popover is open."""
+    from PySide6.QtCore import QEvent, QObject
+    editor = _mount(host, _draft())
+    _click(editor.wells["accent"])
+    probe = QObject()
+    seen = []
+    real = editor.eventFilter
+    editor.eventFilter = lambda obj, ev: (seen.append(obj), real(obj, ev))[1]
+    try:
+        QApplication.instance().sendEvent(probe, QEvent(QEvent.Type.User))
+    finally:
+        del editor.eventFilter
+    assert probe not in seen
 
 
 def test_the_outside_click_filter_lives_only_while_a_popover_is_open(host):
@@ -705,8 +759,10 @@ def test_the_switcher_explains_an_account_with_no_toons(host):
 
 def test_a_click_outside_closes_the_switcher(host):
     editor = _mount(host, _draft(), _three(), "Flossbud")
-    QTest.mouseClick(editor.pill, Qt.LeftButton)
-    QTest.mouseClick(editor.canvas, Qt.LeftButton)
+    _click(editor.pill)
+    below = editor.switcher.geometry().bottom() + 10      # the canvas it does not cover
+    spot = editor.canvas.mapFrom(editor, QPoint(editor.canvas.x() + 40, below))
+    _click(editor.canvas, spot)
     assert editor.switcher.isVisible() is False
 
 
