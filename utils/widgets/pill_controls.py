@@ -82,6 +82,20 @@ class SegmentedPill(QWidget):
         self._index = max(0, min(int(idx), len(self._options) - 1))
         self.update()
 
+    def options(self) -> list[str]:
+        return list(self._options)
+
+    def set_options(self, options: list[str], index: int | None = None) -> None:
+        """Another set of options (and the one selected, or the same index
+        kept in range); its size hint follows."""
+        self._options = list(options)
+        self._index = max(0, min(self._index if index is None else int(index),
+                                 len(self._options) - 1))
+        self.updateGeometry()
+        if not self._stretch:
+            self.resize(self.sizeHint())
+        self.update()
+
     def apply_theme(self, is_dark: bool, accent_key: str = "blue") -> None:
         self._t = get_v2_tokens(is_dark)
         a = V2_ACCENTS.get(accent_key, V2_ACCENTS["blue"])

@@ -43,8 +43,8 @@ from utils.color_math import alpha
 from utils.icon_factory import make_bolt_icon, make_strip_icon, make_window_icon
 from utils.theme_manager import V2_ACCENTS, is_dark_palette
 from utils.widgets.launchpad.material import (
-    GLOW_PAD, GroupCard, PlainCard, SheetRow, SheetSegmented, SheetSlider,
-    SheetToggle, note_label, sheet_palette, sheet_stack,
+    GLOW_PAD, GroupCard, PlainCard, SecondaryButton, SheetRow, SheetSegmented,
+    SheetSlider, SheetToggle, note_label, sheet_palette, sheet_stack,
 )
 from utils.widgets.settings_rows import SettingsRows
 
@@ -321,6 +321,52 @@ class SettingsSheet(QWidget):
         if row is not None and w is not None:
             w.ensureWidgetVisible(row, 0, 40)
 
+    # -- Float strips: the size --
+
+    SIZE_LABELS = ("Small", "Medium", "Large")
+    SIZE_HELP = "How large the strips are on the game window."
+    SIZE_HELP_CUSTOM = ("Custom: {pct} %, dragged on a strip's corner."
+                        " Pick a size to replace it.")
+    RESET_HELP = "Every strip back to top centre, at the size picked above."
+    _strip_setting = Signal(str)
+
+    def _custom_size(self):
+        return sk.normalize_float_strip_size_custom(self._sm.get(sk.FLOAT_STRIP_SIZE_CUSTOM))
+
+    def _sync_size_row(self) -> None:
+        """Small / Medium / Large, and a fourth, Custom, selected while a
+        size dragged on a strip is in force."""
+        custom = self._custom_size()
+        labels = list(self.SIZE_LABELS) + (["Custom"] if custom is not None else [])
+        preset = sk.normalize_float_strip_size(self._sm.get(sk.FLOAT_STRIP_SIZE))
+        index = 3 if custom is not None else sk.FLOAT_STRIP_SIZE_VALUES.index(preset)
+        if self._strip_size.options() != labels:
+            self._strip_size.set_options(labels, index)
+        else:
+            self._strip_size.setCurrentIndex(index)
+        helper = self._size_row.helper_widget
+        if helper is not None:
+            helper.setText(self.SIZE_HELP if custom is None else
+                           self.SIZE_HELP_CUSTOM.format(pct=int(round(custom * 100))))
+
+    def _pick_size(self, index: int) -> None:
+        if index >= len(sk.FLOAT_STRIP_SIZE_VALUES):
+            return                                  # Custom: it already is
+        self._sm.set(sk.FLOAT_STRIP_SIZE, sk.FLOAT_STRIP_SIZE_VALUES[index])
+        if self._custom_size() is not None:
+            self._sm.set(sk.FLOAT_STRIP_SIZE_CUSTOM, None)   # a preset replaces it
+        self._sync_size_row()
+
+    def _reset_strips_clicked(self) -> None:
+        """Every seat's strip back to top centre, at the size in Settings."""
+        self._sm.set(sk.FLOAT_STRIP_PLACES, {})
+        self._sm.set(sk.FLOAT_STRIP_SIZE_CUSTOM, None)
+        self._sync_size_row()
+
+    def _on_strip_setting(self, key, _value) -> None:
+        if key in (sk.FLOAT_STRIP_SIZE, sk.FLOAT_STRIP_SIZE_CUSTOM):
+            self._strip_setting.emit(key)     # to this thread before touching widgets
+
     # -- Float strips: the background behind the strips --
 
     BACKDROP_LABELS = {"none": "None", "shadow": "Shadow", "solid": "Solid", "blur": "Blur"}
@@ -400,6 +446,7 @@ class SettingsSheet(QWidget):
         self._strip_size.apply_sheet_theme(self._is_dark)
         self._strip_backdrop.apply_sheet_theme(self._is_dark)
         self._backdrop_opacity.apply_theme(self._is_dark)
+        self._reset_strips.apply_theme(self._is_dark)
         for t in (self._hide_toggle, self._tray_toggle):
             t.apply_theme(self._is_dark)
         for lbl in self._captions:
@@ -501,16 +548,18 @@ class SettingsSheet(QWidget):
         self._strip_style.index_changed.connect(
             lambda i: self._sm.set(sk.FLOAT_STRIP_STYLE, sk.FLOAT_STRIP_STYLE_VALUES[i]))
         style_row.set_control(self._strip_style)
-        size_row = SheetRow("Strip size", "How large the strips are on the game window.",
-                            is_dark=self._is_dark)
-        self._strip_size = SheetSegmented(["Small", "Medium", "Large"], STRIPS[0],
+        size_row = SheetRow("Strip size", self.SIZE_HELP, is_dark=self._is_dark)
+        self._strip_size = SheetSegmented(list(self.SIZE_LABELS), STRIPS[0],
                                           is_dark=self._is_dark)
-        current = sk.normalize_float_strip_size(self._sm.get(sk.FLOAT_STRIP_SIZE))
-        self._strip_size.setCurrentIndex(sk.FLOAT_STRIP_SIZE_VALUES.index(current))
-        self._strip_size.index_changed.connect(
-            lambda i: self._sm.set(sk.FLOAT_STRIP_SIZE, sk.FLOAT_STRIP_SIZE_VALUES[i]))
+        self._strip_size.index_changed.connect(self._pick_size)
         size_row.set_control(self._strip_size)
+        self._size_row = size_row
+        self._sync_size_row()
         backdrop_row, opacity_row = self._backdrop_rows()
+        reset_row = SheetRow("Reset strips", self.RESET_HELP, is_dark=self._is_dark)
+        self._reset_strips = SecondaryButton("Reset", is_dark=self._is_dark)
+        self._reset_strips.clicked.connect(self._reset_strips_clicked)
+        reset_row.set_control(self._reset_strips)
         hide_row = SheetRow("Hide this window once toons are up",
                             "Bring it back from the home block or the tray icon.",
                             is_dark=self._is_dark)
@@ -530,7 +579,11 @@ class SettingsSheet(QWidget):
         self._tray_toggle.toggled.connect(lambda v: self._sm.set(sk.TRAY_ICON, bool(v)))
         tray_row.set_control(self._tray_toggle)
         self._strip_rows = [style_row, size_row, backdrop_row, opacity_row,
-                            hide_row, tray_row]
+                            reset_row, hide_row, tray_row]
+        # A strip resized by its corner handle while this is open: Strip
+        # size shows Custom at once.
+        self._strip_setting.connect(lambda _key: self._sync_size_row())
+        self._sm.on_change(self._on_strip_setting)
         for row in self._strip_rows:
             strips.add_row(row)
         self._sync_backdrop_rows()
