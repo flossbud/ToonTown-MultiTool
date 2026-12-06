@@ -848,7 +848,8 @@ class PoppedWindow(QWidget):
         self._settle.timeout.connect(self.geometry_settled)
         self.chrome = None
         if not self._native:
-            self.chrome = _PopChrome(self, self.title)
+            # Never an application event filter here: see app_wide.
+            self.chrome = _PopChrome(self, self.title, app_wide=False)
             self.chrome.set_theme(True)          # the frame is always dark
             self.chrome.reposition()
 

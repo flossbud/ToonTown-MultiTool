@@ -242,6 +242,31 @@ def test_the_popped_window_title_bar_and_its_controls(qapp):
         w.dispose()
 
 
+def test_the_popped_title_bar_moves_the_window_and_its_buttons_still_click(qapp):
+    win = PoppedWindow(site("toonhq"))
+    win.resize(500, 400)
+    win.show()
+    settle()
+    handle = win.windowHandle()
+    moves, resizes = [], []
+    handle.startSystemMove = lambda: moves.append(1) or True
+    handle.startSystemResize = lambda edge: resizes.append(edge) or True
+    docked = []
+    win.dock_clicked.connect(lambda: docked.append(1))
+    title = QPoint(win.title.name.mapTo(win, QPoint(4, 0)).x(), win.title.height() // 2)
+    QTest.mousePress(handle, Qt.LeftButton, Qt.NoModifier, title)
+    QTest.mouseRelease(handle, Qt.LeftButton, Qt.NoModifier, title)
+    pill = win.title.dock.mapTo(win, win.title.dock.rect().center())
+    QTest.mouseClick(handle, Qt.LeftButton, Qt.NoModifier, pill)
+    QTest.mousePress(handle, Qt.LeftButton, Qt.NoModifier, QPoint(499, 200))
+    QTest.mouseRelease(handle, Qt.LeftButton, Qt.NoModifier, QPoint(499, 200))
+    page = win.host.mapTo(win, win.host.rect().center())
+    QTest.mousePress(handle, Qt.LeftButton, Qt.NoModifier, page)
+    QTest.mouseRelease(handle, Qt.LeftButton, Qt.NoModifier, page)
+    assert moves == [1] and docked == [1] and len(resizes) == 1
+    win.dispose()
+
+
 def test_closing_the_popped_window_asks_and_does_not_close_it_itself(qapp):
     win = PoppedWindow(site("toonhq"))
     win.show()
@@ -625,14 +650,53 @@ def test_the_header_buttons(world, monkeypatch):
 def test_escape_in_the_window_closes_it_and_gives_the_keyboard_back(world):
     w = world()
     d = open_docked(w)
+    handle = d.surface.windowHandle()
     field = w.web.page_widget("toonhq").field
-    QTest.mousePress(field, Qt.LeftButton, Qt.NoModifier, QPoint(5, 5))
-    QTest.mouseRelease(field, Qt.LeftButton, Qt.NoModifier, QPoint(5, 5))
+    spot = field.mapTo(d.surface, QPoint(5, 5))
+    QTest.mousePress(handle, Qt.LeftButton, Qt.NoModifier, spot)
+    QTest.mouseRelease(handle, Qt.LeftButton, Qt.NoModifier, spot)
     assert w.focus.calls == ["take"]                         # a press inside takes it
-    QTest.keyClick(field, Qt.Key_Escape)
+    QTest.keyClick(handle, Qt.Key_Escape)
     settle()
     assert w.web.docked() is None
     assert w.focus.calls[-1] == ("release", "102", True)
+
+
+def test_other_keys_reach_the_page(world):
+    w = world()
+    d = open_docked(w)
+    field = w.web.page_widget("toonhq").field
+    field.setFocus()
+    QTest.keyClick(d.surface.windowHandle(), Qt.Key_A)
+    assert w.web.docked() == ("toonhq", "102")
+
+
+def watched_by(qapp, filter_owner, target):
+    """True if `filter_owner`'s eventFilter sees an event sent to `target`."""
+    from PySide6.QtCore import QEvent
+    seen = []
+    real = filter_owner.eventFilter
+    filter_owner.eventFilter = lambda obj, ev: (seen.append(obj), real(obj, ev))[1]
+    try:
+        QApplication.sendEvent(target, QEvent(QEvent.Type.User))
+    finally:
+        del filter_owner.eventFilter
+    return target in seen
+
+
+def test_the_windows_never_filter_the_whole_application(world, qapp):
+    """With any Python event filter on the application, the pointer events
+    QtWebEngine forwards to its internal window crash the process (PySide6
+    6.11 and 6.12): the web windows watch only themselves."""
+    w = world()
+    open_docked(w)
+    elsewhere = QWidget()
+    assert not watched_by(qapp, w.pres, elsewhere)
+    w.web.pop_out("toonhq")
+    settle()
+    win = w.pres.popped("toonhq")
+    assert not watched_by(qapp, win.chrome, elsewhere)
+    assert watched_by(qapp, win.chrome, win.windowHandle())
 
 
 def test_a_click_away_closes_it_and_leaves_the_keyboard_where_it_went(world):
