@@ -200,3 +200,133 @@ def test_refresh_geometry_runs_on_win32(monkeypatch):
     wm.refresh_geometry()
     assert wm.window_geometry == {"7407592": (961, 31, 958, 1008)}
     assert fired == [1]
+
+
+# ── launch order (while game windows are arranged, utils/arrange) ───────
+
+def _detecting(monkeypatch, found, geoms):
+    """A WindowManager whose detection pass sees ``found`` (a list the test
+    can change) at ``geoms`` (a dict the test can change)."""
+    from utils.game_registry import GameRegistry
+    from utils import x11_discovery
+    monkeypatch.setattr(wm_mod.sys, "platform", "linux", raising=False)
+    monkeypatch.setattr(x11_discovery, "find_game_windows",
+                        lambda: [(w, "ttr") for w in found])
+    _fake_backend(monkeypatch, lambda wid: geoms.get(wid))
+    monkeypatch.setattr(GameRegistry.instance(), "classify_window_for_filtering",
+                        lambda wid: ("ttr", True))
+    wm = WindowManager()
+    wm._detection_enabled = True
+    return wm
+
+
+def test_launch_order_off_is_todays_cell_order(monkeypatch):
+    found = ["20", "10"]
+    geoms = {"10": (0, 0, 100, 100), "20": (200, 0, 100, 100)}
+    wm = _detecting(monkeypatch, found, geoms)
+    wm.assign_windows()
+    assert wm.ttr_window_ids == ["10", "20"]
+    geoms["10"], geoms["20"] = geoms["20"], geoms["10"]      # they swap places
+    wm.assign_windows()
+    assert wm.ttr_window_ids == ["20", "10"]                  # the list follows
+
+
+def test_launch_order_keeps_first_seen_order_while_windows_move(monkeypatch):
+    found = ["20", "10"]
+    geoms = {"10": (0, 0, 100, 100), "20": (200, 0, 100, 100)}
+    wm = _detecting(monkeypatch, found, geoms)
+    wm.set_launch_order(True)
+    wm.assign_windows()
+    # The windows there at the first detection keep today's order.
+    assert wm.ttr_window_ids == ["10", "20"]
+    # A new window pops up top-left of everything: it still goes last.
+    found.append("30")
+    geoms["30"] = (-500, -500, 100, 100)
+    wm.assign_windows()
+    assert wm.ttr_window_ids == ["10", "20", "30"]
+    # The windows are rearranged: the list does not follow them.
+    geoms["10"], geoms["30"] = geoms["30"], geoms["10"]
+    wm.assign_windows()
+    assert wm.ttr_window_ids == ["10", "20", "30"]
+
+
+def test_launch_order_drops_a_gone_window_and_a_new_one_goes_last(monkeypatch):
+    found = ["10", "20", "30"]
+    geoms = {"10": (0, 0, 100, 100), "20": (200, 0, 100, 100), "30": (0, 200, 100, 100)}
+    wm = _detecting(monkeypatch, found, geoms)
+    wm.set_launch_order(True)
+    wm.assign_windows()
+    found.remove("10")
+    wm.assign_windows()
+    assert wm.ttr_window_ids == ["20", "30"]
+    found.append("40")
+    geoms["40"] = (0, 0, 100, 100)
+    wm.assign_windows()
+    assert wm.ttr_window_ids == ["20", "30", "40"]
+
+
+def test_launch_order_slot_cells_say_where_each_slot_is(monkeypatch):
+    # The first launched sits on the right, the second on the left.
+    found = ["10", "20"]
+    geoms = {"10": (0, 0, 100, 100), "20": (200, 0, 100, 100)}
+    wm = _detecting(monkeypatch, found, geoms)
+    wm.set_launch_order(True)
+    wm.assign_windows()
+    assert wm.ttr_window_ids == ["10", "20"] and wm.slot_cells == [0, 1, 2, 3]
+    fired = []
+    wm.cell_assignment_changed.connect(lambda cells: fired.append(cells))
+    geoms["10"], geoms["20"] = geoms["20"], geoms["10"]
+    wm.assign_windows()
+    assert wm.ttr_window_ids == ["10", "20"]
+    assert wm.slot_cells == [1, 0, 2, 3]                      # slot 0 is top-right
+    assert fired == [[1, 0, 2, 3]]
+
+
+def test_launch_order_slot_cells_for_three_and_a_vertical_stack(monkeypatch):
+    found = ["10", "20", "30"]
+    # Two above, one centred below (an arranged third toon).
+    geoms = {"10": (0, 0, 100, 100), "20": (100, 0, 100, 100), "30": (50, 100, 100, 100)}
+    wm = _detecting(monkeypatch, found, geoms)
+    wm.set_launch_order(True)
+    wm.assign_windows()
+    assert wm.slot_cells == [0, 1, 2, 3]
+    found[:] = ["10", "20"]
+    geoms["10"], geoms["20"] = (0, 200, 100, 100), (0, 0, 100, 100)   # bottom, top
+    wm.assign_windows()
+    assert wm.slot_cells == [2, 0, 1, 3]
+
+
+def test_launch_order_slot_without_geometry_takes_a_free_cell(monkeypatch):
+    found = ["10", "20"]
+    geoms = {"20": (0, 0, 100, 100)}                          # "10" has none
+    wm = _detecting(monkeypatch, found, geoms)
+    wm.set_launch_order(True)
+    wm.assign_windows()
+    assert wm.ttr_window_ids[0] in ("10", "20")
+    assert sorted(wm.slot_cells) == [0, 1, 2, 3]
+
+
+def test_launch_order_off_again_follows_the_cells(monkeypatch):
+    found = ["10", "20"]
+    geoms = {"10": (0, 0, 100, 100), "20": (200, 0, 100, 100)}
+    wm = _detecting(monkeypatch, found, geoms)
+    wm.set_launch_order(True)
+    wm.assign_windows()
+    geoms["10"], geoms["20"] = geoms["20"], geoms["10"]
+    wm.assign_windows()
+    assert wm.ttr_window_ids == ["10", "20"]
+    wm.set_launch_order(False)
+    wm.assign_windows()
+    assert wm.ttr_window_ids == ["20", "10"] and wm.slot_cells == [0, 1, 2, 3]
+
+
+def test_launch_order_on_mid_run_seeds_from_the_current_list(monkeypatch):
+    found = ["20", "10"]
+    geoms = {"10": (0, 0, 100, 100), "20": (200, 0, 100, 100)}
+    wm = _detecting(monkeypatch, found, geoms)
+    wm.assign_windows()
+    assert wm.ttr_window_ids == ["10", "20"]
+    wm.set_launch_order(True)
+    geoms["10"], geoms["20"] = geoms["20"], geoms["10"]
+    wm.assign_windows()
+    assert wm.ttr_window_ids == ["10", "20"]
