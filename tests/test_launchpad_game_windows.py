@@ -162,3 +162,36 @@ def test_the_card_themes_both_ways(qapp):
     card.apply_theme(False)
     card.apply_theme(True)
     assert card.arrange_toggle._track_on == G.COLOR
+
+
+class _NamedArranger(_Arranger):
+    def __init__(self, screens, labels):
+        super().__init__(screens)
+        self.labels = labels
+
+    def screen_label(self, screen_id):
+        return self.labels.get(screen_id, screen_id)
+
+
+def test_the_picker_shows_the_monitors_own_names_and_stores_the_device(qapp):
+    d1 = Screen("\\\\.\\DISPLAY1", (0, 0, 1920, 1128), True)
+    d2 = Screen("\\\\.\\DISPLAY2", (1920, 0, 1920, 1040), False)
+    arr = _NamedArranger([d1, d2], {d1.id: "Built-in", d2.id: "DELL"})
+    sm = _Settings()
+    card = G.GameWindowsCard(arr, sm, is_dark=True)
+    assert card.screen_labels() == ["Built-in", "DELL"]
+    assert card.main_picker._options == ["Built-in", "DELL"]
+    assert card.main_row._placement == "single"
+    card.main_picker.index_changed.emit(1)
+    assert sm.data[sk.ARRANGE_MAIN_SCREEN] == "\\\\.\\DISPLAY2"
+
+
+def test_long_names_put_the_picker_under_the_text(qapp):
+    d1 = Screen("\\\\.\\DISPLAY1", (0, 0, 1920, 1128), True)
+    d2 = Screen("\\\\.\\DISPLAY2", (1920, 0, 2560, 1400), False)
+    d3 = Screen("\\\\.\\DISPLAY3", (4480, 0, 2560, 1400), False)
+    arr = _NamedArranger([d1, d2, d3], {d1.id: "Built-in display",
+                                        d2.id: "LG ULTRAGEAR (2)", d3.id: "LG ULTRAGEAR (3)"})
+    card = G.GameWindowsCard(arr, _Settings(), is_dark=True)
+    assert card.main_row._placement == "full_width"
+    assert not card.main_row._bottom_row.isHidden()

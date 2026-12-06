@@ -29,7 +29,8 @@ at all, it is left alone until the next pass. A window manager that refuses
 is not fought.
 
 Fullscreen windows are never touched. A maximized one is unmaximized and
-placed. A minimized one is placed, unchecked.
+placed. A minimized one is placed unchecked (on X11 at once; the Windows
+backend leaves it alone and it is placed once it is back).
 
 A window the player moves (TICK_S checks; see _check_moved) leaves the
 layout: dropped on another screen it makes that screen its home and joins
@@ -377,13 +378,26 @@ class ArrangeCore:
                 info.expected = None
             elif now == before and before != rect:
                 info.expected, info.refused = None, True
+                why = self._refusal(wid)
                 self._log(f"[Arrange] {self.name(wid)} refused: asked for {rect},"
-                          f" stays at {before}; left alone until the next pass")
+                          f" stays at {before}; left alone until the next pass"
+                          f"{' (' + why + ')' if why else ''}")
             else:
                 info.expected, info.refused = now, False
                 if now != rect:
                     self._log(f"[Arrange] {self.name(wid)} settled at {now}"
                               f" (asked for {rect})")
+
+    def _refusal(self, wid: str) -> Optional[str]:
+        """The backend's reason a window stayed put, when it has one (on
+        Windows: a game running as administrator)."""
+        why = getattr(self.backend, "refusal", None)
+        if why is None:
+            return None
+        try:
+            return why(wid)
+        except Exception:
+            return None
 
     def _settle(self, wids) -> dict[str, Optional[Rect]]:
         """Each window's rectangle once two reads SETTLE_STEP_S apart agree
@@ -535,6 +549,17 @@ class WindowArranger(QObject):
         with self._screens_lock:
             return list(self._screens)
 
+    def screen_label(self, screen_id: str) -> str:
+        """A screen's name for people (Windows: the monitor's own name, as
+        the backend read it with the screens); its id elsewhere."""
+        label = getattr(self._backend, "screen_label", None)
+        if label is None:
+            return screen_id
+        try:
+            return label(screen_id) or screen_id
+        except Exception:
+            return screen_id
+
     def arrange_now(self) -> None:
         self._post(("now",))
 
@@ -665,18 +690,23 @@ def create_arranger(settings_manager, window_manager=None, parent=None,
                     platform: str | None = None, environ=None,
                     qt_platform: str | None = None) -> WindowArranger:
     """The launchpad's arranger: an X11 backend on Linux while Qt itself is
-    on X (xcb), none elsewhere (Windows and macOS for now; offscreen, as in
-    the tests and --self-check, never moves a window on any display)."""
-    from utils.arrange.x11 import create_backend
+    on X (xcb), the Win32 backend on Windows while Qt draws on the desktop
+    ("windows"), none elsewhere (macOS for now; offscreen, as in the tests
+    and --self-check, never moves a window on any display)."""
     platform = sys.platform if platform is None else platform
     if qt_platform is None:
         from PySide6.QtGui import QGuiApplication
         qt_platform = QGuiApplication.platformName() if QGuiApplication.instance() else ""
     backend = None
     label = platform
-    if platform.startswith("linux") and qt_platform != "xcb":
+    native = {"win32": "windows"}.get(platform, "xcb" if platform.startswith("linux") else None)
+    if native is not None and qt_platform != native:
         label = f"{platform} (Qt {qt_platform or 'none'})"
+    elif platform == "win32":
+        from utils.arrange.win32 import create_backend as create_win32
+        backend = create_win32(platform, environ)
     else:
+        from utils.arrange.x11 import create_backend
         backend = create_backend(platform, environ)
     return WindowArranger(backend, settings_manager, window_manager,
                           parent=parent, platform=label)
