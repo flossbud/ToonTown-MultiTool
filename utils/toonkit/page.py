@@ -24,7 +24,7 @@ HEAD_MIN_H = 96
 HEAD_PAD = (22, 18, 150, 12)         # left, top, right (the sticker's room), bottom
 HEAD_PAD_RIGHT_PLAIN = 22
 ROWS_PAD = (22, 0, 22, 16)
-BODY_PAD = 12                        # round a set_body widget
+BODY_PAD = (22, 16)                  # beside and under a set_body widget, as the rows have
 THUMB_W = 8
 
 
@@ -206,8 +206,8 @@ class Page(ToonWidget):
                                           w - HEAD_PAD[0] - self._head_right(), eh))
         self._scroll.setGeometry(QRect(0, head, w, max(0, h - head)))
         if self._body is not None:
-            self._body.setGeometry(QRect(BODY_PAD, head, max(0, w - 2 * BODY_PAD),
-                                         max(0, h - head - BODY_PAD)))
+            self._body.setGeometry(QRect(BODY_PAD[0], head, max(0, w - 2 * BODY_PAD[0]),
+                                         max(0, h - head - BODY_PAD[1])))
         self._thumb.setGeometry(QRect(w - THUMB_W - 4, head + 4, THUMB_W,
                                       max(0, h - head - 8 - T.R_PAGE // 2)))
         self._thumb.raise_()

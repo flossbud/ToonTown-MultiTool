@@ -31,6 +31,8 @@ ROW_GAP_X = 14                       # text to control
 ROW_GAP_Y = 8                        # text to a full-width control
 CONTROL_GAP = 8                      # between two controls of one row
 TITLE_H = 17                         # Inter 14 / 700 on its line
+BOX_PAD = (8, 5)                     # round a boxed description (an install path)
+BOX_GAP = 5                          # title to the box
 
 
 def height_for(widget: QWidget, width: int) -> int:
@@ -206,12 +208,14 @@ class Row(ToonWidget):
         self._title_font = fonts.ui(14, 700)
         self._desc = paint.Wrapped(description or "", fonts.ui(12, 400), 1.4)
         self._desc_tone = "tx2"
+        self._desc_boxed = False
         self._leading: QWidget | None = None
         self._controls: list[QWidget] = []
         self._full: QWidget | None = None
         self._disabled = False
         self.label_widget = _TextProxy(lambda: self._title, self.set_title)
-        self.helper_widget = _TextProxy(lambda: self._desc.text, self.set_description)
+        self._helper_filter = None
+        self.helper_widget = _TextProxy(lambda: self._desc.text, self._set_helper)
         policy = QSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
         policy.setHeightForWidth(True)
         self.setSizePolicy(policy)
@@ -229,12 +233,29 @@ class Row(ToonWidget):
     def description(self) -> str:
         return self._desc.text
 
-    def set_description(self, text: str | None, tone: str = "tx2", mono: bool = False) -> None:
+    def set_description(self, text: str | None, tone: str = "tx2", mono: bool = False,
+                        boxed: bool = False) -> None:
         """`tone` is a token name (tx2, danger_text, ok_text, path_ink);
-        `mono` sets it in the mono face (a version, a path)."""
-        self._desc.font = fonts.mono(11.5, 400) if mono else fonts.ui(12, 400)
+        `mono` sets it in the mono face (a version, a path); `boxed` puts it
+        in a soft box that breaks anywhere (an install path)."""
+        font = fonts.mono(11 if boxed else 11.5, 400) if mono else fonts.ui(12, 400)
+        self._desc = paint.Wrapped(text or "", font, 1.4, anywhere=boxed)
         self._desc_tone = tone
-        self._desc.set_text(text or "")
+        self._desc_boxed = bool(boxed)
+        self._changed()
+
+    def set_helper_filter(self, fn) -> None:
+        """What helper_widget.setText shows: fn(text) gives (text, tone,
+        mono) for each text the shared builders push (the version line)."""
+        self._helper_filter = fn
+
+    def _set_helper(self, text: str) -> None:
+        """helper_widget.setText: new words in the look the row has."""
+        if self._helper_filter is not None:
+            text, tone, mono = self._helper_filter(text)
+            self.set_description(text, tone, mono)
+            return
+        self._desc.set_text((text or "").strip())
         self._changed()
 
     def set_leading(self, widget: QWidget | None) -> None:
@@ -262,8 +283,17 @@ class Row(ToonWidget):
     def add_control(self, widget: QWidget) -> None:
         widget.setParent(self)
         widget.show()
+        widget.installEventFilter(self)       # a control hidden later gives its room back
         self._controls.append(widget)
         self._changed()
+
+    def controls(self) -> list[QWidget]:
+        return list(self._controls)
+
+    def eventFilter(self, obj, e) -> bool:             # noqa: N802
+        if e.type() in (QEvent.ShowToParent, QEvent.HideToParent) and obj in self._controls:
+            self._changed()
+        return False
 
     def set_full_width_control(self, widget: QWidget) -> None:
         self._drop_controls()
@@ -274,6 +304,7 @@ class Row(ToonWidget):
 
     def _drop_controls(self) -> None:
         for w in self._controls + ([self._full] if self._full is not None else []):
+            w.removeEventFilter(self)
             w.hide()
             w.setParent(None)
         self._controls, self._full = [], None
@@ -310,36 +341,67 @@ class Row(ToonWidget):
         self.update()
 
     # ── layout ──────────────────────────────────────────────────────────
+    def _shown_controls(self) -> list[QWidget]:
+        return [w for w in self._controls if not w.isHidden()]
+
     def _controls_size(self) -> tuple[int, int]:
-        if not self._controls:
+        """Width, and height without the lips, of the controls side by side."""
+        shown = self._shown_controls()
+        if not shown:
             return 0, 0
-        hints = [w.sizeHint() for w in self._controls]
+        hints = [w.sizeHint() for w in shown]
         return (sum(h.width() for h in hints) + CONTROL_GAP * (len(hints) - 1),
-                max(h.height() - getattr(w, "lip", 0)
-                    for h, w in zip(hints, self._controls)))
+                max(h.height() - getattr(w, "lip", 0) for h, w in zip(hints, shown)))
+
+    def _controls_lip(self) -> int:
+        return max((getattr(w, "lip", 0) for w in self._shown_controls()), default=0)
 
     def _leading_width(self) -> int:
         return (self._leading.sizeHint().width() + ROW_GAP_X) if self._leading else 0
 
+    def _below(self, width: int) -> bool:
+        """The controls go on a line under the text when beside it they
+        would cut the title short (three keys on one row)."""
+        cw, _ch = self._controls_size()
+        if not cw or not self._title:
+            return False
+        room = width - self._leading_width() - cw - ROW_GAP_X
+        return room < paint.text_width(self._title, self._title_font)
+
     def _text_width(self, width: int) -> int:
         cw, _ch = self._controls_size()
-        return max(60, width - self._leading_width() - (cw + ROW_GAP_X if cw else 0))
+        beside = cw + ROW_GAP_X if cw and not self._below(width) else 0
+        return max(60, width - self._leading_width() - beside)
+
+    def _desc_height(self, width: int) -> int:
+        """The description's height, its box included."""
+        if not self._desc.text:
+            return 0
+        inner = self._text_width(width) - (2 * BOX_PAD[0] if self._desc_boxed else 0)
+        d = self._desc.layout(inner)
+        return d + (2 * BOX_PAD[1] if self._desc_boxed else 0)
+
+    def _desc_gap(self) -> int:
+        return BOX_GAP if self._desc_boxed else 2
 
     def _text_height(self, width: int) -> int:
         h = TITLE_H if self._title else 0
-        d = self._desc.layout(self._text_width(width))
+        d = self._desc_height(width)
         if d:
-            h += (2 if h else 0) + d
+            h += (self._desc_gap() if h else 0) + d
         return h
 
     def _first_line_height(self, width: int) -> int:
         _cw, ch = self._controls_size()
         lead = self._leading.sizeHint().height() if self._leading else 0
-        return max(self._text_height(width), ch, lead)
+        return max(self._text_height(width), 0 if self._below(width) else ch, lead)
 
     def height_for(self, width: int) -> int:
         top = (T.BORDER if self._rule else 0) + self._pad
-        h = top + self._first_line_height(width) + self._pad
+        h = top + self._first_line_height(width)
+        if self._below(width):
+            h += ROW_GAP_Y + self._controls_size()[1] + self._controls_lip()
+        h += self._pad
         if self._full is not None:
             h += ROW_GAP_Y + height_for(self._full, width)
         return h
@@ -367,16 +429,26 @@ class Row(ToonWidget):
             hint = self._leading.sizeHint()
             self._leading.setGeometry(QRect(0, top + (line - hint.height()) // 2,
                                             hint.width(), hint.height()))
-        x = width
-        for w in reversed(self._controls):
-            hint = w.sizeHint()
-            face = hint.height() - getattr(w, "lip", 0)
-            x -= hint.width()
-            w.setGeometry(QRect(x, top + (line - face) // 2, hint.width(), hint.height()))
-            x -= CONTROL_GAP
+        shown = self._shown_controls()
+        below = self._below(width)
+        y_full = top + line + ROW_GAP_Y
+        if below:
+            x = self._leading_width()
+            for w in shown:
+                hint = w.sizeHint()
+                w.setGeometry(QRect(x, y_full, hint.width(), hint.height()))
+                x += hint.width() + CONTROL_GAP
+            y_full += self._controls_size()[1] + self._controls_lip() + ROW_GAP_Y
+        else:
+            x = width
+            for w in reversed(shown):
+                hint = w.sizeHint()
+                face = hint.height() - getattr(w, "lip", 0)
+                x -= hint.width()
+                w.setGeometry(QRect(x, top + (line - face) // 2, hint.width(), hint.height()))
+                x -= CONTROL_GAP
         if self._full is not None:
-            y = top + line + ROW_GAP_Y
-            self._full.setGeometry(QRect(0, y, width, height_for(self._full, width)))
+            self._full.setGeometry(QRect(0, y_full, width, height_for(self._full, width)))
 
     def resizeEvent(self, e) -> None:
         super().resizeEvent(e)
@@ -403,10 +475,18 @@ class Row(ToonWidget):
         if self._title:
             paint.text_line(p, QRectF(x, y, self._text_width(width), TITLE_H), self._title,
                             self._title_font, t.tx)
-            y += TITLE_H + 2
+            y += TITLE_H + self._desc_gap()
         if self._desc.text:
-            self._desc.layout(self._text_width(width))
-            self._desc.draw(p, x, y, getattr(t, self._desc_tone, t.tx2))
+            tw = self._text_width(width)
+            ink = getattr(t, self._desc_tone, t.tx2)
+            if self._desc_boxed:
+                px, py = BOX_PAD
+                h = self._desc.layout(tw - 2 * px)
+                paint.fill(p, QRectF(x, y, tw, h + 2 * py), T.R_PATH, t.kbg)
+                self._desc.draw(p, x + px, y + py, ink)
+            else:
+                self._desc.layout(tw)
+                self._desc.draw(p, x, y, ink)
         p.end()
 
 
@@ -454,6 +534,9 @@ class SectionHead(ToonWidget):
         self._first = first
         self._font = fonts.display(18, 600)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
+    def title(self) -> str:
+        return self._title
 
     def height_for(self, _width: int) -> int:
         return (0 if self._first else 14) + 24 + 8

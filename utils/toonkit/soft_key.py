@@ -24,7 +24,7 @@ from utils.toonkit import fonts, icons, motion, paint
 from utils.toonkit import tokens as T
 from utils.toonkit.base import FocusRing, ToonWidget
 
-TONES = ("plain", "primary", "warn", "danger", "play", "paper", "hero")
+TONES = ("plain", "primary", "warn", "danger", "play", "paper", "hero", "jump")
 
 # height, side padding (border included), radius, lip, travel, face font, icon px, gap
 SIZES = {
@@ -38,6 +38,10 @@ SIZES = {
                  font=("display", 19, 600), icon=17, gap=9),
     "nav": dict(h=T.H_KEY, pad=12, radius=T.R_KEY, lip=T.LIP_KEY, press=T.PRESS_DROP,
                 font=("display", 14, 600), icon=16, gap=7),
+    "jump": dict(h=28, pad=12, radius=T.R_LKEY, lip=T.LIP_KEY, press=T.PRESS_DROP,
+                 font=("ui", 12, 700), icon=11, gap=6),
+    "tag": dict(h=24, pad=8, radius=T.R_TAG, lip=T.LIP_TAG, press=1,
+                font=("mono", 10.5, 600), icon=7, gap=5),
 }
 DISPLAY_FONT = ("display", 14, 600)     # sheet action keys (Browse, Clear, Connect)
 
@@ -56,7 +60,7 @@ POP_SCALE = 1.1
 
 def _font(spec):
     family, size, weight = spec
-    return (fonts.display if family == "display" else fonts.ui)(size, weight)
+    return {"display": fonts.display, "mono": fonts.mono}.get(family, fonts.ui)(size, weight)
 
 
 class SoftKey(ToonWidget):
@@ -251,6 +255,9 @@ class SoftKey(ToonWidget):
             face = t.play_busy if self._busy else t.play
             return dict(face=face, edge=t.play_edge, ink=t.play_ink, lip=t.play_edge,
                         hover=face if self._busy else t.play_hover)
+        if tone == "jump":                    # floats over the dark Logs pane
+            return dict(face=t.sel, edge=t.jump_edge, ink=t.sel_ink, lip=t.jump_lip,
+                        hover=t.primary_hover)
         if tone == "paper":
             if t.is_dark:
                 return dict(face=t.kbg, edge=None, ink=t.tx, lip=t.lip, hover=t.key_hover)
@@ -424,6 +431,48 @@ class IconKey(SoftKey):
         t = self.t
         return dict(face=t.danger, edge=t.danger_edge, ink=t.danger_ink, lip=t.danger_edge,
                     hover=t.danger)
+
+
+class TagKey(SoftKey):
+    """A small key that switches a tag on or off (the Logs tag filters): a
+    7 px dot in the tag's colour, then its name in the mono face. Pressed in
+    and blue while on. `toggled(bool)` on a click."""
+
+    def __init__(self, text: str, color, label: str | None = None, parent=None,
+                 is_dark: bool | None = None):
+        """`label` is what is painted when it is not `text` (a log tag is
+        "[Input]"; its key reads "Input")."""
+        super().__init__(text, "plain", "tag", parent=parent, is_dark=is_dark)
+        self._dot = QColor(color)
+        self._label = text if label is None else label
+        self.setCheckable(True)
+
+    def label(self) -> str:
+        return self._label
+
+    def dot_color(self) -> QColor:
+        return QColor(self._dot)
+
+    def _content_width(self) -> float:
+        m = self._m
+        return m["icon"] + m["gap"] + paint.text_width(self._label, self._font)
+
+    def _paint_content(self, p, inner: QRectF, c: dict) -> None:
+        m, t = self._m, self.t
+        x = inner.center().x() - self._content_width() / 2.0
+        size = float(m["icon"])
+        dot = QRectF(x, inner.center().y() - size / 2.0, size, size)
+        ring = T.mix(t.tag_dot_ring, "#ffffff", self._mix) if self._mix > 0 else t.tag_dot_ring
+        grow = 1.0 + 0.5 * self._mix
+        if ring.alpha() > 0:
+            p.setBrush(ring)
+            p.drawEllipse(dot.adjusted(-grow, -grow, grow, grow))
+        p.setBrush(self._dot)
+        p.drawEllipse(dot)
+        p.setBrush(Qt.NoBrush)
+        x += size + m["gap"]
+        paint.text_line(p, QRectF(x, inner.y(), inner.right() - x + 2, inner.height()),
+                        self._label, self._font, c["ink"], elide=False)
 
 
 class AddKey(ToonWidget):
