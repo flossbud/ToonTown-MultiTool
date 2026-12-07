@@ -120,7 +120,7 @@ def _child(out: str) -> int:
 
     def keys_board(is_dark: bool) -> None:
         tk.FocusRing.pointer_used()
-        b = Board(1000, 900, is_dark, paper=True)
+        b = Board(1000, 990, is_dark, paper=True)
         b.heading("soft key, sheet size (34): tones at rest, hover, pressed, on, disabled")
         for tone in ("plain", "primary", "warn", "danger"):
             b.put(tone, tk.SoftKey("Rapid Fire", tone, is_dark=is_dark))
@@ -170,6 +170,14 @@ def _child(out: str) -> int:
         add = tk.AddKey("Add account", is_dark=is_dark)
         add._hover = 1.0
         b.put("hover", add, width=420)
+        b.heading("the drop key (a pick from a list)")
+        drop = tk.DropKey(180, is_dark=is_dark)
+        for text in ("(none)", "Flossbud (TTR)", "A much longer account name (CC)"):
+            drop.addItem(text, text)
+        b.put("unset", drop)
+        picked = tk.DropKey(180, is_dark=is_dark)
+        picked.addItem("A much longer account name (CC)", 1)
+        b.put("long text", picked)
         shoot(b, "keys", is_dark)
 
         s = Board(1000, 200, is_dark)

@@ -311,11 +311,23 @@ def test_the_window_puts_no_event_filter_on_the_application(window, qapp):
 
 def test_a_header_button_opens_its_sheet_and_lights_up(window, qapp):
     assert window.open_sheet_name() is None
+    window.header.buttons.buttons[SHEET_KEYSETS].click()
+    assert window.open_sheet_name() == SHEET_KEYSETS
+    assert window.header.open_sheet() == SHEET_KEYSETS
+    assert window.sheet_host.is_open()
+    assert window.sheet_host.isVisible()
+
+
+def test_settings_opens_in_the_toon_host_and_lights_up(window, qapp):
+    """Settings is in the toon look: it opens centred, in its own host."""
     window.header.buttons.buttons[SHEET_SETTINGS].click()
     assert window.open_sheet_name() == SHEET_SETTINGS
     assert window.header.open_sheet() == SHEET_SETTINGS
-    assert window.sheet_host.is_open()
-    assert window.sheet_host.isVisible()
+    assert window.toon_sheet_host.is_open() and window.toon_sheet_host.isVisible()
+    assert not window.sheet_host.is_open()
+    window.header.buttons.buttons[SHEET_SETTINGS].click()   # the lit button closes it
+    assert window.open_sheet_name() is None and window.header.open_sheet() is None
+    assert not window.toon_sheet_host.is_open()
 
 
 def test_pressing_the_lit_button_closes_its_sheet(window, qapp):
@@ -329,21 +341,76 @@ def test_pressing_the_lit_button_closes_its_sheet(window, qapp):
 
 def test_pressing_another_button_swaps_sheets(window, qapp):
     window.header.buttons.buttons[SHEET_ACCOUNTS].click()
-    window.header.buttons.buttons[SHEET_SETTINGS].click()
-    assert window.open_sheet_name() == SHEET_SETTINGS
-    assert window.header.open_sheet() == SHEET_SETTINGS
+    window.header.buttons.buttons[SHEET_KEYSETS].click()
+    assert window.open_sheet_name() == SHEET_KEYSETS
+    assert window.header.open_sheet() == SHEET_KEYSETS
     assert window.sheet_host.is_open()
 
 
+def test_one_sheet_is_open_at_a_time_across_the_two_hosts(window, qapp):
+    """The slide-over (Accounts, Keysets) and the toon host (Settings) never
+    show a sheet each."""
+    window.open_sheet(SHEET_ACCOUNTS)
+    window.open_sheet(SHEET_SETTINGS)
+    assert window.toon_sheet_host.is_open() and not window.sheet_host.is_open()
+    assert window.open_sheet_name() == SHEET_SETTINGS
+    _settle(qapp)                               # the slide-over's closing motion ends
+    assert window.header.open_sheet() == SHEET_SETTINGS
+    window.open_sheet(SHEET_KEYSETS)
+    assert window.sheet_host.is_open() and not window.toon_sheet_host.is_open()
+    assert window.open_sheet_name() == SHEET_KEYSETS
+    _settle(qapp)
+    assert window.header.open_sheet() == SHEET_KEYSETS
+    window.open_sheet(SHEET_SETTINGS)
+    window.open_sheet(None)
+    assert window.open_sheet_name() is None and window.header.open_sheet() is None
+    assert not window.sheet_host.is_open() and not window.toon_sheet_host.is_open()
+
+
 def test_closing_from_the_sheet_itself_unlights_the_button(window, qapp):
-    window.header.buttons.buttons[SHEET_SETTINGS].click()
+    window.header.buttons.buttons[SHEET_KEYSETS].click()
     window.sheet_host.close()                   # scrim click, Esc, close button
+    assert window.header.open_sheet() is None
+    assert window.open_sheet_name() is None
+    window.header.buttons.buttons[SHEET_SETTINGS].click()
+    window.settings_sheet.close_key.click()     # the toon sheet's own close key
     assert window.header.open_sheet() is None
     assert window.open_sheet_name() is None
 
 
-def test_the_sheet_sits_under_the_header_over_the_launcher(window, qapp):
+def test_the_toon_sheet_is_centred_over_the_whole_window(window, qapp):
     window.open_sheet(SHEET_SETTINGS)
+    _settle(qapp)
+    host, card = window.toon_sheet_host, window.container
+    assert host.parent() is card
+    inset = host.geometry().left()
+    assert host.geometry().adjusted(-inset, -inset, inset, inset) == card.rect()
+    sheet = window.settings_sheet.geometry()
+    assert sheet.width() == 664
+    assert sheet.height() == host.height() - 82 + 8            # its 8 px lip hangs below
+    assert abs(sheet.center().x() - host.rect().center().x()) <= 1
+    assert sheet.top() == (host.height() - (host.height() - 82)) // 2
+
+
+def test_escape_closes_the_toon_sheet_and_focus_returns(window, qapp):
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent
+    button = window.header.buttons.buttons[SHEET_SETTINGS]
+    window.activateWindow()
+    button.setFocus()
+    had_focus = qapp.focusWidget() is button
+    button.click()
+    assert window.toon_sheet_host.is_open()
+    target = qapp.focusWidget() or window.settings_sheet.close_key
+    qapp.sendEvent(target, QKeyEvent(QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier))
+    _settle(qapp, 0.4)
+    assert not window.toon_sheet_host.is_open() and window.open_sheet_name() is None
+    if had_focus:
+        assert qapp.focusWidget() is button
+
+
+def test_the_sheet_sits_under_the_header_over_the_launcher(window, qapp):
+    window.open_sheet(SHEET_KEYSETS)
     _settle(qapp)
     host = window.sheet_host.geometry()
     assert host.top() >= window.header.geometry().bottom()
@@ -649,27 +716,33 @@ def test_appearance_opens_on_the_named_toon_of_the_account_that_has_it(window):
 # ── Settings sheet ─────────────────────────────────────────────────────────
 
 def test_settings_button_opens_the_real_settings_sheet(window, qapp):
-    from utils.widgets.launchpad.settings_sheet import SettingsSheet
+    from utils.widgets.launchpad.settings_toon import ToonSettingsSheet
     window.header.buttons.buttons[SHEET_SETTINGS].click()
-    sheet = window.sheet_host.current_content()
-    assert isinstance(sheet, SettingsSheet) and sheet is window.settings_sheet
-    header = window.sheet_host.panel.header
-    assert header.title_label.text() == "Settings"
-    assert header.sub_label.text() == sheet.sub()
+    sheet = window.toon_sheet_host.current()
+    assert isinstance(sheet, ToonSettingsSheet) and sheet is window.settings_sheet
+    assert sheet.title() == "Settings" and sheet.tab() == "features"
+    assert sheet.isVisible() and sheet.features_page.isVisible()
 
 
-def test_settings_tabs_retitle_the_sheet_only_while_it_is_open(window, qapp):
+def test_settings_tabs_do_not_touch_the_slide_over(window, qapp):
     sheet = window.settings_sheet
     header = window.sheet_host.panel.header
     window.open_sheet(SHEET_KEYSETS)
-    before = header.sub_label.text()
+    before = (header.title_label.text(), header.sub_label.text())
     sheet.set_tab("logs")
-    assert header.sub_label.text() == before             # Keysets is showing
+    assert (header.title_label.text(), header.sub_label.text()) == before
+    assert window.open_sheet_name() == SHEET_KEYSETS
+    sheet.set_tab("features")
+
+
+def test_the_theme_reaches_the_toon_sheet_open_or_closed(window, qapp):
+    sheet = window.settings_sheet
+    window.settings_sheet.rows._on_theme_changed(1)       # light
+    assert window._is_dark() is False and sheet.is_dark is False
     window.open_sheet(SHEET_SETTINGS)
-    assert header.sub_label.text() == sheet.sub()
-    sheet.set_tab("about")
-    assert header.sub_label.text() == sheet.sub()
-    sheet.set_tab("settings")
+    window.settings_sheet.rows._on_theme_changed(2)       # dark
+    assert sheet.is_dark is True and sheet.rows._ka_master_switch.is_dark is True
+    assert window.toon_sheet_host._dark is True
 
 
 def test_the_logs_console_is_the_one_the_window_feeds(window):

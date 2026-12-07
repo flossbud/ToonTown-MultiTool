@@ -34,6 +34,8 @@ _ICONS = {
     "copy": ('<rect x="9" y="9" width="13" height="13" rx="2"/>'
              '<path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>', 2.0),
     "arrow_down": ('<path d="M12 4v16M5 13l7 7 7-7"/>', 3.0),
+    "chevron_down": ('<path d="M5 9l7 7 7-7"/>', 3.0),
+    "chevron_up": ('<path d="M5 15l7-7 7 7"/>', 3.0),
     "check": ('<path d="M5 12.5l4.5 4.5L19 7.5"/>', 2.6),
     "search": ('<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.8-3.8"/>', 2.4),
     "star": ('<path d="m12 2 3.1 6.3 7 1-5 4.9 1.2 6.9-6.3-3.3-6.3 3.3L6.9 14.2l-5-4.9 7-1z"/>', 0),
