@@ -372,8 +372,10 @@ def test_an_app_that_will_not_close_gets_the_fallback_body():
     window.gold.click()
     QTest.qWait(100)
     assert window.state == G.RUNNING and window.copy_key == "running_stuck"
-    assert window.texts()[1] == ("It didn\u2019t close. Quit it from its tray icon and this "
-                                 "carries on by itself.")
+    # No tray icon in it: 0.8.0-alpha.2, the version most players update
+    # from, has none.
+    assert window.texts()[1] == "It didn\u2019t close. Quit it yourself and this carries on by itself."
+    assert "tray" not in window.texts()[1]
     assert window.gold.isEnabled() and window.gold.text() == "Close it for me"
     # The player quits it by hand: the poll carries on by itself.
     window.engine._running = False
