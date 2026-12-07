@@ -22,6 +22,7 @@ Progress lines, one event per line, written only by Setup:
     step <n>             0 unpacking, 1 copying files, 2 shortcuts and registry
     progress <permille>  file copy, 0..1000 of everything Setup installs
     backup ok <dir> | backup none
+    heal <dir>           a backup left by an unfinished run is taken as this run's
     paused | resumed
     cancelled <where>    a stop the window asked for was honoured
     error <what> [...]   backup in-use | test-failure | restore
@@ -116,6 +117,7 @@ class RunState:
     permille: int = 0
     backup: str = ""            # "" unknown | "none" | "ok"
     backup_dir: str = ""
+    heal: bool = False          # {app} held half of an unfinished run
     paused: bool = False
     cancelled: bool = False
     restored: bool = False
@@ -148,6 +150,8 @@ class RunState:
             kind, _, where = rest.partition(" ")
             self.backup = kind
             self.backup_dir = where
+        elif word == "heal":
+            self.heal = True
         elif word == "paused":
             self.paused = True
         elif word == "resumed":

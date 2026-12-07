@@ -291,6 +291,12 @@ def test_failure_copy_follows_the_pattern():
     (["step 0", "backup ok D.previous-version", "step 1", "error restore D.previous-version"],
      False, "Run the installer again to repair MultiTool."),
     (["step 0", "error backup in-use D"], True, "Nothing was changed."),
+    # The real order: RcMoveAside fails, the first file still enters step 1,
+    # and RcFileDestDir stops the run before it writes anything.
+    (["step 0", "error backup in-use D", "step 1", "end"], True, "Nothing was changed."),
+    # Healing an unfinished run: {app} holds half of it, so it is no version.
+    (["step 0", "heal D.previous-version", "error backup in-use D", "step 1", "end"], False,
+     "Run the installer again to repair MultiTool."),
     (["step 0", "backup ok D.previous-version", "step 1"], False,
      "Run the installer again to repair MultiTool."),   # Setup died mid-copy
 ])
