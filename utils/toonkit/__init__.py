@@ -1,0 +1,36 @@
+"""The toon look's kit: every colour, face, painted piece and widget the
+redesigned window is built from.
+
+    from utils import toonkit as tk
+
+    t = tk.tokens(is_dark)                      colours; tk.tokens.R_KEY, tk.T.R_KEY: constants
+    tk.fonts.display(26, 700)                   Fredoka; ui() Inter; mono()
+    tk.paint.slab(p, rect, 12, t.kbg, edge=t.kbd, border=2, lip=3)
+    tk.motion.pop(widget, "key", 340, setter)   instant under reduced motion
+
+Widgets (all custom-painted ToonWidgets; apply_theme(is_dark) themes a
+widget and everything inside it):
+
+    SoftKey, IconKey, AddKey     keys
+    Switch, Slider               pills
+    Segmented, OptionPicker      pick one
+    Plate, Sticker               a page's title label and its toon
+    Row, SubRows, SectionHead, Note, RowStack    what a page holds
+    Page                         the paper page
+    Tab, TabColumn, SheetFrame, SheetHost        the sheet over the launcher
+    Toast
+
+look.register(name) / look.stamp(is_dark) is the start-up proof line.
+"""
+from utils.toonkit import fonts, icons, look, motion, paint, tokens  # noqa: F401
+from utils.toonkit import tokens as T  # noqa: F401
+from utils.toonkit.base import FocusRing, ToonWidget, mark_focus_host  # noqa: F401
+from utils.toonkit.page import Page, ScrollThumb  # noqa: F401
+from utils.toonkit.plate import Plate, Sticker  # noqa: F401
+from utils.toonkit.row import Note, Row, RowStack, SectionHead, SubRows  # noqa: F401
+from utils.toonkit.segmented import OptionPicker, Segmented  # noqa: F401
+from utils.toonkit.sheet import SheetFrame, SheetHost, Tab, TabColumn  # noqa: F401
+from utils.toonkit.soft_key import AddKey, IconKey, SoftKey  # noqa: F401
+from utils.toonkit.switch import Slider, Switch  # noqa: F401
+from utils.toonkit.toast import Toast  # noqa: F401
+from utils.toonkit.tokens import Tokens  # noqa: F401
