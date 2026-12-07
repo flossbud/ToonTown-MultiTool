@@ -18,7 +18,7 @@ from PySide6.QtTest import QTest
 
 from tests.test_launchpad_window import _dispose, isolated  # noqa: F401
 from utils.widgets.launchpad import accounts_model as m
-from utils.widgets.launchpad.header import SHEET_ACCOUNTS, SHEET_SETTINGS
+from utils.widgets.launchpad.header import SHEET_ACCOUNTS, SHEET_KEYSETS, SHEET_SETTINGS
 
 
 class FakeWorker:
@@ -175,9 +175,23 @@ def test_the_button_always_opens_the_list_even_after_an_account_page(stage):
 def test_another_sheet_does_not_inherit_the_back_button(stage):
     account_id = add(stage, "ttr", "flossbud")
     stage.open_account(account_id)
-    stage.open_sheet(SHEET_SETTINGS)
+    stage.open_sheet(SHEET_KEYSETS)
     assert stage.sheet_host.panel.header.back_button.isHidden()
-    assert stage.sheet_host.panel.header.title_label.text() == "Settings"
+    assert stage.sheet_host.panel.header.title_label.text() == "Keysets"
+
+
+def test_settings_over_an_open_account_closes_the_slide_over(stage):
+    """Settings opens in its own host: the account editor does not stay
+    open under it, and the Accounts button comes back at the list."""
+    account_id = add(stage, "ttr", "flossbud")
+    stage.open_account(account_id)
+    stage.open_sheet(SHEET_SETTINGS)
+    assert stage.open_sheet_name() == SHEET_SETTINGS
+    assert not stage.sheet_host.is_open() and stage.toon_sheet_host.is_open()
+    stage.header.buttons.buttons[SHEET_ACCOUNTS].click()
+    assert not stage.toon_sheet_host.is_open()
+    assert stage.open_sheet_name() == SHEET_ACCOUNTS
+    assert stage.sheet_host.panel.header.back_button.isHidden()
 
 
 # ── The backend reads ──────────────────────────────────────────────────────

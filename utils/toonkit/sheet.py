@@ -513,11 +513,15 @@ class SheetHost(QWidget):
         frame.play_in()
         self.opened.emit(frame)
 
-    def close(self) -> bool:  # noqa: A003 (QWidget.close is replaced on purpose)
-        """Close the sheet. Returns False if nothing was open."""
+    def close(self, restore_focus: bool = True) -> bool:  # noqa: A003 (replaces QWidget.close)
+        """Close the sheet. Returns False if nothing was open. With
+        restore_focus=False the opener does not get the focus back (something
+        else is opening in the sheet's place)."""
         if not self._open:
             return False
         self._open = False
+        if not restore_focus:
+            self._opener = None
         frame = self._frame
         self._animate(opening=False)
         self.closed.emit(frame)
@@ -626,8 +630,8 @@ class SheetHost(QWidget):
         super().keyPressEvent(e)
 
     def focusNextPrevChild(self, forward: bool) -> bool:   # noqa: N802
-        """Tab and Shift+Tab stay inside the sheet."""
-        FocusRing.keyboard_used()
+        """Tab and Shift+Tab stay inside the sheet. (Qt also calls this when
+        the focused widget is hidden, so it says nothing about the keyboard.)"""
         frame = self._frame
         if frame is None or not self._open:
             return super().focusNextPrevChild(forward)

@@ -97,7 +97,13 @@ class RowStack(ToonWidget):
         inner = max(1, width - left - right)
         shown = self._shown()
         total = sum(height_for(w, inner) for w in shown)
+        total -= sum(self._pull(w, i) for i, w in enumerate(shown))
         return top + total + self._spacing * max(0, len(shown) - 1) + bottom
+
+    @staticmethod
+    def _pull(widget: QWidget, index: int) -> int:
+        """How far an item tucks up under the one above it (its PULL_UP)."""
+        return getattr(widget, "PULL_UP", 0) if index else 0
 
     def hasHeightForWidth(self) -> bool:               # noqa: N802
         return True
@@ -122,8 +128,9 @@ class RowStack(ToonWidget):
             left, top, right, _bottom = self._insets
             inner = max(1, self.width() - left - right)
             y = top
-            for w in self._shown():
+            for i, w in enumerate(self._shown()):
                 h = height_for(w, inner)
+                y -= self._pull(w, i)
                 w.setGeometry(QRect(left + round(self._offsets.get(w, 0)), y, inner, h))
                 y += h + self._spacing
         finally:
@@ -410,11 +417,11 @@ class SubRows(RowStack):
     INDENT = 8
     RULE = 3
     PAD_LEFT = 14
+    PULL_UP = 2                      # the mock tucks the block under its parent
 
     def __init__(self, parent=None, is_dark: bool | None = None):
         super().__init__(0, parent, is_dark)
-        # The mock pulls the block 2 px up under its parent and leaves 10 px
-        # below it.
+        # 10 px below the block, as the mock leaves.
         self.set_insets(self.INDENT + self.RULE + self.PAD_LEFT, 0, 0, 10)
 
     def set_off(self, off: bool, animate: bool | None = None) -> None:

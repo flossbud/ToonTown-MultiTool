@@ -110,7 +110,9 @@ def test_easings_are_the_exact_beziers():
     assert T.ease_pop().valueForProgress(0.5) > 1.05          # it overshoots
     assert 0.9 < T.ease_out().valueForProgress(0.5) < 1.0     # it does not
     assert T.ease_plate().valueForProgress(0.5) < T.ease_pop().valueForProgress(0.5)
-    for curve in (T.ease_out(), T.ease_pop(), T.ease_plate(), T.ease_css()):
+    assert T.ease_slide().valueForProgress(0.5) == pytest.approx(0.78, abs=0.02)
+    assert max(T.ease_slide().valueForProgress(i / 20) for i in range(21)) <= 1.0
+    for curve in (T.ease_out(), T.ease_pop(), T.ease_plate(), T.ease_css(), T.ease_slide()):
         assert curve.valueForProgress(0.0) == pytest.approx(0.0, abs=1e-6)
         assert curve.valueForProgress(1.0) == pytest.approx(1.0, abs=1e-6)
 
@@ -282,7 +284,10 @@ def test_motion_runs_and_replaces_a_run_in_flight(qapp, monkeypatch):
     assert a is not None and first == [0.0] and tk.motion.running(owner, "k")
     b = tk.motion.out(owner, "k", 40, second.append, start=5.0, end=6.0)
     assert b is not a and second[0] == 5.0
-    QTest.qWait(160)
+    for _ in range(100):                        # 40 ms, with room for a busy machine
+        if not tk.motion.running(owner, "k"):
+            break
+        QTest.qWait(20)
     assert second[-1] == pytest.approx(6.0) and not tk.motion.running(owner, "k")
     assert first == [0.0]                       # the replaced run never moved again
 
@@ -876,3 +881,189 @@ def test_a_real_start_prints_the_look_line_once(tmp_path):
     assert len(lines) == 1, out[-2000:]
     assert re.fullmatch(r"\[Look\] toon fonts=ok theme=(light|dark) motion=(on|reduced) "
                         r"surfaces=[a-z_,]+", lines[0]), lines[0]
+
+
+# ── added with the Settings sheet ───────────────────────────────────────
+def test_a_faded_key_is_dimmed_as_one_piece(qapp):
+    """42 % of a key means 42 % of the finished key, as CSS opacity does:
+    the face must not show its own lip through."""
+    t = tk.tokens(False)
+    host = _host(qapp, 200, 100)
+    host.setStyleSheet("background: #ffffff;")
+    key = tk.SoftKey("Jump", parent=host, is_dark=False)
+    key.set_on(True)
+    key.setGeometry(20, 20, 140, 37)
+    key.show()
+    key.set_dim(T.DIM)
+    qapp.processEvents()
+    got = host.grab().toImage().pixelColor(40, 38)       # the face, left of the word
+    want = T.mix("#ffffff", t.sel, T.DIM)
+    assert abs(got.red() - want.red()) <= 2 and abs(got.green() - want.green()) <= 2
+    assert abs(got.blue() - want.blue()) <= 2
+    host.close()
+
+
+@pytest.mark.parametrize("dpr", [1.0, 1.25, 1.5])
+def test_a_faded_piece_keeps_its_device_pixels(qapp, dpr):
+    """The layer a faded widget paints into sits on the device grid: its
+    edges are the same whole pixels as the unfaded widget's."""
+    t = tk.tokens(False)
+
+    def column(fade):
+        img = _canvas(200, 60, dpr)
+        key = tk.SoftKey("Rapid Fire", is_dark=False)
+        key.resize(160, 37)
+        key.set_fade(fade)
+        p = QPainter(img)
+        key.render(p, QPoint(13, 11))
+        p.end()
+        x = round((13 + 20) * dpr)                  # past the corner, left of the word
+        return [img.pixelColor(x, y).name() for y in range(img.height())]
+
+    solid, faded = column(1.0), column(0.5)
+    edge = t.kbd.name()
+    assert [i for i, c in enumerate(solid) if c != "#ffffff"] == \
+        [i for i, c in enumerate(faded) if c != "#ffffff"]
+    assert solid.count(edge) > 0
+    assert len(set(faded)) == len(set(solid))       # each colour dimmed once: no blends
+
+
+def test_a_busy_play_key_keeps_its_face_when_disabled(qapp):
+    t = tk.tokens(False)
+    key = tk.SoftKey("Launching", "play", "play")
+    key.setEnabled(False)
+    assert key._palette() == dict(face=t.off, edge=t.offd, ink=t.tx2, lip=t.offd, hover=t.off)
+    key.set_busy(True)
+    assert key._palette() == dict(face=t.play_busy, edge=t.offd, ink=t.tx2, lip=t.offd,
+                                  hover=t.play_busy)
+    key.setEnabled(True)
+    assert key._palette()["face"] == t.play_busy and key._palette()["edge"] == t.play_edge
+
+
+def test_drop_key_answers_like_a_combo_box(qapp):
+    key = tk.DropKey(180)
+    assert (key.sizeHint().width(), key.sizeHint().height()) == (180, 37)
+    seen = []
+    key.currentIndexChanged.connect(seen.append)
+    key.blockSignals(True)
+    key.addItem("(none)", None)
+    key.addItem("Flossbud (TTR)", "a")
+    key.addItem("Second (CC)", "b")
+    key.setCurrentIndex(key.findData("b"))
+    key.blockSignals(False)
+    assert seen == [] and key.count() == 3
+    assert key.currentData() == "b" and key.currentText() == "Second (CC)" == key.text()
+    assert key.findData("zzz") == -1 and key.findData(None) == 0
+    key.setCurrentIndex(1)
+    key.setCurrentIndex(1)
+    key.setCurrentIndex(9)
+    assert seen == [1] and key.currentData() == "a"
+    menu = key.menu()
+    actions = menu.actions()
+    assert [a.text() for a in actions] == ["(none)", "Flossbud (TTR)", "Second (CC)"]
+    assert [a.isChecked() for a in actions] == [False, True, False]
+    actions[2].trigger()
+    assert seen == [1, 2] and key.text() == "Second (CC)"
+    _key(key, Qt.Key_Up)
+    assert key.currentIndex() == 1
+    key.clear()
+    assert key.count() == 0 and key.currentIndex() == -1 and key.text() == ""
+    key.setFixedWidth(120)
+    assert key.sizeHint().width() == 120
+
+
+def test_page_body_fills_the_page_under_the_header(qapp):
+    host = _host(qapp, 560, 700)
+    page = tk.Page("Logs", "What the app has been doing.", parent=host, is_dark=False)
+    page.setGeometry(0, 0, 504, 600)
+    page.show()
+    body = QWidget()
+    page.set_body(body)
+    qapp.processEvents()
+    assert page.body() is body and body.parent() is page
+    assert not page.scroll_area().isVisible()
+    assert body.x() == 12 and body.width() == 504 - 24
+    assert body.y() >= 96 and body.geometry().bottom() <= 600 - 6 - 12
+    page.set_body(None)
+    assert page.scroll_area().isVisible()
+    host.close()
+
+
+def test_sheet_host_close_can_leave_the_focus_where_it_is(qapp):
+    win = _host(qapp, 852, 830)
+    opener = tk.SoftKey("Settings", "paper", "nav", parent=win)
+    other = tk.SoftKey("Keysets", "paper", "nav", parent=win)
+    opener.move(16, 62)
+    other.move(140, 62)
+    opener.show()
+    other.show()
+    win.activateWindow()
+    qapp.processEvents()
+    opener.setFocus()
+    if qapp.focusWidget() is not opener:
+        pytest.skip("this platform gives no keyboard focus to a test window")
+    host = tk.SheetHost(win)
+    host.open(_settings_frame(False))
+    host.close(restore_focus=False)
+    other.setFocus()
+    assert not host.is_open() and qapp.focusWidget() is other
+    win.close()
+
+
+def test_art_trims_to_the_drawing_and_serves_stock(qapp):
+    img = QImage(64, 64, QImage.Format_ARGB32_Premultiplied)
+    img.fill(Qt.transparent)
+    p = QPainter(img)
+    p.fillRect(10, 20, 30, 25, QColor("#aa3300"))
+    p.end()
+    assert tk.art.trim(img) == (10, 20, 30, 25)
+    empty = QImage(8, 8, QImage.Format_ARGB32_Premultiplied)
+    empty.fill(Qt.transparent)
+    assert tk.art.trim(empty) is None
+    for i in range(4):
+        image, crop = tk.art.stock_head(i)
+        assert not image.isNull() and image.width() == 512
+        x, y, w, h = crop
+        assert x + w <= 512 and y + h <= 512
+    assert tk.art.stock_head(5)[1] == tk.art.stock_head(1)[1]
+
+
+def test_sub_rows_tuck_two_pixels_under_their_parent(qapp):
+    stack = tk.RowStack(is_dark=False)
+    top = tk.Row("Keep-Alive", "Presses a key.", is_dark=False)
+    sub = tk.SubRows(is_dark=False)
+    sub.add(tk.Row("Action", sub=True, is_dark=False))
+    stack.add(top)
+    stack.add(sub)
+    host = _lay(qapp, stack, 460)
+    assert sub.y() == top.geometry().bottom() + 1 - 2
+    assert stack.height_for(460) == top.height() + sub.height() - 2
+    lone = tk.RowStack(is_dark=False)
+    lone.add(tk.SubRows(is_dark=False))
+    assert lone.items()[0].y() == 0                  # nothing above: nothing to tuck under
+    host.close()
+
+
+@pytest.mark.parametrize("vertical", [True, False])
+def test_add_key_with_no_label_centres_its_plus(qapp, vertical):
+    """The launcher's add tile is a dashed key with only a plus: the plus is
+    in the middle, with no room kept for a label."""
+    key = tk.AddKey("", radius=20, vertical=vertical, is_dark=False)
+    key.setFixedSize(60, 150) if vertical else key.setFixedSize(200, 44)
+    img = key.grab().toImage()
+    ink = tk.tokens(False).ktx
+    w, h = img.width(), img.height()
+    xs, ys = [], []
+    for y in range(8, h - 8):                      # inside the dashed outline
+        for x in range(8, w - 8):
+            c = img.pixelColor(x, y)
+            if abs(c.red() - ink.red()) + abs(c.green() - ink.green()) \
+                    + abs(c.blue() - ink.blue()) < 60:
+                xs.append(x)
+                ys.append(y)
+    assert xs, "no plus painted"
+    assert abs((min(xs) + max(xs)) / 2.0 - (w - 1) / 2.0) <= 1.0
+    assert abs((min(ys) + max(ys)) / 2.0 - (h - 1) / 2.0) <= 1.0
+    assert max(xs) - min(xs) <= 20 and max(ys) - min(ys) <= 20
+    if not vertical:
+        assert tk.AddKey("").sizeHint().width() == 43

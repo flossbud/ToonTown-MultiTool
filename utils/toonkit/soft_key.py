@@ -125,7 +125,8 @@ class SoftKey(ToonWidget):
         self.update()
 
     def set_busy(self, busy: bool) -> None:
-        """The Play key while launching: its paler face."""
+        """The Play key while launching: its paler face. Disabled as well
+        (a launch under way), it keeps that face over the off edge and ink."""
         self._busy = bool(busy)
         self.update()
 
@@ -244,7 +245,9 @@ class SoftKey(ToonWidget):
                         lip=t.danger_edge, hover=t.danger_hover)
         if tone == "play":
             if not self.isEnabled():
-                return dict(face=t.off, edge=t.offd, ink=t.tx2, lip=t.offd, hover=t.off)
+                # Launching: the key cannot be pressed, but keeps its busy face.
+                face = t.play_busy if self._busy else t.off
+                return dict(face=face, edge=t.offd, ink=t.tx2, lip=t.offd, hover=face)
             face = t.play_busy if self._busy else t.play
             return dict(face=face, edge=t.play_edge, ink=t.play_ink, lip=t.play_edge,
                         hover=face if self._busy else t.play_hover)
@@ -426,7 +429,8 @@ class IconKey(SoftKey):
 class AddKey(ToonWidget):
     """The dashed "add" key: a full-width dashed outline, a plus and a label
     ("New keyset", "Add account"). `vertical` stacks plus over label (the
-    launcher shelf's add tile)."""
+    launcher shelf's add tile). With no text the plus sits alone in the
+    middle: give the key a tooltip and an accessible name then."""
 
     clicked = Signal()
 
@@ -454,6 +458,8 @@ class AddKey(ToonWidget):
     def sizeHint(self) -> QSize:                       # noqa: N802
         if self._vertical:
             return QSize(60, self._h)
+        if not self._text:
+            return QSize(15 + 28, self._h)
         return QSize(round(paint.text_width(self._text, self._font)) + 15 + 8 + 28, self._h)
 
     def focus_shape(self):
@@ -470,7 +476,10 @@ class AddKey(ToonWidget):
             paint.fill(p, box, self._radius, T.with_alpha(hover, self._hover))
         paint.dashed_outline(p, box, self._radius, t.edge)
         size = 20 if self._vertical else 15
-        if self._vertical:
+        if not self._text:
+            icons.paint(p, self._icon, QRectF(box.center().x() - size / 2.0,
+                                              box.center().y() - size / 2.0, size, size), t.ktx)
+        elif self._vertical:
             lines = self._text.split("\n")
             text_h = 16 * len(lines)
             y = box.center().y() - (size + 8 + text_h) / 2.0
