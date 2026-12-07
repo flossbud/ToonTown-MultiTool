@@ -30,7 +30,7 @@ import math
 from typing import Optional
 
 from PySide6.QtCore import (
-    QEasingCurve, QEvent, QPoint, QPointF, QPropertyAnimation, Qt, Signal,
+    QEasingCurve, QEvent, QPoint, QPointF, QPropertyAnimation, Qt, QTimer, Signal,
 )
 from PySide6.QtGui import QLinearGradient, QPainter
 from PySide6.QtWidgets import (
@@ -61,6 +61,13 @@ TITLE = "CHOOSE YOUR TOONS"
 
 # Reorder. A press that moves this far sideways is a drag, not a pick.
 DRAG_THRESHOLD = 6
+# Edge auto-scroll: a card dragged within EDGE_ZONE of the shelf's edge
+# scrolls it, up to EDGE_STEP px a tick at the very edge, so a mouse-only
+# player can reach a slot that is off screen.
+EDGE_ZONE = 48
+EDGE_STEP = 14
+EDGE_MIN_STEP = 2
+EDGE_TICK_MS = 16
 SLIDE_MS = 320
 
 
@@ -179,6 +186,8 @@ class CardShelf(QWidget):
     # Metrics and pieces a subclass may change (the toon look's roster page,
     # grandstand/toon/roster.py, does); the values here are the classic ones.
     CARD_CLASS = RosterCard
+    # Edge auto-scroll while a card is dragged (off in the classic look).
+    EDGE_SCROLL = False
     PANEL_MARGINS = (PANEL_MARGIN,) * 4
     HEAD_H = HEAD_H
     HEAD_SPACING = 14
@@ -202,7 +211,13 @@ class CardShelf(QWidget):
         self._shake_anim: Optional[QPropertyAnimation] = None
         # Reorder: the press that may become a drag, the drag in progress,
         # and the slide animations it runs (held so they are not collected).
-        self._press: Optional[tuple] = None        # (account id, global x, card x)
+        # (account id, global x, card x, scroll value) at the press
+        self._press: Optional[tuple] = None
+        self._edge_speed = 0.0
+        self._edge_gx = 0.0
+        self._edge_timer = QTimer(self)
+        self._edge_timer.setInterval(EDGE_TICK_MS)
+        self._edge_timer.timeout.connect(self._edge_tick)
         self._drag: Optional[dict] = None
         self._slides: dict[str, QPropertyAnimation] = {}
 
@@ -469,7 +484,8 @@ class CardShelf(QWidget):
         if not isinstance(obj, RosterCard):
             return super().eventFilter(obj, event)
         if kind == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
-            self._press = (obj.account_id(), event.globalPosition().x(), obj.x())
+            self._press = (obj.account_id(), event.globalPosition().x(), obj.x(),
+                           self.scroll.horizontalScrollBar().value())
             return False
         if kind == QEvent.MouseMove and event.buttons() & Qt.LeftButton \
                 and self._press is not None and self._press[0] == obj.account_id():
@@ -477,15 +493,66 @@ class CardShelf(QWidget):
             if self._drag is None and abs(dx) >= DRAG_THRESHOLD:
                 self._start_drag(obj)
             if self._drag is not None:
-                self._drag_to(self._press[2] + dx)
+                self._edge_gx = event.globalPosition().x()
+                self._follow_pointer()
+                self._edge_check()
                 return True
             return False
         if kind == QEvent.MouseButtonRelease and event.button() == Qt.LeftButton:
+            self._stop_edge_scroll()
+            if self._drag is not None and self._press is not None:
+                self._edge_gx = event.globalPosition().x()
+                self._follow_pointer()
             self._press = None
             if self._drag is not None:
                 self._drop()
                 return True                # a drag is not a pick
         return super().eventFilter(obj, event)
+
+    # ── edge auto-scroll ───────────────────────────────────────────────────
+
+    def _follow_pointer(self) -> None:
+        """The dragged card under the pointer: where it was pressed, moved
+        by the pointer and by any scrolling since."""
+        aid, gx, card_x, scroll_at_press = self._press
+        shift = self.scroll.horizontalScrollBar().value() - scroll_at_press
+        self._drag_to(card_x + (self._edge_gx - gx) + shift)
+
+    def edge_speed(self, x: float) -> float:
+        """Scroll px per tick for a pointer at viewport x (negative: left)."""
+        width = self.scroll.viewport().width()
+        if x < EDGE_ZONE:
+            depth = (EDGE_ZONE - max(0.0, x)) / EDGE_ZONE
+            return -max(EDGE_MIN_STEP, EDGE_STEP * depth)
+        if x > width - EDGE_ZONE:
+            depth = (min(float(width), x) - (width - EDGE_ZONE)) / EDGE_ZONE
+            return max(EDGE_MIN_STEP, EDGE_STEP * depth)
+        return 0.0
+
+    def _edge_check(self) -> None:
+        if not self.EDGE_SCROLL or self._drag is None:
+            return
+        x = self.scroll.viewport().mapFromGlobal(QPoint(round(self._edge_gx), 0)).x()
+        self._edge_speed = self.edge_speed(x)
+        if self._edge_speed and not self._edge_timer.isActive():
+            self._edge_timer.start()
+        elif not self._edge_speed:
+            self._edge_timer.stop()
+
+    def _edge_tick(self) -> None:
+        bar = self.scroll.horizontalScrollBar()
+        if self._drag is None or self._press is None or not self._edge_speed:
+            self._stop_edge_scroll()
+            return
+        before = bar.value()
+        bar.setValue(before + round(self._edge_speed))
+        if bar.value() == before:
+            return                              # at the end: nothing to reach
+        self._follow_pointer()
+
+    def _stop_edge_scroll(self) -> None:
+        self._edge_timer.stop()
+        self._edge_speed = 0.0
 
     def _start_drag(self, card: RosterCard) -> None:
         self._row.activate()
@@ -533,6 +600,7 @@ class CardShelf(QWidget):
     def _cancel_drag(self) -> None:
         """A rebuild or a theme change mid-drag: forget it, nothing moves."""
         self._press = None
+        self._stop_edge_scroll()
         if self._drag is not None:
             self._drag = None
             self._stop_slides()
