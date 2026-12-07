@@ -110,7 +110,9 @@ def test_easings_are_the_exact_beziers():
     assert T.ease_pop().valueForProgress(0.5) > 1.05          # it overshoots
     assert 0.9 < T.ease_out().valueForProgress(0.5) < 1.0     # it does not
     assert T.ease_plate().valueForProgress(0.5) < T.ease_pop().valueForProgress(0.5)
-    for curve in (T.ease_out(), T.ease_pop(), T.ease_plate(), T.ease_css()):
+    assert T.ease_slide().valueForProgress(0.5) == pytest.approx(0.78, abs=0.02)
+    assert max(T.ease_slide().valueForProgress(i / 20) for i in range(21)) <= 1.0
+    for curve in (T.ease_out(), T.ease_pop(), T.ease_plate(), T.ease_css(), T.ease_slide()):
         assert curve.valueForProgress(0.0) == pytest.approx(0.0, abs=1e-6)
         assert curve.valueForProgress(1.0) == pytest.approx(1.0, abs=1e-6)
 

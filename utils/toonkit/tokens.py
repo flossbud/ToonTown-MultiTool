@@ -225,6 +225,12 @@ def ease_plate() -> QEasingCurve:
     return _bezier(0.34, 1.4, 0.64, 1.0)
 
 
+def ease_slide() -> QEasingCurve:
+    """cubic-bezier(.4, 0, .2, 1): a piece sliding from one place to
+    another (the crew's toons)."""
+    return _bezier(0.4, 0.0, 0.2, 1.0)
+
+
 def ease_css() -> QEasingCurve:
     """CSS `ease`, cubic-bezier(.25, .1, .25, 1): what an animation with no
     timing function uses (key pop, colour cross-fades)."""
