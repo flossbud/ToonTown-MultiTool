@@ -187,6 +187,9 @@ def test_the_view_builds_the_toon_pieces_only_when_asked(qapp):
     assert type(classic.shelf) is CardShelf
     assert isinstance(toon.selector, gk.ToonGameKeys)
     assert isinstance(toon.shelf, roster.ToonCardShelf)
+    assert isinstance(toon.hero, th.ToonHeroStage)
+    assert toon.hero.height() == th.HEIGHT + th.LIP
+    assert type(classic.hero) is HeroStage
     assert toon.layout().contentsMargins().left() == 0
     for view in (classic, toon):
         view.deleteLater()
@@ -343,3 +346,214 @@ def test_a_rejected_sign_in_is_the_danger_family(hosted, qapp):
     assert hosted.shows_fix_login()
     assert hosted.face_colours()[1] == t.danger_edge
     assert T.css(t.danger) in hosted.fix_pill.styleSheet()
+
+
+# ── the toon hero ───────────────────────────────────────────────────────
+
+import utils.motion as app_motion  # noqa: E402
+from utils.widgets.grandstand.hero_stage import HeroStage  # noqa: E402
+from utils.widgets.grandstand.model import LineupEntry  # noqa: E402
+from utils.widgets.grandstand.toon import hero as th  # noqa: E402
+
+
+@pytest.fixture
+def toon_hero(qapp, render_cache):
+    host = QWidget()
+    host.resize(852, 260)
+    h = th.ToonHeroStage(host)
+    h.setGeometry(16, 12, 820, th.HEIGHT + th.LIP)
+    h.apply_theme(False)
+    host.show()
+    qapp.processEvents()
+    yield h
+    host.close()
+
+
+@pytest.fixture
+def instant(monkeypatch):
+    monkeypatch.setattr(app_motion, "_TEST_DURATION_SCALE", 0.0)
+
+
+def _lineup(*ids, pose="portrait", treatment="bust"):
+    return [LineupEntry(account_id=i, game="ttr", toon_name=f"Toon {i}", treatment=treatment,
+                        pose=pose, dna="", icon_stem=None, species="dog", accent="#4a8fe7",
+                        initial=i[0].upper()) for i in ids]
+
+
+def test_play_says_select_play_and_launching(toon_hero):
+    h = toon_hero
+    h.set_party([])
+    assert h.play_label() == "Select a Toon" and not h.play_enabled()
+    h.set_party(["Flossbud"])
+    assert h.play_label() == "Play 1 Toon" and h.play_enabled()
+    h.set_party(["Hector", "Flossbud", "Hiro"])
+    assert h.play_label() == "Play 3 Toons"
+    h.set_launching(True)
+    assert h.play_label() == "Launching…" and not h.play_enabled()
+    assert h.is_launching() and h.play_button._busy
+    h.set_launching(False)
+    assert h.play_label() == "Play 3 Toons" and h.play_enabled()
+    assert not h.play_button._busy
+
+
+def test_the_classic_hero_does_not_show_launching(qapp, render_cache):
+    h = HeroStage()
+    h.set_party(["Flossbud"])
+    h.set_launching(True)
+    assert h.play_label() == "PLAY 1 TOON" and h.play_enabled()
+    assert not h.is_launching()
+
+
+def test_the_greeting_names_the_main_on_a_plate(toon_hero):
+    h = toon_hero
+    h.set_main("Flossbud")
+    assert h.greeting.isVisibleTo(h) and h.plate.text() == "Flossbud!"
+    assert h.greeting_text() == "Welcome back, Flossbud!"
+    h.set_main(None)
+    assert not h.greeting.isVisibleTo(h) and h.plate.text() == "Ready to play?"
+
+
+def test_blocked_swaps_the_copy_for_the_reason(toon_hero):
+    h = toon_hero
+    h.set_main("Flossbud")
+    h.set_blocked("Your keyring is locked.", "Unlock", lambda: None)
+    assert not h.plate.isVisibleTo(h) and not h.greeting.isVisibleTo(h)
+    assert not h.play_button.isVisibleTo(h)
+    assert h.blocked_label.isVisibleTo(h) and h.blocked_button.text() == "Unlock"
+    h.set_blocked(None)
+    assert h.plate.isVisibleTo(h) and h.play_button.isVisibleTo(h)
+
+
+def test_the_copy_column_sits_where_the_design_puts_it(toon_hero, qapp):
+    h = toon_hero
+    h.set_main("Flossbud")
+    h.set_party([])
+    qapp.processEvents()
+    plate_left = h.plate.mapTo(h, h.plate.box_origin()).x()
+    assert plate_left == th.COPY_LEFT
+    assert h.names.mapTo(h, QPoint(0, 0)).x() == th.COPY_LEFT
+    play = h.play_button.geometry().translated(h.copy.pos())
+    greet = h.greeting.geometry().translated(h.copy.pos())
+    top_room = greet.top()
+    bottom_room = th.HEIGHT - (play.bottom() + 1 - h.play_button.lip)
+    assert abs(top_room - bottom_room) <= 1              # centred in the face
+    key = h.official_button.geometry()
+    assert key.top() == 14 and h.width() - key.right() - 1 == 14
+
+
+@pytest.mark.parametrize("game,dark,token", [("ttr", False, "ttr_lip"), ("cc", False, "cc_lip"),
+                                              ("ttr", True, "lip")])
+def test_the_lip_is_the_games_colour(toon_hero, qapp, game, dark, token):
+    h = toon_hero
+    h.set_game(game)
+    h.apply_theme(dark)
+    image = _grab(h, under=QColor("#ff00ff"))
+    want = getattr(T.tokens(dark), token)
+    assert _near(image.pixelColor(h.width() // 2, th.HEIGHT + 3), want)
+
+
+def test_party_lines_clamp_to_two_with_an_ellipsis(qapp):
+    from utils import toonkit as tk
+    text = " · ".join(["Professor Pickles Wigglebottom"] * 8)
+    lines = th.party_lines(text, tk.fonts.ui(th.PARTY_PX), 330)
+    assert len(lines) == 2 and lines[1].endswith("…")
+    assert th.party_lines("Flossbud · Hiro", tk.fonts.ui(th.PARTY_PX), 330) == ["Flossbud · Hiro"]
+
+
+def test_the_crew_stands_in_the_designs_places(toon_hero, instant, qapp):
+    crew = toon_hero.crew_area
+    assert crew.geometry().x() == th.CREW_LEFT and crew.height() == th.HEIGHT
+    toon_hero.set_lineup(_lineup("a", "b", "c"))
+    assert [s.target_right for s in crew.slots()] == [288.0, 160.0, 32.0]
+    assert [s.rotation for s in crew.slots()] == [-3.0, 2.0, -2.0]
+    fx = crew.figure("b")
+    assert fx["a"] == 1.0 and fx["op"] == 1.0 and fx["right"] == 160.0
+    box = crew.figure_box(crew.slot_for("a"))
+    assert box.width() == 196 and box.bottom() == crew.height() + 14
+
+
+def test_a_toon_springs_in_and_out(toon_hero, qapp):
+    crew = toon_hero.crew_area
+    toon_hero.set_lineup(_lineup("a"))
+    fx = crew.figure("a")
+    assert fx["a"] < 1.0 and fx["op"] < 1.0             # starts off
+    QTest.qWait(th.MS_GONE + 200)
+    assert crew.figure("a")["a"] == pytest.approx(1.0)
+    toon_hero.set_lineup([])
+    assert crew.leaving_count() == 1                     # still drawn on its way out
+    QTest.qWait(th.MS_GONE + 200)
+    assert crew.leaving_count() == 0 and crew.slots() == []
+
+
+def test_a_pose_change_swaps_the_figure(toon_hero, instant, qapp):
+    crew = toon_hero.crew_area
+    toon_hero.set_lineup(_lineup("a", pose="portrait"))
+    first = crew.slot_for("a")
+    toon_hero.set_lineup(_lineup("a", pose="waving", treatment="standing"))
+    assert crew.slot_for("a") is not first and crew.slot_for("a").pose == "waving"
+    assert crew.leaving_count() == 0                     # instant: already gone
+
+
+class _Settings:
+    def __init__(self):
+        self.data = {}
+
+    def get(self, key, default=None):
+        return self.data.get(key, default)
+
+    def set(self, key, value):
+        self.data[key] = value
+
+
+def test_play_says_launching_while_the_party_is_on_its_way(qapp, render_cache):
+    from utils.widgets.grandstand.party import LaunchParty
+    from utils.widgets.grandstand.view import GrandstandView
+    view = GrandstandView(LaunchParty(_Settings()), toon=True)
+    view.set_accounts("ttr", [_entry("a"), _entry("b", toon="Hiro")])
+    for aid in ("a", "b"):
+        view.party().toggle("ttr", aid)
+    view.refresh("ttr")
+    assert view.hero.play_label() == "Play 2 Toons"
+    view.set_staged_launches({"b"})                    # b waits its turn
+    view.set_account_state("ttr", "a", "logging_in")
+    assert view.party_launching("ttr") and view.hero.play_label() == "Launching…"
+    view.set_staged_launches(set())
+    view.set_account_state("ttr", "b", "queued", "#3 (~20s)")
+    assert view.hero.play_label() == "Launching…"
+    view.set_account_state("ttr", "a", "running")
+    view.set_account_state("ttr", "b", "running")
+    assert not view.party_launching("ttr")
+    assert view.hero.play_label() == "Play 2 Toons"
+    view.deleteLater()
+
+
+def test_the_toon_crew_stands_in_each_toons_saved_pose():
+    from utils.widgets.grandstand.model import RosterEntry, lineup_entries
+    entries = [RosterEntry(**{**_entry("a").__dict__, "pose": "portrait-surprise"}),
+               RosterEntry(**{**_entry("b").__dict__, "pose": "waving"})]
+    toon = lineup_entries(entries, ["a", "b"], saved_pose=True)
+    assert [(e.pose, e.treatment) for e in toon] == [("portrait-surprise", "bust"),
+                                                     ("waving", "standing")]
+    classic = lineup_entries(entries, ["a", "b"])
+    assert [(e.pose, e.treatment) for e in classic] == [("portrait", "bust"), ("portrait", "bust")]
+
+
+def test_the_empty_party_line_speaks_of_the_game(toon_hero):
+    h = toon_hero
+    h.set_game("cc")
+    h.set_roster_counts(0, 0)
+    assert h.names_text() == "Add a Corporate Clash account to get started."
+    h.set_roster_counts(2, 1)
+    assert h.names_text() == "1 toon is playing. Pick more below to launch alongside."
+    h.set_roster_counts(3, 2)
+    assert h.names_text().startswith("2 toons are playing.")
+    h.set_roster_counts(3, 0)
+    assert h.names_text() == "Choose one or more toons below to build your launch party."
+    h.set_party(["Hiro"])
+    assert h.names_text() == "Hiro"
+
+
+def test_the_classic_hint_never_changes(qapp, render_cache):
+    h = HeroStage()
+    h.set_roster_counts(0, 0)
+    assert h.names_text() == "Choose one or more toons below to build your launch party."

@@ -64,10 +64,11 @@ SHEET_TITLES = {
 SHEET_IDENTITY = {name: NAV[name] for name, _label, _icon in SHEET_BUTTONS}
 
 # The toon look's window (toon redesign handoff, "Window shell"): 852 x 830,
-# the area under the title band padded 0 16 22 on the sheet.
+# the area under the title band padded 0 16 22 on the sheet. The roster
+# page's 6 px lip is inside its widget, so the layout keeps the other 16.
 WINDOW_W = 852
 WINDOW_H = 830
-AREA_MARGINS = (16, 0, 16, 22)
+AREA_MARGINS = (16, 0, 16, 16)
 AREA_SPACING = 10
 
 
@@ -247,7 +248,8 @@ class LaunchpadWindow(QMainWindow):
 
         self.header.update_chip_clicked.connect(self._on_update_chip_clicked)
 
-        # The area under the title band: padded 0 16 22 on the sheet.
+        # The area under the title band: padded 0 16 22 on the sheet (the
+        # last 6 of the 22 are the page's own lip).
         self.area = QVBoxLayout()
         self.area.setContentsMargins(*AREA_MARGINS)
         self.area.setSpacing(AREA_SPACING)

@@ -9,7 +9,7 @@ contract, not a stylistic preference: pinned by test_the_count_appears_nowhere.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QRectF, Qt, Signal
+from PySide6.QtCore import QRect, QRectF, Qt, Signal
 from PySide6.QtGui import (
     QColor, QLinearGradient, QPainter, QPainterPath, QPixmap,
 )
@@ -34,6 +34,14 @@ class HeroStage(QFrame):
     play_clicked = Signal()
     official_clicked = Signal()
 
+    # Metrics and words a subclass may change (the classic values).
+    COPY_LEFT = COPY_LEFT
+    COPY_W = COPY_W
+    # While a party launch is under way the toon look says so on Play and
+    # takes Play away until it is done; the classic look keeps its label.
+    SHOWS_LAUNCHING = False
+    LAUNCHING_LABEL = "LAUNCHING…"
+
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("gs_hero")
@@ -48,6 +56,9 @@ class HeroStage(QFrame):
         self._main: str | None = None
         self._party: list[str] = []
         self._blocked: str | None = None
+        self._launching = False
+        self._accounts = 0
+        self._playing = 0
         self._on_action = None
         self._art = {g: QPixmap(asset_path(ART[g])) for g in ("ttr", "cc")}
 
@@ -55,6 +66,31 @@ class HeroStage(QFrame):
         self.copy.setObjectName("gs_hero_copy")
         self.copy.setStyleSheet(
             "#gs_hero_copy { background: transparent; }")
+        self._build_copy()
+        self.play_button.clicked.connect(self._on_play)
+        self.blocked_label.setVisible(False)
+        self.blocked_button.setVisible(False)
+        self.blocked_button.clicked.connect(self._on_blocked_action)
+
+        self.official_button = self._make_official_button()
+        self.official_button.clicked.connect(self.official_clicked.emit)
+
+        # The crew draws over the copy block when the window is narrow. It is
+        # transparent to the mouse (CrewLineup sets that on itself), so Play
+        # and the official-launcher link underneath still take the click.
+        self.crew_area = self._make_crew()
+        self.crew_area.raise_()
+
+        self.set_game("ttr")
+        self.set_party([])
+        self.set_main(None)
+        self.apply_theme(True)
+
+    # ── pieces (a subclass's own look: grandstand/toon/hero.py) ────────────
+
+    def _build_copy(self) -> None:
+        """The copy column inside self.copy: greeting, names, play_button,
+        blocked_label and blocked_button (the base wires their clicks)."""
         col = QVBoxLayout(self.copy)
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(10)
@@ -72,40 +108,40 @@ class HeroStage(QFrame):
         self.play_button = QPushButton(self.copy)
         self.play_button.setFixedHeight(PLAY_H)
         self.play_button.setCursor(Qt.PointingHandCursor)
-        self.play_button.clicked.connect(self._on_play)
         col.addWidget(self.play_button, 0, Qt.AlignLeft)
 
         self.blocked_label = QLabel(self.copy)
         self.blocked_label.setWordWrap(True)
-        self.blocked_label.setVisible(False)
         col.addWidget(self.blocked_label)
 
         self.blocked_button = QPushButton(self.copy)
         self.blocked_button.setFixedHeight(PLAY_H)
         self.blocked_button.setCursor(Qt.PointingHandCursor)
-        self.blocked_button.setVisible(False)
-        self.blocked_button.clicked.connect(self._on_blocked_action)
         col.addWidget(self.blocked_button, 0, Qt.AlignLeft)
 
         col.addStretch()
 
-        self.official_button = QPushButton(self)
-        self.official_button.setFixedHeight(28)
-        self.official_button.setCursor(Qt.PointingHandCursor)
-        self.official_button.clicked.connect(self.official_clicked.emit)
+    def _make_official_button(self):
+        button = QPushButton(self)
+        button.setFixedHeight(28)
+        button.setCursor(Qt.PointingHandCursor)
+        return button
 
+    def _make_crew(self):
         from utils.widgets.grandstand.crew_lineup import CrewLineup
-        # The crew spans the whole hero (resizeEvent) and draws over the copy
-        # block when the window is narrow. It is transparent to the mouse
-        # (CrewLineup sets that on itself), so Play and the official-launcher
-        # link underneath still take the click.
-        self.crew_area = CrewLineup(self, corner_radius=HERO_RADIUS)
-        self.crew_area.raise_()
+        return CrewLineup(self, corner_radius=HERO_RADIUS)
 
-        self.set_game("ttr")
-        self.set_party([])
-        self.set_main(None)
-        self.apply_theme(True)
+    def _crew_rect(self) -> QRect:
+        """The whole stage: CREW_SLOTS right-anchors up to four figures, and
+        a narrower child clipped the leftmost one at its own edge."""
+        return QRect(0, 0, self.width(), self.height())
+
+    def _play_label(self, n: int) -> str:
+        if n == 0:
+            return "SELECT A TOON"
+        if n == 1:
+            return "PLAY 1 TOON"
+        return f"PLAY {n} TOONS"
 
     # ── inbound ────────────────────────────────────────────────────────────
 
@@ -127,18 +163,35 @@ class HeroStage(QFrame):
     def set_party(self, names: list[str]) -> None:
         self._party = list(names)
         n = len(self._party)
-        self.names.setText(" · ".join(self._party) if n else
-                           "Choose one or more toons below to build your "
-                           "launch party.")
-        if n == 0:
-            label = "SELECT A TOON"
-        elif n == 1:
-            label = "PLAY 1 TOON"
-        else:
-            label = f"PLAY {n} TOONS"
-        self.play_button.setText(label)
-        self.play_button.setEnabled(n > 0)
+        self.names.setText(" · ".join(self._party) if n else self._hint())
+        launching = self.SHOWS_LAUNCHING and self._launching
+        self.play_button.setText(self.LAUNCHING_LABEL if launching
+                                 else self._play_label(n))
+        self.play_button.setEnabled(n > 0 and not launching)
         self._restyle_play()
+
+    def set_roster_counts(self, accounts: int, playing: int) -> None:
+        """How many accounts the game has and how many of them are playing:
+        what the empty party's hint may speak of."""
+        self._accounts, self._playing = int(accounts), int(playing)
+        if not self._party:
+            self.set_party([])
+
+    def _hint(self) -> str:
+        """The party line when nobody is picked."""
+        return "Choose one or more toons below to build your launch party."
+
+    def set_launching(self, value: bool) -> None:
+        """A party launch is under way (some of it signing in or waiting
+        its turn). Only a look with SHOWS_LAUNCHING shows it."""
+        value = bool(value)
+        if value != self._launching:
+            self._launching = value
+            if self.SHOWS_LAUNCHING:
+                self.set_party(self._party)
+
+    def is_launching(self) -> bool:
+        return self.SHOWS_LAUNCHING and self._launching
 
     def set_lineup(self, entries: list) -> None:
         self.crew_area.set_entries(entries)
@@ -243,13 +296,11 @@ class HeroStage(QFrame):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
-        self.copy.setGeometry(COPY_LEFT, 0, COPY_W, self.height())
+        self.copy.setGeometry(self.COPY_LEFT, 0, self.COPY_W, self.height())
         self.official_button.adjustSize()
         bw = self.official_button.width()
         self.official_button.move(self.width() - bw - 14, 14)
-        # The whole stage: CREW_SLOTS right-anchors up to four figures, and a
-        # narrower child clipped the leftmost one at its own edge.
-        self.crew_area.setGeometry(0, 0, self.width(), self.height())
+        self.crew_area.setGeometry(self._crew_rect())
 
     def paintEvent(self, event) -> None:
         p = QPainter(self)

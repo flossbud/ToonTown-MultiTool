@@ -217,15 +217,16 @@ def test_the_previous_launcher_cannot_be_mounted_in_the_launchpad(
 
 def test_the_launcher_fills_the_window_under_the_header(window):
     """The toon shell: a 108 title band across the window, then the area
-    padded 0 16 22 on the sheet (toon redesign handoff, .tb and .area)."""
+    padded 0 16 22 on the sheet (toon redesign handoff, .tb and .area). The
+    last 6 of the 22 are the roster page's lip, drawn inside the launcher."""
     header = window.header.geometry()
     launcher = window.launch_tab.geometry()
     assert header.height() == 108 and header.width() == window.container.width()
     assert launcher.top() == header.bottom() + 1        # no nav band between
     assert launcher.left() == 16
     assert window.container.width() - launcher.right() - 1 == 16
-    assert window.container.height() - launcher.bottom() - 1 == 22
-    assert launcher.height() >= 680
+    assert window.container.height() - launcher.bottom() - 1 == 16
+    assert launcher.height() >= 686
 
 
 def test_session_and_launcher_share_what_they_must(window):

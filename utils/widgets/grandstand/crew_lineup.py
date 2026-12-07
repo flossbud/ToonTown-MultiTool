@@ -80,6 +80,11 @@ class Slot:
 
 
 class CrewLineup(QWidget):
+    # Offsets from the right edge per party size, and each place's tilt: a
+    # subclass's metrics (grandstand/toon/hero.py).
+    SLOTS = CREW_SLOTS
+    ROT = ROT
+
     def __init__(self, parent: QWidget | None = None,
                  corner_radius: float = 0.0) -> None:
         super().__init__(parent)
@@ -156,10 +161,10 @@ class CrewLineup(QWidget):
                     self._load_art(slot)
             new.append(slot)
 
-        offsets = CREW_SLOTS.get(len(new), [])
+        offsets = self.SLOTS.get(len(new), [])
         for index, slot in enumerate(new):
             slot.target_right = float(offsets[index])
-            slot.rotation = float(ROT[index % len(ROT)])
+            slot.rotation = float(self.ROT[index % len(self.ROT)])
             if slot.is_new:
                 # A brand-new slot fades in already at its final position; only
                 # survivors have somewhere to slide FROM. Track this explicitly:
