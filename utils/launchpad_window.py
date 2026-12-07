@@ -17,7 +17,7 @@ import subprocess
 import sys
 
 from PySide6.QtCore import QEvent, QRect, Qt, QTimer, Signal, Slot
-from PySide6.QtGui import QColor, QGuiApplication
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QApplication, QLabel, QMainWindow, QVBoxLayout, QWidget,
 )
@@ -38,10 +38,8 @@ from utils.widgets.launchpad.header import (
     HEADER_H, SHEET_ACCOUNTS, SHEET_BUTTONS, SHEET_KEYSETS, SHEET_SETTINGS,
     LaunchpadHeader, next_open_sheet,
 )
-from utils.widgets.window_chrome_style import (
-    BOTTOM_INSET, RADIUS_MAXIMIZED, RADIUS_NORMAL, STROKE_INSET,
-    card_qss, header_top_radius_qss, window_edge_colors,
-)
+from utils.toonkit.tokens import NAV
+from utils.widgets.window_chrome_style import RADIUS_MAXIMIZED, RADIUS_NORMAL
 from utils.window_corner_state import corner_state_signature, should_skip_restyle
 from utils.settings_keys import (
     HIDE_WINDOW_WHEN_TOONS_UP, HIDE_WINDOW_WHEN_TOONS_UP_DEFAULT, TRAY_ICON,
@@ -63,7 +61,14 @@ SHEET_TITLES = {
                                "one from its strip."),
     SHEET_SETTINGS: ("Settings", ""),
 }
-SHEET_IDENTITY = {name: identity for name, _label, identity, _glyph in SHEET_BUTTONS}
+SHEET_IDENTITY = {name: NAV[name] for name, _label, _icon in SHEET_BUTTONS}
+
+# The toon look's window (toon redesign handoff, "Window shell"): 852 x 830,
+# the area under the title band padded 0 16 22 on the sheet.
+WINDOW_W = 852
+WINDOW_H = 830
+AREA_MARGINS = (16, 0, 16, 22)
+AREA_SPACING = 10
 
 
 def next_ui_enabled(environ=None) -> bool:
@@ -143,7 +148,8 @@ class LaunchpadWindow(QMainWindow):
         from utils.window_layout import clamp_window_height
         screen = self.screen() or QGuiApplication.primaryScreen()
         avail_h = usable_geometry(screen).height() if screen else 0
-        self.setGeometry(QRect(100, 100, 880, clamp_window_height(avail_h, target=860)))
+        # The toon look's window: 852 x 830 (toon redesign handoff).
+        self.setGeometry(QRect(100, 100, WINDOW_W, clamp_window_height(avail_h, target=WINDOW_H)))
         self.setMinimumWidth(820)
         # Where _keep_on_screen last put the window (its client top-left);
         # anywhere else means the user moved it.
@@ -241,13 +247,19 @@ class LaunchpadWindow(QMainWindow):
 
         self.header.update_chip_clicked.connect(self._on_update_chip_clicked)
 
-        from utils.widgets.admin_notice_banner import AdminNoticeBanner
-        self.admin_notice_banner = AdminNoticeBanner(parent=self)
+        # The area under the title band: padded 0 16 22 on the sheet.
+        self.area = QVBoxLayout()
+        self.area.setContentsMargins(*AREA_MARGINS)
+        self.area.setSpacing(AREA_SPACING)
+        root.addLayout(self.area, 1)
+
+        from utils.widgets.launchpad.shell import AdminNoticeStrip
+        self.admin_notice_banner = AdminNoticeStrip()
         self.admin_notice_banner.restart_as_admin.connect(self._on_admin_notice_restart)
         self.admin_notice_banner.dismissed.connect(self._on_admin_notice_dismissed)
-        root.addWidget(self.admin_notice_banner)
+        self.area.addWidget(self.admin_notice_banner)
 
-        root.addWidget(self.launch_tab, 1)
+        self.area.addWidget(self.launch_tab, 1)
         # In front of the launcher until Continue: the launcher waits hidden.
         extras_screen = self.extras.start()
         if extras_screen is not None:
@@ -255,7 +267,9 @@ class LaunchpadWindow(QMainWindow):
             self.launch_tab.hide()
             self.header.set_sheet_buttons_shown(False)
 
-        self.container = QWidget()
+        # The window is the blue dotted sheet; everything sits on it.
+        from utils.widgets.launchpad.shell import WindowSheet
+        self.container = WindowSheet(is_dark=self._is_dark())
         self.container.setLayout(root)
         self.setCentralWidget(self.container)
 
@@ -949,10 +963,11 @@ class LaunchpadWindow(QMainWindow):
         is_dark = self._is_dark()
         self._apply_window_corner_state(self.isMaximized(), force=True)
         self._notify_chrome_theme()
-        self.header.apply_theme(is_dark, QColor(colors["sidebar_text"]))
+        self.container.apply_theme(is_dark)
+        self.header.apply_theme(is_dark)
         self.header.set_hints_enabled(self._hints_enabled)
         self.debug_tab.apply_theme(is_dark)
-        self.admin_notice_banner.apply_theme(colors)
+        self.admin_notice_banner.apply_theme(is_dark)
         self.launch_tab.refresh_theme()
         extras = getattr(self, "extras", None)
         if extras is not None:
@@ -993,8 +1008,6 @@ class LaunchpadWindow(QMainWindow):
         shell, unless the setting asks for the native title bar. Window flags
         and translucency are set once, before the first show, so the setting
         takes effect on restart."""
-        self.container.setObjectName("app_card")
-        self.container.setAttribute(Qt.WA_StyledBackground, True)
         # Window-state gestures have no end signal: flush the perf trace on a
         # short debounce restarted by each state change.
         self._perf_state_flush = QTimer(self)
@@ -1014,7 +1027,7 @@ class LaunchpadWindow(QMainWindow):
         else:
             self.setAttribute(Qt.WA_TranslucentBackground, True)
         from utils.widgets.window_chrome import WindowChromeController
-        self._chrome = WindowChromeController(self, self.header)
+        self._chrome = WindowChromeController(self, self.header, toon=True)
         self._chrome.reposition()
         self._apply_window_corner_state(self.isMaximized(), force=True)
         self._update_window_mask()
@@ -1022,10 +1035,11 @@ class LaunchpadWindow(QMainWindow):
         self._notify_chrome_theme()
 
     def _apply_window_corner_state(self, is_maximized: bool, force: bool = False) -> None:
-        """Rounded card, outline, lit rim and layout insets for the current
-        state: frameless and not maximized is a 16 px rounded card; maximized
-        or native title bar is square with no insets. The full-tree restyle
-        is expensive, so it is skipped when neither state nor theme changed."""
+        """The sheet's corners for the current state: frameless and not
+        maximized is rounded 16; maximized or under a native title bar it is
+        square. No outline, rim or insets: the blue sheet is the window. The
+        full-tree restyle is expensive, so it is skipped when neither state
+        nor theme changed."""
         colors = self._theme_colors()
         bg = colors["bg_app"]
         native = bool(self.settings_manager.get("use_system_title_bar", False))
@@ -1034,30 +1048,19 @@ class LaunchpadWindow(QMainWindow):
             return
         self._last_corner_sig = signature
         rounded = (not native) and (not is_maximized)
-        root = self.container.layout()
-        # The unprefixed QWidget rule cascades bg_app to every descendant (the
-        # launcher relies on it); the object-scoped card rule is more
-        # specific, so the card keeps its rounded fill.
-        cascade = f"\nQWidget {{ background: {bg}; }}"
+        # The sheet paints the window (rounded 16, square when maximized or
+        # under a native title bar); the band on it is transparent. The
+        # unprefixed QWidget rule still cascades bg_app to the launcher's
+        # widgets, which rely on it until they are converted.
+        cascade = (f"QWidget {{ background: {bg}; }}\n"
+                   "QFrame#app_header { background: transparent; border: none; }")
         gid = getattr(self, "_perf_state_gid", "")
         with perf_trace.perf_span("apply_corner_state", gid):
+            self.container.setStyleSheet(cascade)
+            self.container.set_corner_radius(RADIUS_NORMAL if rounded else RADIUS_MAXIMIZED)
             if rounded:
-                edge = window_edge_colors(bg)
-                self.container.setStyleSheet(
-                    card_qss("app_card", bg, RADIUS_NORMAL, edge["outline"]) + cascade)
-                self.header.setStyleSheet(header_top_radius_qss(
-                    colors["header_bg"], None, RADIUS_NORMAL, top_rim=edge["rim"]))
-                if root is not None:
-                    root.setContentsMargins(
-                        STROKE_INSET, STROKE_INSET, STROKE_INSET, BOTTOM_INSET)
-                self._frame_sheet_host(STROKE_INSET, RADIUS_NORMAL - STROKE_INSET)
+                self._frame_sheet_host(0, RADIUS_NORMAL)
             else:
-                self.container.setStyleSheet(
-                    card_qss("app_card", bg, RADIUS_MAXIMIZED, None) + cascade)
-                self.header.setStyleSheet(
-                    header_top_radius_qss(colors["header_bg"], None, RADIUS_MAXIMIZED))
-                if root is not None:
-                    root.setContentsMargins(0, 0, 0, 0)
                 self._frame_sheet_host(0, 0)
         self._update_window_mask()
 
@@ -1088,8 +1091,9 @@ class LaunchpadWindow(QMainWindow):
     def _notify_chrome_theme(self) -> None:
         chrome = getattr(self, "_chrome", None)
         if chrome is not None and hasattr(chrome, "set_theme"):
-            from utils.widgets.window_chrome_style import is_dark_bg
-            chrome.set_theme(is_dark_bg(self._theme_colors()["bg_app"]))
+            # The lights sit on the blue sheet in both themes: an unfocused
+            # window's dots go the light grey that reads on it.
+            chrome.set_theme(False)
 
     def changeEvent(self, event) -> None:
         super().changeEvent(event)

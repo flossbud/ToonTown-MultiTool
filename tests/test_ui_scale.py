@@ -106,11 +106,12 @@ class TestApplyStartupUiScale:
         return lambda platform: size
 
     def test_small_screen_exports_the_scale_for_qt(self):
+        # The launchpad's 852 x 832 on 1280 x 672 is 0.75.
         env = {}
         d = apply_startup_ui_scale(env, "win32", self._probe((1280, 672)))
-        assert d.scale == 0.70
-        assert env["QT_SCALE_FACTOR"] == "0.7"
-        assert env[ENV_ACTIVE] == "0.7"
+        assert d.scale == 0.75
+        assert env["QT_SCALE_FACTOR"] == "0.75"
+        assert env[ENV_ACTIVE] == "0.75"
         assert "1280x672" in d.stamp()
 
     def test_screen_that_fits_is_left_alone(self):
@@ -136,7 +137,7 @@ class TestApplyStartupUiScale:
     @pytest.mark.parametrize("qt_platform", ["", "xcb"])
     def test_linux_x11_small_screen_is_scaled(self, qt_platform):
         env = {"QT_QPA_PLATFORM": qt_platform} if qt_platform else {}
-        assert apply_startup_ui_scale(env, "linux", self._probe((1280, 672))).scale == 0.7
+        assert apply_startup_ui_scale(env, "linux", self._probe((1280, 672))).scale == 0.75
 
     @pytest.mark.parametrize("var", ["QT_SCALE_FACTOR", "QT_SCREEN_SCALE_FACTORS"])
     def test_users_own_qt_scale_wins(self, var):
@@ -175,7 +176,7 @@ class TestApplyStartupUiScale:
         apply_startup_ui_scale(env, "win32", self._probe((1280, 672)))
         release_qt_env(env)
         assert "QT_SCALE_FACTOR" not in env
-        assert env[ENV_ACTIVE] == "0.7"
+        assert env[ENV_ACTIVE] == "0.75"
 
     def test_release_leaves_a_user_set_qt_scale_alone(self):
         env = {"QT_SCALE_FACTOR": "1.25"}
@@ -188,3 +189,31 @@ class TestApplyStartupUiScale:
             raise RuntimeError("no display")
         monkeypatch.setattr(ui_scale, "_probe_x11", boom)
         assert ui_scale.probe_available_logical_size("linux") is None
+
+
+class TestLaunchpadDesignSize:
+    """The launchpad window in the toon look is 852 x 830 (+2); the classic
+    window (TTMT_NEXT_UI=0) keeps 880 x 862."""
+
+    def test_the_launchpad_is_the_default(self):
+        assert ui_scale.design_size({}) == (852, 832)
+        assert ui_scale.design_size({"TTMT_NEXT_UI": "1"}) == (852, 832)
+
+    def test_the_classic_window_keeps_its_size(self):
+        assert ui_scale.design_size({"TTMT_NEXT_UI": "0"}) == (DESIGN_W, DESIGN_H)
+
+    def test_a_1080p_laptop_at_150_percent(self):
+        assert compute_ui_scale(1280, 672, design=(852, 832)) == 0.75
+        assert compute_ui_scale(1280, 672) == 0.70           # the classic window
+
+    def test_the_decision_names_the_window_it_measured(self):
+        env = {}
+        decision = apply_startup_ui_scale(env, platform="linux",
+                                          probe=lambda _p: (1280, 672))
+        assert decision.scale == 0.75
+        assert "852x832" in decision.reason
+        env = {"TTMT_NEXT_UI": "0"}
+        decision = apply_startup_ui_scale(env, platform="linux",
+                                          probe=lambda _p: (1280, 672))
+        assert decision.scale == 0.70
+        assert "880x862" in decision.reason

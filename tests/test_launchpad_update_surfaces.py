@@ -116,15 +116,17 @@ def test_the_chip_takes_the_session_statuss_place_and_gives_it_back(standin):
     assert not header.update_chip.isVisible() and header.status.isVisible()
 
 
-def test_the_chip_sits_right_14_and_never_reaches_the_wordmark(standin):
+def test_the_chip_sits_right_16_and_never_reaches_the_wordmark(standin):
+    """In the session status's place (right 16), a 30 high key with its 3 px
+    lip, centred on the nav keys' face (top 62, 34 high)."""
     from utils.widgets.launchpad.update_chip import FOCUS_PAD
     header = standin.header
     standin.flow.on_check_started(True)
     standin.flow.on_check_failed("offline")           # the longest label
     chip = header.update_chip
     right = chip.x() + chip.width() - FOCUS_PAD
-    assert right == header.width() - 14
-    assert chip.y() + FOCUS_PAD == 58 and chip.height() - 2 * FOCUS_PAD == 28
+    assert right == header.width() - 16
+    assert chip.y() + FOCUS_PAD == 64 and chip.height() - 2 * FOCUS_PAD == 33
     logo_right = header.logo.x() + header.logo.width()
     assert chip.x() + FOCUS_PAD > logo_right
 
