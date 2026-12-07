@@ -11,14 +11,34 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QWidget
 
 import utils.motion as app_motion
+from tests import test_launchpad_game_windows as windows_test
+from tests import test_launchpad_integrations as sites_test
 from tests import test_launchpad_settings_sheet as legacy
 from utils import settings_keys as sk
 from utils import toonkit as tk
 from utils.widgets.launchpad import settings_toon as st
 from utils.widgets.launchpad.settings_toon import ChordKey, ToonSettingsSheet
+from utils.widgets.logs_console.model import LogLineModel
+from utils.widgets.logs_console.records import make_line
 
 _Settings = legacy._Settings
 quiet = legacy.quiet                 # the fixture: no game installs, reduced motion
+panels = sites_test.panels           # the fixture: a FakeWebPanels maker
+_Arranger = windows_test._Arranger
+DP4, DP5 = windows_test.DP4, windows_test.DP5
+
+
+class _LogsCard:
+    """What the window hands the sheet as `logs_widget`: the logger's card,
+    of which the sheet uses the model."""
+
+    def __init__(self):
+        self.model = LogLineModel()
+
+
+def _key(widget, key):
+    for kind in (QEvent.KeyPress, QEvent.KeyRelease):
+        widget.event(QKeyEvent(kind, key, Qt.NoModifier))
 
 
 @pytest.fixture(autouse=True)
@@ -51,7 +71,7 @@ def _row_titles(page):
     for w in page.rows.items():
         if isinstance(w, tk.Row):
             out.append(w.title())
-        elif isinstance(w, tk.SubRows):
+        elif isinstance(w, tk.SubRows) and not w.isHidden():
             out.extend("  " + r.title() for r in w.items() if isinstance(r, tk.Row))
     return out
 
@@ -136,7 +156,7 @@ def test_features_controls_are_kit_widgets_in_their_accents(qapp, quiet):
     assert r._click_sync_switch.accent().name() == "#b03064"
     assert r._ghost_switch.accent().name() == "#0077ff"
     assert r._ghost_control_field.control_widget.accent().name() == "#0077ff"
-    assert s._parts._instant_toggle.accent().name() == "#2ec4c6"
+    assert s._instant_toggle.accent().name() == "#2ec4c6"
     assert isinstance(r._ka_action_row.control_widget, tk.Segmented)
     assert r._ka_action_row.control_widget.options() == [
         "Jump", "Open / Close Book", "Move Forward"]
@@ -242,7 +262,7 @@ def test_click_sync_and_ghost_switches(qapp, quiet):
 def test_instant_action_switch_writes_and_follows(qapp, quiet):
     sm = _Settings()
     s = _opened(qapp, sm)
-    toggle = s._parts._instant_toggle
+    toggle = s._instant_toggle
     assert isinstance(toggle, tk.Switch) and toggle.isChecked()
     assert toggle.objectName() == "instant_action_switch"
     QTest.mouseClick(toggle, Qt.LeftButton)
@@ -350,63 +370,361 @@ def test_every_shared_row_is_on_some_page(qapp, quiet):
     s = _sheet()
     pages = list(s.pages().values())
     missing = []
-    for card_id, sink in s._parts._sinks.items():
+    for card_id, sink in s._sinks.items():
         for row in sink.rows:
             ctrl = getattr(row, "control_widget", None)
             if ctrl is not None and ctrl.objectName() == "start_in_float_ui_switch":
+                assert not any(p.isAncestorOf(row) for p in pages)
                 continue
             if not any(p.isAncestorOf(row) for p in pages):
                 missing.append((card_id, getattr(row, "title", lambda: row)()))
     assert missing == []
 
 
-def test_interim_pages_hold_todays_controls(qapp, quiet):
-    s = _sheet()
-    parts, rows, pages = s._parts, s.rows, s.pages()
-    for widget in (parts._strip_style, parts._strip_size, parts._strip_backdrop,
-                   parts._backdrop_opacity, parts._reset_strips, parts._hide_toggle,
-                   parts._tray_toggle):
-        assert pages["strips"].isAncestorOf(widget)
-    assert pages["app"].isAncestorOf(rows._theme_segment)
-    assert pages["app"].isAncestorOf(rows._rm_segment)
-    assert pages["app"].isAncestorOf(rows._check_now_btn)
-    assert pages["games"].isAncestorOf(parts._cards["ttr"])
-    assert pages["games"].isAncestorOf(parts._cards["cc"])
-    advanced = [r.label_widget.text() for r in parts._cards["advanced"].rows()
-                if hasattr(r, "label_widget")]
-    assert "Verbose logging" in advanced and "Clear Stored Credentials" in advanced
-    assert "Theme" not in advanced
-    assert pages["advanced"].isAncestorOf(parts._cards["advanced"])
-    assert pages["about"].isAncestorOf(parts.about_card)
-    assert parts.isHidden()                                  # the builder is never shown
+def test_no_page_holds_the_old_material(qapp, quiet, panels):
+    """Every page is the kit: no group card, sheet row, toggle, segment,
+    slider or button of the sheet it replaces, and no styled Qt label."""
+    from PySide6.QtWidgets import QLabel, QPushButton
+    from utils.widgets.launchpad import material as m
+    s = _sheet(web_panels=panels(), arranger=_Arranger([DP4, DP5]),
+               logs_widget=_LogsCard())
+    old = (m.GroupCard, m.PlainCard, m.SheetRow, m.SheetToggle, m.SheetSegmented,
+           m.SheetSlider, m.SecondaryButton)
+    for key, page in s.pages().items():
+        for kind in old:
+            assert page.findChildren(kind) == [], (key, kind.__name__)
+        labels = [w for w in page.findChildren(QLabel) if key != "logs"]
+        assert labels == [], key
+        buttons = [w for w in page.findChildren(QPushButton) if not isinstance(w, ChordKey)]
+        assert buttons == [], key
+    assert not hasattr(s, "_parts")
 
 
-def test_logs_page_holds_the_console_it_is_given(qapp, quiet):
-    console = QWidget()
-    s = _opened(qapp, logs_widget=console)
-    assert s.logs_page.body() is console
-    s.set_tab("logs")
+# ── Float strips ────────────────────────────────────────────────────────
+def test_strips_rows_in_order(qapp, quiet):
+    s = _opened(qapp)
+    assert _row_titles(s.pages()["strips"]) == [
+        "Strip style", "Strip size", "Strip background", "Reset strips",
+        "Hide this window once toons are up", "Tray icon"]      # opacity: only with Solid
+    assert s._strip_style.options() == ["Neon", "Flat"]
+    assert s._strip_size.options() == ["Small", "Medium", "Large"]
+    assert s._hide_toggle.accent().name() == "#1fb8a6"
+
+
+def test_strip_controls_write_their_settings(qapp, quiet):
+    sm = _Settings()
+    s = _opened(qapp, sm)
+    s.set_tab("strips")
     qapp.processEvents()
-    assert console.isVisible() and console.width() > 400 and console.height() > 400
-    assert _sheet().logs_page.body() is None                 # none given: a note instead
+    QTest.mouseClick(s._strip_style.keys()[1], Qt.LeftButton)
+    assert sm.data[sk.FLOAT_STRIP_STYLE] == sk.FLOAT_STRIP_STYLE_VALUES[1]
+    QTest.mouseClick(s._strip_size.keys()[2], Qt.LeftButton)
+    assert sm.data[sk.FLOAT_STRIP_SIZE] == sk.FLOAT_STRIP_SIZE_VALUES[2]
+    was = s._hide_toggle.isChecked()
+    QTest.mouseClick(s._hide_toggle, Qt.LeftButton)
+    assert sm.data[sk.HIDE_WINDOW_WHEN_TOONS_UP] is (not was)
+    was = s._tray_toggle.isChecked()
+    QTest.mouseClick(s._tray_toggle, Qt.LeftButton)
+    assert sm.data[sk.TRAY_ICON] is (not was)
 
 
+def test_a_dragged_strip_size_shows_as_custom_until_a_preset_or_reset(qapp, quiet):
+    sm = _Settings()
+    s = _opened(qapp, sm)
+    s.set_tab("strips")
+    sm.set(sk.FLOAT_STRIP_SIZE_CUSTOM, 1.3)                  # dragged on a strip's corner
+    qapp.processEvents()
+    assert s._strip_size.options() == ["Small", "Medium", "Large", "Custom"]
+    assert s._strip_size.currentIndex() == 3
+    assert "130" in s._size_row.description()
+    QTest.mouseClick(s._reset_strips, Qt.LeftButton)
+    assert sm.data[sk.FLOAT_STRIP_PLACES] == {} and sm.data[sk.FLOAT_STRIP_SIZE_CUSTOM] is None
+    assert s._strip_size.options() == ["Small", "Medium", "Large"]
+    assert s._size_row.description() == s.SIZE_HELP
+
+
+def test_opacity_is_a_sub_option_shown_only_with_a_solid_background(qapp, quiet, monkeypatch):
+    from utils.strips import backdrop
+    monkeypatch.setattr(backdrop, "available", lambda: ["none", "shadow", "solid"])
+    sm = _Settings()
+    s = _opened(qapp, sm)
+    s.set_tab("strips")
+    qapp.processEvents()
+    block = s._backdrop_opacity_row
+    assert isinstance(block, tk.SubRows) and isinstance(s._backdrop_opacity, tk.Slider)
+    assert block.isHidden()
+    QTest.mouseClick(s._strip_backdrop.keys()[2], Qt.LeftButton)
+    qapp.processEvents()
+    assert sm.data[sk.FLOAT_STRIP_BACKDROP] == "solid" and not block.isHidden()
+    assert "  Background opacity" in _row_titles(s.pages()["strips"])
+    s._backdrop_opacity.value_committed.emit(40)             # let go: written at once
+    assert sm.data[sk.FLOAT_STRIP_BACKDROP_OPACITY] == 40
+    QTest.mouseClick(s._strip_backdrop.keys()[0], Qt.LeftButton)
+    assert block.isHidden()
+
+
+# ── Sites ───────────────────────────────────────────────────────────────
 def test_sites_page_without_a_web_engine_says_so(qapp, quiet):
     s = _sheet()
-    notes = s.pages()["sites"].findChildren(tk.Note)
-    assert len(notes) == 1
+    page = s.pages()["sites"]
+    assert len(page.findChildren(tk.Note)) == 1
+    assert _row_titles(page) == [] and s.site_rows == {}
 
 
-def test_theme_reaches_the_kit_rows_and_the_interim_cards(qapp, quiet):
-    s = _sheet(is_dark=False)
+def test_sites_rows_show_the_real_state_and_call_the_controller(qapp, quiet, panels):
+    p = panels()
+    s = _opened(qapp, web_panels=p)
+    s.set_tab("sites")
+    qapp.processEvents()
+    page = s.pages()["sites"]
+    assert _row_titles(page) == ["ToonHQ", "TTR Tracker", "Load when a game starts",
+                                 "Close when I click away"]
+    assert len(page.findChildren(tk.Note)) == 1
+    row = s.site_rows["toonhq"]                              # the fake starts connected
+    site, emblem, key, switch = s._site_parts["toonhq"]
+    assert row.description().startswith("Connected")
+    assert row.description().endswith("· toonhq.org")
+    assert key.text() == "Disconnect" and not emblem.is_grey()
+    assert switch.accent().name() == "#b03064"
+    QTest.mouseClick(key, Qt.LeftButton)
+    qapp.processEvents()
+    assert not p.site_state("toonhq").connected
+    assert row.description() == "Not connected · toonhq.org"
+    assert key.text() == "Connect" and emblem.is_grey()
+    QTest.mouseClick(switch, Qt.LeftButton)
+    assert p.site_state("toonhq").show_on_strips is switch.isChecked()
+    QTest.mouseClick(key, Qt.LeftButton)
+    qapp.processEvents()
+    assert p.site_state("toonhq").connected and key.text() == "Disconnect"
+    tracker = s.site_rows["ttrtracker"]                      # and Tracker not
+    assert tracker.description() == "Not connected · ttrtracker.com · Toontown Rewritten only"
+    assert s._site_parts["ttrtracker"][2].text() == "Connect"
+
+
+def test_sites_options_write_and_follow_the_controller(qapp, quiet, panels):
+    p = panels()
+    s = _opened(qapp, web_panels=p)
+    s.set_tab("sites")
+    qapp.processEvents()
+    was = p.preload()
+    QTest.mouseClick(s._preload_toggle, Qt.LeftButton)
+    assert p.preload() is (not was)
+    p.set_close_on_click_away(not p.close_on_click_away())   # changed elsewhere
+    qapp.processEvents()
+    assert s._click_away_toggle.isChecked() is p.close_on_click_away()
+
+
+# ── Games ───────────────────────────────────────────────────────────────
+def test_games_page_has_each_game_under_its_head(qapp, quiet):
+    s = _opened(qapp)
+    page = s.pages()["games"]
+    heads = page.findChildren(tk.SectionHead)
+    assert [h.title() for h in heads] == ["Toontown Rewritten", "Corporate Clash"]
+    titles = _row_titles(page)
+    assert titles[:3] == ["Install folder", "TTR Companion App", "Strict keyset separation"]
+    assert titles.count("Install folder") == 2
+    assert "Hide CC launch console" in titles
+    assert "External CC log directory (advanced)" in titles
+    for row in s._path_rows.values():
+        assert [k.text() for k in row.controls()] == ["Browse", "Auto-detect"]
+        assert all(isinstance(k, tk.SoftKey) for k in row.controls())
+    assert s.rows._ttr_panel is s._sinks["ttr"]              # the shared rows' own card
+
+
+def test_install_folder_shows_what_the_shared_rows_report(qapp, quiet):
+    s = _opened(qapp)
+    row = s._path_rows["ttr"]
+    assert row.description() == st.NO_FOLDER
+    s.rows._refresh_game_path_display("ttr", "/opt/games/ToontownRewritten")
+    assert row.description() == "/opt/games/ToontownRewritten"
+    assert row._desc_boxed and row._desc_tone == "path_ink"
+    s.rows._refresh_game_path_display("ttr", "")             # not found: plain, in red
+    assert row.description().startswith("Not found") and not row._desc_boxed
+    assert row._desc_tone == "danger_text"
+    assert st.plain_text('~/cc  ·  <span style="x">STEAM</span> Corporate   Clash') == \
+        "~/cc · STEAM Corporate Clash"
+
+
+def test_browse_runs_the_shared_handler(qapp, quiet, monkeypatch):
+    s = _opened(qapp)
+    s.set_tab("games")
+    qapp.processEvents()
+    asked = []
+    monkeypatch.setattr(type(s.rows), "_game_path_browse",
+                        lambda self, game: asked.append(game))
+    browse = s._path_rows["cc"].controls()[0]
+    QTest.mouseClick(browse, Qt.LeftButton)
+    assert asked == ["cc"]
+
+
+def test_three_keys_on_a_row_go_under_its_title(qapp, quiet):
+    s = _opened(qapp)
+    s.set_tab("games")
+    qapp.processEvents()
+    row = s.rows._ext_log_field
+    keys = row.controls()
+    assert [k.text() for k in keys] == ["Browse", "Clear", "Detect"]
+    assert all(k.y() > 30 for k in keys) and keys[0].x() == 0     # a line of their own
+    assert keys[-1].geometry().right() < row.width()
+    assert row.height() == row.height_for(row.width())
+
+
+def test_game_windows_section_only_with_an_arranging_backend(qapp, quiet):
+    assert _sheet().pages()["games"].findChildren(tk.SectionHead)[0].title() == \
+        "Toontown Rewritten"
+    off = _sheet(arranger=_Arranger([DP4], available=False))
+    assert "Arrange game windows automatically" not in _row_titles(off.pages()["games"])
+    sm = _Settings()
+    arr = _Arranger([DP4, DP5])
+    s = _opened(qapp, sm, arranger=arr)
+    s.set_tab("games")
+    qapp.processEvents()
+    page = s.pages()["games"]
+    assert [h.title() for h in page.findChildren(tk.SectionHead)][0] == "Game windows"
+    assert _row_titles(page)[:3] == ["Arrange game windows automatically", "  Main screen",
+                                     "  Arrange now"]
+    assert s.main_picker.options() == ["DP-4", "DP-5"]
+    QTest.mouseClick(s.main_picker.keys()[1], Qt.LeftButton)
+    assert sm.data[sk.ARRANGE_MAIN_SCREEN] == "DP-5"
+    QTest.mouseClick(s.now_button, Qt.LeftButton)
+    assert arr.now == 1
+    on = s.arrange_toggle.isChecked()
+    QTest.mouseClick(s.arrange_toggle, Qt.LeftButton)
+    assert sm.data[sk.ARRANGE_WINDOWS] is (not on)
+    assert s.main_row.is_row_disabled() is on and s.now_row.is_row_disabled() is on
+    arr._screens = [DP4]
+    arr.screens_changed.emit([DP4])                          # one screen: no picker row
+    assert s.main_row.isHidden()
+
+
+# ── App, Advanced ───────────────────────────────────────────────────────
+def test_app_and_advanced_rows(qapp, quiet):
+    s = _opened(qapp)
+    app_titles = _row_titles(s.pages()["app"])
+    assert app_titles[:5] == ["Appearance", "Reduce motion", "Use system title bar",
+                              "Check for updates on startup", "Version"]
+    assert "Start in Float UI mode" not in app_titles
+    assert _row_titles(s.pages()["advanced"]) == [
+        "Enable logging", "Input backend", "Clear stored credentials"]
+    assert s.rows._theme_segment.options() == ["System", "Light", "Dark"]
+    clear = s.pages()["advanced"].rows.items()[-1].control_widget
+    assert isinstance(clear, tk.SoftKey) and clear.tone() == "danger"
+    assert s.rows._check_now_btn.text() == "Check now"
+
+
+def test_app_controls_run_the_shared_handlers(qapp, quiet, monkeypatch):
+    sm = _Settings()
+    s = _opened(qapp, sm)
+    s.set_tab("app")
+    qapp.processEvents()
+    QTest.mouseClick(s.rows._theme_segment.keys()[2], Qt.LeftButton)
+    assert sm.data["theme"] == "dark"
+    asked = []
+    s.rows.clear_credentials_requested.connect(lambda: asked.append(1))
+    monkeypatch.setattr(type(s.rows), "_on_clear_credentials_clicked",
+                        lambda self: asked.append("handler"))
+    s.set_tab("advanced")
+    qapp.processEvents()
+    QTest.mouseClick(s.pages()["advanced"].rows.items()[-1].control_widget, Qt.LeftButton)
+    assert asked == ["handler"]
+
+
+def test_version_row_shows_the_build_and_what_the_check_reports(qapp, quiet):
+    from utils import build_info
+    s = _sheet()
+    row = s.rows._check_now_field
+    version = build_info.version_string()
+    assert row.title() == "Version" and row.description() == version
+    s.rows._on_check_complete_no_update()
+    assert row.description() == f"{version} · up to date"
+    s.rows._on_check_complete_failed("timed out")
+    assert row.description() == "Couldn't reach GitHub: timed out"
+
+
+def test_logging_switch_keeps_its_meaning(qapp, quiet):
+    sm = _Settings()
+    s = _opened(qapp, sm)
+    seen = []
+    s.rows.debug_visibility_changed.connect(seen.append)
+    s.set_tab("advanced")
+    qapp.processEvents()
+    QTest.mouseClick(s._logging_switch, Qt.LeftButton)
+    assert sm.data["show_debug_tab"] is True and seen == [True]
+
+
+# ── Logs ────────────────────────────────────────────────────────────────
+def test_logs_page_shows_the_loggers_own_lines(qapp, quiet):
+    card = _LogsCard()
+    card.model.append(make_line("[Input] Keyset 1 bound"))
+    s = _opened(qapp, _Settings({"show_debug_tab": True}), logs_widget=card)
+    s.set_tab("logs")
+    qapp.processEvents()
+    logs = s.logs
+    assert s.logs_page.body() is logs and logs.model is card.model
+    assert logs.isVisible() and logs.width() > 400 and logs.height() > 400
+    assert logs.proxy.rowCount() == 1
+    card.model.append(make_line("[TTR API] Session ok"))    # what the app logs next
+    qapp.processEvents()
+    assert logs.proxy.rowCount() == 2
+    assert logs.status.text() == "Logging on · 2 lines · following"
+    assert [c.label() for c in logs.chips()] == ["Input", "TTR API"]
+    assert _sheet().logs.model.rowCount() == 0               # no logger: an empty console
+
+
+def test_logs_turn_on_is_the_advanced_switch(qapp, quiet):
+    sm = _Settings()
+    s = _opened(qapp, sm, logs_widget=_LogsCard())
+    s.set_tab("logs")
+    qapp.processEvents()
+    logs = s.logs
+    assert not logs.logging() and logs.turn_on_btn.isVisible()
+    assert logs.status.text() == "Logging is off · 0 lines kept"
+    seen = []
+    s.rows.debug_visibility_changed.connect(seen.append)
+    QTest.mouseClick(logs.turn_on_btn, Qt.LeftButton)
+    qapp.processEvents()
+    assert sm.data["show_debug_tab"] is True and seen == [True]
+    assert logs.logging() and not logs.turn_on_btn.isVisible()
+    assert s._logging_switch.isChecked()
+    sm.set("show_debug_tab", False)                          # switched off on Advanced
+    qapp.processEvents()
+    assert not logs.logging() and not s._logging_switch.isChecked()
+    assert seen == [True]                                    # following it re-emits nothing
+
+
+# ── About ───────────────────────────────────────────────────────────────
+def test_about_has_the_version_the_line_and_the_links(qapp, quiet, monkeypatch):
+    from utils import build_info
+    s = _opened(qapp)
+    s.set_tab("about")
+    qapp.processEvents()
+    about = s.about
+    assert s.about_page.isAncestorOf(about) and about.version() == build_info.version_string()
+    assert [k.text() for k in about.links] == [
+        "github.com/flossbud/ToonTown-MultiTool", "Report a bug", "Privacy Policy"]
+    opened = []
+    monkeypatch.setattr("utils.open_url.open_url", lambda url: opened.append(url) or True)
+    QTest.mouseClick(about.links[0], Qt.LeftButton)
+    _key(about.links[2], Qt.Key_Return)
+    assert opened == [st.REPO_URL, st.PRIVACY_URL]
+    assert all(0 <= k.x() and k.geometry().right() < about.width() for k in about.links)
+    assert about.links[1].y() == about.links[2].y() > about.links[0].y()
+
+
+def test_theme_reaches_every_page(qapp, quiet, panels):
+    s = _sheet(is_dark=False, web_panels=panels(), logs_widget=_LogsCard())
     s.apply_theme(True)
     assert s.is_dark and s.rows._ka_master_switch.is_dark
     assert s.rows._chat_handling_tiles.is_dark and s.features_page.is_dark
-    assert s._parts._is_dark is True and s.rows._is_dark is True
+    assert s.rows._is_dark is True
     key = next(iter(s.rows._hotkey_rows.values()))
     assert key.t is tk.tokens(True)
+    assert s._strip_style.is_dark and s.about.is_dark and s._path_rows["cc"].is_dark
+    assert s.logs.is_dark and s.logs.search.is_dark and s.logs.pane._dark
+    assert s._site_parts["toonhq"][1].is_dark
     s.apply_theme(False)
-    assert not s.rows._hotkey_more_toggle.is_dark and s._parts._is_dark is False
+    assert not s.rows._hotkey_more_toggle.is_dark and s.rows._is_dark is False
+    assert not s.logs.search.is_dark
 
 
 def test_highlight_keep_alive_shows_features(qapp, quiet):
@@ -508,18 +826,3 @@ def test_escape_closes_the_sheet_from_a_features_control(qapp, quiet):
     e = QKeyEvent(QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier)
     qapp.sendEvent(sw, e)
     assert not host.is_open()
-
-
-def test_interim_logs_status_line_gives_way_to_the_console_keys(qapp, quiet):
-    """Today's console is narrower on the page than it was in the old sheet:
-    its status text may shrink, so Copy / Export / Clear keep their words."""
-    from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy
-    console = QWidget()
-    row = QWidget(console)
-    lay = QHBoxLayout(row)
-    console.status = QLabel("Logging active · 2,000 lines · following", row)
-    lay.addWidget(console.status)
-    lay.addStretch()
-    _sheet(logs_widget=console)
-    assert console.status.sizePolicy().horizontalPolicy() == QSizePolicy.Ignored
-    assert lay.stretch(0) == 1
