@@ -34,6 +34,11 @@
 ;
 ; unins000.exe (not silent) hands over to the rollcall uninstall window, which
 ; runs the uninstaller again with /VERYSILENT /RCPROGRESS=<file>.
+;
+; /DUpdaterBuild=1 builds the Updater (ToonTownMultiTool-Updater-<version>.exe):
+; the same payload and windows, but a double-click opens the updater window
+; (rollcall --mode glowup), and it never installs fresh, silent or not. With
+; no install found, its window says so; without a window, a message box does.
 
 #ifndef MyAppName
   #define MyAppName "ToonTown MultiTool"
@@ -51,7 +56,16 @@
   #define ConfigDirName "toontown_multitool"
 #endif
 #ifndef OutputBaseFilename
-  #define OutputBaseFilename "ToonTownMultiTool-Setup-" + MyAppVersion
+  #ifdef UpdaterBuild
+    #define OutputBaseFilename "ToonTownMultiTool-Updater-" + MyAppVersion
+  #else
+    #define OutputBaseFilename "ToonTownMultiTool-Setup-" + MyAppVersion
+  #endif
+#endif
+#ifdef UpdaterBuild
+  #define BuildKind "updater"
+#else
+  #define BuildKind "setup"
 #endif
 #ifndef MyBuildNumber
   #define MyBuildNumber "0"
@@ -705,7 +719,7 @@ begin
   Exe := Dir + '\{#RollcallExe}';
   if not FileExists(Exe) then
   begin
-    RcStampWindowLog('setup {#MyAppVersion} build {#MyBuildNumber}: no window in this Setup (rollcall {#RollcallState})');
+    RcStampWindowLog('{#BuildKind} {#MyAppVersion} build {#MyBuildNumber}: no window in this Setup (rollcall {#RollcallState})');
     Exit;
   end;
   Params := '--mode ' + Mode +
@@ -718,7 +732,7 @@ begin
       ' --from-version ' + AddQuotes(RcParam('RCFROM'));
   if RcParam('RCARGS') <> '' then
     Params := Params + ' ' + RcParam('RCARGS');
-  RcStampWindowLog('setup {#MyAppVersion} build {#MyBuildNumber} flavor={#MyAppFlavor}: starting the ' + Mode + ' window');
+  RcStampWindowLog('{#BuildKind} {#MyAppVersion} build {#MyBuildNumber} flavor={#MyAppFlavor}: starting the ' + Mode + ' window');
   if not ExecAsOriginalUser(Exe, Params, Dir, SW_SHOWNORMAL, ewWaitUntilTerminated, Code) then
   begin
     RcStampWindowLog('setup could not start the window: ' + SysErrorMessage(Code));
@@ -873,7 +887,7 @@ begin
   RcStep := -1;
   RcLastPermille := -1000;
   RcTestFailAt := StrToIntDef(RcParam('RCTESTFAIL'), -1);
-  Log('[RollCall] setup {#MyAppVersion} build {#MyBuildNumber} flavor={#MyAppFlavor} rollcall={#RollcallState}' +
+  Log('[RollCall] {#BuildKind} {#MyAppVersion} build {#MyBuildNumber} flavor={#MyAppFlavor} rollcall={#RollcallState}' +
     ' silent=' + RcBool(WizardSilent) + ' admin-mode=' + RcBool(IsAdminInstallMode) +
     ' window-run=' + RcBool(RcProgressFile <> ''));
 
@@ -891,10 +905,26 @@ begin
         Result := False;
         Exit;
       end;
+#ifdef UpdaterBuild
+      if not IsUpgrade() then
+      begin
+        RcLine('error not-installed');
+        Result := False;
+        Exit;
+      end;
+#endif
       RcEnterStep(0);
       Result := True;
       Exit;
     end;
+#ifdef UpdaterBuild
+    if not IsUpgrade() then
+    begin
+      Log('[RollCall] the updater never installs fresh: no install found');
+      Result := False;
+      Exit;
+    end;
+#endif
     if RcNeedsAllUsersRespawn then
       RcRespawnAllUsers;
     Result := ConfirmDowngrade();
@@ -907,16 +937,19 @@ begin
     Mode := Lowercase(RcParam('RCMODE'));
     if Mode <> 'update' then
       Mode := 'install';
+#ifdef UpdaterBuild
+    Mode := 'glowup';
+#endif
     ReadyFile := RcParam('RCREADY');
     if ReadyFile = '' then
       ReadyFile := RcTempDir + '\ttmt-rollcall-ready-' + IntToStr(RcGetCurrentProcessId) + '.txt';
     if RcRunWindow(Mode, ReadyFile, Code) then
     begin
-      if Mode = 'install' then
+      if Mode <> 'update' then
         DeleteFile(ReadyFile);
       RcCleanTempAndExit(Code);
     end;
-    if Mode = 'install' then
+    if Mode <> 'update' then
       DeleteFile(ReadyFile);
     if Mode = 'update' then
     begin
@@ -930,6 +963,19 @@ begin
     end;
     RcStampWindowLog('setup: no window, showing the wizard');
   end;
+#ifdef UpdaterBuild
+  // No window (or /RCWIZARD): the wizard updates an existing install in
+  // place; with none, README question 4's words in a message box.
+  if not IsUpgrade() then
+  begin
+    RcStampWindowLog('updater: no install found; the updater never installs fresh');
+    MsgBox('{#MyAppName} isn''t on this PC.' + #13#10 + #13#10 +
+      'This updates an existing copy. Use the installer to set it up first.',
+      mbInformation, MB_OK);
+    Result := False;
+    Exit;
+  end;
+#endif
 
   // The stock wizard.
   if RcNeedsAllUsersRespawn then

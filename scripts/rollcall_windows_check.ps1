@@ -7,14 +7,21 @@
 #   cancel     fresh PC: Install, stopped mid-copy  -> nothing left behind
 #   install    double-click, the window clicks Install -> installed, choices saved
 #   fail       Repair with a forced copy failure    -> the previous version is back
-#   update     the app hands over to the update window -> updated and reopened
+#   update     the app hands over to the updater window -> updated and reopened
+#   updater    the Updater exe: already current; then, on an install made to
+#              look older, the app open -> Close it for me -> updated; a
+#              forced failure and a cancel mid-copy -> the old version stays
 #   uninstall  unins000.exe hands over to the uninstall window -> removed
+#   updater-absent  the Updater on a PC without the app -> installs nothing
 #
 #   pwsh scripts/rollcall_windows_check.ps1 -Phase <name> -Setup <Setup.exe> -Out <dir>
+#            [-Updater <Updater.exe>]
 param(
-    [Parameter(Mandatory)] [ValidateSet('cancel', 'install', 'fail', 'update', 'uninstall')]
+    [Parameter(Mandatory)]
+    [ValidateSet('cancel', 'install', 'fail', 'update', 'updater', 'uninstall', 'updater-absent')]
     [string] $Phase,
     [Parameter(Mandatory)] [string] $Setup,
+    [string] $Updater = '',
     [Parameter(Mandatory)] [string] $Out,
     [string] $AppName = 'ToonTown MultiTool',
     [string] $ConfigDirName = 'toontown_multitool'
@@ -142,6 +149,38 @@ function Self-Check([string] $capture) {
     Check ($code -eq 0 -and $said) "installed app --self-check (exit $code, said OK: $said)"
 }
 
+function Run-Updater([string[]] $arguments) {
+    Write-Host "  run   $Updater $($arguments -join ' ')"
+    $code = Start-And-Wait $Updater $arguments
+    Write-Host "  exit  $code"
+    return $code
+}
+
+$brandKey = "HKCU:\Software\flossbud\$AppName"
+
+function Make-Older {
+    # The Updater carries the same build as the install CI just made: make
+    # the install read as an older one (what Setup and the window compare).
+    Set-ItemProperty $brandKey -Name BuildNumber -Value 1 -Type DWord
+    Set-ItemProperty $brandKey -Name AppVersion -Value 'v0.0.1-ci'
+    Set-ItemProperty $uninstallKey -Name DisplayVersion -Value 'v0.0.1-ci'
+}
+
+function Installed-Build {
+    return [int](Get-ItemProperty $brandKey).BuildNumber
+}
+
+function App-Running {
+    return [bool](Get-Process -Name ToonTownMultiTool -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -eq $appExe })
+}
+
+function Show-Glowup-Run([string] $log) {
+    # The run's measured split and longest still time, for the report.
+    ($log -split "`r?`n") | Where-Object { $_ -like '*glowup run:*' } |
+        ForEach-Object { Write-Host "  $_" }
+}
+
 function Require-Install {
     # Later phases build on the install phase; say so plainly when it is not there.
     Check ((Test-Path $uninstallKey) -and (Test-Path $appExe)) 'installed by the install phase'
@@ -151,7 +190,8 @@ function Stop-Leftovers {
     # A failed phase must not leave Setup or a window running into the next
     # one. Setup and its temp copy, and every Roll Call window; never the app.
     Get-Process -ErrorAction SilentlyContinue |
-        Where-Object { $_.Path -and ($_.Path -eq $Setup -or $_.Path -like '*\is-*.tmp\*' -or
+        Where-Object { $_.Path -and ($_.Path -eq $Setup -or ($Updater -and $_.Path -eq $Updater) -or
+                                     $_.Path -like '*\is-*.tmp\*' -or
                                      $_.Path -like '*\rollcall.exe') } |
         ForEach-Object {
             Write-Host "  stop  $($_.Id) $($_.Path)"
@@ -262,17 +302,108 @@ sys.exit(0 if ok else 1)
             Set-Content -Path (Join-Path $Out 'standin.py') -Value $stand
             $code = Start-And-Wait python "`"$(Join-Path $Out 'standin.py')`"" 120 'standin' $appDir
             Check ($code -eq 0) 'the handoff returned True once the update window was up'
-            $log = Wait-Log $mark @('update finished', 'failed at step') 240
+            # The updater window opens the app from Done, a moment after the
+            # engine finished, then closes.
+            $log = Wait-Log $mark @(': started', ': did not start', 'failed at step') 240
             Show-Log $mark
-            Check ($log.Contains('update window, engine=inno')) 'window stamp'
+            Show-Glowup-Run $log
+            Check ($log.Contains('update run: the updater window takes it')) 'the updater window took the handoff'
+            Check ($log.Contains('glowup window, engine=inno')) 'window stamp'
             Check ($log.Contains('ready file')) 'the window told the app to quit'
             Check (-not $log.Contains('backup in-use')) 'nothing held the install folder (Setup was not started in it)'
             Check ($log.Contains('backup=ok')) 'Setup moved the installed version aside before copying'
-            Check ($log.Contains('update finished')) 'the update finished with the app window on screen'
-            $running = Get-Process -Name ToonTownMultiTool -ErrorAction SilentlyContinue |
-                Where-Object { $_.Path -eq $appExe }
-            Check ([bool]$running) 'the app was reopened from the install folder'
+            Check ($log.Contains('update finished')) 'the update finished'
+            Check ($log.Contains('split=')) 'the run measured its split'
+            Check ($log -match 'open .*ToonTownMultiTool\.exe: started') 'the window reopened the app'
+            Start-Sleep -Seconds 3
+            Check (App-Running) 'the app is running from the install folder'
             Check (-not (Test-Path "$appDir.previous-version")) 'no backup folder left'
+        }
+
+        'updater' {
+            Require-Install
+            Check ([bool]$Updater -and (Test-Path $Updater)) "the Updater is here ($Updater)"
+            $realBuild = Installed-Build
+            $realVersion = (Get-ItemProperty $brandKey).AppVersion
+            $realDisplay = (Get-ItemProperty $uninstallKey).DisplayVersion
+
+            Write-Host '  -- already current'
+            $code = Run-Updater @("/LOG=`"$Out\updater-current.log`"", "`"/RCARGS=--auto --shots $shots\current`"")
+            $log = Log-Since $mark
+            Check ($log.Contains('starting the glowup window')) 'the Updater opened the updater window'
+            Check ($log.Contains('glowup window, engine=inno')) 'window stamp'
+            Check ($log.Contains('state: current')) 'it says the PC is already on this version'
+            Check (-not $log.Contains('glowup run:')) 'Setup did not run'
+            Check ($code -eq 0) "exit code 0, got $code"
+
+            Write-Host '  -- the app open: Close it for me, then the update'
+            Make-Older
+            if (-not (App-Running)) {
+                Start-Process -FilePath $appExe -WorkingDirectory $env:TEMP | Out-Null
+                Start-Sleep -Seconds 8
+            }
+            Check (App-Running) 'the app is open before the update'
+            $mark = Mark-Log
+            $code = Run-Updater @("/LOG=`"$Out\updater-update.log`"", "`"/RCARGS=--auto --shots $shots\update`"")
+            $log = Wait-Log $mark @(': started', ': did not start', 'failed at step') 60
+            Show-Log $mark
+            Show-Glowup-Run $log
+            Check ($log.Contains('state: running')) 'the window saw the app open'
+            Check ($log.Contains(': accepted')) 'the app took the quit request (Close it for me)'
+            Check ($log.Contains('glowup finished')) 'the update finished'
+            Check ($log.Contains('split=')) 'the run measured its split'
+            Check ($code -eq 0) "exit code 0, got $code"
+            Check ((Installed-Build) -eq $realBuild) "the install is on build $realBuild again ($(Installed-Build))"
+            Check (-not (Test-Path "$appDir.previous-version")) 'no backup folder left'
+            Check (-not (Test-Path "$appDir.removing")) 'no trash folder left'
+            Start-Sleep -Seconds 3
+            Check (App-Running) 'the window opened the app again'
+
+            Write-Host '  -- a forced failure puts the old version back'
+            Make-Older
+            $marker = Join-Path $appDir '_internal\rollcall-ci-marker.txt'
+            Set-Content -Path $marker -Value 'the previous version'
+            $before = (Get-ChildItem $appDir -Recurse -File).Count
+            $mark = Mark-Log
+            $code = Run-Updater @("/LOG=`"$Out\updater-fail.log`"", "`"/RCARGS=--auto --shots $shots\fail --test-fail-at 500`"")
+            $log = Log-Since $mark
+            Show-Log $mark
+            Check ($log.Contains('restored=True')) 'Setup put the previous version back'
+            Check ($log.Contains('intact=True')) 'the window was told the previous version is intact'
+            Check ($code -eq 1) "exit code 1 (failed), got $code"
+            Check (Test-Path $marker) 'the previous files are back (marker file survived)'
+            $after = (Get-ChildItem $appDir -Recurse -File).Count
+            Check ($after -eq $before) "same file count as before ($before -> $after)"
+            Check ((Installed-Build) -eq 1) "the registry is the previous version's again ($(Installed-Build))"
+            Check (-not (Test-Path "$appDir.previous-version")) 'no backup folder left'
+            Check (-not (Test-Path "$appDir.removing")) 'no trash folder left'
+
+            Write-Host '  -- a cancel during the copy leaves the old version'
+            # The failed run keeps its folder (Details opens its log).
+            $kept = @(Get-ChildItem $env:TEMP -Directory -Filter 'ttmt-glowup-*' -ErrorAction SilentlyContinue |
+                ForEach-Object { $_.Name })
+            $mark = Mark-Log
+            $code = Run-Updater @("/LOG=`"$Out\updater-cancel.log`"", "`"/RCARGS=--auto --shots $shots\cancel --test-cancel-at 300`"")
+            $log = Log-Since $mark
+            Show-Log $mark
+            Show-Glowup-Run $log
+            Check ($log.Contains('test: stopping the update at')) 'the stop was asked mid-copy'
+            Check ($log.Contains('cancelled; the PC is as it was')) 'the engine saw the rollback finish'
+            Check ($code -eq 2) "exit code 2 (cancelled), got $code"
+            Check (Test-Path $marker) 'the previous files are there (marker file survived)'
+            $after = (Get-ChildItem $appDir -Recurse -File).Count
+            Check ($after -eq $before) "same file count as before ($before -> $after)"
+            Check ((Installed-Build) -eq 1) "the registry is the previous version's ($(Installed-Build))"
+            Check (-not (Test-Path "$appDir.previous-version")) 'no backup folder left'
+            Check (-not (Test-Path "$appDir.removing")) 'no trash folder left'
+            $left = @(Get-ChildItem $env:TEMP -Directory -Filter 'ttmt-glowup-*' -ErrorAction SilentlyContinue |
+                Where-Object { $kept -notcontains $_.Name })
+            Check ($left.Count -eq 0) "no run folder left in TEMP ($($left.Name -join ', '))"
+
+            Remove-Item $marker
+            Set-ItemProperty $brandKey -Name BuildNumber -Value $realBuild -Type DWord
+            Set-ItemProperty $brandKey -Name AppVersion -Value $realVersion
+            Set-ItemProperty $uninstallKey -Name DisplayVersion -Value $realDisplay
         }
 
         'uninstall' {
@@ -312,6 +443,25 @@ sys.exit(0 if ok else 1)
             Check ($log.Contains('temp copy: cleaner started')) 'the window started a cleaner for its temp copy'
             Check ($log.Contains('temp copy removed')) 'the cleaner removed the temp copy'
             Check (-not $copies) "the window's temp copy is gone ($($copies.Name -join ', '))"
+        }
+
+        'updater-absent' {
+            Check ([bool]$Updater -and (Test-Path $Updater)) "the Updater is here ($Updater)"
+            Check (-not (Test-Path $uninstallKey)) 'no install recorded'
+            $code = Run-Updater @("/LOG=`"$Out\updater-absent.log`"", "`"/RCARGS=--auto --shots $shots`"")
+            $log = Log-Since $mark
+            Show-Log $mark
+            Check ($log.Contains('glowup window, engine=inno')) 'window stamp'
+            Check ($log.Contains('toon=default:not-installed')) 'no toon looked up'
+            Check ($log.Contains('state: absent')) "it says the app isn't on this PC"
+            Check ($code -eq 0) "exit code 0, got $code"
+            Write-Host '  -- a silent run without the window'
+            $code = Run-Updater @('/VERYSILENT', '/SUPPRESSMSGBOXES', "/LOG=`"$Out\updater-absent-silent.log`"")
+            Check ($code -ne 0) "the silent Updater refused (exit $code)"
+            Check ((Get-Content "$Out\updater-absent-silent.log" -Raw).Contains('never installs fresh')) 'its log says why'
+            Check (-not (Test-Path $appDir)) "nothing in $appDir"
+            Check (-not (Test-Path $uninstallKey)) 'no uninstall entry'
+            Check (-not (Test-Path $startMenu)) 'no Start Menu entry'
         }
     }
     Write-Host "ROLLCALL $($Phase.ToUpper()) OK"
