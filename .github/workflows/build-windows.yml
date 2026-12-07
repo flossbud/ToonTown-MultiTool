@@ -204,3 +204,35 @@ jobs:
         with:
           name: windows-installer
           path: packaging/windows/Output/*.exe
+
+      - name: Compile the Updater
+        # The same payload and windows; a double-click opens the updater
+        # window and it never installs fresh (installer.iss, UpdaterBuild).
+        # Its own folder and artifact: windows-installer and the release
+        # stay exactly as they were.
+        shell: pwsh
+        env:
+          PAYLOAD_BYTES: ${{ steps.payload.outputs.PAYLOAD_BYTES }}
+        run: |
+          $tag = "${{ inputs.version_label }}"
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          $out = Join-Path $PWD 'packaging\windows\OutputUpdater'
+          & $iscc `
+            "/DMyAppVersion=$tag" `
+            "/DMyBuildNumber=${{ steps.buildinfo.outputs.BUILD_NUMBER }}" `
+            "/DMyAppName=${{ steps.flavor.outputs.name }}" `
+            "/DMyAppId=${{ steps.flavor.outputs.appid }}" `
+            "/DMyAppFlavor=${{ steps.flavor.outputs.flavor }}" `
+            "/DConfigDirName=${{ steps.flavor.outputs.configdir }}" `
+            "/DOutputBaseFilename=ToonTownMultiTool-Updater-$tag" `
+            "/DMyPayloadBytes=$env:PAYLOAD_BYTES" `
+            "/DUpdaterBuild=1" `
+            "/O$out" `
+            packaging\windows\installer.iss 2>&1 | Tee-Object -Variable isccOut
+          if ($LASTEXITCODE -ne 0) { throw "ISCC (Updater) failed with exit $LASTEXITCODE" }
+          if (($isccOut | Out-String) -match 'rollcall build not found') { throw 'The Updater was compiled without the Roll Call windows' }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-updater
+          path: packaging/windows/OutputUpdater/*.exe
