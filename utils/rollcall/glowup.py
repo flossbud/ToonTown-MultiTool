@@ -44,7 +44,10 @@ COPY_X, COPY_W = 36, 320
 SHADOW_BLUR, SHADOW_DROP, SHADOW_ALPHA = 60, 24, 0.55
 CLOSE_SIZE, CLOSE_INSET = 28, 12
 
-SPLIT = 0.9                   # the file copy's share of p (measured: engine "split=")
+# The file copy's share of p, as measured on the Windows runner (CI run
+# 47723758596: split=0.97 and 0.98 in two real updates of 14 s). What
+# follows the last file takes about 0.3 s, and gets that share, unpadded.
+SPLIT = 0.97
 CHECK_MIN_MS = 600            # check never flashes
 TOON_WAIT_MS = 2600           # the render fetch's 2 s, with room
 DONE_OPEN_MS = 2000           # Done, then the app opens and the window goes
