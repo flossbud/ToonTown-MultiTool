@@ -1,11 +1,14 @@
 """The launch party: which accounts are staged, which is the main, per game.
 
-Qt-free on purpose. The cap rule, the star's launch precedence and the
-post-deletion pruning are the launcher's only genuinely stateful logic, so
-they live where they can be tested without constructing a widget.
+Qt-free on purpose. The cap rule, the launch order and the post-deletion
+pruning are the launcher's only genuinely stateful logic, so they live where
+they can be tested without constructing a widget.
 
-Selection order is preserved (it is the stage order); the star does not move
-within `selected()`, only within `launch_order()`.
+Card order is launch order (toon redesign handoff, 2026-12-07): the picked
+accounts go in the order their cards stand on the shelf, which the player
+sets by dragging. The star only names the main toon (the hero's greeting);
+it no longer goes first. `selected()` keeps the order the cards were picked
+in, which nothing launches by.
 """
 from __future__ import annotations
 
@@ -122,15 +125,16 @@ class LaunchParty:
 
     # ── derived ──────────────────────────────────────
 
-    def launch_order(self, game: str) -> list[str]:
-        """Dispatch order for Play: the starred account first when it is in the
-        party, then selection order (spec Q3, §6)."""
-        sel = self.selected(game)
-        star = self._star[game]
-        if star and star in sel:
-            sel.remove(star)
-            return [star] + sel
-        return sel
+    def launch_order(self, game: str, card_order: Iterable[str]) -> list[str]:
+        """Play's dispatch order, and the stage's: the picked accounts in
+        `card_order`, the order of the cards on the shelf. The star does not
+        move anything. A picked id that is not among the cards (a pick not
+        yet pruned) goes last, in pick order, rather than being dropped."""
+        sel = self._sel[game]
+        picked = set(sel)
+        ordered = [aid for aid in card_order if aid in picked]
+        placed = set(ordered)
+        return ordered + [aid for aid in sel if aid not in placed]
 
     def prune(self, game: str, valid_ids: Iterable[str]) -> None:
         """Drop selections and a star that name accounts which no longer exist.

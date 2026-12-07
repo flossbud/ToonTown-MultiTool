@@ -29,8 +29,9 @@ class FakeTab:
         self._is_in_flight = lambda g, a: a in self._inflight
 
 
-def test_stagger_is_400ms(qapp):
-    """Spec §6: the interval is what makes 'the star launches first' real."""
+def test_stagger_is_650ms(qapp):
+    """Toon redesign handoff: toons go in one at a time in card order,
+    650 ms apart. Every timer is armed by the time the first has gone."""
     import tabs.launch_tab as lt
 
     launched = []
@@ -48,9 +49,9 @@ def test_stagger_is_400ms(qapp):
 
     lt.LaunchTab._on_party_launch(tab, "ttr", ["a", "b", "c", "d"])
 
-    assert PARTY_STAGGER_MS == 400
+    assert PARTY_STAGGER_MS == 650
     assert launched == ["a"]
-    assert [timer.interval() for timer in tab._party_timers] == [400, 800, 1200]
+    assert [timer.interval() for timer in tab._party_timers] == [650, 1300, 1950]
     for timer in tab._party_timers:
         timer.stop()
         timer.deleteLater()
@@ -618,3 +619,40 @@ def test_unflagged_running_cc_account_still_reaches_the_relaunch_branch(
 
     launcher.kill.assert_called_once_with()
     tab._make_launchers.assert_not_called()
+
+
+def test_a_first_account_stuck_in_a_modal_box_does_not_hold_the_others(qapp):
+    """An account that fails at once (no game path, no username) opens a
+    QMessageBox and waits in its exec() loop. The other accounts' timers
+    are armed before it goes, so that loop runs them on time."""
+    import tabs.launch_tab as lt
+    from PySide6.QtCore import QEventLoop
+
+    launched = []
+    seen_while_modal = []
+    tab = lt.LaunchTab.__new__(lt.LaunchTab)
+    QWidget.__init__(tab)
+    tab.is_account_running = lambda game, account_id: False
+    tab._is_in_flight = lambda game, account_id: False
+    tab._party_timers = []
+    tab._party_gate_ok = set()
+    tab._party_pending = set()
+    tab._shutting_down = False
+    tab._party_dispatch_targets = \
+        lt.LaunchTab._party_dispatch_targets.__get__(tab)
+    tab._grandstand_launch_is_blocked = lambda: False
+
+    def fake_on_launch(game, account_id):
+        launched.append(account_id)
+        if account_id == "a":                 # the "modal box", open 2.2 s
+            loop = QEventLoop()
+            QTimer.singleShot(PARTY_STAGGER_MS * 2 + 900, loop.quit)
+            loop.exec()
+            seen_while_modal.extend(launched)
+
+    tab._on_launch = fake_on_launch
+    lt.LaunchTab._on_party_launch(tab, "ttr", ["a", "b", "c"])
+
+    assert seen_while_modal == ["a", "b", "c"]
+    assert tab._party_pending == set()
+    assert tab._party_timers == []

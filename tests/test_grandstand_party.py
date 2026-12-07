@@ -62,17 +62,37 @@ def test_selection_is_per_game(party):
     assert party.selected("cc") == ["z"]
 
 
-def test_launch_order_puts_the_star_first(party):
+def test_launch_order_is_card_order_not_pick_order(party):
+    """Toon redesign handoff: card order is launch order. The cards were
+    picked c, a, b; they stand a, b, c, d on the shelf."""
+    for aid in ("c", "a", "b"):
+        party.toggle("ttr", aid)
+    assert party.launch_order("ttr", ["a", "b", "c", "d"]) == ["a", "b", "c"]
+    assert party.selected("ttr") == ["c", "a", "b"]       # kept, but not obeyed
+
+
+def test_the_star_no_longer_goes_first(party):
+    """BEHAVIOUR CHANGE (2026-12-07, replaces "the star goes first",
+    grandstand spec Q3): a picked star that is not the first card is not
+    dispatched first. The star only names the main toon."""
     for aid in ("a", "b", "c"):
         party.toggle("ttr", aid)
     party.set_star("ttr", "c")
-    assert party.launch_order("ttr") == ["c", "a", "b"]
+    assert party.launch_order("ttr", ["a", "b", "c"]) == ["a", "b", "c"]
+    # Dragging the starred card to the front is how it goes first now.
+    assert party.launch_order("ttr", ["c", "a", "b"]) == ["c", "a", "b"]
 
 
-def test_launch_order_ignores_an_unselected_star(party):
-    party.toggle("ttr", "a")
-    party.set_star("ttr", "zzz")
-    assert party.launch_order("ttr") == ["a"]
+def test_launch_order_follows_a_reordered_shelf(party):
+    for aid in ("a", "b", "c"):
+        party.toggle("ttr", aid)
+    assert party.launch_order("ttr", ["c", "x", "b", "a"]) == ["c", "b", "a"]
+
+
+def test_a_pick_missing_from_the_cards_goes_last_not_lost(party):
+    for aid in ("gone", "a"):
+        party.toggle("ttr", aid)
+    assert party.launch_order("ttr", ["a", "b"]) == ["a", "gone"]
 
 
 def test_star_is_per_game_and_clearable(party):
@@ -149,7 +169,7 @@ def test_stored_duplicates_are_collapsed():
     sm = FakeSettings({"launcher_party_ttr": ["a", "a", "b", "a", "c"]})
     p = LaunchParty(sm)
     assert p.selected("ttr") == ["a", "b", "c"]
-    assert p.launch_order("ttr") == ["a", "b", "c"]
+    assert p.launch_order("ttr", ["a", "b", "c"]) == ["a", "b", "c"]
 
 
 def test_dedup_frees_slots_rather_than_consuming_them():
