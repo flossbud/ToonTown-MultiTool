@@ -926,6 +926,18 @@ def test_a_faded_piece_keeps_its_device_pixels(qapp, dpr):
     assert len(set(faded)) == len(set(solid))       # each colour dimmed once: no blends
 
 
+def test_a_busy_play_key_keeps_its_face_when_disabled(qapp):
+    t = tk.tokens(False)
+    key = tk.SoftKey("Launching", "play", "play")
+    key.setEnabled(False)
+    assert key._palette() == dict(face=t.off, edge=t.offd, ink=t.tx2, lip=t.offd, hover=t.off)
+    key.set_busy(True)
+    assert key._palette() == dict(face=t.play_busy, edge=t.offd, ink=t.tx2, lip=t.offd,
+                                  hover=t.play_busy)
+    key.setEnabled(True)
+    assert key._palette()["face"] == t.play_busy and key._palette()["edge"] == t.play_edge
+
+
 def test_drop_key_answers_like_a_combo_box(qapp):
     key = tk.DropKey(180)
     assert (key.sizeHint().width(), key.sizeHint().height()) == (180, 37)

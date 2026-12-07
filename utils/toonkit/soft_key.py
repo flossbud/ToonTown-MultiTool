@@ -125,7 +125,8 @@ class SoftKey(ToonWidget):
         self.update()
 
     def set_busy(self, busy: bool) -> None:
-        """The Play key while launching: its paler face."""
+        """The Play key while launching: its paler face. Disabled as well
+        (a launch under way), it keeps that face over the off edge and ink."""
         self._busy = bool(busy)
         self.update()
 
@@ -244,7 +245,9 @@ class SoftKey(ToonWidget):
                         lip=t.danger_edge, hover=t.danger_hover)
         if tone == "play":
             if not self.isEnabled():
-                return dict(face=t.off, edge=t.offd, ink=t.tx2, lip=t.offd, hover=t.off)
+                # Launching: the key cannot be pressed, but keeps its busy face.
+                face = t.play_busy if self._busy else t.off
+                return dict(face=face, edge=t.offd, ink=t.tx2, lip=t.offd, hover=face)
             face = t.play_busy if self._busy else t.play
             return dict(face=face, edge=t.play_edge, ink=t.play_ink, lip=t.play_edge,
                         hover=face if self._busy else t.play_hover)
