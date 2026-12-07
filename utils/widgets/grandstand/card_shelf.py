@@ -16,6 +16,13 @@ dashed tile as tall as the cards.
 The shelf owns presentation only. It is told which accounts exist and which are
 selected; it never decides either. That keeps the cap rule in LaunchParty,
 where it is testable without a widget.
+
+Reorder (toon redesign handoff, "card order is launch order"): drag a card
+sideways - past a 6 px threshold it follows the pointer and its neighbours
+slide into the gap - or press Alt + Left / Right on a focused card. The
+shelf reorders its own cards and says so with `order_changed`; the owner
+stores the order, and a render of the same accounts in that order reuses
+the cards, so focus and the dropped card stay where they are.
 """
 from __future__ import annotations
 
@@ -23,12 +30,12 @@ import math
 from typing import Optional
 
 from PySide6.QtCore import (
-    QEasingCurve, QPoint, QPointF, QPropertyAnimation, Qt, Signal,
+    QEasingCurve, QEvent, QPoint, QPointF, QPropertyAnimation, Qt, Signal,
 )
 from PySide6.QtGui import QLinearGradient, QPainter
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QLayout, QPushButton, QScrollArea, QToolButton,
-    QVBoxLayout, QWidget,
+    QAbstractButton, QApplication, QFrame, QHBoxLayout, QLabel, QLayout, QPushButton, QScrollArea,
+    QToolButton, QVBoxLayout, QWidget,
 )
 
 import utils.motion as motion
@@ -50,6 +57,39 @@ BAR_H = 6
 PANEL_MARGIN = 12
 
 TITLE = "CHOOSE YOUR TOONS"
+
+# Reorder. A press that moves this far sideways is a drag, not a pick.
+DRAG_THRESHOLD = 6
+SLIDE_MS = 320
+
+
+def _out_easing() -> QEasingCurve:
+    """The handoff's "out" easing, cubic-bezier(.22, 1, .36, 1): settling.
+    B2 takes it from the toon kit's tokens."""
+    curve = QEasingCurve(QEasingCurve.BezierSpline)
+    curve.addCubicBezierSegment(QPointF(0.22, 1.0), QPointF(0.36, 1.0),
+                                QPointF(1.0, 1.0))
+    return curve
+
+
+def moved(order: list, account_id: str, step: int) -> list:
+    """`order` with `account_id` moved `step` places (-1 left, +1 right),
+    clamped to the ends. The same list when it cannot move."""
+    if account_id not in order:
+        return list(order)
+    i = order.index(account_id)
+    j = max(0, min(len(order) - 1, i + step))
+    out = list(order)
+    out.insert(j, out.pop(i))
+    return out
+
+
+def drop_index(card_x: float, first_x: float, pitch: float, count: int) -> int:
+    """The slot a dragged card at `card_x` (its left edge) would drop into:
+    the nearest of `count` slots `pitch` apart starting at `first_x`."""
+    if count <= 1 or pitch <= 0:
+        return 0
+    return max(0, min(count - 1, round((card_x - first_x) / pitch)))
 
 
 def fit_limit(row_w: int, count: int) -> int:
@@ -141,6 +181,7 @@ class CardShelf(QWidget):
     manage_clicked = Signal()
     clear_selection_clicked = Signal()
     clear_main_clicked = Signal()
+    order_changed = Signal(list)          # every account id, new card order
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -154,6 +195,11 @@ class CardShelf(QWidget):
         self._cards: dict[str, RosterCard] = {}
         self._order: list[str] = []
         self._shake_anim: Optional[QPropertyAnimation] = None
+        # Reorder: the press that may become a drag, the drag in progress,
+        # and the slide animations it runs (held so they are not collected).
+        self._press: Optional[tuple] = None        # (account id, global x, card x)
+        self._drag: Optional[dict] = None
+        self._slides: dict[str, QPropertyAnimation] = {}
 
         root = QVBoxLayout(self)
         root.setContentsMargins(PANEL_MARGIN, PANEL_MARGIN, PANEL_MARGIN, PANEL_MARGIN)
@@ -257,17 +303,45 @@ class CardShelf(QWidget):
         return out
 
     def set_entries(self, entries: list) -> None:
-        """Rebuild the strip. Cards are cheap and identity changes are rare, so
-        this is a rebuild rather than a diff — the *lineup* is what animates."""
+        """Show these accounts' cards, in this order. The same accounts as
+        now (a state, a look or the order changed) keep their cards: each is
+        given its new entry and the row is put in the new order, so a
+        focused or just-dropped card is the same widget afterwards. Other
+        accounts rebuild the strip; cards are cheap and identity changes
+        are rare."""
+        ids = [e.account_id for e in entries]
+        if ids and len(set(ids)) == len(ids) and set(ids) == set(self._cards):
+            for entry in entries:
+                self._cards[entry.account_id].set_entry(entry)
+            if ids != self._order and self._drag is None:
+                self._put_in_order(ids)
+            return
+        self._cancel_drag()
+        # A focused card (or one of its chips) gives the focus up while it
+        # is still whole, and old cards are hidden, never detached: a card
+        # taken out with setParent(None) became a hidden window of its own
+        # that kept the focus (and the app's active window), and its chip's
+        # focus-out later ran on a card already deleted.
+        focused = QApplication.focusWidget()
+        if focused is not None and any(
+                card is focused or card.isAncestorOf(focused)
+                for card in self._cards.values()):
+            focused.clearFocus()
         for card in self._cards.values():
             self._row.removeWidget(card)
-            card.setParent(None)
+            card.hide()
             card.deleteLater()
         self._cards.clear()
         self._order = []
 
         for index, entry in enumerate(entries):
             card = RosterCard(self._strip)
+            # Drag and Alt + arrows. Its chips too, for the keys only: a
+            # button takes plain arrows for moving focus, and the card is
+            # "focused" while one of its own chips has the focus.
+            card.installEventFilter(self)
+            for button in card.findChildren(QAbstractButton):
+                button.installEventFilter(self)
             card.set_entry(entry)
             card.clicked.connect(self.card_clicked.emit)
             card.star_clicked.connect(self.star_clicked.emit)
@@ -341,6 +415,148 @@ class CardShelf(QWidget):
         anim.start(QPropertyAnimation.DeleteWhenStopped)
         self._shake_anim = anim
         return True
+
+    # ── reorder ────────────────────────────────────────────────────────────
+
+    def order(self) -> list[str]:
+        """The account ids in the order their cards stand."""
+        return list(self._order)
+
+    def is_dragging(self) -> bool:
+        return self._drag is not None
+
+    def move_card(self, account_id: str, step: int) -> bool:
+        """Alt + Left / Right: move one card `step` places. True when it
+        moved; the focused card keeps the focus."""
+        new = moved(self._order, account_id, step)
+        if new == self._order or self._drag is not None:
+            return False
+        self._commit(new)
+        card = self._cards.get(account_id)
+        if card is not None:
+            self.scroll.ensureWidgetVisible(card, 0, 0)
+        return True
+
+    def eventFilter(self, obj, event) -> bool:
+        kind = event.type()
+        if kind == QEvent.KeyPress and event.modifiers() & Qt.AltModifier \
+                and event.key() in (Qt.Key_Left, Qt.Key_Right):
+            card = obj
+            while card is not None and not isinstance(card, RosterCard):
+                card = card.parentWidget()
+            if card is not None:
+                self.move_card(card.account_id(),
+                               -1 if event.key() == Qt.Key_Left else 1)
+                return True
+        if not isinstance(obj, RosterCard):
+            return super().eventFilter(obj, event)
+        if kind == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
+            self._press = (obj.account_id(), event.globalPosition().x(), obj.x())
+            return False
+        if kind == QEvent.MouseMove and event.buttons() & Qt.LeftButton \
+                and self._press is not None and self._press[0] == obj.account_id():
+            dx = event.globalPosition().x() - self._press[1]
+            if self._drag is None and abs(dx) >= DRAG_THRESHOLD:
+                self._start_drag(obj)
+            if self._drag is not None:
+                self._drag_to(self._press[2] + dx)
+                return True
+            return False
+        if kind == QEvent.MouseButtonRelease and event.button() == Qt.LeftButton:
+            self._press = None
+            if self._drag is not None:
+                self._drop()
+                return True                # a drag is not a pick
+        return super().eventFilter(obj, event)
+
+    def _start_drag(self, card: RosterCard) -> None:
+        self._row.activate()
+        slots = [self._cards[aid].x() for aid in self._order]
+        pitch = (slots[1] - slots[0]) if len(slots) > 1 else card.width() + SHELF_GAP
+        self._drag = {"id": card.account_id(), "slots": slots, "pitch": pitch,
+                      "index": self._order.index(card.account_id()),
+                      "y": card.y()}
+        card.raise_()
+
+    def _drag_to(self, x: float) -> None:
+        d = self._drag
+        slots = d["slots"]
+        card = self._cards[d["id"]]
+        x = max(slots[0], min(slots[-1], x))
+        card.move(int(round(x)), d["y"])
+        index = drop_index(x, slots[0], d["pitch"], len(slots))
+        if index == d["index"]:
+            return
+        d["index"] = index
+        others = [aid for aid in self._order if aid != d["id"]]
+        others.insert(index, d["id"])
+        for slot, aid in enumerate(others):
+            if aid != d["id"]:
+                self._slide(aid, QPoint(slots[slot], d["y"]))
+
+    def _drop(self) -> None:
+        d, self._drag = self._drag, None
+        others = [aid for aid in self._order if aid != d["id"]]
+        others.insert(d["index"], d["id"])
+        self._commit(others)
+
+    def _cancel_drag(self) -> None:
+        """A rebuild or a theme change mid-drag: forget it, nothing moves."""
+        self._press = None
+        if self._drag is not None:
+            self._drag = None
+            self._stop_slides()
+            self._row.invalidate()
+
+    def _slide(self, account_id: str, target: QPoint, start: QPoint | None = None) -> None:
+        card = self._cards.get(account_id)
+        if card is None:
+            return
+        old = self._slides.pop(account_id, None)
+        if old is not None:
+            old.stop()
+        if motion.is_reduced():
+            card.move(target)
+            return
+        anim = QPropertyAnimation(card, b"pos", self)
+        anim.setDuration(SLIDE_MS)
+        anim.setEasingCurve(_out_easing())
+        anim.setStartValue(start if start is not None else card.pos())
+        anim.setEndValue(target)
+        anim.finished.connect(lambda a=account_id, x=anim: self._slide_done(a, x))
+        self._slides[account_id] = anim
+        anim.start()
+
+    def _slide_done(self, account_id: str, anim) -> None:
+        if self._slides.get(account_id) is anim:
+            del self._slides[account_id]
+
+    def _stop_slides(self) -> None:
+        for anim in list(self._slides.values()):
+            anim.stop()
+        self._slides.clear()
+
+    def _commit(self, new_order: list) -> None:
+        """Put the cards in `new_order` and say so. Each card that changes
+        place slides from where it is drawn now to its new slot."""
+        before = {aid: self._cards[aid].pos() for aid in self._order}
+        self._stop_slides()
+        changed = new_order != self._order
+        self._put_in_order(new_order)
+        for aid in new_order:
+            card = self._cards[aid]
+            if card.pos() != before[aid]:
+                self._slide(aid, card.pos(), start=before[aid])
+        if changed:
+            self.order_changed.emit(list(new_order))
+
+    def _put_in_order(self, new_order: list) -> None:
+        for aid in new_order:
+            self._row.removeWidget(self._cards[aid])
+        for index, aid in enumerate(new_order):
+            self._row.insertWidget(index, self._cards[aid], 0, Qt.AlignTop)
+        self._order = list(new_order)
+        self._row.activate()
 
     def _chrome_h(self) -> int:
         """Everything in the panel's height that is not a card."""
