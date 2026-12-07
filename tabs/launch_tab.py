@@ -72,11 +72,12 @@ from utils.launch_tab_demo_mode import get_demo_fixtures
 
 
 MAX_PER_GAME = 16  # hard ceiling per game (TTR / CC)
-# Delay between party launches. Concurrency is already safe — TTRPatcher holds
-# a module-level lock on the shared engine dir — but firing four logins in the
-# same tick would randomise arrival order at the server and make the star's
-# precedence meaningless (spec §6).
-PARTY_STAGGER_MS = 400
+# Delay between party launches: toons go in one at a time in card order
+# (toon redesign handoff). Concurrency is already safe — TTRPatcher holds a
+# module-level lock on the shared engine dir — but firing every login in the
+# same tick would randomise arrival order at the server, and with it the
+# order the game windows come up in.
+PARTY_STAGGER_MS = 650
 
 # States that mean a launch is already under way for this account.
 _IN_FLIGHT_STATES = frozenset({"logging_in", "launching", "loading", "queued",
@@ -1265,6 +1266,7 @@ class LaunchTab(QWidget):
         self.grandstand.retry_requested.connect(self._on_launch)
         self.grandstand.launch_requested.connect(self._on_launch)
         self.grandstand.party_launch_requested.connect(self._on_party_launch)
+        self.grandstand.order_changed.connect(self.reorder_accounts)
         # Sub-project C: the sheet's intents. Every handler re-checks
         # _grandstand_mounted() so the legacy path is byte-for-byte.
         self.grandstand.account_save_requested.connect(self._on_account_save)
@@ -1968,6 +1970,22 @@ class LaunchTab(QWidget):
         editor.account_saved.connect(_save)
         editor.exec()
 
+    def reorder_accounts(self, game: str, ordered_ids: list) -> bool:
+        """One account order per game, set from the shelf (drag, Alt +
+        arrows), the Accounts sheet or the reorder dialog: the cards, the
+        crew, the Accounts list and Play's launch sequence all read it. An
+        id-less legacy entry is not reorderable and keeps its place. False
+        when the store refuses; the view is then put back as stored."""
+        ids = [aid for aid in ordered_ids if aid]
+        ok = self.cred_manager.reorder_game(game, ids)
+        if not ok:
+            self.log(f"[Launch] Reorder of {game.upper()} accounts was rejected.",
+                     level="warn")
+        self._reconcile_slots()
+        self._render_current_view(game)
+        self.refresh_theme()
+        return ok
+
     def _on_reorder(self, game: str) -> None:
         # Only id-bearing accounts are reorderable. reorder_game validates
         # against id-bearing entries, so the dialog must offer exactly those —
@@ -1985,13 +2003,7 @@ class LaunchTab(QWidget):
                                    customizations=self._customizations)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
-        new_ids = dlg.ordered_ids()
-        if not self.cred_manager.reorder_game(game, new_ids):
-            self.log(f"[Launch] Reorder of {game.upper()} accounts was rejected.", level="warn")
-            return
-        self._reconcile_slots()
-        self._render_current_view(game)
-        self.refresh_theme()
+        self.reorder_accounts(game, dlg.ordered_ids())
 
     def _on_tile_edit(self, game: str, account_id: str):
         global_idx = self._global_index_of(account_id)
@@ -2215,7 +2227,8 @@ class LaunchTab(QWidget):
 
     def _on_party_launch(self, game: str, account_ids: list) -> None:
         """Play. Dispatches through the same per-account entry point a single
-        card uses, staggered so the starred account's login lands first."""
+        card uses, in the order given (card order), PARTY_STAGGER_MS apart.
+        An account that fails does not stop the ones after it."""
         if self._shutting_down or self._grandstand_launch_is_blocked():
             return
         targets = self._party_dispatch_targets(game, list(account_ids))
@@ -2240,16 +2253,11 @@ class LaunchTab(QWidget):
         delayed = targets[1:]
         self._party_pending.update((game, aid) for aid in delayed)
         self.launch_states_changed.emit()
-        try:
-            self._launch_party_account(game, targets[0])
-        except Exception:
-            self._release_party_reservations(game, delayed)
-            raise
-        if self._shutting_down or self._grandstand_launch_is_blocked():
-            self._release_party_reservations(game, delayed)
-            return
-
-        unarmed = list(delayed)
+        # Every timer is armed BEFORE the first account goes: one that fails
+        # at once (no game path, no username) opens a modal box, and the
+        # box's own event loop then runs the others' timers, so a failure
+        # never holds back the accounts after it.
+        armed = []
         try:
             for index, account_id in enumerate(delayed, start=1):
                 timer = QTimer(self)
@@ -2260,10 +2268,27 @@ class LaunchTab(QWidget):
                         self._party_timeout(t, g, a, fin))
                 timer.start(PARTY_STAGGER_MS * index)
                 self._party_timers.append(timer)
-                unarmed.remove(account_id)
+                armed.append(timer)
+            self._launch_party_account(game, targets[0])
         except Exception:
-            self._release_party_reservations(game, unarmed)
+            self._cancel_party_timers(game, armed, delayed)
             raise
+        if self._shutting_down or self._grandstand_launch_is_blocked():
+            self._cancel_party_timers(game, armed, delayed)
+            return
+
+    def _cancel_party_timers(self, game: str, timers: list,
+                             account_ids: list) -> None:
+        """Stop a batch's timers that have not fired and free the accounts
+        still waiting on them."""
+        for timer in timers:
+            if timer in self._party_timers:
+                self._party_timers.remove(timer)
+                timer.stop()
+                timer.deleteLater()
+        self._release_party_reservations(
+            game, [aid for aid in account_ids
+                   if (game, aid) in self._party_pending])
 
     def _release_party_reservations(self, game: str,
                                     account_ids: list) -> None:

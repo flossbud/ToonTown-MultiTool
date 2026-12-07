@@ -156,6 +156,7 @@ class GrandstandView(QWidget):
     star_changed = Signal(str, object)            # game, account_id | None
     launch_requested = Signal(str, str)           # game, account_id
     party_launch_requested = Signal(str, list)    # game, ordered account ids
+    order_changed = Signal(str, list)             # game, every account id, card order
     edit_requested = Signal(str, str, str)        # game, account_id, surface
     cancel_requested = Signal(str, str)
     quit_requested = Signal(str, str)
@@ -312,6 +313,7 @@ class GrandstandView(QWidget):
             lambda aid: self.fix_login_requested.emit(self._party.active_game(), aid))
         self.shelf.clear_selection_clicked.connect(self._on_clear_selection)
         self.shelf.clear_main_clicked.connect(self._on_clear_main)
+        self.shelf.order_changed.connect(self._on_card_order)
 
         self.sheet.back_requested.connect(self.close_sheet)
         self.sheet.cancel_requested.connect(self.close_sheet)
@@ -536,11 +538,10 @@ class GrandstandView(QWidget):
         entries = self._entries[game]
         selected = self._party.selected(game)
         star = self._party.star(game)
-        # One stage order everywhere: the ribbon shows the toon's stage
-        # position (handoff §4.1d) and the star launches first (spec Q3), so
-        # ribbons, the names line and the lineup all read launch_order, never
-        # raw selection order.
-        order = self._party.launch_order(game)
+        # One stage order everywhere: card order is launch order (toon
+        # redesign handoff), so the ribbons, the names line and the lineup
+        # all read launch_order, never the order the cards were picked in.
+        order = self._party.launch_order(game, self.card_order(game))
 
         self.shelf.set_selection(order, star)
         self.shelf.set_links_enabled(
@@ -557,9 +558,25 @@ class GrandstandView(QWidget):
         if self.is_credential_blocked():
             return
         game = self._party.active_game()
-        order = self._party.launch_order(game)
+        order = self._party.launch_order(game, self.card_order(game))
         if order:
             self.party_launch_requested.emit(game, order)
+
+    def card_order(self, game: str) -> list[str]:
+        """Every account of one game in the order its cards stand."""
+        return [e.account_id for e in self._entries[game]]
+
+    def _on_card_order(self, ordered_ids: list) -> None:
+        """A card was dragged or moved with Alt + arrow. The view follows
+        at once (ribbons, names line, crew); the owner stores the order and
+        renders it back."""
+        game = self._party.active_game()
+        by_id = {e.account_id: e for e in self._entries[game]}
+        if sorted(ordered_ids) != sorted(by_id):
+            return
+        self._entries[game] = [by_id[aid] for aid in ordered_ids]
+        self.refresh(game)
+        self.order_changed.emit(game, list(ordered_ids))
 
     # ── focus mode: the account sheet (spec §2, §3) ────────────────────────
 

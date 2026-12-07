@@ -201,13 +201,10 @@ class LauncherAccountsBackend(AccountsBackend):
         self._announce()
 
     def reorder_accounts(self, game, ordered_ids):
-        if game not in GAMES or not self._creds.reorder_game(game, ordered_ids):
+        # The launcher's one reorder: the shelf, the crew and Play's launch
+        # sequence follow this list's order.
+        if game not in GAMES or not self._tab.reorder_accounts(game, ordered_ids):
             return False
-        # Same stable-ID write and reconciliation as the launcher's reorder
-        # dialog, without opening that dialog over the Accounts sheet.
-        self._tab._reconcile_slots()
-        self._tab._render_current_view(game)
-        self._tab.refresh_theme()
         self._announce()
         return True
 

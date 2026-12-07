@@ -62,37 +62,57 @@ def test_the_fifth_card_is_refused_and_shaken(view):
     assert shaken == ["e"]
 
 
-def test_the_stage_holds_four_and_follows_launch_order(view):
-    for aid in ("a", "b", "c", "d"):
+def test_the_stage_holds_four_and_follows_card_order(view):
+    for aid in ("d", "b", "c", "a"):            # picked out of order
         _click(view, aid)
     view.shelf.card_for("c").star_clicked.emit("c")
     assert [s.account_id for s in view.hero.crew_area.slots()] == [
-        "c", "a", "b", "d"]
+        "a", "b", "c", "d"]
 
 
-def test_starring_renumbers_the_ribbons_to_match_the_stage(view):
-    """Handoff §4.1d: the ribbon shows the toon's stage position, and the
-    star launches first (spec Q3) — so the ribbons, the hero's names line
-    and the stage all follow launch order, not the order the cards were
-    clicked in. One order everywhere, so the three cannot drift apart."""
+def test_starring_does_not_renumber_the_stage(view):
+    """BEHAVIOUR CHANGE (2026-12-07, toon redesign: card order is launch
+    order; replaces "the star launches first", grandstand spec Q3). The
+    ribbons, the hero's names line and the stage still share one order,
+    the cards' order, so the three cannot drift apart; the star moves
+    none of them."""
+    for aid in ("c", "a", "b"):
+        _click(view, aid)
+    assert [view.shelf.card_for(aid).ribbon_text() for aid in "abc"] == [
+        "1", "2", "3"]
+    assert view.hero.names_text() == "Flossbud · Hiro · Katsuro"
+
+    view.shelf.card_for("c").star_clicked.emit("c")
+
+    assert [s.account_id for s in view.hero.crew_area.slots()] == [
+        "a", "b", "c"]
+    assert [view.shelf.card_for(aid).ribbon_text() for aid in "abc"] == [
+        "1", "2", "3"]
+    assert view.hero.names_text() == "Flossbud · Hiro · Katsuro"
+
+
+def test_moving_a_card_renumbers_the_stage_and_play(view):
+    """A card moved on the shelf moves in the ribbons, the names line, the
+    crew and Play's order at once, and the view asks for the order to be
+    stored."""
+    stored, played = [], []
+    view.order_changed.connect(lambda g, ids: stored.append((g, ids)))
+    view.party_launch_requested.connect(lambda g, ids: played.append(ids))
     for aid in ("a", "b", "c"):
         _click(view, aid)
-    assert [view.shelf.card_for(aid).ribbon_text() for aid in "abc"] == [
+
+    assert view.shelf.move_card("c", -1) is True          # a b c -> a c b
+    assert view.shelf.move_card("c", -1) is True          # -> c a b
+
+    assert stored[-1] == ("ttr", ["c", "a", "b", "d", "e"])
+    assert view.card_order("ttr") == ["c", "a", "b", "d", "e"]
+    assert [view.shelf.card_for(aid).ribbon_text() for aid in "cab"] == [
         "1", "2", "3"]
-    assert view.hero.names_text() == "Flossbud · Hiro · Katsuro"
-
-    view.shelf.card_for("c").star_clicked.emit("c")
-
+    assert view.hero.names_text() == "Katsuro · Flossbud · Hiro"
     assert [s.account_id for s in view.hero.crew_area.slots()] == [
         "c", "a", "b"]
-    assert [view.shelf.card_for(aid).ribbon_text() for aid in "abc"] == [
-        "2", "3", "1"]
-    assert view.hero.names_text() == "Katsuro · Flossbud · Hiro"
-
-    view.shelf.card_for("c").star_clicked.emit("c")      # un-star
-    assert [view.shelf.card_for(aid).ribbon_text() for aid in "abc"] == [
-        "1", "2", "3"]
-    assert view.hero.names_text() == "Flossbud · Hiro · Katsuro"
+    view.hero.play_clicked.emit()
+    assert played == [["c", "a", "b"]]
 
 
 def test_star_sets_the_greeting(view):
