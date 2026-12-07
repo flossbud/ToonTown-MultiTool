@@ -4,6 +4,7 @@ version names. The timer engine's clock is stopped: the tests emit its
 signals themselves, and the window's own clock is motion's frozen one."""
 import json
 import os
+from pathlib import Path
 
 import pytest
 
@@ -549,14 +550,20 @@ def test_the_last_toon_is_the_newest_played_at(tmp_path):
     json.dumps({"recent_toons": {"_v": 2, "accounts": {"a": {"toons": "x"}}}}),
     json.dumps({"recent_toons": {"_v": 2, "accounts": {"a": {"toons": [
         {"toon_name": "", "game": "ttr", "played_at": 1},
-        {"toon_name": "X", "game": "zz", "played_at": 1},
-        {"toon_name": "Y", "game": "ttr", "played_at": True},
-        {"toon_name": "Z", "game": "ttr", "played_at": "yesterday"}, 7]}}}}),
+        {"toon_name": "X", "game": "zz", "played_at": 1}, 7]}}}}),
 ])
 def test_malformed_settings_end_at_the_default(tmp_path, content):
     (tmp_path / "settings.json").write_text(content, encoding="utf-8")
     pick = toons.pick(str(tmp_path), network=False)
     assert pick.source == "default" and pick.reason in (toons.NO_CONFIG, toons.NO_TOON)
+
+
+def test_a_played_at_that_is_not_a_number_counts_as_none(tmp_path):
+    config = _settings(tmp_path, {"_v": 2, "accounts": {"a": {"toons": [
+        {"toon_name": "Y", "game": "ttr", "played_at": True},
+        {"toon_name": "Z", "game": "ttr", "played_at": "yesterday"}]}}})
+    toon, rule = toons.choose(toons.read_settings(config))
+    assert (toon.name, rule) == ("Y", toons.PICK_PRIMARY)
 
 
 def test_no_config_dir(tmp_path):
@@ -566,7 +573,7 @@ def test_no_config_dir(tmp_path):
 
 def test_a_cc_toon_shows_the_default(tmp_path):
     config = _settings(tmp_path, _recent(_rec("Clashy", 5, game="cc")))
-    assert toons.pick(config, fetch=pytest.fail).stamp == "default:cc-toon"
+    assert toons.pick(config, fetch=pytest.fail).stamp == "default:cc-toon pick=played_at"
 
 
 def test_the_legacy_flat_file_is_used(tmp_path):
@@ -575,7 +582,7 @@ def test_the_legacy_flat_file_is_used(tmp_path):
     cache.mkdir()
     (cache / f"{DNA}__waving__512.png").write_bytes(_png())
     pick = toons.pick(config, fetch=pytest.fail)
-    assert pick.stamp == "cached" and pick.toon.name == "Hector"
+    assert pick.stamp == "cached pick=played_at" and pick.toon.name == "Hector"
 
 
 def test_the_render_store_comes_first(tmp_path, monkeypatch):
@@ -593,7 +600,7 @@ def test_the_render_store_comes_first(tmp_path, monkeypatch):
 
     monkeypatch.setattr("utils.toon_render_store.ToonRenderStore", Store)
     pick = toons.pick(config, fetch=pytest.fail)
-    assert pick.stamp == "cached" and pick.data == stored.read_bytes()
+    assert pick.stamp == "cached pick=played_at" and pick.data == stored.read_bytes()
 
 
 def test_a_broken_store_falls_back_to_the_flat_file(tmp_path, monkeypatch):
@@ -607,7 +614,7 @@ def test_a_broken_store_falls_back_to_the_flat_file(tmp_path, monkeypatch):
     cache = tmp_path / "rendition_cache"
     cache.mkdir()
     (cache / f"{DNA}__waving__512.png").write_bytes(_png())
-    assert toons.pick(config, fetch=pytest.fail).stamp == "cached"
+    assert toons.pick(config, fetch=pytest.fail).stamp == "cached pick=played_at"
 
 
 def test_a_cached_file_that_is_not_a_png_is_skipped(tmp_path):
@@ -617,7 +624,7 @@ def test_a_cached_file_that_is_not_a_png_is_skipped(tmp_path):
     (cache / f"{DNA}__waving__512.png").write_bytes(b"<html>nope</html>")
     fetched = []
     pick = toons.pick(config, fetch=lambda dna: (fetched.append(dna), (_png(), ""))[1])
-    assert fetched == [DNA] and pick.stamp == "fetched"
+    assert fetched == [DNA] and pick.stamp == "fetched pick=played_at"
 
 
 def test_a_cached_render_means_no_network_call(tmp_path):
@@ -625,23 +632,135 @@ def test_a_cached_render_means_no_network_call(tmp_path):
     cache = tmp_path / "rendition_cache"
     cache.mkdir()
     (cache / f"{DNA}__waving__512.png").write_bytes(_png())
-    assert toons.pick(config, fetch=pytest.fail).stamp == "cached"
+    assert toons.pick(config, fetch=pytest.fail).stamp == "cached pick=played_at"
 
 
 @pytest.mark.parametrize("dna", ["", "zz", "../../etc", "ab" * 200])
 def test_bad_dna_never_reaches_a_file_or_the_network(tmp_path, dna):
     config = _settings(tmp_path, _recent(_rec("Hector", 5, dna=dna)))
-    assert toons.pick(config, fetch=pytest.fail).stamp == "default:no-dna"
+    assert toons.pick(config, fetch=pytest.fail).stamp == "default:no-dna pick=played_at"
 
 
 @pytest.mark.parametrize("answer,stamp", [
-    ((b"", toons.TIMEOUT), "default:timeout"),
-    ((b"", toons.FETCH_FAILED), "default:fetch-failed"),
-    ((b"", toons.BAD_IMAGE), "default:bad-image"),
+    ((b"", toons.TIMEOUT), "default:timeout pick=played_at"),
+    ((b"", toons.FETCH_FAILED), "default:fetch-failed pick=played_at"),
+    ((b"", toons.BAD_IMAGE), "default:bad-image pick=played_at"),
 ])
 def test_fetch_failures_are_named(tmp_path, answer, stamp):
     config = _settings(tmp_path, _recent(_rec("Hector", 5)))
     assert toons.pick(config, fetch=lambda dna: answer).stamp == stamp
+
+
+# Settings files 0.8.0-alpha.2 wrote itself, through its own settings manager
+# and history stores (tests/fixtures/rollcall/make_alpha2_settings.py): no
+# record has played_at, so the orders alpha.2 kept choose the toon.
+
+ALPHA2 = json.loads((Path(__file__).parent / "fixtures" / "rollcall" /
+                     "alpha2_settings.json").read_text(encoding="utf-8"))
+
+
+def _alpha2(tmp_path, scenario, drop=()):
+    settings = {k: v for k, v in ALPHA2[scenario].items() if k not in drop}
+    (tmp_path / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+    return str(tmp_path)
+
+
+def test_alpha2_settings_carry_no_played_at():
+    for scenario, settings in ALPHA2.items():
+        if scenario.startswith("_"):
+            continue
+        for account in settings["recent_toons"]["accounts"].values():
+            assert all("played_at" not in rec for rec in account["toons"])
+
+
+def test_alpha2_last_launched_account_newest_toon(tmp_path):
+    # B was launched last and Pickles is its newest toon; A comes first in
+    # the history and has a main toon, and neither wins.
+    config = _alpha2(tmp_path, "last_launched_ttr")
+    fetched = []
+    pick = toons.pick(config, fetch=lambda dna: (fetched.append(dna), (_png(), ""))[1])
+    assert pick.toon.name == "Pickles" and pick.stamp == "fetched pick=legacy-order"
+    assert fetched == [pick.toon.dna]
+
+
+def test_alpha2_waving_render_on_disk_is_used(tmp_path):
+    # alpha.2 caches <dna>__<pose>__512.png; waving is there only if the
+    # player opened the toon's poses. Its default pose is the portrait,
+    # which the updater does not use.
+    config = _alpha2(tmp_path, "last_launched_ttr")
+    toon = toons.last_toon(toons.read_settings(config))
+    cache = tmp_path / "rendition_cache"
+    cache.mkdir()
+    (cache / f"{toon.dna}__portrait__512.png").write_bytes(_png("#0000ff"))
+    assert toons.cached_render(config, toon) == b""
+    (cache / f"{toon.dna}__waving__512.png").write_bytes(_png())
+    pick = toons.pick(config, fetch=pytest.fail)
+    assert pick.stamp == "cached pick=legacy-order"
+
+
+def test_alpha2_clash_account_launched_last(tmp_path):
+    config = _alpha2(tmp_path, "last_launched_cc")
+    pick = toons.pick(config, fetch=pytest.fail)
+    assert pick.toon.name == "Clashy" and pick.stamp == "default:cc-toon pick=legacy-order"
+
+
+def test_alpha2_last_launch_that_saw_no_toon_is_passed_over(tmp_path):
+    config = _alpha2(tmp_path, "last_launch_saw_no_toon")
+    toon, rule = toons.choose(toons.read_settings(config))
+    assert (toon.name, rule) == ("Flossbud", toons.PICK_LEGACY_ORDER)
+
+
+def test_alpha2_without_launch_order_takes_the_first_accounts_main(tmp_path):
+    config = _alpha2(tmp_path, "last_launched_ttr", drop=("recent_launches",))
+    toon, rule = toons.choose(toons.read_settings(config))
+    assert (toon.name, rule) == ("Flossbud", toons.PICK_PRIMARY)
+
+
+def test_one_played_at_anywhere_wins_over_the_old_orders(tmp_path):
+    settings = json.loads(json.dumps(ALPHA2["last_launched_ttr"]))
+    settings["recent_toons"]["accounts"]["acct-C"]["toons"][0]["played_at"] = 1
+    (tmp_path / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+    toon, rule = toons.choose(toons.read_settings(str(tmp_path)))
+    assert (toon.name, rule) == ("Clashy", toons.PICK_PLAYED_AT)
+
+
+@pytest.mark.parametrize("launches", ["acct-B", [7, None], [], {"acct-B": 1}])
+def test_a_malformed_launch_order_falls_to_the_main_toon(tmp_path, launches):
+    settings = dict(ALPHA2["last_launched_ttr"], recent_launches=launches)
+    (tmp_path / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+    toon, rule = toons.choose(toons.read_settings(str(tmp_path)))
+    assert (toon.name, rule) == ("Flossbud", toons.PICK_PRIMARY)
+
+
+def test_the_window_waits_for_the_fetch_and_stamps_the_rule(qapp, tmp_path):
+    # The check stays up while the render is fetched (alpha.2 players
+    # rarely have it cached), and the fetched toon is the one shown.
+    logs = []
+    window = G.GlowupWindow(_engine(), toon=None, log=logs.append)
+    _OPEN.append(window)
+    window._loader.start = lambda config_dir: None
+    window.start()
+    window._on_check_min()
+    assert window.state == G.CHECK and window.figure(1.0) is None
+    config = _alpha2(tmp_path, "last_launched_ttr")
+    window._on_toon(toons.pick(config, fetch=lambda dna: (_png(), "")))
+    assert window.state == G.READY and window.pick.stamp == "fetched pick=legacy-order"
+    assert logs[-1].endswith("toon=fetched pick=legacy-order")
+    window._on_toon_wait_over()                       # the timer, later: no swap
+    assert window.pick.stamp == "fetched pick=legacy-order"
+
+
+def test_a_fetch_later_than_the_wait_is_not_swapped_in(qapp, tmp_path):
+    window = G.GlowupWindow(_engine(), toon=None, log=lambda m: None)
+    _OPEN.append(window)
+    window._loader.start = lambda config_dir: None
+    window.start()
+    window._on_check_min()
+    window._on_toon_wait_over()
+    assert window.state == G.READY and window.pick.stamp == "default:timeout"
+    config = _alpha2(tmp_path, "last_launched_ttr")
+    window._on_toon(toons.pick(config, fetch=lambda dna: (_png(), "")))
+    assert window.pick.stamp == "default:timeout"
 
 
 def test_the_pick_never_writes(tmp_path):
