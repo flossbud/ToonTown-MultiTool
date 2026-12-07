@@ -1,0 +1,878 @@
+"""The toon kit: tokens, fonts, painting, motion and the widgets' states,
+sizes and keyboard."""
+import os
+import re
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt
+from PySide6.QtGui import QColor, QFontInfo, QImage, QKeyEvent, QPainter
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QWidget
+
+import utils.motion as app_motion
+from utils import toonkit as tk
+from utils.asset_paths import asset_path
+from utils.toonkit import tokens as T
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_HANDOFF = os.path.join("docs", "design", "design_handoff_toon_redesign", "tokens.css")
+# docs/ is not tracked: in a worktree the handoff sits in the main checkout.
+DESIGN = next((p for p in (os.path.join(ROOT, _HANDOFF),
+                           os.path.join(ROOT.split(os.sep + ".worktrees" + os.sep)[0], _HANDOFF))
+               if os.path.exists(p)), os.path.join(ROOT, _HANDOFF))
+
+
+@pytest.fixture(autouse=True)
+def _kit(qapp, monkeypatch):
+    """Animations land at once unless a test asks otherwise; nothing reads
+    the developer's desktop for reduced motion."""
+    monkeypatch.setattr(app_motion, "_TEST_DURATION_SCALE", 0.0)
+    monkeypatch.setattr(app_motion, "is_reduced", lambda: False)
+    tk.FocusRing.pointer_used()
+    yield
+
+
+@pytest.fixture(params=[False, True], ids=["light", "dark"])
+def dark(request):
+    return request.param
+
+
+def _key(widget, key, text=""):
+    for kind in (QEvent.KeyPress, QEvent.KeyRelease):
+        QTest.qWait(0)
+        widget.event(QKeyEvent(kind, key, Qt.NoModifier, text))
+
+
+def _host(qapp, width=600, height=400):
+    w = QWidget()
+    w.resize(width, height)
+    w.show()
+    qapp.processEvents()
+    return w
+
+
+def _render(widget) -> QImage:
+    return widget.grab().toImage()
+
+
+def _lay(qapp, widget, width, height=None):
+    """Show `widget` at a size inside a host, so its layout has run."""
+    host = _host(qapp, width + 40, 900)
+    widget.setParent(host)
+    if height is None:
+        height = tk.row.height_for(widget, width)
+    widget.setGeometry(0, 0, width, height)
+    widget.show()
+    qapp.processEvents()
+    widget._test_host = host
+    return widget
+
+
+# ── tokens ──────────────────────────────────────────────────────────────
+def test_tokens_are_the_handoff_values():
+    light, darkt = tk.tokens(False), tk.tokens(True)
+    assert light.sheet.name() == "#0077ff" and darkt.sheet.name() == "#0068e6"
+    assert light.lip.name() == "#0054b8" and darkt.lip.name() == "#003f94"
+    assert light.paper.name() == "#ffffff" and darkt.paper.name() == "#0f1d36"
+    assert (light.kbg.name(), light.kbd.name(), light.ktx.name()) == (
+        "#edf5ff", "#b5d2f5", "#0b3d7a")
+    assert (darkt.kbg.name(), darkt.kbd.name(), darkt.ktx.name()) == (
+        "#1b3360", "#071226", "#d6e6ff")
+    assert light.key_hover.name() == "#ffffff" and darkt.key_hover.name() == "#24406f"
+    assert light.focus.name() == "#ffcc33"
+    assert round(light.scrim.alphaF(), 2) == 0.62 and round(darkt.scrim.alphaF(), 2) == 0.66
+    assert T.CATEGORY["features"] == "#ff9500" and T.FEATURE["instant_action"] == "#2ec4c6"
+    assert len(T.KEYSET) == 8 and T.keyset(9).name() == QColor(T.KEYSET[0]).name()
+
+
+@pytest.mark.skipif(not os.path.exists(DESIGN), reason="design handoff not on this checkout")
+def test_every_light_colour_of_tokens_css_is_in_the_kit():
+    """Each plain hex colour of the handoff's light block exists somewhere in
+    the kit's values."""
+    css = open(DESIGN, encoding="utf-8").read().split(".dark{")[0]
+    wanted = {m.lower() for m in re.findall(r"#[0-9a-fA-F]{6}\b", css)}
+    have = {getattr(tk.tokens(False), f).name() for f in tk.Tokens.__dataclass_fields__
+            if f != "is_dark"}
+    have |= {c.lower() for c in list(T.CATEGORY.values()) + list(T.FEATURE.values())
+             + list(T.NAV.values()) + list(T.KEYSET)}
+    assert not (wanted - have), sorted(wanted - have)
+
+
+def test_tokens_module_is_callable_and_cached():
+    from utils.toonkit import tokens
+    assert tokens(True) is tokens.tokens(True) is tk.tokens(True)
+    assert tokens(False).is_dark is False
+
+
+def test_easings_are_the_exact_beziers():
+    assert T.ease_pop().valueForProgress(0.5) > 1.05          # it overshoots
+    assert 0.9 < T.ease_out().valueForProgress(0.5) < 1.0     # it does not
+    assert T.ease_plate().valueForProgress(0.5) < T.ease_pop().valueForProgress(0.5)
+    for curve in (T.ease_out(), T.ease_pop(), T.ease_plate(), T.ease_css()):
+        assert curve.valueForProgress(0.0) == pytest.approx(0.0, abs=1e-6)
+        assert curve.valueForProgress(1.0) == pytest.approx(1.0, abs=1e-6)
+
+
+def test_mixes_match_css_color_mix():
+    assert T.switch_edge("#ff9500").name() == "#c77400"      # 78 % accent, 22 % black
+    assert T.plate_lip("#0077ff").name() == "#0056b8"        # 72 % plate, 28 % black
+    assert T.ink_on("#0077ff").name() == "#ffffff" and T.ink_on("#ffcc33").name() == "#111111"
+
+
+# ── fonts ───────────────────────────────────────────────────────────────
+def test_fonts_are_bundled_and_load(qapp):
+    folder = asset_path(tk.fonts.FONT_DIR)
+    for name in tk.fonts.files():
+        assert os.path.exists(os.path.join(folder, name)), name
+    assert os.path.exists(os.path.join(folder, "LICENSE.OFL.txt"))
+    assert tk.fonts.missing() == []
+    assert QFontInfo(tk.fonts.display(26, 700)).family() == "Toon Fredoka Bold"
+    assert QFontInfo(tk.fonts.display(24, 600)).family() == "Toon Fredoka SemiBold"
+    assert QFontInfo(tk.fonts.ui(14, 700)).family() == "Toon Inter Bold"
+    assert QFontInfo(tk.fonts.ui(12)).family() == "Toon Inter Regular"
+    assert QFontInfo(tk.fonts.mono(11)).family() == "Toon Mono Regular"
+    assert QFontInfo(tk.fonts.mono(11, 600)).family() in ("Toon Mono Medium", "Toon Mono Bold")
+
+
+def test_font_sizes_round_half_up():
+    assert tk.fonts.px(12.5) == 13 and tk.fonts.px(13.5) == 14 and tk.fonts.px(10.5) == 11
+    assert tk.fonts.ui(12.5, 700).pixelSize() == 13
+
+
+def test_fonts_cover_names_players_type(qapp):
+    from PySide6.QtGui import QFontMetrics, QRawFont
+    inter = QRawFont(os.path.join(asset_path(tk.fonts.FONT_DIR), "ToonInter-Regular.ttf"), 14)
+    mono = QRawFont(os.path.join(asset_path(tk.fonts.FONT_DIR), "ToonMono-Regular.ttf"), 14)
+    for ch in "éñüßøŁőžŞ…’–·←↑→↓":
+        assert inter.supportsCharacter(ord(ch)), ch
+    for ch in "←↑→↓éŁ":
+        assert mono.supportsCharacter(ord(ch)), ch
+    assert QFontMetrics(tk.fonts.display(15)).horizontalAdvance("Żółć") > 0
+
+
+def test_every_package_takes_the_assets_folder_whole():
+    """The fonts ship because each package copies assets/ as a whole: the
+    PyInstaller spec (Windows, macOS, AppImage, deb) and the Flatpak."""
+    spec = open(os.path.join(ROOT, "ToonTownMultiTool.spec"), encoding="utf-8").read()
+    assert "('assets', 'assets')" in spec
+    flatpak = open(os.path.join(ROOT, "flatpak", "io.github.flossbud.ToonTownMultiTool.yml"),
+                   encoding="utf-8").read()
+    assert re.search(r"cp -r [^\n]*\bassets\b", flatpak)
+
+
+# ── paint ───────────────────────────────────────────────────────────────
+def _canvas(w=120, h=80, dpr=1.0):
+    img = QImage(round(w * dpr), round(h * dpr), QImage.Format_ARGB32_Premultiplied)
+    img.setDevicePixelRatio(dpr)
+    img.fill(QColor("#ffffff"))
+    return img
+
+
+@pytest.mark.parametrize("dpr", [0.8, 1.0, 1.25, 1.5])
+def test_a_lip_is_whole_device_pixels_at_every_scale(qapp, dpr):
+    """Down the middle of a key: edge, face, edge + lip, each in its exact
+    colour with no blended pixel between them."""
+    img = _canvas(dpr=dpr)
+    t = tk.tokens(False)
+    p = QPainter(img)
+    tk.paint.slab(p, QRectF(13, 11, 80, 34), 12, t.kbg, edge=t.kbd, border=2, lip=3)
+    p.end()
+    x = round(53 * dpr)
+    column = [img.pixelColor(x, y).name() for y in range(img.height())]
+    runs = []
+    for name in column:
+        if runs and runs[-1][0] == name:
+            runs[-1][1] += 1
+        else:
+            runs.append([name, 1])
+    assert [n for n, _k in runs] == ["#ffffff", t.kbd.name(), t.kbg.name(), t.kbd.name(),
+                                     "#ffffff"]
+    edge_top, lip_and_edge = runs[1][1], runs[3][1]
+    assert edge_top == max(1, round(2 * dpr))
+    assert lip_and_edge == max(1, round(2 * dpr)) + max(1, round(3 * dpr))
+
+
+@pytest.mark.parametrize("dpr", [0.8, 1.0, 1.25, 1.5])
+def test_a_dashed_rule_is_even_and_unblurred(qapp, dpr):
+    img = _canvas(300, 20, dpr)
+    t = tk.tokens(False)
+    p = QPainter(img)
+    tk.paint.dashed_rule(p, 7, 293, 9, t.ln)
+    p.end()
+    y = round(9 * dpr)
+    names = [img.pixelColor(x, y).name() for x in range(img.width())]
+    assert set(names) == {"#ffffff", t.ln.name()}
+    dashes, run = [], 0
+    for name in names + ["#ffffff"]:
+        if name == t.ln.name():
+            run += 1
+        elif run:
+            dashes.append(run)
+            run = 0
+    assert len(set(dashes)) == 1 and dashes[0] == round(6 * dpr)
+    assert names[round(7 * dpr)] == t.ln.name() and names[round(293 * dpr) - 1] == t.ln.name()
+    rows = [img.pixelColor(round(8 * dpr), yy).name() for yy in range(img.height())]
+    assert rows.count(t.ln.name()) == max(1, round(2 * dpr))
+
+
+@pytest.mark.parametrize("dpr", [0.8, 1.0, 1.25, 1.5, 1.1])
+def test_dot_grid_puts_a_dot_in_every_cell(qapp, dpr):
+    img = _canvas(100, 60, dpr)
+    img.fill(QColor("#0077ff"))
+    p = QPainter(img)
+    tk.paint.dot_grid(p, QRectF(0, 0, 100, 60), tk.tokens(False).dot)
+    p.end()
+    plain = QColor("#0077ff").name()
+    for cx, cy in ((10, 10), (30, 10), (50, 30), (90, 50)):
+        assert img.pixelColor(round(cx * dpr), round(cy * dpr)).name() != plain
+    for cx, cy in ((20, 20), (0, 0), (40, 20)):
+        assert img.pixelColor(round(cx * dpr), round(cy * dpr)).name() == plain
+
+
+def test_sticker_has_an_edge_all_round_and_a_drop(qapp):
+    head = QImage(60, 60, QImage.Format_ARGB32_Premultiplied)
+    head.fill(Qt.transparent)
+    p = QPainter(head)
+    p.setBrush(QColor("#aa3300"))
+    p.setPen(Qt.NoPen)
+    p.drawEllipse(10, 10, 40, 40)
+    p.end()
+    pm, size = tk.paint.sticker_pixmap(head, "#ffffff", QColor(0, 0, 0, 64), 1.0,
+                                       crop=(10, 10, 40, 40))
+    img = pm.toImage()
+    assert size.width() == pytest.approx(100) and size.height() == pytest.approx(100)
+    pad = tk.paint.STICKER_PAD
+    centre = img.pixelColor(pad + 50, pad + 50)
+    assert centre.name() == "#aa3300"
+    left_edge = img.pixelColor(pad - 2, pad + 50)
+    assert left_edge.name() == "#ffffff" and left_edge.alpha() > 200
+    below = img.pixelColor(pad + 50, pad + 100 + 4)
+    assert below.alpha() > 0 and below.name() != "#ffffff"
+
+
+def test_wrapped_text_breaks_and_reports_height(qapp):
+    text = tk.paint.Wrapped("Mirrors your clicks to your other toons. " * 3, tk.fonts.ui(12), 1.4)
+    one = text.layout(2000)
+    narrow = text.layout(180)
+    assert one == 17 and narrow > one and narrow % 17 == 0
+
+
+# ── motion ──────────────────────────────────────────────────────────────
+def test_motion_is_instant_when_reduced(qapp, monkeypatch):
+    monkeypatch.setattr(app_motion, "_TEST_DURATION_SCALE", 1.0)
+    monkeypatch.setattr(app_motion, "is_reduced", lambda: True)
+    owner = QWidget()
+    seen, done = [], []
+    assert tk.motion.pop(owner, "k", 340, seen.append, on_done=lambda: done.append(1)) is None
+    assert seen == [1.0] and done == [1]
+    frames = tk.motion.Keyframes([(0, dict(x=0.0)), (1, dict(x=22.0))])
+    got = []
+    assert tk.motion.track(owner, "t", 340, frames, None, got.append) is None
+    assert got == [{"x": 22.0}]
+    assert not tk.motion.running(owner, "k")
+
+
+def test_motion_runs_and_replaces_a_run_in_flight(qapp, monkeypatch):
+    monkeypatch.setattr(app_motion, "_TEST_DURATION_SCALE", 1.0)
+    owner = QWidget()
+    first, second = [], []
+    a = tk.motion.out(owner, "k", 2000, first.append)
+    assert a is not None and first == [0.0] and tk.motion.running(owner, "k")
+    b = tk.motion.out(owner, "k", 40, second.append, start=5.0, end=6.0)
+    assert b is not a and second[0] == 5.0
+    QTest.qWait(160)
+    assert second[-1] == pytest.approx(6.0) and not tk.motion.running(owner, "k")
+    assert first == [0.0]                       # the replaced run never moved again
+
+
+def test_keyframes_interpolate_between_stops():
+    f = tk.motion.Keyframes([(0, dict(x=0.0, s=1.0)), (0.45, dict(x=13.0, s=1.28)),
+                             (1, dict(x=22.0, s=1.0))])
+    assert f.at(0) == {"x": 0.0, "s": 1.0}
+    assert f.at(0.45)["x"] == pytest.approx(13.0) and f.at(0.45)["s"] == pytest.approx(1.28)
+    assert f.at(1)["x"] == 22.0
+    assert 0 < f.at(0.2)["x"] < 13
+    late = tk.motion.Keyframes([(0, dict(a=1.0)), (0.5, dict(b=4.0)), (1, dict(a=3.0))])
+    assert late.at(0)["b"] == 4.0 and late.at(0.5)["a"] == pytest.approx(2.0)
+
+
+# ── soft keys ───────────────────────────────────────────────────────────
+def test_soft_key_sizes(qapp, dark):
+    assert tk.SoftKey("Jump", is_dark=dark).sizeHint().height() == 34 + 3
+    assert tk.SoftKey("Jump", size="launcher", is_dark=dark).sizeHint().height() == 30 + 3
+    assert tk.SoftKey("Jump", size="popup", is_dark=dark).sizeHint().height() == 40 + 3
+    assert tk.SoftKey("Play", "play", "play", is_dark=dark).sizeHint().height() == 50 + 4
+    icon = tk.IconKey("pencil", is_dark=dark)
+    assert (icon.sizeHint().width(), icon.sizeHint().height()) == (34, 37)
+    close = tk.IconKey("x", "paper", width=32, height=30, is_dark=dark)
+    assert (close.sizeHint().width(), close.sizeHint().height()) == (32, 33)
+    key = tk.SoftKey("Jump", is_dark=dark)
+    assert key.lip == 3 and key.face_rect().height() == key.box().height() - 3
+
+
+def test_soft_key_click_by_mouse_and_keyboard(qapp):
+    host = _host(qapp)
+    key = tk.SoftKey("Browse", parent=host)
+    key.move(20, 20)
+    key.resize(key.sizeHint())
+    key.show()
+    clicks = []
+    key.clicked.connect(lambda: clicks.append(1))
+    QTest.mouseClick(key, Qt.LeftButton)
+    assert clicks == [1]
+    QTest.mousePress(key, Qt.LeftButton)
+    assert key._pressed
+    QTest.mouseRelease(key, Qt.LeftButton, pos=QPoint(500, 300))    # released outside
+    assert clicks == [1] and not key._pressed
+    _key(key, Qt.Key_Return)
+    _key(key, Qt.Key_Space)
+    assert clicks == [1, 1, 1]
+    key.setEnabled(False)
+    QTest.mouseClick(key, Qt.LeftButton)
+    assert clicks == [1, 1, 1]
+    host.close()
+
+
+def test_soft_key_escape_is_left_for_the_sheet(qapp):
+    key = tk.SoftKey("Browse")
+    e = QKeyEvent(QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier)
+    key.keyPressEvent(e)
+    assert not e.isAccepted()
+
+
+def test_soft_key_on_and_pressed_travel(qapp, dark):
+    t = tk.tokens(dark)
+    key = tk.SoftKey("30 sec", is_dark=dark)
+    key.resize(key.sizeHint())
+    rest = _render(key)
+    assert rest.pixelColor(key.width() // 2, 0).name() == t.kbd.name()       # the edge
+    assert rest.pixelColor(4, key.height() // 2).name() == t.kbg.name()
+    assert rest.pixelColor(key.width() // 2, key.height() - 1).name() == t.kbd.name()   # lip
+    key.set_on(True)
+    on = _render(key)
+    assert key.is_on() and key.isChecked()
+    assert on.pixelColor(key.width() // 2, 0).name() not in (
+        t.seld.name(), t.kbd.name())                                         # travelled 2 px
+    assert on.pixelColor(key.width() // 2, 2).name() == t.seld.name()
+    assert on.pixelColor(4, key.height() // 2).name() == t.sel.name()
+    assert on.pixelColor(key.width() // 2, key.height() - 1).name() == t.seld.name()
+
+
+@pytest.mark.parametrize("tone,face", [("primary", "sel"), ("warn", "warn"),
+                                       ("danger", "danger"), ("play", "play")])
+def test_soft_key_tones(qapp, tone, face):
+    t = tk.tokens(False)
+    key = tk.SoftKey("Go", tone, is_dark=False)
+    key.resize(key.sizeHint())
+    assert _render(key).pixelColor(4, key.height() // 2).name() == getattr(t, face).name()
+    with pytest.raises(ValueError):
+        tk.SoftKey("Go", "nope")
+
+
+def test_disabled_play_key_takes_the_off_colours(qapp):
+    t = tk.tokens(False)
+    key = tk.SoftKey("Select a Toon", "play", "play", is_dark=False)
+    key.setEnabled(False)
+    key.resize(key.sizeHint())
+    assert _render(key).pixelColor(6, key.height() // 2).name() == t.off.name()
+
+
+def test_checkable_key_toggles(qapp):
+    key = tk.SoftKey("Follow")
+    key.setCheckable(True)
+    seen = []
+    key.toggled.connect(seen.append)
+    key.click()
+    key.click()
+    assert seen == [True, False]
+
+
+def test_bleed_gives_room_and_gives_it_back(qapp):
+    host = _host(qapp)
+    key = tk.SoftKey("Browse", parent=host)
+    key.setGeometry(40, 40, 90, 37)
+    key.show()
+    before = key.geometry()
+    key.bleed(4)
+    assert key.geometry() == before.adjusted(-4, -4, 4, 4)
+    assert key.box() == QRectF(4, 4, 90, 37)
+    key.end_bleed()
+    assert key.geometry() == before and key.box() == QRectF(0, 0, 90, 37)
+    key.bleed(4)
+    key.setGeometry(10, 10, 90, 37)             # a layout placed it meanwhile
+    assert key.box() == QRectF(0, 0, 90, 37)
+    key.end_bleed()
+    assert key.geometry().topLeft() == QPoint(10, 10)
+    host.close()
+
+
+def test_add_key_clicks(qapp):
+    key = tk.AddKey("New keyset")
+    key.resize(300, 44)
+    clicks = []
+    key.clicked.connect(lambda: clicks.append(1))
+    QTest.mouseClick(key, Qt.LeftButton)
+    _key(key, Qt.Key_Return)
+    assert clicks == [1, 1] and key.sizeHint().height() == 44
+
+
+# ── switch and slider ───────────────────────────────────────────────────
+def test_switch_size_toggle_and_keyboard(qapp, dark):
+    sw = tk.Switch(False, T.CATEGORY["features"], is_dark=dark)
+    assert (sw.sizeHint().width(), sw.sizeHint().height()) == (52, 32)
+    sw.resize(sw.sizeHint())
+    seen = []
+    sw.toggled.connect(seen.append)
+    QTest.mouseClick(sw, Qt.LeftButton)
+    assert sw.isChecked() and seen == [True]
+    _key(sw, Qt.Key_Space)
+    assert not sw.isChecked() and seen == [True, False]
+    sw.setChecked(True)
+    assert seen == [True, False, True]
+    sw.blockSignals(True)
+    sw.setChecked(False)                         # the silent revert the consent uses
+    sw.blockSignals(False)
+    assert not sw.isChecked() and seen == [True, False, True]
+
+
+def test_switch_paints_off_and_accent(qapp, dark):
+    t = tk.tokens(dark)
+    sw = tk.Switch(False, "#b03064", is_dark=dark)
+    sw.resize(sw.sizeHint())
+    off = _render(sw)
+    assert off.pixelColor(40, 15).name() == t.off.name()
+    assert off.pixelColor(26, 0).name() == t.offd.name()
+    assert off.pixelColor(15, 13).name() == t.knob.name()
+    sw.setChecked(True)
+    on = _render(sw)
+    assert on.pixelColor(12, 15).name() == "#b03064"
+    assert on.pixelColor(26, 0).name() == T.switch_edge("#b03064").name()
+    assert on.pixelColor(37, 13).name() == t.knob.name()
+    assert on.pixelColor(26, 31).name() == T.switch_edge("#b03064").name()   # the 2 px lip
+
+
+def test_slider_drag_keys_and_signals(qapp):
+    s = tk.Slider(50, 20, 100, step=5)
+    s.resize(s.sizeHint())
+    changed, committed = [], []
+    s.value_changed.connect(changed.append)
+    s.value_committed.connect(committed.append)
+    _key(s, Qt.Key_Right)
+    assert s.value() == 55 and changed == [55] and committed == [55]
+    _key(s, Qt.Key_Home)
+    _key(s, Qt.Key_End)
+    assert s.value() == 100 and committed[-2:] == [20, 100]
+    _key(s, Qt.Key_Right)                        # already at the end: nothing fires
+    assert committed[-1] == 100 and len(committed) == 3
+    QTest.mousePress(s, Qt.LeftButton, pos=QPoint(0, 15))
+    assert s.value() == 20
+    QTest.mouseRelease(s, Qt.LeftButton, pos=QPoint(0, 15))
+    assert committed[-1] == 20
+    s.setValue(70)                               # silent
+    assert s.value() == 70 and changed[-1] == 20
+
+
+# ── segmented and option picker ─────────────────────────────────────────
+def test_segmented_picks_and_sets_silently(qapp, dark):
+    host = _host(qapp)
+    seg = tk.Segmented(["System", "Light", "Dark"], 0, parent=host, is_dark=dark)
+    seg.setGeometry(10, 10, seg.sizeHint().width(), seg.sizeHint().height())
+    seg.show()
+    seen = []
+    seg.index_changed.connect(seen.append)
+    seg.setCurrentIndex(2)
+    assert seg.currentIndex() == 2 and seen == []
+    assert [k.is_on() for k in seg.keys()] == [False, False, True]
+    QTest.mouseClick(seg.keys()[1], Qt.LeftButton)
+    assert seg.currentIndex() == 1 and seen == [1]
+    QTest.mouseClick(seg.keys()[1], Qt.LeftButton)          # already picked
+    assert seen == [1]
+    assert seg.options() == ["System", "Light", "Dark"]
+    host.close()
+
+
+def test_segmented_wraps_and_knows_when_it_wants_a_line(qapp):
+    labels = ["Rapid Fire", "1 sec", "5 sec", "10 sec", "30 sec", "1 min", "3 min", "5 min"]
+    seg = tk.Segmented(labels, 4)
+    assert seg.prefers_full_row()
+    assert not tk.Segmented(["Jump", "Open / Close Book", "Move Forward"]).prefers_full_row()
+    one = seg.heightForWidth(2000)
+    two = seg.heightForWidth(440)
+    assert one == 37 and two == 37 + 34 + 6      # second line: 6 px below the first face
+    _lay(qapp, seg, 440, two)
+    ys = sorted({k.y() for k in seg.keys()})
+    assert ys == [0, 40]
+    row = [k for k in seg.keys() if k.y() == 0]
+    assert row[1].x() - (row[0].x() + row[0].width()) == 6
+
+
+def test_option_picker(qapp, dark):
+    items = [("focused", "Focused toon only", "Chat affects only the toon you are playing"),
+             ("all", "All toons", "Mirror chat to every active toon"),
+             ("keyset", "Keyset dynamic", "Mirror to toons on the default keyset"),
+             ("per_toon", "Per-toon", "Pick the toons one by one")]
+    host = _host(qapp)
+    pick = tk.OptionPicker(items, "all", parent=host, is_dark=dark)
+    pick.setGeometry(0, 0, 460, pick.heightForWidth(460))
+    pick.show()
+    seen = []
+    pick.value_changed.connect(seen.append)
+    assert pick.value() == "all"
+    pick.set_value("keyset")
+    assert pick.value() == "keyset" and seen == []
+    pick.set_value("nonsense")
+    assert pick.value() == "keyset"
+    QTest.mouseClick(pick.keys()[3], Qt.LeftButton)
+    assert pick.value() == "per_toon" and seen == ["per_toon"]
+    a, b, c, d = pick.keys()
+    assert a.y() == b.y() and a.height() == b.height() and c.y() > a.y()
+    assert b.x() - (a.x() + a.width()) == 8
+    host.close()
+
+
+# ── plate and sticker ───────────────────────────────────────────────────
+def test_plate_box_and_tones(qapp, dark):
+    plate = tk.Plate("Features", is_dark=dark)
+    box = plate.box_size()
+    assert box.height() == 30 + 3 + 5            # 26 px at line-height 1.15, padding 3 / 5
+    assert plate.sizeHint().width() > box.width() and plate.sizeHint().height() > box.height()
+    plate.resize(plate.sizeHint())
+    o = plate.box_origin()
+    img = _render(plate)
+    mid = img.pixelColor(o.x() + 4, o.y() + round(box.height() / 2))
+    assert mid.name() == tk.tokens(dark).plate.name()
+    hero = tk.Plate("Flossbud", 28, tone="hero", is_dark=dark)
+    hero.resize(hero.sizeHint())
+    ho = hero.box_origin()
+    assert _render(hero).pixelColor(ho.x() + 4, ho.y() + 18).name() == \
+        tk.tokens(dark).plate_hero.name()
+    plate.set_max_width(60)
+    assert plate.box_size().width() == 60
+
+
+def test_sticker_states(qapp, dark):
+    st = tk.Sticker(is_dark=dark)
+    assert st.is_empty()
+    st.set_head(asset_path("toons/t1-head.png"), (138, 0, 235, 341))
+    assert not st.is_empty()
+    st.resize(st.sizeHint())
+    img = _render(st)
+    o = st.box_origin()
+    assert img.pixelColor(o.x() + 50, o.y() + 60).alpha() == 255
+    st.pop_in()
+    st.bop()
+    from utils.toonkit.plate import HEAD_POP
+    assert st._state == pytest.approx(HEAD_POP.end())
+    st.set_warning()
+    assert not st.is_empty()
+    warn = _render(st)
+    assert warn.pixelColor(o.x() + 50, o.y() + 70).alpha() == 255
+
+
+# ── rows ────────────────────────────────────────────────────────────────
+def test_row_layout_control_on_the_right(qapp, dark):
+    row = tk.Row("Click Sync", "Mirrors your clicks to your other toons. Works when the "
+                 "windows have matching proportions.", is_dark=dark)
+    sw = tk.Switch(True, is_dark=dark)
+    row.set_control(sw)
+    _lay(qapp, row, 460)
+    assert sw.geometry().right() == 459
+    assert row.control_widget is sw
+    assert row.height_for(460) < row.height_for(260)         # the text wraps more when narrow
+    assert row.label_widget.text() == "Click Sync"
+    row.helper_widget.setText("Short.")
+    assert row.description() == "Short."
+    row.label_widget.setText("Verbose logging")
+    assert row.title() == "Verbose logging"
+
+
+def test_row_gives_long_segments_their_own_line(qapp):
+    labels = ["Rapid Fire", "1 sec", "5 sec", "10 sec", "30 sec", "1 min", "3 min", "5 min"]
+    wide = tk.Row("Interval", sub=True)
+    seg = tk.Segmented(labels, 4)
+    wide.set_control(seg)
+    _lay(qapp, wide, 440)
+    assert seg.x() == 0 and seg.width() == 440 and seg.y() > 17
+    short = tk.Row("Action", sub=True)
+    seg2 = tk.Segmented(["Jump", "Open / Close Book", "Move Forward"])
+    short.set_control(seg2)
+    _lay(qapp, short, 460)
+    assert seg2.geometry().right() == 459 and seg2.y() < 17
+
+
+def test_row_disabled_dims_to_42_percent_and_stops_input(qapp):
+    row = tk.Row("Action", sub=True)
+    seg = tk.Segmented(["Jump", "Book"])
+    row.set_control(seg)
+    row.set_row_disabled(True)
+    assert row.is_row_disabled() and not seg.isEnabled()
+    assert row.fade() == pytest.approx(T.DIM) and seg.keys()[0].fade() == pytest.approx(T.DIM)
+    row.set_row_disabled(False)
+    assert seg.isEnabled() and seg.keys()[0].fade() == 1.0
+
+
+def test_dim_and_fade_multiply(qapp):
+    row = tk.Row("Action")
+    row.set_dim(0.42)
+    row.set_fade(0.5)
+    assert row.fade() == pytest.approx(0.21)
+    row.set_fade(1.0)
+    assert row.fade() == pytest.approx(0.42)
+
+
+def test_row_stack_stacks_and_follows_visibility(qapp):
+    host = _host(qapp)
+    stack = tk.RowStack(parent=host)
+    a, b = tk.Row("One", "First."), tk.Row("Two", "Second.")
+    stack.add(a)
+    stack.add(b)
+    stack.setGeometry(0, 0, 400, 300)
+    stack.show()
+    qapp.processEvents()
+    assert a.y() == 0 and b.y() == a.height() and a.width() == 400
+    full = stack.height_for(400)
+    b.hide()
+    qapp.processEvents()
+    assert stack.height_for(400) == full - b.height_for(400)
+    assert stack.minimumHeight() == stack.height_for(400)
+    host.close()
+
+
+def test_sub_rows_indent(qapp):
+    sub = tk.SubRows()
+    r = tk.Row("Action", sub=True)
+    sub.add(r)
+    _lay(qapp, sub, 400)
+    assert r.x() == 8 + 3 + 14 and r.width() == 400 - 25
+    sub.set_off(True, animate=False)
+    assert r.is_row_disabled()
+
+
+# ── page, tabs, sheet ───────────────────────────────────────────────────
+def _settings_frame(dark):
+    frame = tk.SheetFrame("Settings", is_dark=dark)
+    keys = [("features", "Features"), ("strips", "Float strips"), ("logs", "Logs")]
+    frame.set_tabs([tk.Tab(k, label, T.CATEGORY[k], small=k == "logs", gap_before=k == "logs")
+                    for k, label in keys])
+    for k, label in keys:
+        page = tk.Page(label, "About " + label, is_dark=dark)
+        row = tk.Row("A row", "With a switch.", is_dark=dark)
+        row.set_control(tk.Switch(False, is_dark=dark))
+        page.add(row)
+        frame.add_page(k, page)
+    return frame
+
+
+def test_page_paper_and_lip(qapp, dark):
+    t = tk.tokens(dark)
+    page = tk.Page("Features", "Extras that run while you play.", is_dark=dark)
+    page.resize(504, 400)
+    img = _render(page)
+    assert img.pixelColor(250, 200).name() == t.paper.name()
+    assert img.pixelColor(250, 399).name() == t.lip.name()          # the 6 px lip
+    assert img.pixelColor(250, 393).name() == t.paper.name()
+    assert img.pixelColor(1, 1).name() != t.paper.name()            # rounded corner
+    assert page.radius() == (8, 24, 24, 24)
+    assert tk.Page("x", tabbed=False).radius() == 24
+
+
+def test_tab_column_sizes_and_selection(qapp):
+    tabs = tk.TabColumn([tk.Tab("a", "Features", "#ff9500"), tk.Tab("b", "Sites", "#b03064"),
+                         tk.Tab("c", "Logs", "#8749E0", small=True, gap_before=True)])
+    tabs.resize(128, 300)
+    a, b, c = (tabs.key_widget(k) for k in "abc")
+    assert tabs.current() == "a" and a.is_on() and not b.is_on()
+    assert a.shape_rect().width() == 128 and b.shape_rect().width() == 114
+    assert (a.height(), c.height()) == (42, 36)
+    assert a.y() == 20 and b.y() == 20 + 42 + 6 and c.y() == b.y() + 42 + 6 + 14
+    seen = []
+    tabs.changed.connect(seen.append)
+    tabs.set_current("b")
+    assert seen == [] and tabs.current() == "b"
+    QTest.mouseClick(c, Qt.LeftButton)
+    assert seen == ["c"] and c.is_on() and not b.is_on()
+    _key(a, Qt.Key_Return)
+    assert seen == ["c", "a"]
+
+
+def test_sheet_frame_switches_pages_and_joins_the_tab(qapp, dark):
+    frame = _settings_frame(dark)
+    frame.resize(664, 748 + 8)
+    seen = []
+    frame.page_changed.connect(seen.append)
+    assert frame.current() == "features" and frame.page().isVisibleTo(frame)
+    QTest.mouseClick(frame.tabs.key_widget("strips"), Qt.LeftButton)
+    assert frame.current() == "strips" and seen == ["strips"]
+    assert frame.page("features").isHidden() and not frame.page("strips").isHidden()
+    frame.show_page("logs")
+    assert frame.tabs.current() == "logs" and seen == ["strips"]    # silent
+    page = frame.page_rect()
+    assert page.x() == 16 + 128 and page.y() == 54
+    assert frame.tabs.geometry().right() + 1 == page.x()            # the tab meets the page
+    assert page.right() + 1 == 664 - 16
+
+
+def test_sheet_host_geometry_open_close_and_escape(qapp, dark):
+    win = _host(qapp, 852, 830)
+    opener = tk.SoftKey("Settings", "paper", "nav", parent=win)
+    opener.move(16, 62)
+    opener.show()
+    win.activateWindow()
+    opener.setFocus()
+    host = tk.SheetHost(win, is_dark=dark)
+    frame = _settings_frame(dark)
+    opened, closed, finished = [], [], []
+    host.opened.connect(opened.append)
+    host.closed.connect(closed.append)
+    host.finished.connect(lambda: finished.append(1))
+    host.open(frame, opener=opener)
+    qapp.processEvents()
+    assert host.is_open() and host.current() is frame and opened == [frame]
+    assert host.geometry() == win.rect()
+    r = frame.geometry()
+    assert (r.width(), r.height()) == (664, 830 - 82 + 8)
+    assert r.x() == (852 - 664) // 2 and r.y() == 41
+    img = _render(win)
+    scrimmed = img.pixelColor(20, 400)
+    assert scrimmed.name() != "#000000" and scrimmed.blue() > scrimmed.red()
+    _key(host, Qt.Key_Escape)
+    assert not host.is_open() and closed == [frame] and finished == [1]
+    assert host.isHidden()
+    assert host.close() is False
+    win.close()
+
+
+def test_sheet_host_returns_focus_and_keeps_tab_inside(qapp):
+    win = _host(qapp, 852, 830)
+    opener = tk.SoftKey("Settings", "paper", "nav", parent=win)
+    other = tk.SoftKey("Accounts", "paper", "nav", parent=win)
+    opener.move(16, 62)
+    other.move(140, 62)
+    opener.show()
+    other.show()
+    win.activateWindow()
+    qapp.processEvents()
+    opener.setFocus()
+    if qapp.focusWidget() is not opener:
+        pytest.skip("this platform gives no keyboard focus to a test window")
+    host = tk.SheetHost(win)
+    frame = _settings_frame(False)
+    host.open(frame)
+    assert qapp.focusWidget() is frame.close_key
+    seen = set()
+    for _ in range(12):
+        host.focusNextPrevChild(True)
+        w = qapp.focusWidget()
+        assert frame.isAncestorOf(w), w
+        seen.add(w)
+    assert len(seen) >= 4 and other not in seen
+    host.close()
+    assert qapp.focusWidget() is opener
+    win.close()
+
+
+def test_scrim_click_closes(qapp):
+    win = _host(qapp, 852, 830)
+    host = tk.SheetHost(win)
+    host.open(_settings_frame(False))
+    QTest.mouseClick(host.scrim, Qt.LeftButton, pos=QPoint(10, 10))
+    assert not host.is_open()
+    win.close()
+
+
+def test_theme_reaches_everything_in_a_frame(qapp):
+    frame = _settings_frame(False)
+    frame.apply_theme(True)
+    kids = frame.findChildren(tk.ToonWidget)
+    assert kids and all(k.is_dark for k in kids)
+    assert frame.t is tk.tokens(True)
+
+
+def test_children_inherit_the_theme_of_their_parent(qapp):
+    page = tk.Page("x", is_dark=True)
+    assert tk.SoftKey("k", parent=page).is_dark is True
+    assert tk.Row("r", parent=tk.Page("y", is_dark=False)).is_dark is False
+
+
+# ── focus ring ──────────────────────────────────────────────────────────
+def test_focus_ring_for_keyboard_focus_only(qapp):
+    win = _host(qapp)
+    a = tk.SoftKey("One", parent=win)
+    b = tk.SoftKey("Two", parent=win)
+    a.setGeometry(20, 20, 80, 37)
+    b.setGeometry(120, 20, 80, 37)
+    a.show()
+    b.show()
+    win.activateWindow()
+    qapp.processEvents()
+    a.setFocus(Qt.MouseFocusReason)
+    if qapp.focusWidget() is not a:
+        pytest.skip("this platform gives no keyboard focus to a test window")
+    assert not tk.FocusRing.showing_for(a)
+    b.setFocus(Qt.TabFocusReason)
+    assert tk.FocusRing.showing_for(b)
+    ring = next(r for r in tk.FocusRing._rings.values() if r._target is b)
+    assert ring.geometry().contains(b.geometry().adjusted(0, 0, 0, -3))
+    assert ring.geometry().left() == 120 - 5
+    QTest.mousePress(b, Qt.LeftButton)
+    assert not tk.FocusRing.showing_for(b)
+    win.close()
+
+
+# ── toast and stamp ─────────────────────────────────────────────────────
+def test_toast_sits_at_the_bottom_centre(qapp, dark):
+    win = _host(qapp, 852, 830)
+    toast = tk.Toast.show_in(win, "Hover hints are off.", is_dark=dark)
+    assert toast.isVisible() and toast.text() == "Hover hints are off."
+    assert tk.Toast.show_in(win, "Again.") is toast
+    pill = toast._pill().translated(QPointF(toast.pos()))
+    assert abs(pill.center().x() - 426) <= 1
+    assert round(830 - pill.bottom()) == 26
+    toast.dismiss()
+    assert toast.isHidden()
+    win.close()
+
+
+def test_look_stamp(qapp, monkeypatch):
+    monkeypatch.setattr(tk.look, "_surfaces", [])
+    assert tk.look.stamp(False) == "[Look] toon fonts=ok theme=light motion=on surfaces=none"
+    tk.look.register("settings")
+    tk.look.register("settings")
+    tk.look.register("keysets")
+    monkeypatch.setattr(app_motion, "is_reduced", lambda: True)
+    assert tk.look.stamp(True) == (
+        "[Look] toon fonts=ok theme=dark motion=reduced surfaces=settings,keysets")
+    monkeypatch.setattr(tk.fonts, "_missing", ["ToonInter-Bold.ttf"])
+    assert "fonts=missing:ToonInter-Bold.ttf" in tk.look.stamp(True)
+
+
+def test_icons_all_draw(qapp):
+    img = QImage(24, 24, QImage.Format_ARGB32_Premultiplied)
+    for name in tk.icons.names():
+        img.fill(Qt.transparent)
+        p = QPainter(img)
+        tk.icons.paint(p, name, QRectF(0, 0, 24, 24), "#0b3d7a")
+        p.end()
+        assert any(img.pixelColor(x, y).alpha() for x in range(24) for y in range(24)), name
+
+
+def test_a_real_start_prints_the_look_line_once(tmp_path):
+    """The running-code proof a live check begins with: `main.py --self-check`
+    in a fresh interpreter prints one [Look] line, with the fonts loaded."""
+    import subprocess
+    import sys
+    (tmp_path / "home").mkdir()
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen", TTMT_NO_VENV_REEXEC="1",
+               TTMT_CONFIG_DIR=str(tmp_path / "config"), HOME=str(tmp_path / "home"))
+    env.pop("TTMT_GRANDSTAND", None)
+    env.pop("TTMT_NEXT_UI", None)
+    proc = subprocess.run([sys.executable, "main.py", "--self-check"], cwd=ROOT, env=env,
+                          capture_output=True, text=True, timeout=120)
+    out = proc.stdout + proc.stderr
+    assert proc.returncode == 0, out[-2000:]
+    lines = [line for line in out.splitlines() if line.startswith("[Look] ")]
+    assert len(lines) == 1, out[-2000:]
+    assert re.fullmatch(r"\[Look\] toon fonts=ok theme=(light|dark) motion=(on|reduced) "
+                        r"surfaces=[a-z_,]+", lines[0]), lines[0]
