@@ -1028,3 +1028,28 @@ def test_sub_rows_tuck_two_pixels_under_their_parent(qapp):
     lone.add(tk.SubRows(is_dark=False))
     assert lone.items()[0].y() == 0                  # nothing above: nothing to tuck under
     host.close()
+
+
+@pytest.mark.parametrize("vertical", [True, False])
+def test_add_key_with_no_label_centres_its_plus(qapp, vertical):
+    """The launcher's add tile is a dashed key with only a plus: the plus is
+    in the middle, with no room kept for a label."""
+    key = tk.AddKey("", radius=20, vertical=vertical, is_dark=False)
+    key.setFixedSize(60, 150) if vertical else key.setFixedSize(200, 44)
+    img = key.grab().toImage()
+    ink = tk.tokens(False).ktx
+    w, h = img.width(), img.height()
+    xs, ys = [], []
+    for y in range(8, h - 8):                      # inside the dashed outline
+        for x in range(8, w - 8):
+            c = img.pixelColor(x, y)
+            if abs(c.red() - ink.red()) + abs(c.green() - ink.green()) \
+                    + abs(c.blue() - ink.blue()) < 60:
+                xs.append(x)
+                ys.append(y)
+    assert xs, "no plus painted"
+    assert abs((min(xs) + max(xs)) / 2.0 - (w - 1) / 2.0) <= 1.0
+    assert abs((min(ys) + max(ys)) / 2.0 - (h - 1) / 2.0) <= 1.0
+    assert max(xs) - min(xs) <= 20 and max(ys) - min(ys) <= 20
+    if not vertical:
+        assert tk.AddKey("").sizeHint().width() == 43
