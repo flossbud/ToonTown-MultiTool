@@ -14,6 +14,10 @@ silently in the existing install's mode, reopen the app, finish once its
 window is on screen.
 Uninstall: run the uninstaller silently, sweep its shortcuts, remove the
 user data when asked.
+Glow-up (the updater window, glowup.py): as Update, but the window decides
+when (Update now), Cancel works for as long as Setup is still copying, and
+the window reopens the app itself. Its last line gives the copy's measured
+share of the run ("split=") and the longest time the progress stood still.
 """
 from __future__ import annotations
 
@@ -31,7 +35,7 @@ from PySide6.QtCore import QCoreApplication, QTimer
 
 from utils.rollcall import protocol as P
 from utils.rollcall.engine import (
-    INDETERMINATE, INSTALL_STEPS, REMOVE_STEPS, UPDATE_STEPS, Engine, Failure,
+    GLOWUP_CLOSING, GLOWUP_INSTALLING, GLOWUP_UNPACKING, INDETERMINATE, Engine, Failure,
     Flavor, InstallOptions, Installed,
 )
 
@@ -371,6 +375,7 @@ class InnoEngine(Engine):
         self._reopen_launched = False
         self._step_sent = (-1, -2.0)
         self._wrote_ready = False
+        self._glow = _GlowRun()
         self.log(f"engine inno {mode}: {flavor.app_name} {flavor.version} build {flavor.build}"
                  f" ({flavor.channel}) setup={setup_path or '-'}")
         if mode != "update":
@@ -620,6 +625,11 @@ class InnoEngine(Engine):
         self._emit(step, fraction)
 
     def can_cancel(self) -> bool:
+        if self._phase == "glow-setup":
+            # Up to the last file: Setup raises at the next file, Inno removes
+            # what was copied and the old folder is renamed back.
+            return (not self._cancel_asked and not self._state.installed
+                    and self._state.step < INSTALL_STEP_SHORTCUTS)
         if self._mode != "install" or self._upgrade or self._cancel_asked:
             return False
         if self._phase != "setup":
@@ -919,6 +929,158 @@ class InnoEngine(Engine):
             body=f"The update is installed. Open {self._flavor.short_name} from the Start Menu.",
             log_path=self._log_path, previous_intact=False))
 
+    # Glow-up ----------------------------------------------------------------
+
+    def glow_update(self, wait_for_app: bool = False) -> None:
+        self._cancel_asked = False
+        self._upgrade = True
+        self._last_failure = None
+        self._step_sent = (-1, -2.0)
+        self._glow = _GlowRun()
+        record = self._install_record(refresh=True)
+        self._started = time.monotonic()
+        self._closing = None
+        self.log(f"glowup {self.previous_version() or (record.version if record else '?')} -> "
+                 f"{self._flavor.version}; install "
+                 f"{record.directory if record else 'not found'}"
+                 f"{'; waiting for the app to quit' if wait_for_app else ''}")
+        if wait_for_app:
+            self._write_ready(P.READY_UP)       # the app quits once it reads this
+            self._emit(GLOWUP_CLOSING, INDETERMINATE)
+            self._set_phase("glow-wait-app")
+            self._ensure_timer()
+            return
+        self._emit(GLOWUP_CLOSING, 1.0)
+        self._start_glow_setup()
+
+    def _follow_glow_wait_app(self) -> None:
+        if self._app_gone():
+            self._closing = None
+            self._emit(GLOWUP_CLOSING, 1.0)
+            self._start_glow_setup()
+            return
+        waited = time.monotonic() - self._phase_started
+        if waited > APP_QUIT_WAIT_S and self._closing is None:
+            self.log("the app has not quit on its own: asking it")
+            self._closing = _Closer(self, self._app_exe())
+            self._closing.done.connect_to(self._on_glow_closer_done)
+
+    def _on_glow_closer_done(self, closed: bool) -> None:
+        if self._phase != "glow-wait-app":
+            return
+        self._closing = None
+        if closed or self._app_gone():
+            self._emit(GLOWUP_CLOSING, 1.0)
+            self._start_glow_setup()
+            return
+        self._fail(Failure(
+            step=GLOWUP_CLOSING, headline="The update didn’t finish.",
+            body=f"{self._flavor.short_name} didn't close, so nothing was changed.",
+            log_path=self._log_path, previous_intact=True))
+
+    def _start_glow_setup(self) -> None:
+        record = self._install_record(refresh=True)
+        if record is None:
+            # The window never offers this; the Updater never installs fresh.
+            self._fail(Failure(
+                step=GLOWUP_UNPACKING, headline="The update didn’t finish.",
+                body=f"{self._flavor.short_name} isn't installed on this PC.",
+                log_path=self._log_path, previous_intact=True))
+            return
+        self._new_run_dir("glowup")
+        args = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART",
+                "/ALLUSERS" if record.all_users else "/CURRENTUSER", f"/DIR={record.directory}",
+                f"/LOG={self._setup_log}", f"/RCPROGRESS={self._progress}"]
+        if self._test_fail_at >= 0:
+            args.append(f"/RCTESTFAIL={self._test_fail_at}")
+        self._glow.directory = record.directory
+        self._emit(GLOWUP_UNPACKING, INDETERMINATE)
+        if not self._start_setup(args):
+            self._fail(Failure(
+                step=GLOWUP_UNPACKING, headline="The update didn’t finish.",
+                body="Windows didn't start Setup, so nothing was changed.",
+                detail=self._setup, log_path=self._log_path, previous_intact=True))
+            return
+        self._glow.setup_started = time.monotonic()
+        self._set_phase("glow-setup")
+        self._ensure_timer()
+
+    def _glow_emit(self, step: int, fraction: float) -> None:
+        before = self._step_sent
+        self._emit(step, fraction)
+        if self._step_sent != before:
+            self._glow.moved(step, fraction, self._state.hello)
+
+    def _follow_glow_setup(self) -> None:
+        for line in self._reader.read() if self._reader else []:
+            self._state.apply(line)
+        s = self._state
+        g = self._glow
+        if s.hello:
+            g.working()
+        if (self._test_cancel_at >= 0 and not self._cancel_asked and s.step == INSTALL_STEP_COPY
+                and s.permille >= self._test_cancel_at and self.can_cancel()):
+            self.log(f"test: stopping the update at {s.permille}")
+            self.cancel()
+        if s.backup == "ok" and g.old_files < 0:
+            g.old_files = max(1, self._m.count_files(s.backup_dir))
+        if s.installed or s.step >= INSTALL_STEP_SHORTCUTS:
+            if g.copy_done <= 0.0:
+                g.copy_done = time.monotonic()
+            self._glow_emit(GLOWUP_INSTALLING, 1.0 if s.installed else self._glow_cleared())
+        elif s.step == INSTALL_STEP_COPY:
+            self._glow_emit(GLOWUP_UNPACKING, s.permille / 1000.0)
+        else:
+            self._glow_emit(GLOWUP_UNPACKING, INDETERMINATE)
+        code = self._proc.poll() if self._proc is not None else 0
+        if code is None:
+            if (self._cancel_asked and
+                    time.monotonic() - self._phase_started > SETUP_CANCEL_GRACE_S):
+                self.log("setup did not stop in time")
+            return
+        for line in self._reader.read() if self._reader else []:
+            self._state.apply(line)
+        self.log(f"setup exited with {code}; {self._summary()}")
+        self._glow_setup_exited(code)
+
+    def _glow_cleared(self) -> float:
+        """Phase 5: the old version's files going (RcDropBackup renames the
+        backup to <app>.removing, then deletes it)."""
+        g = self._glow
+        if g.old_files <= 0 or not g.directory:
+            return INDETERMINATE
+        backup = self._state.backup_dir or (g.directory + P.BACKUP_SUFFIX)
+        left = self._m.count_files(g.directory + P.TRASH_SUFFIX) + self._m.count_files(backup)
+        return max(0.0, min(0.99, 1.0 - left / g.old_files))
+
+    def _glow_setup_exited(self, code: int) -> None:
+        s = self._state
+        self.log("glowup run: " + self._glow.summary(time.monotonic()))
+        if code == P.SETUP_OK and s.installed:
+            # A cancel that lost the race to the last file ends here too: the
+            # update is in, and Done is true.
+            self._glow_emit(GLOWUP_INSTALLING, 1.0)
+            self._finish()
+            return
+        if not s.hello and code == P.SETUP_CANCELLED_BEFORE_INSTALL:
+            self.log("setup never started its install: the administrator prompt was declined")
+            self._cancelled()
+            return
+        intact = previous_intact(s, True)
+        if self._cancel_asked and (s.cancelled or not s.installed) and intact:
+            self._cancelled()
+            return
+        error_code, message = read_setup_error(self._read_log())
+        detail = message
+        if error_code:
+            detail = f"{message} · {hresult(error_code)}" if message else hresult(error_code)
+        step = GLOWUP_INSTALLING if s.step >= INSTALL_STEP_SHORTCUTS else GLOWUP_UNPACKING
+        self._fail(Failure(step=step, headline="The update didn’t finish.",
+                           body=("Nothing was changed." if intact and s.backup != "ok" else
+                                 "Your previous version is back. Nothing was lost." if intact
+                                 else f"Run the updater again to repair {self._flavor.short_name}."),
+                           detail=detail, log_path=self._setup_log, previous_intact=intact))
+
     # Uninstall --------------------------------------------------------------
 
     def uninstall(self, remove_user_data: bool) -> None:
@@ -1092,6 +1254,10 @@ class InnoEngine(Engine):
                 self._follow_update_setup()
             elif phase == "update-reopen":
                 self._follow_update_reopen()
+            elif phase == "glow-wait-app":
+                self._follow_glow_wait_app()
+            elif phase == "glow-setup":
+                self._follow_glow_setup()
             elif phase == "remove-close":
                 self._follow_remove_close()
             elif phase == "remove-files":
@@ -1110,6 +1276,56 @@ class InnoEngine(Engine):
                 body="The installer hit an unexpected error.", detail=str(error),
                 log_path=self._log_path,
                 previous_intact=previous_intact(self._state, self._upgrade)))
+
+
+class _GlowRun:
+    """What a Glow-up run measured: where the copy ends in time (the split
+    the window uses, glowup.SPLIT) and the longest the progress stood still
+    while Setup was working (from its hello line: before it, an
+    administrator prompt may be waiting on the player)."""
+
+    def __init__(self):
+        self.directory = ""
+        self.setup_started = 0.0
+        self.copy_done = 0.0
+        self.old_files = -1
+        self._last_move = 0.0
+        self._last_where = ""
+        self.still = 0.0
+        self.still_at = ""
+
+    def working(self) -> None:
+        """Setup said hello: from now on, the progress standing still counts."""
+        if self._last_move <= 0.0:
+            self._last_move = time.monotonic()
+            self._last_where = "setup starting"
+
+    def _gap(self, now: float, where: str) -> None:
+        if self._last_move > 0.0 and now - self._last_move > self.still:
+            self.still = now - self._last_move
+            self.still_at = f"after {self._last_where}, until {where}"
+
+    def moved(self, step: int, fraction: float, working: bool) -> None:
+        if not working or fraction < 0.0:
+            return
+        now = time.monotonic()
+        where = f"step {step} at {fraction:.3f}"
+        self._gap(now, where)
+        self._last_move = now
+        self._last_where = where
+
+    def summary(self, now: float) -> str:
+        if self.setup_started <= 0.0:
+            return "setup did not run"
+        self._gap(now, "setup exited")
+        total = max(0.001, now - self.setup_started)
+        parts = [f"setup {total:.1f} s"]
+        if self.copy_done > 0.0:
+            copy = self.copy_done - self.setup_started
+            parts.append(f"copy {copy:.1f} s, split={copy / total:.2f}")
+        parts.append(f"longest-still={self.still:.1f} s"
+                     + (f" ({self.still_at})" if self.still_at else ""))
+        return ", ".join(parts)
 
 
 class _Signal:

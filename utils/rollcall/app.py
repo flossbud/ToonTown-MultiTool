@@ -36,6 +36,29 @@ DEMOS = ("fresh", "upgrade", "same", "newer", "running", "fail",
          "unsure", "declined", "handoff", "stuck")
 DEFAULT_DEMO = {"glowup": "upgrade"}
 
+# The updater window (glowup.py) takes every update: the app's own "Restart &
+# update" (Setup passes --mode update) and Setup double-clicked over an OLDER
+# install (--mode install). False puts both back on the Roll Call update and
+# install windows, whose code stays until the design is settled.
+GLOWUP_FOR_UPDATES = True
+
+
+def window_for(mode: str, engine) -> tuple[str, bool]:
+    """(window, handoff) for Setup's --mode. The Updater exe passes glowup.
+    A same or newer install stays with the install window (Repair, Install
+    anyway); no install at all is a fresh install."""
+    if mode == "glowup":
+        return "glowup", False
+    if not GLOWUP_FOR_UPDATES:
+        return mode, False
+    if mode == "update":
+        return "glowup", True
+    if mode == "install":
+        from utils.rollcall.glowup import relation
+        if relation(engine.installed(), engine.flavor()) == "older":
+            return "glowup", False
+    return mode, False
+
 
 def log(message: str) -> None:
     """Print, and append to ttmt-rollcall.log in the temp directory: the
@@ -180,6 +203,7 @@ class AutoDriver:
 
     CLICK_MS = 700
     LINGER_MS = 1800
+    GLOWUP_DONE_MS = 4000        # glowup.DONE_OPEN_MS, then the app starting
 
     def __init__(self, app, window, mode: str, wipe: bool):
         from PySide6.QtCore import QTimer
@@ -210,10 +234,10 @@ class AutoDriver:
                 button.click()
         self._QTimer.singleShot(self.CLICK_MS, go)
 
-    def _exit(self, code: int) -> None:
+    def _exit(self, code: int, linger_ms: int = 0) -> None:
         self.exit_code = code
         log(f"auto: exit {code}")
-        self._QTimer.singleShot(self.LINGER_MS, lambda: self._app.exit(code))
+        self._QTimer.singleShot(linger_ms or self.LINGER_MS, lambda: self._app.exit(code))
 
     def _on_state(self, state: str) -> None:
         log(f"state: {state}")
@@ -256,7 +280,9 @@ class AutoDriver:
                 else:
                     self._click(("gold",))
             elif state == "done":
-                self._exit(EXIT_OK)
+                # Done opens the app after a moment and closes the window,
+                # which ends the program: give it that moment.
+                self._exit(EXIT_OK, linger_ms=self.GLOWUP_DONE_MS)
             elif state in ("absent", "current", "newer"):
                 self._exit(EXIT_OK)
 
@@ -308,31 +334,29 @@ def main(argv=None) -> int:
         if args.demo is not None:
             scenario = args.demo or DEFAULT_DEMO.get(args.mode, "fresh")
             engine, engine_name = _demo_engine(args.mode, scenario), "fake"
-        elif args.mode == "glowup":
-            # Milestone 1: the window runs on the timer engine only.
-            log("glowup: no real engine yet (use --demo)")
-            return EXIT_COULD_NOT_START
+            mode, handoff = args.mode, scenario == "handoff"
         else:
             from utils.rollcall.engine_inno import build_engine
             engine, engine_name = build_engine(args.mode, extra), "inno"
-            scenario = ""
-        window = build_window(args.mode, engine, engine_name=engine_name,
-                              handoff=scenario == "handoff",
+            mode, handoff = window_for(args.mode, engine)
+            if mode != args.mode:
+                log(f"{args.mode} run: the updater window takes it")
+        window = build_window(mode, engine, engine_name=engine_name, handoff=handoff,
                               toon=_toon_file(args.toon) if args.demo is not None else None)
     except Exception as error:  # noqa: BLE001
         import traceback
         log(f"could not start: {error}\n{traceback.format_exc()}")
         return EXIT_COULD_NOT_START
 
-    if args.mode != "glowup":     # the updater window stamps itself once it knows its toon
-        log(f"{args.mode} window, engine={engine_name}, {engine.flavor().version}")
+    if mode != "glowup":          # the updater window stamps itself once it knows its toon
+        log(f"{mode} window, engine={engine_name}, {engine.flavor().version}")
     shots = Shots(window, args.shots) if args.shots else None
-    driver = AutoDriver(app, window, args.mode, args.auto_wipe) if args.auto else None
+    driver = AutoDriver(app, window, mode, args.auto_wipe) if args.auto else None
     window.centre_on_screen()
     window.show()
     window.raise_()
     window.activateWindow()
-    if args.mode in ("update", "glowup"):
+    if mode in ("update", "glowup"):
         # On screen first; only then is the app asked to go.
         QTimer.singleShot(0, window.start)
     code = app.exec()

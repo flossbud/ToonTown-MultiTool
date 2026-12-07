@@ -690,3 +690,49 @@ def test_a_bad_image_from_the_pick_falls_back_in_the_window():
     assert window.pick.stamp == "default:bad-image"
     assert logs[0].endswith("toon=default:bad-image")
     assert window.figure(1.0) is not None
+
+
+# ── Which window takes a run (app.py) ──────────────────────────────────────
+
+@pytest.mark.parametrize("mode,installed,expected", [
+    ("glowup", None, ("glowup", False)),
+    ("glowup", OLD, ("glowup", False)),
+    ("update", OLD, ("glowup", True)),
+    ("install", OLD, ("glowup", False)),
+    ("install", None, ("install", False)),
+    ("install", Installed("v0.8.0-alpha.2", 412, "", False), ("install", False)),
+    ("install", Installed("v0.8.1", 460, "", False), ("install", False)),
+    ("uninstall", OLD, ("uninstall", False)),
+])
+def test_updates_go_to_the_updater_window(mode, installed, expected):
+    from utils.rollcall import app as rollcall_app
+    assert rollcall_app.window_for(mode, _engine(installed=installed)) == expected
+
+
+def test_the_switch_puts_updates_back(monkeypatch):
+    from utils.rollcall import app as rollcall_app
+    monkeypatch.setattr(rollcall_app, "GLOWUP_FOR_UPDATES", False)
+    assert rollcall_app.window_for("update", _engine()) == ("update", False)
+    assert rollcall_app.window_for("install", _engine()) == ("install", False)
+    assert rollcall_app.window_for("glowup", _engine()) == ("glowup", False)
+
+
+def test_the_handoff_runs_even_on_the_same_build():
+    """The app found this update and waits to be told to quit: no "already
+    on" stop."""
+    same = Installed("v0.8.0-alpha.2", 412, "C:\\x", False)
+    window = _window(_engine(installed=same, previous_version="v0.8.0-alpha.2"), handoff=True)
+    assert window.state == G.UNPACK
+
+
+def test_unattended_done_waits_for_the_app_to_open(qapp):
+    from utils.rollcall import app as rollcall_app
+    window = _ready()
+    driver = rollcall_app.AutoDriver(qapp, window, "glowup", False)
+    exits = []
+    driver._QTimer = type("T", (), {"singleShot": staticmethod(
+        lambda ms, fn: exits.append(ms))})
+    window.gold.click()
+    window.engine.finished.emit()
+    assert driver.exit_code == rollcall_app.EXIT_OK
+    assert exits[-1] > G.DONE_OPEN_MS

@@ -14,7 +14,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from utils.rollcall import engine_inno as E                          # noqa: E402
 from utils.rollcall import protocol as P                             # noqa: E402
-from utils.rollcall.engine import INDETERMINATE, Flavor, InstallOptions  # noqa: E402
+from utils.rollcall.engine import (                                  # noqa: E402
+    GLOWUP_CLOSING, GLOWUP_INSTALLING, GLOWUP_UNPACKING, INDETERMINATE, Flavor, InstallOptions,
+)
 
 FLAVOR = Flavor(app_name="ToonTown MultiTool", version="v0.8.0-alpha.2", build=412,
                 app_id="{D3B6B7EE-20F5-4D45-AD15-F772F3B1DCAC}",
@@ -58,6 +60,7 @@ class FakeMachine(E.Machine):
         self.rm_closes = False
         self.removed = []
         self.files_left = 0
+        self.counts = {}              # per folder; files_left for any other
         self.settings = {}
         self.deleted_keys = []
         os.environ["TTMT_CONFIG_DIR"] = str(tmp_path / "config")
@@ -78,7 +81,7 @@ class FakeMachine(E.Machine):
         return directory in self.admin_dirs
 
     def count_files(self, directory):
-        return self.files_left
+        return self.counts.get(directory, self.files_left)
 
     def app_pids(self, exe_path):
         return sorted(self.running)
@@ -573,6 +576,207 @@ def test_a_failed_update_that_could_not_restore_asks_for_a_repair(make, qapp, tm
     failure = last(events, "failed")[1]
     assert not failure.previous_intact
     assert failure.body == "Run the installer again to repair MultiTool."
+
+
+# ── Glow-up (the updater window's run) ─────────────────────────────────────
+
+BACKUP = RECORD.directory + P.BACKUP_SUFFIX
+TRASH = RECORD.directory + P.TRASH_SUFFIX
+
+
+class Clock:
+    def __init__(self):
+        self.t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    c = Clock()
+    monkeypatch.setattr(E.time, "monotonic", c)
+    return c
+
+
+def _glow(make, **kwargs):
+    kwargs.setdefault("record", RECORD)
+    engine, machine, events = make(mode="glowup", **kwargs)
+    return engine, machine, events
+
+
+def test_glowup_runs_setup_at_once_in_the_existing_mode(make, qapp):
+    engine, machine, events = _glow(make)
+    engine.glow_update()
+    assert steps(events)[:2] == [(GLOWUP_CLOSING, 1.0), (GLOWUP_UNPACKING, INDETERMINATE)]
+    setup = machine.started[-1]
+    assert "/CURRENTUSER" in setup.args and setup.arg("/DIR=") == RECORD.directory
+    assert not setup.arg("/TASKS=")                  # the existing choices stay
+    assert setup.arg("/RCPROGRESS=") and setup.arg("/LOG=")
+
+
+def test_glowup_maps_the_copy_onto_unpacking_and_the_cleanup_onto_installing(make, qapp):
+    engine, machine, events = _glow(make)
+    machine.counts = {BACKUP: 200}
+    engine.glow_update()
+    setup = machine.started[-1]
+    setup.say("hello 1 v 1 no", "step 0")
+    tick(engine, qapp)
+    assert steps(events)[-1] == (GLOWUP_UNPACKING, INDETERMINATE)
+    assert engine.can_cancel()
+    setup.say(f"backup ok {BACKUP}", "step 1", "progress 500")
+    tick(engine, qapp)
+    assert steps(events)[-1] == (GLOWUP_UNPACKING, 0.5)
+    assert engine.can_cancel()
+    # The last file is in: no more cancel. The old copy is renamed and goes.
+    machine.counts = {BACKUP: 0, TRASH: 150}
+    setup.say("step 2")
+    tick(engine, qapp)
+    assert steps(events)[-1] == (GLOWUP_INSTALLING, 0.25)
+    assert not engine.can_cancel()
+    machine.counts = {BACKUP: 0, TRASH: 0}
+    tick(engine, qapp)
+    assert steps(events)[-1] == (GLOWUP_INSTALLING, 0.99)
+    setup.say("installed", "end")
+    setup.code = 0
+    tick(engine, qapp)
+    assert steps(events)[-1] == (GLOWUP_INSTALLING, 1.0)
+    assert last(events, "finished") and machine.launched == []   # the window opens it
+
+
+def test_glowup_measures_the_split_and_the_longest_still(make, qapp, clock, tmp_path):
+    engine, machine, events = _glow(make)
+    engine.glow_update()
+    setup = machine.started[-1]
+    clock.t += 1.0                                   # an elevation prompt: not counted
+    setup.say("hello 1 v 1 no", "step 0")
+    tick(engine, qapp)
+    clock.t += 1.5                                   # Setup starting: counted
+    setup.say("backup ok X", "step 1", "progress 0")
+    tick(engine, qapp)
+    for permille in range(100, 1001, 100):
+        clock.t += 0.5
+        if permille == 600:
+            clock.t += 2.5                           # one big file
+        setup.say(f"progress {permille}")
+        tick(engine, qapp)
+    clock.t += 0.5
+    setup.say("step 2")
+    tick(engine, qapp)
+    clock.t += 1.0
+    setup.say("installed", "end")
+    setup.code = 0
+    tick(engine, qapp)
+    log = (tmp_path / "rollcall.log").read_text(encoding="utf-8")
+    # setup 1 + 1.5 + 5 + 2.5 + 0.5 + 1 = 11.5 s; the copy ends at 10.5 s.
+    assert "glowup run: setup 11.5 s, copy 10.5 s, split=0.91" in log
+    assert "longest-still=3.0 s (after step 1 at 0.500, until step 1 at 0.600)" in log
+
+
+def test_glowup_in_the_handoff_waits_for_the_app(make, qapp, tmp_path):
+    ready = tmp_path / "ready.txt"
+    engine, machine, events = make(mode="update", record=RECORD, ready_file=str(ready),
+                                   app_pid=4242, from_version="v0.8.0-alpha.1")
+    machine.alive = {4242}
+    engine.glow_update(wait_for_app=True)
+    assert P.read_ready(str(ready)) == P.READY_UP     # the app may quit now
+    assert steps(events) == [(GLOWUP_CLOSING, INDETERMINATE)]
+    assert not engine.can_cancel()
+    tick(engine, qapp)
+    assert not machine.started
+    machine.alive.clear()
+    tick(engine, qapp)
+    assert machine.started and steps(events)[1] == (GLOWUP_CLOSING, 1.0)
+
+
+def test_glowup_cancel_during_the_copy_puts_the_old_version_back(make, qapp):
+    engine, machine, events = _glow(make)
+    engine.glow_update()
+    setup = machine.started[-1]
+    setup.say("hello 1 v 1 no", "step 0", "backup ok X", "step 1", "progress 300")
+    tick(engine, qapp)
+    engine.cancel()
+    assert os.path.exists(setup.arg("/RCPROGRESS=") + P.CANCEL_SUFFIX)
+    assert not engine.can_cancel()
+    setup.say("cancelled copying", "restored C:\\x", "end")
+    setup.code = P.SETUP_INSTALL_ABORTED
+    tick(engine, qapp)
+    assert last(events, "cancelled") and not last(events, "failed")
+
+
+def test_glowup_cancel_before_the_move(make, qapp):
+    engine, machine, events = _glow(make)
+    engine.glow_update()
+    setup = machine.started[-1]
+    setup.say("hello 1 v 1 no", "step 0")
+    tick(engine, qapp)
+    engine.cancel()
+    setup.say("cancelled before-install", "end")
+    setup.code = P.SETUP_INSTALL_ABORTED
+    tick(engine, qapp)
+    assert last(events, "cancelled")
+
+
+def test_glowup_a_cancel_that_loses_the_race_is_done(make, qapp):
+    engine, machine, events = _glow(make)
+    engine.glow_update()
+    setup = machine.started[-1]
+    setup.say("hello 1 v 1 no", "step 0", "backup ok X", "step 1", "progress 990")
+    tick(engine, qapp)
+    engine.cancel()
+    setup.say("step 2", "installed", "end")
+    setup.code = 0
+    tick(engine, qapp)
+    assert last(events, "finished") and not last(events, "cancelled")
+
+
+def test_glowup_a_cancel_whose_restore_failed_is_a_failure(make, qapp):
+    engine, machine, events = _glow(make)
+    engine.glow_update()
+    setup = machine.started[-1]
+    setup.say("hello 1 v 1 no", "step 0", "backup ok X", "step 1")
+    tick(engine, qapp)
+    engine.cancel()
+    setup.say("cancelled copying", "error restore X", "end")
+    setup.code = P.SETUP_INSTALL_ABORTED
+    tick(engine, qapp)
+    failure = last(events, "failed")[1]
+    assert not failure.previous_intact and not last(events, "cancelled")
+
+
+def test_glowup_a_declined_prompt_is_a_cancel(make, qapp):
+    engine, machine, events = _glow(make)
+    engine.glow_update()
+    machine.started[-1].code = P.SETUP_CANCELLED_BEFORE_INSTALL   # no hello line
+    tick(engine, qapp)
+    assert last(events, "cancelled")
+
+
+@pytest.mark.parametrize("lines, intact, body", [
+    (["backup ok X", "step 1", "error test-failure", "restored X"], True,
+     "Your previous version is back. Nothing was lost."),
+    (["error backup in-use D", "step 1"], True, "Nothing was changed."),
+    (["backup ok X", "step 1", "error restore X"], False,
+     "Run the updater again to repair MultiTool."),
+])
+def test_glowup_failures_say_whether_the_old_version_is_whole(make, qapp, lines, intact, body):
+    engine, machine, events = _glow(make)
+    engine.glow_update()
+    setup = machine.started[-1]
+    setup.say("hello 1 v 1 no", "step 0", *lines, "end")
+    setup.code = P.SETUP_INSTALL_ABORTED
+    tick(engine, qapp)
+    failure = last(events, "failed")[1]
+    assert failure.previous_intact is intact and failure.body == body
+    assert failure.step == GLOWUP_UNPACKING and failure.log_path == setup.arg("/LOG=")
+
+
+def test_glowup_never_installs_fresh(make, qapp):
+    engine, machine, events = _glow(make, record=None)
+    engine.glow_update()
+    assert not machine.started
+    failure = last(events, "failed")[1]
+    assert failure.previous_intact and "isn't installed" in failure.body
 
 
 # ── Uninstall ──────────────────────────────────────────────────────────────
