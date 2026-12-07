@@ -2262,6 +2262,8 @@ class LaunchTab(QWidget):
             for index, account_id in enumerate(delayed, start=1):
                 timer = QTimer(self)
                 timer.setSingleShot(True)
+                # A coarse timer may fire 5 % early (65 ms by the third toon).
+                timer.setTimerType(Qt.PreciseTimer)
                 last = index == len(targets) - 1
                 timer.timeout.connect(
                     lambda t=timer, g=game, a=account_id, fin=last:
