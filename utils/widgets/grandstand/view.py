@@ -40,6 +40,13 @@ STACK_MARGINS = (14, 14, 14, 16)
 STACK_GAP = 10
 ADVISORY_STACK_GAP = 8
 
+# The toon look (toon redesign handoff, demo-launcher.css .games .hero
+# .page): the hero 12 under the game keys, the roster page 18 under the
+# hero. Each piece's widget holds its own lip (4 and 6), so the layout gap
+# is the design's gap less the lip above it.
+TOON_HERO_GAP = 12 - 4
+TOON_PAGE_GAP = 18 - 6
+
 # Bumped by each milestone so a live validator can tell which build is running.
 MILESTONE = 1
 STAMP_PREFIX = "[Grandstand] view active"
@@ -177,9 +184,13 @@ class GrandstandView(QWidget):
     appearance_closed = Signal(str, str, str, bool)   # game, account id, toon, saved
     subject_toon_chosen = Signal(str, str, str)       # game, account_id, toon
 
-    def __init__(self, party, log=None, parent: QWidget | None = None) -> None:
+    def __init__(self, party, log=None, parent: QWidget | None = None,
+                 toon: bool = False) -> None:
         super().__init__(parent)
         self._log = log or (lambda _msg: None)
+        # The toon look (the launchpad window) builds the classes in
+        # grandstand/toon; the classic window keeps these.
+        self._toon = bool(toon)
         # First statement with any observable effect: the running-code stamp.
         # LaunchTab.log routes to the Debug tab, which drops everything that
         # is not [Credentials] unless logging is switched on, so print it
@@ -217,7 +228,7 @@ class GrandstandView(QWidget):
         self.setObjectName("grandstand_view")
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(*STACK_MARGINS)
+        root.setContentsMargins(*((0, 0, 0, 0) if self._toon else STACK_MARGINS))
         root.setSpacing(STACK_GAP)
 
         self.advisory = QFrame(self)
@@ -243,14 +254,21 @@ class GrandstandView(QWidget):
         self.roster_page.setStyleSheet("#gs_roster_page { background: transparent; }")
         stack = QVBoxLayout(self.roster_page)
         stack.setContentsMargins(0, 0, 0, 0)
-        stack.setSpacing(STACK_GAP)
+        stack.setSpacing(0 if self._toon else STACK_GAP)
+        self._stack = stack
 
-        from utils.widgets.grandstand.game_selector import GameSelector
-        self.selector = GameSelector(self.roster_page)
-        self.selector.setFixedHeight(SELECTOR_H)
+        if self._toon:
+            from utils.widgets.grandstand.toon.game_keys import ToonGameKeys
+            self.selector = ToonGameKeys(self.roster_page)
+        else:
+            from utils.widgets.grandstand.game_selector import GameSelector
+            self.selector = GameSelector(self.roster_page)
+            self.selector.setFixedHeight(SELECTOR_H)
         self.selector.set_active(self._party.active_game())
         self.selector.game_clicked.connect(self._on_game_clicked)
         stack.addWidget(self.selector)
+        if self._toon:
+            stack.addSpacing(TOON_HERO_GAP)
 
         from utils.widgets.grandstand.hero_stage import HeroStage
         self.hero = HeroStage(self.roster_page)
@@ -259,15 +277,21 @@ class GrandstandView(QWidget):
         self.hero.play_clicked.connect(self._on_play)
         self.hero.official_clicked.connect(self._emit_official_launcher_intent)
         stack.addWidget(self.hero)
+        if self._toon:
+            stack.addSpacing(TOON_PAGE_GAP)
 
         # The shelf's slot: the shelf now, the toon browser beside it from
         # Task 6 (handoff §4.7 — the shelf swaps in place, the stage stays put).
         self.shelf_stack = QStackedWidget(self.roster_page)
         self.shelf_stack.setObjectName("gs_shelf_stack")
         self.shelf_stack.setStyleSheet("#gs_shelf_stack { background: transparent; }")
-        from utils.widgets.grandstand.card_shelf import CardShelf
         from utils.widgets.grandstand.toon_browser import ToonBrowser
-        self.shelf = CardShelf(self.shelf_stack)
+        if self._toon:
+            from utils.widgets.grandstand.toon.roster import ToonCardShelf
+            self.shelf = ToonCardShelf(self.shelf_stack)
+        else:
+            from utils.widgets.grandstand.card_shelf import CardShelf
+            self.shelf = CardShelf(self.shelf_stack)
         self.shelf_stack.addWidget(self.shelf)
         self.browser = ToonBrowser(self.shelf_stack)
         self.shelf_stack.addWidget(self.browser)
@@ -441,7 +465,8 @@ class GrandstandView(QWidget):
         """The advisory strip's tighter gap applies between every band: the
         root gap (strip -> pages) and the roster page's own gaps."""
         self.layout().setSpacing(gap)
-        self.roster_page.layout().setSpacing(gap)
+        if not self._toon:            # the toon bands keep the design's gaps
+            self.roster_page.layout().setSpacing(gap)
 
     def apply_theme(self, is_dark: bool) -> None:
         self._is_dark = is_dark
@@ -543,6 +568,8 @@ class GrandstandView(QWidget):
         # all read launch_order, never the order the cards were picked in.
         order = self._party.launch_order(game, self.card_order(game))
 
+        if self._toon:
+            self.shelf.set_game(game)
         self.shelf.set_selection(order, star)
         self.shelf.set_links_enabled(
             clear_selection=bool(selected), clear_main=star is not None)
