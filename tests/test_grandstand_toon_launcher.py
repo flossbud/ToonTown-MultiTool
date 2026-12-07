@@ -558,3 +558,78 @@ def test_the_classic_hint_never_changes(qapp, render_cache):
     h = HeroStage()
     h.set_roster_counts(0, 0)
     assert h.names_text() == "Choose one or more toons below to build your launch party."
+
+
+# ── edge auto-scroll while a card is dragged ────────────────────────────
+
+from PySide6.QtCore import QEvent, QPointF  # noqa: E402
+from PySide6.QtGui import QMouseEvent  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
+from utils.widgets.grandstand import card_shelf as cs  # noqa: E402
+
+
+def _send(widget, kind, glob, buttons=Qt.LeftButton):
+    glob = QPointF(glob)
+    ev = QMouseEvent(kind, QPointF(widget.mapFromGlobal(glob.toPoint())), glob,
+                     Qt.NoButton if kind == QEvent.MouseMove else Qt.LeftButton,
+                     buttons, Qt.NoModifier)
+    QApplication.sendEvent(widget, ev)
+
+
+def _wide_shelf(cls, qapp):
+    s = cls()
+    s.resize(600, 340)
+    s.set_entries([_entry(a, toon=f"T{a}") for a in "abcdefgh"])
+    s.show()
+    qapp.processEvents()
+    return s
+
+
+def test_edge_speed_grows_toward_the_edge(qapp, render_cache):
+    s = _wide_shelf(roster.ToonCardShelf, qapp)
+    w = s.scroll.viewport().width()
+    assert s.edge_speed(w / 2) == 0
+    assert s.edge_speed(w - 1) == pytest.approx(cs.EDGE_STEP, abs=0.5)
+    assert 0 < s.edge_speed(w - cs.EDGE_ZONE + 2) < s.edge_speed(w - 4)
+    assert s.edge_speed(1) < 0 and s.edge_speed(1) == pytest.approx(-cs.EDGE_STEP, abs=0.5)
+    s.close()
+
+
+def test_a_card_dragged_to_the_edge_scrolls_the_shelf_and_lands_off_screen(qapp, render_cache):
+    s = _wide_shelf(roster.ToonCardShelf, qapp)
+    bar = s.scroll.horizontalScrollBar()
+    assert bar.maximum() > 0 and bar.value() == 0
+    card = s.card_for("a")
+    start = card.mapToGlobal(QPoint(card.width() // 2, card.height() // 2))
+    vp = s.scroll.viewport()
+    edge = vp.mapToGlobal(QPoint(vp.width() - 6, card.height() // 2))
+    _send(card, QEvent.MouseButtonPress, start)
+    for i in range(1, 7):
+        _send(card, QEvent.MouseMove, start + (edge - start) * i / 6)
+    QTest.qWait(400)
+    assert bar.value() > 0                                   # the shelf scrolled
+    # The card stays under the pointer while the strip moves.
+    under = vp.mapFromGlobal(edge).x()
+    left = card.mapTo(vp, QPoint(0, 0)).x()
+    assert left <= under <= left + card.width()
+    _send(card, QEvent.MouseButtonRelease, edge, buttons=Qt.NoButton)
+    qapp.processEvents()
+    assert not s._edge_timer.isActive()
+    assert s.order().index("a") >= 4                         # beyond the first screen
+    s.close()
+
+
+def test_the_classic_shelf_does_not_scroll_on_a_drag(qapp, render_cache):
+    s = _wide_shelf(cs.CardShelf, qapp)
+    bar = s.scroll.horizontalScrollBar()
+    card = s.card_for("a")
+    start = card.mapToGlobal(QPoint(card.width() // 2, card.height() // 2))
+    vp = s.scroll.viewport()
+    edge = vp.mapToGlobal(QPoint(vp.width() - 6, card.height() // 2))
+    _send(card, QEvent.MouseButtonPress, start)
+    for i in range(1, 7):
+        _send(card, QEvent.MouseMove, start + (edge - start) * i / 6)
+    QTest.qWait(200)
+    assert bar.value() == 0 and not s._edge_timer.isActive()
+    _send(card, QEvent.MouseButtonRelease, edge, buttons=Qt.NoButton)
+    s.close()

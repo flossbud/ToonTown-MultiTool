@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from PySide6.QtCore import QEasingCurve, QPointF, QRect, QRectF, Qt
+from PySide6.QtCore import QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import (
     QColor, QFontMetricsF, QLinearGradient, QPainter, QPainterPath, QPixmap, QTextLayout,
 )
@@ -78,14 +78,6 @@ OFF_DY = 40                              # .crew .off: translateY(40px) scale(.5
 OFF_SCALE = 0.55
 MS_FADE = 220
 MS_GONE = 320                            # a leaving toon is removed after this
-
-
-def slide_curve() -> QEasingCurve:
-    """cubic-bezier(.4, 0, .2, 1): the crew's `right` transition. (Asked of
-    the kit as a token; this goes when it lands.)"""
-    curve = QEasingCurve(QEasingCurve.BezierSpline)
-    curve.addCubicBezierSegment(QPointF(0.4, 0.0), QPointF(0.2, 1.0), QPointF(1.0, 1.0))
-    return curve
 
 
 def party_lines(text: str, font, width: float, max_lines: int = 2) -> list[str]:
@@ -394,7 +386,7 @@ class ToonCrewLineup(CrewLineup):
                 self._spring(slot, fx, 1.0)
             else:
                 fx["z"] = Z.get(index, 1)
-                self._run(slot, "right", tk.T.MS_CREW_SLIDE, slide_curve(), fx["right"],
+                self._run(slot, "right", tk.T.MS_CREW_SLIDE, T.ease_slide(), fx["right"],
                           slot.target_right)
                 self._run(slot, "rot", tk.T.MS_CREW, T.ease_pop(), fx["rot"], slot.rotation)
         self.update()
