@@ -661,10 +661,20 @@ class Stage:
     def open_sheet(self, name: str):
         self.win.open_sheet(name)
         self.pump(0.1)
-        content = self.win.sheet_host.current_content()
+        # A sheet in the toon look opens in its own host.
+        toon = getattr(self.win, "toon_sheet_host", None)
+        content = toon.current() if toon is not None and toon.is_open() else None
+        if content is None:
+            content = self.win.sheet_host.current_content()
         if content is None:
             raise Skip(f"the {name} sheet did not open")
         return content
+
+    @staticmethod
+    def pages_of(sheet) -> dict:
+        """A tabbed sheet's pages by key: a dict, or a method giving one."""
+        pages = getattr(sheet, "pages", None)
+        return (pages() if callable(pages) else pages) or {}
 
     def settings_page(self, key: str, *cards: str):
         """A Settings page. Today's sheet is one scrolling page of group
@@ -672,7 +682,7 @@ class Stage:
         the top. A tabbed sheet that has the page is switched to it."""
         from utils.widgets.launchpad.header import SHEET_SETTINGS
         sheet = self.open_sheet(SHEET_SETTINGS)
-        pages = getattr(sheet, "pages", {}) or {}
+        pages = self.pages_of(sheet)
         if key in pages:
             sheet.set_tab(key)
             self.pump(0.1)
@@ -891,7 +901,7 @@ class Stage:
         """Advanced: today the logging switch, input backend and Clear
         stored credentials sit at the end of the App card."""
         sheet = self.settings_page("advanced", "app")
-        if "advanced" not in (getattr(sheet, "pages", {}) or {}):
+        if "advanced" not in self.pages_of(sheet):
             rows = getattr(sheet, "rows", None)
             target = getattr(rows, "_backend_segment", None)
             if target is not None:
