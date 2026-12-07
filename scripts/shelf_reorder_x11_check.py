@@ -5,7 +5,9 @@ press Alt + Left / Right on it, and the shelf, the stored order, the
 Accounts list and Play's launch order all follow. This starts the real
 LaunchpadWindow on the xcb platform, seeded like scripts/toon_render.py
 (the handoff's four TTR accounts), and drives it with real pointer and key
-events through the XTEST extension, then reads back what changed.
+events through the XTEST extension, then reads back what changed. It also
+clicks the title band's keys (a key press is its own click, never a window
+drag) and drags the band's bare stretch (that moves the window).
 
     python scripts/shelf_reorder_x11_check.py --xvfb      # own Xvfb + openbox
     python scripts/shelf_reorder_x11_check.py             # the current DISPLAY
@@ -156,7 +158,7 @@ def _run(tmp, shots=None) -> int:
             time.sleep(0.01)
 
     win = lw.LaunchpadWindow()
-    win.resize(880, 860)
+    win.resize(lw.WINDOW_W, lw.WINDOW_H)
     win.move(80, 40)
     win.show()
     win.raise_()
@@ -244,6 +246,14 @@ def _run(tmp, shots=None) -> int:
         if shots:
             os.makedirs(shots, exist_ok=True)
             win.grab().save(os.path.join(shots, name + ".png"))
+            # And the screen as X shows it: the frameless window, its corners.
+            if shutil.which("import"):
+                subprocess.run(["import", "-window", "root",
+                                os.path.join(shots, name + "-screen.png")],
+                               check=False, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=20)
+
+    shot("0-start")
 
     def body(card):
         """A point on the card's art, clear of its chips."""
@@ -352,7 +362,61 @@ def _run(tmp, shots=None) -> int:
     check("... 650 ms apart", gap is not None and 640 <= gap <= 800, f"{gap} ms")
     shot("3-after-play")
 
-    # 5 ─ a fresh window reads the stored order back
+    # 5 ─ the title band: a key press is the key's click, never a window
+    #     drag (the kit's keys are painted widgets, not QAbstractButtons);
+    #     the band's bare stretch still drags the window
+    header = win.header
+
+    def where():
+        pump(0.3)
+        g = win.mapToGlobal(QPoint(0, 0))
+        return g.x(), g.y()
+
+    def click_at(px, py):
+        x.move(px, py)
+        pump(0.1)
+        x.button(True)
+        pump(0.08)
+        x.button(False)
+        pump(0.5)
+
+    start = where()
+    settings_key = header.buttons.buttons["settings"]
+    click_at(*centre(settings_key))
+    check("a click on the Settings key opens Settings",
+          win.open_sheet_name() == "settings", str(win.open_sheet_name()))
+    check("... and does not move the window", where() == start, f"{start} -> {where()}")
+    pump(0.6)
+    click_at(*centre(settings_key))
+    pump(0.6)
+    check("a second click closes it", win.open_sheet_name() is None,
+          str(win.open_sheet_name()))
+    hints_before = header.hint_btn.is_on()
+    click_at(*centre(header.hint_btn))
+    check("a click on the hint key toggles hover hints",
+          header.hint_btn.is_on() != hints_before)
+    check("... and does not move the window", where() == start, f"{start} -> {where()}")
+    click_at(*centre(header.hint_btn))                 # back as it was
+
+    blank = QPoint(int(header.width() * 0.72), 44)
+    while header.childAt(blank) is not None and blank.x() > 40:
+        blank -= QPoint(13, 0)
+    g = header.mapToGlobal(blank)
+    x.move(g.x(), g.y())
+    pump(0.1)
+    x.button(True)
+    pump(0.15)
+    for i in range(1, 11):
+        x.move(g.x() + 4 * i, g.y() + 3 * i)
+        pump(0.03)
+    x.button(False)
+    moved = where()
+    check("a drag on the band's bare stretch moves the window",
+          abs(moved[0] - start[0] - 40) <= 3 and abs(moved[1] - start[1] - 30) <= 3,
+          f"{start} -> {moved}")
+    shot("4-band")
+
+    # 6 ─ a fresh window reads the stored order back
     win.shutdown()
     win.close()
     pump(0.3)

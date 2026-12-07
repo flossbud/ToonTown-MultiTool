@@ -25,7 +25,8 @@ does), and a fresh folder means no state leaks from one run to the next.
 A state the app does not have yet is skipped with a line saying why, so the
 script works on today's window and keeps working as surfaces are converted.
 Output: OUTDIR/ at scale 1, OUTDIR/scale-<s>/ otherwise, each with
-index-<theme>.txt (every state: written or skipped, and its reference).
+index-<theme>.txt (every state: written or skipped, whether it is in the new
+look yet - new, part, old - and its reference).
 """
 from __future__ import annotations
 
@@ -92,6 +93,29 @@ NO_PASSWORD = "ad6c821b"        # the account the failed sign-in state uses
 # (key, light file, dark file or None for "<key>-dark", reference) - the
 # reference is the handoff's screenshot, or its recapture where the
 # screenshot is a copy of 01.
+
+
+# The surfaces each state shows, by the names converted surfaces register
+# with utils.toonkit.look (the [Look] line's surfaces=). The index's "look"
+# column says whether a state is already all in the new look ("new"), partly
+# ("part") or not at all ("old"), so a milestone's pairs can be picked out.
+STATE_SURFACES = {
+    **{k: ("shell", "launcher") for k in ("01", "02", "03", "04", "04b", "05", "05b")},
+    "06": ("shell", "accounts"), "07": ("shell", "accounts"),
+    "08": ("shell", "appearance"),
+    "09": ("shell", "keysets"), "10": ("shell", "keysets"),
+    **{k: ("shell", "settings") for k in ("11", "12", "13", "14", "15", "16", "18")},
+    "17": ("shell", "settings", "logs"),
+    **{k: ("shell", "launcher", "popups") for k in ("19", "20", "21", "22", "23")},
+}
+
+
+def look_of(key: str, converted) -> str:
+    wanted = STATE_SURFACES.get(key, ())
+    have = [s for s in wanted if s in converted]
+    if wanted and len(have) == len(wanted):
+        return "new"
+    return "part" if have else "old"
 
 
 def _ref(name: str) -> str:
@@ -384,7 +408,7 @@ class Skip(Exception):
 
 
 class Stage:
-    W, H = 880, 860           # today's window; B1 moves the design to 852 x 830
+    W, H = 852, 830           # the design's window (toon redesign handoff)
 
     def __init__(self, app, a):
         from utils.launchpad_window import LaunchpadWindow
@@ -507,8 +531,8 @@ class Stage:
         return path
 
     def _compare(self, ref_path, pixmap, path) -> None:
-        from PySide6.QtCore import QRect, Qt
-        from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QColor, QImage, QPainter
         ref = QImage(ref_path)
         img = pixmap.toImage()
         h = max(img.height(), 1)
@@ -527,7 +551,9 @@ class Stage:
 
     def run(self) -> None:
         only = [s.strip() for s in self.a.only.split(",") if s.strip()]
-        index = []
+        from utils.toonkit import look
+        converted = set(look.surfaces())
+        index = [f"# surfaces in the new look: {', '.join(sorted(converted)) or 'none'}"]
         for state in STATES:
             key, light, _dark = state
             if only and not any(o == key or o in light for o in only):
@@ -536,14 +562,15 @@ class Stage:
             name = out_name(state, self.theme)
             ref = ref_for(state, self.theme)
             ref_txt = os.path.relpath(ref, HANDOFF) if ref else "-"
+            looks = f"look {look_of(key, converted):<4}"
             try:
                 if fn is None:
                     raise Skip("no driver for this state yet")
                 pixmap = fn()
                 path = self.save(state, pixmap)
-                line = f"wrote   {name}.png   ref {ref_txt}"
+                line = f"wrote   {name}.png   {looks}   ref {ref_txt}"
             except Skip as why:
-                line = f"skipped {name}: {why}   ref {ref_txt}"
+                line = f"skipped {name}: {why}   {looks}   ref {ref_txt}"
             except Exception as exc:              # noqa: BLE001
                 import traceback
                 traceback.print_exc()
