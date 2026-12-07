@@ -852,12 +852,14 @@ class GlowupWindow(QWidget):
         where = relation(self.installed, self.flavor)
         if where == "absent":
             self._enter(ABSENT)
+        elif self.handoff:
+            # The app found this update and is waiting to be told to quit:
+            # run it whatever the build numbers say.
+            self._run()
         elif where == "same":
             self._enter(CURRENT)
         elif where == "newer":
             self._enter(NEWER)
-        elif self.handoff:
-            self._run()
         else:
             self._enter(READY)
 
