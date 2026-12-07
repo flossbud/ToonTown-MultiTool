@@ -191,8 +191,11 @@ def test_a_real_start_prints_each_stamp_exactly_once(tmp_path):
 def test_the_launcher_is_the_only_page(window):
     from tabs.launch_tab import LaunchTab
     layout = window.container.layout()
-    widgets = [layout.itemAt(i).widget() for i in range(layout.count())]
-    assert widgets == [window.header, window.admin_notice_banner, window.launch_tab]
+    assert layout.itemAt(0).widget() is window.header
+    assert layout.itemAt(1).layout() is window.area          # the area on the sheet
+    assert layout.count() == 2
+    area = [window.area.itemAt(i).widget() for i in range(window.area.count())]
+    assert area == [window.admin_notice_banner, window.launch_tab]
     assert not hasattr(window, "update_banner")      # the header chip took over
     assert isinstance(window.launch_tab, LaunchTab)
     assert window.launch_tab.isVisible()
@@ -213,11 +216,16 @@ def test_the_previous_launcher_cannot_be_mounted_in_the_launchpad(
 
 
 def test_the_launcher_fills_the_window_under_the_header(window):
+    """The toon shell: a 108 title band across the window, then the area
+    padded 0 16 22 on the sheet (toon redesign handoff, .tb and .area)."""
     header = window.header.geometry()
     launcher = window.launch_tab.geometry()
-    assert header.height() == 112
+    assert header.height() == 108 and header.width() == window.container.width()
     assert launcher.top() == header.bottom() + 1        # no nav band between
-    assert launcher.height() >= 700
+    assert launcher.left() == 16
+    assert window.container.width() - launcher.right() - 1 == 16
+    assert window.container.height() - launcher.bottom() - 1 == 22
+    assert launcher.height() >= 680
 
 
 def test_session_and_launcher_share_what_they_must(window):
@@ -243,14 +251,15 @@ def test_main_can_drive_it_like_the_classic_window(window):
 
 def test_session_status_follows_the_toons(window, qapp):
     wm = window.window_manager
-    assert window.header.status.text() == ""
-    assert not window.header.status.isVisible()
+    assert window.header.status.text() == "Idle"         # the design's idle line
+    assert window.header.status.isVisible()
+    assert not window.header.status.is_lit()
     wm.ttr_window_ids = ["101", "102"]
     wm.window_games = {"101": "ttr", "102": "ttr"}
     window.session._on_window_ids(["101", "102"])
     window.session.start()
     assert window.header.status.text() == "2 toons"
-    assert window.header.status.isVisible()
+    assert window.header.status.isVisible() and window.header.status.is_lit()
     wm.ttr_window_ids = ["101"]
     window.session._on_window_ids(["101"])
     assert window.header.status.text() == "1 toon"
@@ -260,7 +269,7 @@ def test_session_status_follows_the_toons(window, qapp):
     assert window.header.status.text() == "1 toon"
     wm.ttr_window_ids = []
     window.session._on_window_ids([])
-    assert window.header.status.text() == ""
+    assert window.header.status.text() == "Idle"
 
 
 def test_hints_toggle_persists_and_blocks_tooltips(window):
@@ -797,13 +806,17 @@ def test_hotkey_registration_failures_reach_the_settings_rows(window, monkeypatc
 
 
 def test_the_sheet_follows_the_cards_rounded_corners(window):
-    from utils.widgets.window_chrome_style import RADIUS_NORMAL, STROKE_INSET
+    """The blue sheet is the window: rounded 16, square when maximized; the
+    slide sheet follows its bottom corners."""
+    from utils.widgets.window_chrome_style import RADIUS_NORMAL
     host = window.sheet_host
-    assert (host._inset, host._bottom_radius) == (
-        STROKE_INSET, RADIUS_NORMAL - STROKE_INSET)
+    assert window.container.corner_radius() == RADIUS_NORMAL
+    assert (host._inset, host._bottom_radius) == (0, RADIUS_NORMAL)
     window._apply_window_corner_state(True, force=True)      # maximized: square
+    assert window.container.corner_radius() == 0
     assert (host._inset, host._bottom_radius) == (0, 0)
     window._apply_window_corner_state(False, force=True)
+    assert window.container.corner_radius() == RADIUS_NORMAL
 
 
 # ── Lifecycle ──────────────────────────────────────────────────────────────

@@ -27,7 +27,19 @@ from typing import Callable, NamedTuple
 # keeps around it.
 DESIGN_W = 880
 DESIGN_H = 862
+# The launchpad window in the toon look is the design's 852 x 830 (+2, as
+# above); the classic window (TTMT_NEXT_UI=0) keeps the size above.
+LAUNCHPAD_DESIGN_W = 852
+LAUNCHPAD_DESIGN_H = 832
 MARGIN = 48
+
+
+def design_size(environ=os.environ) -> tuple[int, int]:
+    """The window this run will show: the launchpad's unless TTMT_NEXT_UI is
+    exactly "0" (the same rule as launchpad_window.next_ui_enabled)."""
+    if environ.get("TTMT_NEXT_UI", "").strip() == "0":
+        return DESIGN_W, DESIGN_H
+    return LAUNCHPAD_DESIGN_W, LAUNCHPAD_DESIGN_H
 
 MIN_SCALE = 0.6      # below this text gets too small; a tight fit is better
 STEP = 0.05          # quantized so nearly-equal screens render identically
@@ -49,12 +61,14 @@ class ScaleDecision(NamedTuple):
         return f"[UIScale] scale={self.scale:.2f} ({self.reason})"
 
 
-def compute_ui_scale(avail_w: float, avail_h: float) -> float:
+def compute_ui_scale(avail_w: float, avail_h: float,
+                     design: tuple[int, int] = (DESIGN_W, DESIGN_H)) -> float:
     """Largest scale (<= 1.0) at which the design fits in the given usable
     logical screen size, quantized down to STEP and floored at MIN_SCALE."""
     if avail_w <= 0 or avail_h <= 0:
         return 1.0
-    fit = min((avail_h - MARGIN) / DESIGN_H, (avail_w - MARGIN) / DESIGN_W)
+    design_w, design_h = design
+    fit = min((avail_h - MARGIN) / design_h, (avail_w - MARGIN) / design_w)
     if fit >= 1.0:
         return 1.0
     stepped = math.floor(fit / STEP + 1e-9) * STEP
@@ -294,13 +308,14 @@ def apply_startup_ui_scale(
     size = probe(platform)
     if size is None:
         return ScaleDecision(1.0, "screen size unknown")
-    scale = compute_ui_scale(*size)
+    design_w, design_h = design_size(environ)
+    scale = compute_ui_scale(*size, design=(design_w, design_h))
     where = f"usable screen {size[0]:.0f}x{size[1]:.0f}"
     if scale >= 1.0:
-        return ScaleDecision(1.0, f"{where} fits the {DESIGN_W}x{DESIGN_H} window")
+        return ScaleDecision(1.0, f"{where} fits the {design_w}x{design_h} window")
     environ[_QT_VAR] = f"{scale:g}"
     environ[ENV_ACTIVE] = f"{scale:g}"
-    return ScaleDecision(scale, f"{where} is too small for the {DESIGN_W}x{DESIGN_H} window")
+    return ScaleDecision(scale, f"{where} is too small for the {design_w}x{design_h} window")
 
 
 def release_qt_env(environ=os.environ) -> None:

@@ -1,26 +1,36 @@
-"""The header's update chip. It sits where the session status sits and
-replaces it while it has something to say: an update is ready, it is
-downloading, a restart will finish it, a manual check is running or just
-answered, or What's new can be reopened.
+"""The title band's update chip, in the toon look. It sits where the
+session status sits and replaces it while it has something to say: an update
+is ready, it is downloading, a restart will finish it, a manual check is
+running or just answered, or What's new can be reopened.
 
-28 high, fully rounded, Inter 11 / 700. The design gives the colours on the
-dark header; the light header uses the same hues with ink dark enough to
-read on it.
+A paper piece on the blue sheet, like the nav keys beside it: the launcher
+key's size (30 high, radius 11, Inter 12 / 700) with the sheet's 3 px lip.
+Its tone is in its lead mark and ink: yellow (an update: a pulsing dot),
+green (ready to restart, up to date: a check), red (paused, the check
+failed). A check in progress is quiet: the sheet's flat chip with a spinner,
+not clickable, no lip.
 """
 from __future__ import annotations
+
+import time
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QAbstractButton, QWidget
 
+from utils import toonkit as tk
 from utils import update_flow
-from utils.rollcall import fonts, motion, paint
-from utils.rollcall import tokens as T
+from utils.toonkit import tokens as T
+from utils.toonkit.base import app_is_dark
 
-HEIGHT = 28
-PAD_X = 11
+HEIGHT = T.H_LKEY
+RADIUS = T.R_LKEY
+LIP = T.LIP_KEY
+PAD_X = 12
 GAP = 6
-FOCUS_PAD = 4
+FOCUS_PAD = 4                 # room around the piece for the focus ring
+ENTER_MS = 260
+RISE_PX = 7
 
 _YELLOW, _GREEN, _RED, _QUIET = "yellow", "green", "red", "quiet"
 
@@ -35,19 +45,13 @@ _TONE_OF = {
     update_flow.CHIP_CHECKING: _QUIET,
 }
 
-# tone -> (border, fill, text), dark header then light header.
-_DARK = {
-    _YELLOW: (QColor("#e8c14d"), T.rgba(212, 160, 23, 0.16), QColor("#e8c14d")),
-    _GREEN: (QColor("#56d66a"), T.rgba(61, 163, 67, 0.20), QColor("#b9f0c0")),
-    _RED: (QColor("#d95757"), T.rgba(224, 82, 82, 0.18), QColor("#ffb4b4")),
-    _QUIET: (T.rgba(255, 255, 255, 0.20), T.rgba(255, 255, 255, 0.06), QColor("#bbbbbb")),
-}
-_LIGHT = {
-    _YELLOW: (QColor("#b88a0b"), T.rgba(212, 160, 23, 0.20), QColor("#6f5200")),
-    _GREEN: (QColor("#2e8b3a"), T.rgba(61, 163, 67, 0.18), QColor("#1c6327")),
-    _RED: (QColor("#c24545"), T.rgba(224, 82, 82, 0.14), QColor("#9a2b2b")),
-    _QUIET: (T.rgba(0, 0, 0, 0.22), T.rgba(0, 0, 0, 0.05), QColor("#555555")),
-}
+
+def _font():
+    return tk.fonts.ui(12, 700)
+
+
+def _mono():
+    return tk.fonts.mono(12, 700)
 
 
 class UpdateChip(QAbstractButton):
@@ -56,9 +60,10 @@ class UpdateChip(QAbstractButton):
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self._chip: update_flow.Chip | None = None
-        self._dark = True
-        self._enter = motion.Tween(1.0)
-        self._t0 = motion.now()
+        self._dark = app_is_dark()
+        self.t = T.tokens(self._dark)
+        self._enter = 1.0
+        self._t0 = time.monotonic()
         self._keyboard_focus = False
         self.setFocusPolicy(Qt.TabFocus)
         self.setAttribute(Qt.WA_Hover, True)
@@ -71,9 +76,13 @@ class UpdateChip(QAbstractButton):
     def chip(self) -> update_flow.Chip | None:
         return self._chip
 
+    def tone(self) -> str:
+        return _TONE_OF.get(self._chip.kind, _YELLOW) if self._chip else ""
+
     def set_dark(self, is_dark: bool) -> None:
-        if is_dark != self._dark:
+        if bool(is_dark) != self._dark:
             self._dark = bool(is_dark)
+            self.t = T.tokens(self._dark)
             self.update()
 
     def set_chip(self, chip: update_flow.Chip | None) -> None:
@@ -81,19 +90,26 @@ class UpdateChip(QAbstractButton):
         self._chip = chip
         if chip is None:
             self._ticker.stop()
+            tk.motion.stop(self, "enter")
             self.hide()
             return
         if previous is None or previous.kind != chip.kind:
-            # A new thing to say enters: fade in and rise 7 px.
-            self._enter.restart(0.0, 1.0, T.TICK_ENTER_MS, T.EASE_SETTLE)
-            self._t0 = motion.now()
+            # A new thing to say enters: fades in and rises 7 px.
+            self._t0 = time.monotonic()
+            tk.motion.out(self, "enter", ENTER_MS, self._set_enter, start=0.0, end=1.0)
         self.setCursor(Qt.PointingHandCursor if chip.clickable else Qt.ArrowCursor)
         self.setAccessibleName(self._text())
         self.setFixedSize(self.sizeHint())
-        animated = chip.kind in (update_flow.CHIP_UPDATE, update_flow.CHIP_CHECKING)
-        if animated or self._enter.active():
+        if chip.kind in (update_flow.CHIP_UPDATE, update_flow.CHIP_CHECKING) \
+                and not tk.motion.reduced():
             self._ticker.start()
+        else:
+            self._ticker.stop()
         self.show()
+        self.update()
+
+    def _set_enter(self, value: float) -> None:
+        self._enter = value
         self.update()
 
     def _text(self) -> str:
@@ -107,10 +123,9 @@ class UpdateChip(QAbstractButton):
     def _lead_width(self) -> float:
         kind = self._chip.kind if self._chip else ""
         if kind == update_flow.CHIP_UPDATE:
-            return 6 + GAP
-        if kind == update_flow.CHIP_CHECKING:
-            return 11 + GAP
-        if kind == update_flow.CHIP_UP_TO_DATE:
+            return 8 + GAP
+        if kind in (update_flow.CHIP_CHECKING, update_flow.CHIP_UP_TO_DATE,
+                    update_flow.CHIP_RESTART):
             return 12 + GAP
         return 0.0
 
@@ -118,18 +133,22 @@ class UpdateChip(QAbstractButton):
         chip = self._chip
         if chip is None:
             return 0.0
-        width = self._lead_width() + paint.text_width(chip.label, fonts.ui(11, 700))
+        width = self._lead_width() + tk.paint.text_width(chip.label, _font())
         if chip.kind == update_flow.CHIP_DOWNLOADING and chip.percent >= 0:
             # Room for three digits so the chip does not twitch as it counts.
-            width += GAP + paint.text_width("100%", fonts.mono(11, 700))
+            width += GAP + tk.paint.text_width("100%", _mono())
         return width
 
     def sizeHint(self) -> QSize:
         return QSize(int(self._content_width() + 2 * PAD_X + 0.999) + 2 * FOCUS_PAD,
-                     HEIGHT + 2 * FOCUS_PAD)
+                     HEIGHT + LIP + 2 * FOCUS_PAD)
 
     def visual_width(self) -> int:
         return self.width() - 2 * FOCUS_PAD
+
+    @staticmethod
+    def face_height() -> int:
+        return HEIGHT
 
     def mousePressEvent(self, event) -> None:
         if self._chip is not None and not self._chip.clickable:
@@ -142,6 +161,21 @@ class UpdateChip(QAbstractButton):
             Qt.TabFocusReason, Qt.BacktabFocusReason, Qt.ShortcutFocusReason)
         super().focusInEvent(event)
 
+    def _colours(self, tone: str) -> dict:
+        """face, ink, mark (the lead dot or icon), lip (None: flat)."""
+        t = self.t
+        hover = self._chip is not None and self._chip.clickable and self.underMouse()
+        if tone == _QUIET:
+            return dict(face=t.chip, ink=QColor("#ffffff"), mark=QColor("#ffffff"), lip=None)
+        face = (t.key_hover if hover else t.kbg) if self._dark else \
+            (t.kbg if hover else t.paper)
+        if tone == _GREEN:
+            return dict(face=face, ink=t.ok_text, mark=t.ok_text, lip=t.lip)
+        if tone == _RED:
+            return dict(face=face, ink=t.danger_text, mark=t.danger_text, lip=t.lip)
+        mark = t.play if self._dark else t.play_edge
+        return dict(face=face, ink=t.tx, mark=mark, lip=t.lip)
+
     def paintEvent(self, _event) -> None:
         chip = self._chip
         if chip is None:
@@ -149,65 +183,57 @@ class UpdateChip(QAbstractButton):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
         p.setRenderHint(QPainter.TextAntialiasing, True)
-        enter = max(0.0, min(1.0, self._enter.value()))
-        p.setOpacity(enter)
-        if not motion.is_reduced():
-            p.translate(0, (1.0 - self._enter.value()) * T.RISE_PX)
-        border, fill, ink = (_DARK if self._dark else _LIGHT)[_TONE_OF.get(chip.kind, _YELLOW)]
-        rect = QRectF(FOCUS_PAD, FOCUS_PAD, self.width() - 2 * FOCUS_PAD, HEIGHT)
-        if chip.clickable and self.underMouse():
-            fill = QColor(fill)
-            fill.setAlpha(min(255, int(fill.alpha() * 1.5)))
         p.setPen(Qt.NoPen)
-        p.setBrush(fill)
-        p.drawRoundedRect(rect, HEIGHT / 2, HEIGHT / 2)
-        p.setBrush(Qt.NoBrush)
-        p.setPen(QPen(border, 1.0))
-        p.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), HEIGHT / 2 - 0.5, HEIGHT / 2 - 0.5)
+        enter = max(0.0, min(1.0, self._enter))
+        p.setOpacity(enter)
+        p.translate(0, (1.0 - enter) * RISE_PX)
+        tone = _TONE_OF.get(chip.kind, _YELLOW)
+        c = self._colours(tone)
+        rect = QRectF(FOCUS_PAD, FOCUS_PAD, self.width() - 2 * FOCUS_PAD, HEIGHT)
+        pressed = self.isDown() and chip.clickable
+        face = tk.paint.slab(p, rect, RADIUS, c["face"],
+                             lip=(T.LIP_PRESSED if pressed else LIP) if c["lip"] else 0,
+                             lip_color=c["lip"], drop=T.PRESS_DROP if pressed else 0)
 
-        x = rect.x() + PAD_X
-        cy = rect.center().y()
-        elapsed = motion.now() - self._t0
+        x = face.x() + PAD_X
+        cy = face.center().y()
+        elapsed = (time.monotonic() - self._t0) * 1000.0
         if chip.kind == update_flow.CHIP_UPDATE:
-            # A 6 px dot pulsing down to 30 % and back, every 1.9 s.
+            # An 8 px dot pulsing down to 30 % and back, every 1.9 s.
             phase = (elapsed % 1900.0) / 1900.0
-            pulse = 1.0 if motion.is_reduced() else 1.0 - 0.7 * (1.0 - abs(2.0 * phase - 1.0))
-            dot = QColor(ink)
+            pulse = 1.0 if tk.motion.reduced() else \
+                1.0 - 0.7 * (1.0 - abs(2.0 * phase - 1.0))
+            dot = QColor(c["mark"])
             dot.setAlphaF(max(0.0, min(1.0, pulse)))
-            p.setPen(Qt.NoPen)
             p.setBrush(dot)
-            p.drawEllipse(QPointF(x + 3, cy), 3, 3)
-            x += 6 + GAP
+            p.drawEllipse(QPointF(x + 4, cy), 4, 4)
+            p.setBrush(Qt.NoBrush)
+            x += 8 + GAP
         elif chip.kind == update_flow.CHIP_CHECKING:
-            ring = QRectF(x + 1, cy - 4.5, 9, 9)
-            track = QColor(ink)
-            track.setAlphaF(0.25)
+            ring = QRectF(x + 1.5, cy - 4.5, 9, 9)
+            track = QColor(c["mark"])
+            track.setAlphaF(0.3)
             p.setPen(QPen(track, 2.0))
             p.drawEllipse(ring)
-            pen = QPen(QColor("#ffffff") if self._dark else QColor("#333333"), 2.0)
+            pen = QPen(c["mark"], 2.0)
             pen.setCapStyle(Qt.FlatCap)
             p.setPen(pen)
-            angle = 0.0 if motion.is_reduced() else (elapsed % 800.0) / 800.0 * 360.0
+            angle = 0.0 if tk.motion.reduced() else (elapsed % 800.0) / 800.0 * 360.0
             p.drawArc(ring, int((90 - angle) * 16), int(-90 * 16))
-            x += 11 + GAP
-        elif chip.kind == update_flow.CHIP_UP_TO_DATE:
-            paint.draw_icon(p, "check", QRectF(x, cy - 6, 12, 12), ink)
+            p.setPen(Qt.NoPen)
             x += 12 + GAP
-        font = fonts.ui(11, 700)
-        label_w = paint.text_width(chip.label, font)
-        paint.draw_text_line(p, chip.label, font, ink,
-                             QRectF(x, rect.y(), label_w + 2, rect.height()))
+        elif chip.kind in (update_flow.CHIP_UP_TO_DATE, update_flow.CHIP_RESTART):
+            tk.icons.paint(p, "check", QRectF(x, cy - 6, 12, 12), c["mark"])
+            x += 12 + GAP
+        font = _font()
+        label_w = tk.paint.text_width(chip.label, font)
+        tk.paint.text_line(p, QRectF(x, face.y(), label_w + 2, face.height()),
+                           chip.label, font, c["ink"], elide=False)
         if chip.kind == update_flow.CHIP_DOWNLOADING and chip.percent >= 0:
-            mono = fonts.mono(11, 700)
-            paint.draw_text_line(
-                p, f"{chip.percent}%", mono, ink,
-                QRectF(x + label_w + GAP, rect.y(),
-                       paint.text_width("100%", mono) + 2, rect.height()))
+            mono = _mono()
+            tk.paint.text_line(p, QRectF(x + label_w + GAP, face.y(),
+                                         tk.paint.text_width("100%", mono) + 2, face.height()),
+                               f"{chip.percent}%", mono, c["ink"], elide=False)
         if self.hasFocus() and self._keyboard_focus:
-            p.setBrush(Qt.NoBrush)
-            p.setPen(QPen(QColor("#ffffff") if self._dark else QColor("#222222"), 2.0))
-            p.drawRoundedRect(rect.adjusted(-3, -3, 3, 3), HEIGHT / 2 + 3, HEIGHT / 2 + 3)
+            tk.paint.focus_ring(p, rect, RADIUS, self.t.focus)
         p.end()
-        if not self._enter.active() and chip.kind not in (
-                update_flow.CHIP_UPDATE, update_flow.CHIP_CHECKING):
-            self._ticker.stop()
