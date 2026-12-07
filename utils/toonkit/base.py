@@ -19,8 +19,10 @@ follows the focused kit widget.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QObject, QRect, QRectF, Qt
-from PySide6.QtGui import QPainter
+import math
+
+from PySide6.QtCore import QEvent, QObject, QPointF, QRect, QRectF, Qt
+from PySide6.QtGui import QImage, QPainter, QTransform
 from PySide6.QtWidgets import QApplication, QWidget
 
 from utils.theme_manager import is_dark_palette
@@ -94,13 +96,14 @@ class ToonWidget(QWidget):
         self.update()
 
     def painter(self) -> QPainter:
-        """A painter on this widget: antialiased, at the widget's fade."""
-        p = QPainter(self)
+        """A painter on this widget: antialiased, at the widget's fade. A
+        faded widget is painted whole and then shown at its opacity (as CSS
+        opacity does), so a face over its own lip does not show the lip
+        through. End it with p.end()."""
+        p = _LayerPainter(self, self._fade) if self._fade < 1.0 else QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
         p.setRenderHint(QPainter.TextAntialiasing, True)
         p.setPen(Qt.NoPen)
-        if self._fade < 1.0:
-            p.setOpacity(self._fade)
         return p
 
     # ── bleed ───────────────────────────────────────────────────────────
@@ -170,6 +173,43 @@ class ToonWidget(QWidget):
     def keyPressEvent(self, e) -> None:
         FocusRing.keyboard_used()
         super().keyPressEvent(e)
+
+
+class _LayerPainter(QPainter):
+    """Paints into a layer of the widget's own device pixels; end() puts the
+    layer on the widget at one opacity. The layer sits on the widget's pixel
+    grid, so what is snapped to device pixels stays snapped."""
+
+    def __init__(self, widget: QWidget, opacity: float):
+        super().__init__()
+        self._target = QPainter(widget)
+        self._device = self._target.deviceTransform()
+        origin = self._device.map(QPointF(0.0, 0.0))
+        sx, sy = self._device.m11() or 1.0, self._device.m22() or 1.0
+        left, top = math.floor(origin.x()), math.floor(origin.y())
+        fx, fy = origin.x() - left, origin.y() - top
+        self._origin = QPointF(left, top)
+        self._opacity = opacity
+        self._layer = QImage(max(1, math.ceil(widget.width() * sx + fx)),
+                             max(1, math.ceil(widget.height() * sy + fy)),
+                             QImage.Format_ARGB32_Premultiplied)
+        self._layer.fill(Qt.transparent)
+        self.begin(self._layer)
+        self.translate(fx, fy)
+        self.scale(sx, sy)
+
+    def end(self) -> bool:
+        ok = super().end()
+        target = self._target
+        inverse, invertible = self._device.inverted()
+        if invertible:
+            # Device pixel for device pixel: the layer is not resampled.
+            target.setWorldTransform(
+                QTransform.fromTranslate(self._origin.x(), self._origin.y()) * inverse)
+            target.setOpacity(self._opacity)
+            target.drawImage(QPointF(0.0, 0.0), self._layer)
+        target.end()
+        return ok
 
 
 def _nearest_toon(widget: QWidget | None) -> ToonWidget | None:

@@ -24,6 +24,7 @@ HEAD_MIN_H = 96
 HEAD_PAD = (22, 18, 150, 12)         # left, top, right (the sticker's room), bottom
 HEAD_PAD_RIGHT_PLAIN = 22
 ROWS_PAD = (22, 0, 22, 16)
+BODY_PAD = 12                        # round a set_body widget
 THUMB_W = 8
 
 
@@ -42,8 +43,11 @@ class ScrollThumb(ToonWidget):
         self.setCursor(Qt.ArrowCursor)
         self._sync()
 
+    def _overflows(self) -> bool:
+        return self._bar.maximum() > self._bar.minimum()
+
     def _sync(self) -> None:
-        self.setVisible(self._bar.maximum() > self._bar.minimum())
+        self.setVisible(self._overflows())
         self.update()
 
     def _thumb(self) -> QRectF:
@@ -57,6 +61,8 @@ class ScrollThumb(ToonWidget):
         return QRectF(0, pos, self.width(), length)
 
     def paintEvent(self, _e) -> None:
+        if not self._overflows():
+            return
         p = self.painter()
         paint.fill(p, self._thumb(), self.width() / 2.0, self.t.scroll_thumb)
         p.end()
@@ -97,6 +103,7 @@ class Page(ToonWidget):
         self._desc = paint.Wrapped(description, fonts.ui(13, 400), 1.4)
         self._desc_state = dict(dy=0.0, opacity=1.0)
         self._extra: QWidget | None = None
+        self._body: QWidget | None = None
         self.plate = Plate(title, plate_px, parent=self, is_dark=self._dark)
 
         self._scroll = QScrollArea(self)
@@ -143,6 +150,20 @@ class Page(ToonWidget):
         """Append a row (any widget) to the page."""
         return self.rows.add(widget)
 
+    def set_body(self, widget: QWidget | None) -> None:
+        """Give the whole area under the header to one widget that scrolls
+        itself (the Logs console), in place of the rows."""
+        self._body = widget
+        if widget is not None:
+            widget.setParent(self)
+            widget.show()
+        self._scroll.setVisible(widget is None)
+        self._thumb.setVisible(widget is None)
+        self._place()
+
+    def body(self) -> QWidget | None:
+        return self._body
+
     def scroll_to_top(self) -> None:
         self._scroll.verticalScrollBar().setValue(0)
 
@@ -184,6 +205,9 @@ class Page(ToonWidget):
             self._extra.setGeometry(QRect(HEAD_PAD[0], head - HEAD_PAD[3] - eh,
                                           w - HEAD_PAD[0] - self._head_right(), eh))
         self._scroll.setGeometry(QRect(0, head, w, max(0, h - head)))
+        if self._body is not None:
+            self._body.setGeometry(QRect(BODY_PAD, head, max(0, w - 2 * BODY_PAD),
+                                         max(0, h - head - BODY_PAD)))
         self._thumb.setGeometry(QRect(w - THUMB_W - 4, head + 4, THUMB_W,
                                       max(0, h - head - 8 - T.R_PAGE // 2)))
         self._thumb.raise_()

@@ -154,6 +154,12 @@ class _OptionKey(SoftKey):
         self._title_h = 16
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
+    def title(self) -> str:
+        return self.text()
+
+    def description(self) -> str:
+        return self._desc.text
+
     def height_for(self, width: int) -> int:
         inner = max(1, width - 2 * self.PAD_X)
         return 2 * self.PAD_Y + self._title_h + 1 + self._desc.layout(inner) + self.lip
