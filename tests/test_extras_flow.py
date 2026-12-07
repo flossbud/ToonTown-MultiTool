@@ -264,3 +264,28 @@ def test_the_host_is_the_last_played_toon():
     rec = last_played_toon(settings)
     assert (rec.toon_name, rec.game) == ("Newest", "cc")
     assert last_played_toon(_Settings()) is None
+
+
+def test_an_alpha2_players_host_is_the_last_launched_accounts_toon(qapp, capsys):
+    # A settings file 0.8.0-alpha.2 wrote (no played_at anywhere): the rule
+    # the updater window uses too (utils/last_toon.py), and the stamp says so.
+    from pathlib import Path
+    from utils.extras.flow import last_played_toon
+    alpha2 = json.loads((Path(__file__).parent / "fixtures" / "rollcall" /
+                         "alpha2_settings.json").read_text(encoding="utf-8"))
+    settings = _Settings(alpha2["last_launched_ttr"])
+    assert last_played_toon(settings).toon_name == "Pickles"
+    flow, _ = _flow(settings, force="dry")
+    capsys.readouterr()
+    flow.start()
+    assert "[Extras] host toon: ttr pick=legacy-order" in capsys.readouterr().out
+    flow.widget.close()
+    assert settings.writes == []
+
+
+def test_a_new_player_has_the_default_host(qapp, capsys):
+    flow, _ = _flow(_Settings(), force="dry")
+    capsys.readouterr()
+    flow.start()
+    assert "[Extras] host toon: default (no toon recorded)" in capsys.readouterr().out
+    flow.widget.close()

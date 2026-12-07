@@ -29,6 +29,7 @@ hiddenimports = [
     'utils.rollcall.glowup',
     'utils.rollcall.glowup_toon',
     'utils.toon_render_store',      # glowup_toon reads the app's render cache (stdlib only)
+    'utils.last_toon',              # the last toon rule, shared with the app (stdlib only)
 ]
 if sys.platform == 'win32':
     hiddenimports.append('utils.rollcall.winplat')

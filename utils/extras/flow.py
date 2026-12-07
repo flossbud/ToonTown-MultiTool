@@ -136,9 +136,12 @@ class ExtrasFlow(QObject):
         """An updating player's host is the toon they last played, waving;
         a new player (or one whose render is not cached yet) gets the
         default toon until the render lands."""
-        record = last_played_toon(self._settings)
-        if record is None:
+        found = host_toon(self._settings)
+        if found is None:
+            print("[Extras] host toon: default (no toon recorded)", flush=True)
             return
+        record, rule = found
+        print(f"[Extras] host toon: {record.game} pick={rule}", flush=True)
         try:
             from utils.toon_renders import ToonRenders
             renders = ToonRenders.instance()
@@ -429,17 +432,28 @@ def _alive(obj) -> bool:
         return obj is not None
 
 
-def last_played_toon(settings):
-    """The toon with the newest played_at across every account, or None."""
+def host_toon(settings):
+    """(the toon the player last played, the rule that chose it), or None.
+
+    The rule is utils/last_toon.py's, the one the updater window uses: it
+    gets the same two raw settings values here, so the chooser and the
+    updater never show different toons. The record comes back as the
+    app's own RecentToonsStore record."""
     try:
+        from utils import last_toon
         from utils.recent_toons import RecentToonsStore
-        records = RecentToonsStore(settings).all_records()
+        found = last_toon.pick(settings.get("recent_toons"), settings.get("recent_launches"))
+        if found is None:
+            return None
+        account_id, rec, rule = found
+        record = next((r for r in RecentToonsStore(settings).list(account_id)
+                       if r.toon_name == rec["toon_name"] and r.game == rec["game"]), None)
     except Exception:  # noqa: BLE001
         return None
-    best = None
-    for _aid, rec in records:
-        if rec.played_at is None:
-            continue
-        if best is None or rec.played_at > best.played_at:
-            best = rec
-    return best
+    return (record, rule) if record is not None else None
+
+
+def last_played_toon(settings):
+    """The toon the player last played (host_toon without the rule), or None."""
+    found = host_toon(settings)
+    return found[0] if found else None

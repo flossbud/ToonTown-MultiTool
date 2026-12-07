@@ -5,20 +5,12 @@ Everything here only reads, and every step may find its file missing or
 malformed; each miss ends at the default toon with the reason, which goes
 into the window's stamp:
 
-1. settings.json in the app's config dir, key ``recent_toons`` (the v2 shape
-   utils/recent_toons.py writes). The last toon is the one with the newest
-   ``played_at`` across every account: the extras chooser's rule
-   (utils/extras/flow.last_played_toon). ``played_at`` is stamped when the
-   app saw the toon in a game; records older than the stamp have none.
-   When no record anywhere has one (a config last written by 0.8.0-alpha.2,
-   the public release most players update from), the order alpha.2 kept
-   stands in, in this order:
-   - legacy-order: ``recent_launches`` lists accounts last launched first,
-     and each account's toons are kept last seen first; the first toon of
-     the most recently launched account that has one.
-   - primary: no launch order to go by: the first account's main toon
-     (its ``primary``), else that account's last seen toon.
-   The stamp says which rule chose (``pick=played_at|legacy-order|primary``).
+1. settings.json in the app's config dir, keys ``recent_toons`` and
+   ``recent_launches``, through utils/last_toon.py: the one rule the extras
+   chooser's host toon uses too (the newest played_at; for a config last
+   written by 0.8.0-alpha.2, the orders it kept; then the first account's
+   main toon). The stamp says which rule chose
+   (``pick=played_at|legacy-order|primary``).
 2. The app's render cache: the per-toon store (utils/toon_render_store.py,
    whose readers create nothing on disk), then the legacy flat file
    ``<dna>__waving__512.png``.
@@ -36,6 +28,8 @@ import re
 import urllib.request
 from dataclasses import dataclass
 
+from utils import last_toon as _last
+
 RENDER_URL = "https://rendition.toontownrewritten.com/render/{dna}/waving/512x512.png"
 FETCH_TIMEOUT_S = 2.0
 POSE = "waving"
@@ -44,9 +38,9 @@ MAX_PNG_BYTES = 8 * 1024 * 1024
 _DNA_RE = re.compile(r"^[0-9a-fA-F]{8,256}$")
 
 # Which rule chose the toon (the stamp's pick=<rule>).
-PICK_PLAYED_AT = "played_at"
-PICK_LEGACY_ORDER = "legacy-order"
-PICK_PRIMARY = "primary"
+PICK_PLAYED_AT = _last.PLAYED_AT
+PICK_LEGACY_ORDER = _last.LEGACY_ORDER
+PICK_PRIMARY = _last.PRIMARY
 
 # Why the default toon stands in (the stamp's default:<why>).
 NOT_INSTALLED = "not-installed"
@@ -97,58 +91,14 @@ def read_settings(config_dir: str) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
-def _records(account) -> list:
-    """An account's well-formed toon records, in the order they are kept."""
-    toons = account.get("toons") if isinstance(account, dict) else None
-    if not isinstance(toons, list):
-        return []
-    return [rec for rec in toons
-            if isinstance(rec, dict) and isinstance(rec.get("toon_name"), str)
-            and rec["toon_name"] and rec.get("game") in ("ttr", "cc")]
-
-
-def _toon(rec: dict) -> LastToon:
-    dna = rec.get("dna")
-    return LastToon(rec["toon_name"], rec["game"], dna if isinstance(dna, str) else "")
-
-
-def _played_at(rec: dict):
-    at = rec.get("played_at")
-    return at if isinstance(at, (int, float)) and not isinstance(at, bool) else None
-
-
 def choose(settings: dict) -> tuple[LastToon | None, str]:
     """(the last toon, the rule that chose it), or (None, "")."""
-    doc = settings.get("recent_toons")
-    if not isinstance(doc, dict) or doc.get("_v") != 2:
+    found = _last.pick(settings.get("recent_toons"), settings.get("recent_launches"))
+    if found is None:
         return None, ""
-    accounts = doc.get("accounts")
-    if not isinstance(accounts, dict):
-        return None, ""
-    best, best_at = None, None
-    for account in accounts.values():
-        for rec in _records(account):
-            at = _played_at(rec)
-            if at is not None and (best_at is None or at > best_at):
-                best, best_at = rec, at
-    if best is not None:
-        return _toon(best), PICK_PLAYED_AT
-    # No record has played_at: the orders 0.8.0-alpha.2 kept.
-    launches = settings.get("recent_launches")
-    if isinstance(launches, list):
-        for account_id in launches:
-            if not isinstance(account_id, str):
-                continue
-            records = _records(accounts.get(account_id))
-            if records:
-                return _toon(records[0]), PICK_LEGACY_ORDER
-    for account in accounts.values():
-        records = _records(account)
-        if records:
-            main = account.get("primary")
-            chosen = next((r for r in records if r["toon_name"] == main), records[0])
-            return _toon(chosen), PICK_PRIMARY
-    return None, ""
+    _account_id, rec, rule = found
+    dna = rec.get("dna")
+    return LastToon(rec["toon_name"], rec["game"], dna if isinstance(dna, str) else ""), rule
 
 
 def last_toon(settings: dict) -> LastToon | None:
