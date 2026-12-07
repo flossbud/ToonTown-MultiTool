@@ -289,6 +289,14 @@ class LaunchpadWindow(QMainWindow):
         self._wire_hotkeys()
         self._build_settings_sheet()
         self._build_accounts_sheet()
+        # Which look is running: the toon kit's faces, and every surface
+        # drawn with it. A live check starts by reading this line.
+        from utils.toonkit import look
+        look_line = look.stamp(self._is_dark())
+        if self.debug_tab.logging_enabled:
+            self.log(look_line)                 # printed, and in the Logs tab
+        else:
+            print(look_line)
 
         self.session.toons_changed.connect(self._refresh_session_status)
         self.session.running_changed.connect(self.header.set_running)
