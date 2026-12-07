@@ -224,6 +224,7 @@ def hosted(qapp, render_cache):
     parent.show()
     park.setFocus()
     card.set_entry(_entry())
+    card.apply_theme(False)            # not whatever an earlier test left the app in
     qapp.processEvents()
     yield card
     parent.close()
