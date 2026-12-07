@@ -1,0 +1,227 @@
+"""Page: a white paper page with a 6 px lip, a tilted plate, a description
+and rows that scroll.
+
+    page = Page("Features", "Extras that run while you play. All optional.")
+    page.add(Row(...)); page.add(SubRows()); page.add(Note(...))
+    page.play_in()          plate pops, description fades up, rows slide in
+
+A tabbed page (the default) has a square-ish top-left corner, where the
+active tab joins it. The header leaves 150 px on the right for the sticker
+that sits over the page's corner (the sheet frame owns the sticker).
+"""
+from __future__ import annotations
+
+from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt
+from PySide6.QtWidgets import QFrame, QScrollArea, QSizePolicy, QWidget
+
+from utils.toonkit import fonts, motion, paint
+from utils.toonkit import tokens as T
+from utils.toonkit.base import FocusRing, ToonWidget, mark_focus_host
+from utils.toonkit.plate import Plate
+from utils.toonkit.row import RowStack
+
+HEAD_MIN_H = 96
+HEAD_PAD = (22, 18, 150, 12)         # left, top, right (the sticker's room), bottom
+HEAD_PAD_RIGHT_PLAIN = 22
+ROWS_PAD = (22, 0, 22, 16)
+THUMB_W = 8
+
+
+class ScrollThumb(ToonWidget):
+    """The page's 8 px scroll thumb: a grey pill at the right edge of the
+    rows, there only while the rows overflow. Drag it to scroll."""
+
+    def __init__(self, area: QScrollArea, parent=None, is_dark: bool | None = None):
+        super().__init__(parent, is_dark)
+        self._area = area
+        self._bar = area.verticalScrollBar()
+        self._drag: tuple[float, int] | None = None
+        self._bar.rangeChanged.connect(lambda *_: self._sync())
+        self._bar.valueChanged.connect(lambda *_: self.update())
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setCursor(Qt.ArrowCursor)
+        self._sync()
+
+    def _sync(self) -> None:
+        self.setVisible(self._bar.maximum() > self._bar.minimum())
+        self.update()
+
+    def _thumb(self) -> QRectF:
+        bar, h = self._bar, self.height()
+        span = bar.maximum() - bar.minimum() + bar.pageStep()
+        if span <= 0 or h <= 0:
+            return QRectF()
+        length = max(24.0, h * bar.pageStep() / span)
+        room = h - length
+        pos = room * (bar.value() - bar.minimum()) / max(1, bar.maximum() - bar.minimum())
+        return QRectF(0, pos, self.width(), length)
+
+    def paintEvent(self, _e) -> None:
+        p = self.painter()
+        paint.fill(p, self._thumb(), self.width() / 2.0, self.t.scroll_thumb)
+        p.end()
+
+    def mousePressEvent(self, e) -> None:
+        thumb = self._thumb()
+        y = e.position().y()
+        if not thumb.contains(QPointF(e.position())):
+            # A click on the track pages toward it.
+            step = self._bar.pageStep() * (1 if y > thumb.bottom() else -1)
+            self._bar.setValue(self._bar.value() + step)
+            return
+        self._drag = (y, self._bar.value())
+
+    def mouseMoveEvent(self, e) -> None:
+        if self._drag is None:
+            return
+        y0, v0 = self._drag
+        room = self.height() - self._thumb().height()
+        if room <= 0:
+            return
+        span = self._bar.maximum() - self._bar.minimum()
+        self._bar.setValue(round(v0 + (e.position().y() - y0) * span / room))
+
+    def mouseReleaseEvent(self, _e) -> None:
+        self._drag = None
+
+
+class Page(ToonWidget):
+    lip = T.LIP_PAGE
+
+    def __init__(self, title: str = "", description: str = "", tabbed: bool = True,
+                 sticker_room: bool = True, plate_px: float = 26, parent=None,
+                 is_dark: bool | None = None):
+        super().__init__(parent, is_dark)
+        self._tabbed = tabbed
+        self._sticker_room = sticker_room
+        self._desc = paint.Wrapped(description, fonts.ui(13, 400), 1.4)
+        self._desc_state = dict(dy=0.0, opacity=1.0)
+        self._extra: QWidget | None = None
+        self.plate = Plate(title, plate_px, parent=self, is_dark=self._dark)
+
+        self._scroll = QScrollArea(self)
+        self._scroll.setFrameShape(QFrame.NoFrame)
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self._scroll.setFocusPolicy(Qt.NoFocus)
+        self._scroll.viewport().setAutoFillBackground(False)
+        self._scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        self.rows = RowStack(parent=None, is_dark=self._dark)
+        self.rows.set_insets(*ROWS_PAD)
+        self.rows.setAutoFillBackground(False)
+        mark_focus_host(self.rows)
+        self._scroll.setWidget(self.rows)
+        self._scroll.viewport().setStyleSheet("background: transparent;")
+        self._thumb = ScrollThumb(self._scroll, parent=self, is_dark=self._dark)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self._place()
+
+    # ── content ─────────────────────────────────────────────────────────
+    def title(self) -> str:
+        return self.plate.text()
+
+    def description(self) -> str:
+        return self._desc.text
+
+    def set_header(self, title: str, description: str = "") -> None:
+        self.plate.set_text(title)
+        self._desc.set_text(description)
+        self._place()
+        self.update()
+
+    def set_header_widget(self, widget: QWidget | None) -> None:
+        """A widget under the description, inside the header (the Keysets
+        page's count line)."""
+        self._extra = widget
+        if widget is not None:
+            widget.setParent(self)
+            widget.show()
+        self._place()
+
+    def add(self, widget: QWidget) -> QWidget:
+        """Append a row (any widget) to the page."""
+        return self.rows.add(widget)
+
+    def scroll_to_top(self) -> None:
+        self._scroll.verticalScrollBar().setValue(0)
+
+    def ensure_visible(self, widget: QWidget, margin: int = 40) -> None:
+        self._scroll.ensureWidgetVisible(widget, 0, margin)
+
+    def scroll_area(self) -> QScrollArea:
+        return self._scroll
+
+    def radius(self):
+        return T.R_TABPAGE if self._tabbed else T.R_PAGE
+
+    # ── layout ──────────────────────────────────────────────────────────
+    def _head_right(self) -> int:
+        return HEAD_PAD[2] if self._sticker_room else HEAD_PAD_RIGHT_PLAIN
+
+    def _desc_top(self) -> int:
+        return HEAD_PAD[1] + round(self.plate.box_size().height()) + 11
+
+    def _head_height(self) -> int:
+        w = max(1, self.width() - HEAD_PAD[0] - self._head_right())
+        h = self._desc_top() + self._desc.layout(w)
+        if self._extra is not None:
+            h += 3 + self._extra.sizeHint().height()
+        return max(HEAD_MIN_H, h + HEAD_PAD[3])
+
+    def _place(self) -> None:
+        w, h = self.width(), self.height() - self.lip
+        if w <= 0 or h <= 0:
+            return
+        self.plate.set_max_width(max(40, w - HEAD_PAD[0] - self._head_right()))
+        origin = self.plate.box_origin()
+        hint = self.plate.sizeHint()
+        self.plate.setGeometry(QRect(HEAD_PAD[0] - origin.x(), HEAD_PAD[1] - origin.y(),
+                                     hint.width(), hint.height()))
+        head = self._head_height()
+        if self._extra is not None:
+            eh = self._extra.sizeHint().height()
+            self._extra.setGeometry(QRect(HEAD_PAD[0], head - HEAD_PAD[3] - eh,
+                                          w - HEAD_PAD[0] - self._head_right(), eh))
+        self._scroll.setGeometry(QRect(0, head, w, max(0, h - head)))
+        self._thumb.setGeometry(QRect(w - THUMB_W - 4, head + 4, THUMB_W,
+                                      max(0, h - head - 8 - T.R_PAGE // 2)))
+        self._thumb.raise_()
+        self.plate.raise_()
+
+    def resizeEvent(self, e) -> None:
+        super().resizeEvent(e)
+        self._place()
+
+    def sizeHint(self) -> QSize:                       # noqa: N802
+        return QSize(504, 600)
+
+    # ── motion ──────────────────────────────────────────────────────────
+    def play_in(self) -> None:
+        """The page-open motion: the plate pops, the description fades up,
+        the rows slide in one after another."""
+        self.plate.pop()
+
+        def frame(t: float) -> None:
+            self._desc_state = dict(dy=6.0 * (1.0 - t), opacity=min(1.0, max(0.0, t)))
+            self.update()
+
+        motion.ease(self, "desc", T.MS_FADE_UP, frame, delay=T.MS_FADE_UP_DELAY)
+        self.rows.play_in()
+
+    # ── paint ───────────────────────────────────────────────────────────
+    def paintEvent(self, _e) -> None:
+        t = self.t
+        p = self.painter()
+        face = QRectF(0, 0, self.width(), self.height() - self.lip)
+        paint.slab(p, face, self.radius(), t.paper, lip=self.lip, lip_color=t.lip)
+        if self._desc.text:
+            w = max(1, self.width() - HEAD_PAD[0] - self._head_right())
+            self._desc.layout(w)
+            p.setOpacity(p.opacity() * self._desc_state["opacity"])
+            self._desc.draw(p, HEAD_PAD[0], self._desc_top() + self._desc_state["dy"], t.tx2)
+        p.end()
+
+    def keyPressEvent(self, e) -> None:
+        FocusRing.keyboard_used()
+        e.ignore()

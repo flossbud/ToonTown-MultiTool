@@ -1,0 +1,510 @@
+"""Rows: what a paper page is made of.
+
+RowStack   a vertical stack that asks each item its height for the width
+           (rows wrap their text), and can slide and fade items in.
+Row        a title, a description and a control on the right, under a 2 px
+           dashed rule. A control too wide to share the line (Segmented's
+           rule, or set_full_width_control) goes on a line of its own.
+SubRows    sub-options: indented 8 px behind a 3 px dotted rule, dimmed to
+           42 % while their parent is off.
+SectionHead  a Fredoka 18 heading with an optional logo (the Games page).
+Note       a 12 px footnote under a dashed rule.
+
+Row keeps the method names of the rows it replaces on the Settings pages
+(set_control, add_control, set_full_width_control, set_row_disabled,
+label_widget, helper_widget, control_widget), so the shared Settings builders
+can fill either.
+"""
+from __future__ import annotations
+
+from PySide6.QtCore import QEvent, QRect, QRectF, QSize
+from PySide6.QtGui import QPixmap
+from PySide6.QtWidgets import QSizePolicy, QWidget
+
+from utils.toonkit import fonts, motion, paint
+from utils.toonkit import tokens as T
+from utils.toonkit.base import ToonWidget
+
+ROW_PAD = 12                         # above and below a row's content
+SUB_ROW_PAD = 7
+ROW_GAP_X = 14                       # text to control
+ROW_GAP_Y = 8                        # text to a full-width control
+CONTROL_GAP = 8                      # between two controls of one row
+TITLE_H = 17                         # Inter 14 / 700 on its line
+
+
+def height_for(widget: QWidget, width: int) -> int:
+    """A widget's height at `width`: its own height_for, Qt's
+    heightForWidth, or its size hint."""
+    own = getattr(widget, "height_for", None)
+    if own is not None:
+        return int(own(width))
+    if widget.hasHeightForWidth():
+        h = widget.heightForWidth(width)
+        if h >= 0:
+            return h
+    return max(widget.sizeHint().height(), widget.minimumSizeHint().height())
+
+
+class RowStack(ToonWidget):
+    """Stacks widgets top to bottom at its full width. Items are any
+    QWidget; `spacing` separates them. It lays out by hand so an item can be
+    drawn offset and faded while it slides in (play_in)."""
+
+    def __init__(self, spacing: int = 0, parent=None, is_dark: bool | None = None):
+        super().__init__(parent, is_dark)
+        self._items: list[QWidget] = []
+        self._spacing = spacing
+        self._insets = (0, 0, 0, 0)          # left, top, right, bottom
+        self._offsets: dict = {}             # item -> x offset while sliding in
+        self._placing = False
+        policy = QSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
+
+    # ── items ───────────────────────────────────────────────────────────
+    def items(self) -> list[QWidget]:
+        return list(self._items)
+
+    def add(self, widget: QWidget) -> QWidget:
+        return self.insert(len(self._items), widget)
+
+    def insert(self, index: int, widget: QWidget) -> QWidget:
+        widget.setParent(self)
+        widget.installEventFilter(self)
+        self._items.insert(index, widget)
+        widget.show()
+        self.relayout()
+        return widget
+
+    def remove(self, widget: QWidget) -> None:
+        if widget in self._items:
+            self._items.remove(widget)
+            widget.removeEventFilter(self)
+            self._offsets.pop(widget, None)
+            self.relayout()
+
+    def set_insets(self, left: int, top: int, right: int, bottom: int) -> None:
+        self._insets = (left, top, right, bottom)
+        self.relayout()
+
+    # ── layout ──────────────────────────────────────────────────────────
+    def _shown(self) -> list[QWidget]:
+        return [w for w in self._items if not w.isHidden()]
+
+    def height_for(self, width: int) -> int:
+        left, top, right, bottom = self._insets
+        inner = max(1, width - left - right)
+        shown = self._shown()
+        total = sum(height_for(w, inner) for w in shown)
+        return top + total + self._spacing * max(0, len(shown) - 1) + bottom
+
+    def hasHeightForWidth(self) -> bool:               # noqa: N802
+        return True
+
+    def heightForWidth(self, width: int) -> int:       # noqa: N802
+        return self.height_for(width)
+
+    def sizeHint(self) -> QSize:                       # noqa: N802
+        w = self.width() if self.width() > 0 else 400
+        return QSize(w, self.height_for(w))
+
+    def minimumSizeHint(self) -> QSize:                # noqa: N802
+        return QSize(120, self.height_for(max(120, self.width())))
+
+    def relayout(self) -> None:
+        """Place every item for the current width, and tell whoever holds
+        this stack when its height changes."""
+        if self._placing:
+            return
+        self._placing = True
+        try:
+            left, top, right, _bottom = self._insets
+            inner = max(1, self.width() - left - right)
+            y = top
+            for w in self._shown():
+                h = height_for(w, inner)
+                w.setGeometry(QRect(left + round(self._offsets.get(w, 0)), y, inner, h))
+                y += h + self._spacing
+        finally:
+            self._placing = False
+        want = self.height_for(self.width())
+        if want != self.minimumHeight():
+            self.setMinimumHeight(want)
+            self.updateGeometry()
+
+    def resizeEvent(self, e) -> None:
+        super().resizeEvent(e)
+        self.relayout()
+
+    def event(self, e) -> bool:
+        if e.type() == QEvent.LayoutRequest:
+            self.relayout()
+        return super().event(e)
+
+    def eventFilter(self, obj, e) -> bool:
+        if e.type() in (QEvent.ShowToParent, QEvent.HideToParent) and obj in self._items:
+            self.relayout()
+        return False
+
+    # ── motion ──────────────────────────────────────────────────────────
+    def play_in(self, first_delay: int = T.MS_ROW_DELAY) -> None:
+        """Rows slide in from 18 px to the right and fade in, 32 ms apart."""
+        for i, w in enumerate(self._shown()):
+            delay = first_delay + min(i, 12) * T.MS_ROW_STAGGER
+
+            def frame(t: float, w=w) -> None:
+                self._offsets[w] = 18.0 * (1.0 - t)
+                if isinstance(w, ToonWidget):
+                    w.set_fade(min(1.0, max(0.0, t)))
+                self.relayout()
+
+            def done(w=w) -> None:
+                self._offsets.pop(w, None)
+                if isinstance(w, ToonWidget):
+                    w.set_fade(1.0)
+                self.relayout()
+
+            motion.out(self, f"in{id(w)}", T.MS_ROW_IN, frame, delay=delay, on_done=done)
+
+
+class _TextProxy:
+    """Stands in for the QLabel the shared Settings builders expect a row's
+    title and helper to be."""
+
+    def __init__(self, get, set_):
+        self._get, self._set = get, set_
+
+    def text(self) -> str:
+        return self._get()
+
+    def setText(self, text: str) -> None:              # noqa: N802
+        self._set(text)
+
+    def setVisible(self, _visible: bool) -> None:      # noqa: N802
+        pass
+
+    def setToolTip(self, _text: str) -> None:          # noqa: N802
+        pass
+
+
+class Row(ToonWidget):
+    def __init__(self, title: str, description: str | None = None, sub: bool = False,
+                 rule: bool | None = None, parent=None, is_dark: bool | None = None):
+        super().__init__(parent, is_dark)
+        self._title = title
+        self._sub = sub
+        self._rule = (not sub) if rule is None else bool(rule)
+        self._pad = SUB_ROW_PAD if sub else ROW_PAD
+        self._title_font = fonts.ui(14, 700)
+        self._desc = paint.Wrapped(description or "", fonts.ui(12, 400), 1.4)
+        self._desc_tone = "tx2"
+        self._leading: QWidget | None = None
+        self._controls: list[QWidget] = []
+        self._full: QWidget | None = None
+        self._disabled = False
+        self.label_widget = _TextProxy(lambda: self._title, self.set_title)
+        self.helper_widget = _TextProxy(lambda: self._desc.text, self.set_description)
+        policy = QSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
+        self.setAccessibleName(title)
+
+    # ── content ─────────────────────────────────────────────────────────
+    def title(self) -> str:
+        return self._title
+
+    def set_title(self, text: str) -> None:
+        self._title = text
+        self.setAccessibleName(text)
+        self._changed()
+
+    def description(self) -> str:
+        return self._desc.text
+
+    def set_description(self, text: str | None, tone: str = "tx2", mono: bool = False) -> None:
+        """`tone` is a token name (tx2, danger_text, ok_text, path_ink);
+        `mono` sets it in the mono face (a version, a path)."""
+        self._desc.font = fonts.mono(11.5, 400) if mono else fonts.ui(12, 400)
+        self._desc_tone = tone
+        self._desc.set_text(text or "")
+        self._changed()
+
+    def set_leading(self, widget: QWidget | None) -> None:
+        """A widget before the text (a site's emblem)."""
+        self._leading = widget
+        if widget is not None:
+            widget.setParent(self)
+            widget.show()
+        self._changed()
+
+    @property
+    def control_widget(self) -> QWidget | None:
+        return self._controls[0] if self._controls else self._full
+
+    def set_control(self, widget: QWidget) -> None:
+        """The row's control, on the right. A control that says it prefers a
+        line of its own (Segmented with long labels) gets one."""
+        prefers = getattr(widget, "prefers_full_row", None)
+        if prefers is not None and prefers():
+            self.set_full_width_control(widget)
+            return
+        self._drop_controls()
+        self.add_control(widget)
+
+    def add_control(self, widget: QWidget) -> None:
+        widget.setParent(self)
+        widget.show()
+        self._controls.append(widget)
+        self._changed()
+
+    def set_full_width_control(self, widget: QWidget) -> None:
+        self._drop_controls()
+        widget.setParent(self)
+        widget.show()
+        self._full = widget
+        self._changed()
+
+    def _drop_controls(self) -> None:
+        for w in self._controls + ([self._full] if self._full is not None else []):
+            w.hide()
+            w.setParent(None)
+        self._controls, self._full = [], None
+
+    def is_row_disabled(self) -> bool:
+        return self._disabled
+
+    def set_row_disabled(self, disabled: bool, animate: bool | None = None) -> None:
+        """Dim to 42 % and stop taking input (a sub-option whose parent is
+        off). Coming back on, the row slides in 6 px from the left."""
+        disabled = bool(disabled)
+        if disabled == self._disabled:
+            return
+        self._disabled = disabled
+        for w in self._controls + ([self._full] if self._full is not None else []):
+            w.setEnabled(not disabled)
+        if animate is None:
+            animate = self.isVisible()
+        start = self._dim
+        end = T.DIM if disabled else 1.0
+        if not animate:
+            motion.stop(self, "dim")
+            self.set_dim(end)
+        else:
+            motion.out(self, "dim", T.MS_SUB_OFF if disabled else T.MS_SUB_ON,
+                       lambda t: self.set_dim(start + (end - start) * t))
+        parent = self.parentWidget()
+        if parent is not None:
+            parent.update()
+
+    def _changed(self) -> None:
+        self._place()
+        self.updateGeometry()
+        self.update()
+
+    # ── layout ──────────────────────────────────────────────────────────
+    def _controls_size(self) -> tuple[int, int]:
+        if not self._controls:
+            return 0, 0
+        hints = [w.sizeHint() for w in self._controls]
+        return (sum(h.width() for h in hints) + CONTROL_GAP * (len(hints) - 1),
+                max(h.height() - getattr(w, "lip", 0)
+                    for h, w in zip(hints, self._controls)))
+
+    def _leading_width(self) -> int:
+        return (self._leading.sizeHint().width() + ROW_GAP_X) if self._leading else 0
+
+    def _text_width(self, width: int) -> int:
+        cw, _ch = self._controls_size()
+        return max(60, width - self._leading_width() - (cw + ROW_GAP_X if cw else 0))
+
+    def _text_height(self, width: int) -> int:
+        h = TITLE_H if self._title else 0
+        d = self._desc.layout(self._text_width(width))
+        if d:
+            h += (2 if h else 0) + d
+        return h
+
+    def _first_line_height(self, width: int) -> int:
+        _cw, ch = self._controls_size()
+        lead = self._leading.sizeHint().height() if self._leading else 0
+        return max(self._text_height(width), ch, lead)
+
+    def height_for(self, width: int) -> int:
+        top = (T.BORDER if self._rule else 0) + self._pad
+        h = top + self._first_line_height(width) + self._pad
+        if self._full is not None:
+            h += ROW_GAP_Y + height_for(self._full, width)
+        return h
+
+    def hasHeightForWidth(self) -> bool:               # noqa: N802
+        return True
+
+    def heightForWidth(self, width: int) -> int:       # noqa: N802
+        return self.height_for(width)
+
+    def sizeHint(self) -> QSize:                       # noqa: N802
+        w = self.width() if self.width() > 0 else 400
+        return QSize(w, self.height_for(w))
+
+    def minimumSizeHint(self) -> QSize:                # noqa: N802
+        return QSize(160, ROW_PAD * 2 + TITLE_H)
+
+    def _place(self) -> None:
+        width = self.width()
+        if width <= 0:
+            return
+        top = (T.BORDER if self._rule else 0) + self._pad
+        line = self._first_line_height(width)
+        if self._leading is not None:
+            hint = self._leading.sizeHint()
+            self._leading.setGeometry(QRect(0, top + (line - hint.height()) // 2,
+                                            hint.width(), hint.height()))
+        x = width
+        for w in reversed(self._controls):
+            hint = w.sizeHint()
+            face = hint.height() - getattr(w, "lip", 0)
+            x -= hint.width()
+            w.setGeometry(QRect(x, top + (line - face) // 2, hint.width(), hint.height()))
+            x -= CONTROL_GAP
+        if self._full is not None:
+            y = top + line + ROW_GAP_Y
+            self._full.setGeometry(QRect(0, y, width, height_for(self._full, width)))
+
+    def resizeEvent(self, e) -> None:
+        super().resizeEvent(e)
+        self._place()
+
+    def event(self, e) -> bool:
+        if e.type() == QEvent.LayoutRequest:
+            self._place()
+            self.updateGeometry()
+        return super().event(e)
+
+    # ── paint ───────────────────────────────────────────────────────────
+    def paintEvent(self, _e) -> None:
+        t = self.t
+        p = self.painter()
+        width = self.width()
+        if self._rule:
+            paint.dashed_rule(p, 0, width, 0, t.ln)
+        top = (T.BORDER if self._rule else 0) + self._pad
+        line = self._first_line_height(width)
+        text_h = self._text_height(width)
+        x = self._leading_width()
+        y = top + (line - text_h) / 2.0
+        if self._title:
+            paint.text_line(p, QRectF(x, y, self._text_width(width), TITLE_H), self._title,
+                            self._title_font, t.tx)
+            y += TITLE_H + 2
+        if self._desc.text:
+            self._desc.layout(self._text_width(width))
+            self._desc.draw(p, x, y, getattr(t, self._desc_tone, t.tx2))
+        p.end()
+
+
+class SubRows(RowStack):
+    """Sub-options under a row: indented, behind a dotted rule. Add Row(...,
+    sub=True) items. The rule dims with its rows."""
+
+    INDENT = 8
+    RULE = 3
+    PAD_LEFT = 14
+
+    def __init__(self, parent=None, is_dark: bool | None = None):
+        super().__init__(0, parent, is_dark)
+        # The mock pulls the block 2 px up under its parent and leaves 10 px
+        # below it.
+        self.set_insets(self.INDENT + self.RULE + self.PAD_LEFT, 0, 0, 10)
+
+    def set_off(self, off: bool, animate: bool | None = None) -> None:
+        """Dim every row (the parent option is off)."""
+        for w in self.items():
+            if isinstance(w, Row):
+                w.set_row_disabled(off, animate)
+
+    def paintEvent(self, _e) -> None:
+        rows = [w for w in self._shown() if isinstance(w, Row)]
+        if not rows:
+            return
+        p = self.painter()
+        dims = [w.fade() for w in rows]
+        p.setOpacity(max(dims))
+        t = self.t
+        paint.dotted_rule_v(p, self.INDENT, 0, self.height() - self._insets[3],
+                            t.edge if t.is_dark else t.kbd, self.RULE)
+        p.end()
+
+
+class SectionHead(ToonWidget):
+    """A heading inside a page: Fredoka 18 / 600, an optional 24 px logo."""
+
+    def __init__(self, title: str, logo: QPixmap | None = None, first: bool = False,
+                 parent=None, is_dark: bool | None = None):
+        super().__init__(parent, is_dark)
+        self._title = title
+        self._logo = logo if logo is not None and not logo.isNull() else None
+        self._first = first
+        self._font = fonts.display(18, 600)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
+    def height_for(self, _width: int) -> int:
+        return (0 if self._first else 14) + 24 + 8
+
+    def sizeHint(self) -> QSize:                       # noqa: N802
+        return QSize(200, self.height_for(200))
+
+    def paintEvent(self, _e) -> None:
+        p = self.painter()
+        y = 0 if self._first else 14
+        x = 0.0
+        if self._logo is not None:
+            p.setRenderHint(p.RenderHint.SmoothPixmapTransform, True)
+            src = self._logo
+            scale = min(24 / max(1, src.width()), 24 / max(1, src.height()))
+            w, h = src.width() * scale, src.height() * scale
+            p.drawPixmap(QRectF((24 - w) / 2.0, y + (24 - h) / 2.0, w, h), src,
+                         QRectF(src.rect()))
+            x = 24 + 8
+        paint.text_line(p, QRectF(x, y, self.width() - x, 24), self._title, self._font,
+                        self.t.tx)
+        p.end()
+
+
+class Note(ToonWidget):
+    """A footnote: 12 px, secondary ink, under a dashed rule."""
+
+    def __init__(self, text: str, rule: bool = True, parent=None,
+                 is_dark: bool | None = None):
+        super().__init__(parent, is_dark)
+        self._text = paint.Wrapped(text, fonts.ui(12, 400), 1.4)
+        self._rule = rule
+        policy = QSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
+
+    def set_text(self, text: str) -> None:
+        self._text.set_text(text)
+        self.updateGeometry()
+        self.update()
+
+    def height_for(self, width: int) -> int:
+        return (T.BORDER if self._rule else 0) + ROW_PAD + self._text.layout(width)
+
+    def hasHeightForWidth(self) -> bool:               # noqa: N802
+        return True
+
+    def heightForWidth(self, width: int) -> int:       # noqa: N802
+        return self.height_for(width)
+
+    def sizeHint(self) -> QSize:                       # noqa: N802
+        w = self.width() if self.width() > 0 else 400
+        return QSize(w, self.height_for(w))
+
+    def paintEvent(self, _e) -> None:
+        p = self.painter()
+        if self._rule:
+            paint.dashed_rule(p, 0, self.width(), 0, self.t.ln)
+        self._text.layout(self.width())
+        self._text.draw(p, 0, (T.BORDER if self._rule else 0) + ROW_PAD, self.t.tx2)
+        p.end()
