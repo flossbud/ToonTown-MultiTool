@@ -1278,6 +1278,10 @@ class LaunchTab(QWidget):
         self.grandstand.launch_requested.connect(self._on_launch)
         self.grandstand.party_launch_requested.connect(self._on_party_launch)
         self.grandstand.order_changed.connect(self.reorder_accounts)
+        # Accounts a party launch holds back for their turn are idle on
+        # their own; the view needs them to say a launch is under way.
+        self.launch_states_changed.connect(
+            lambda: self.grandstand.set_staged_launches(self.staged_launches()))
         # Sub-project C: the sheet's intents. Every handler re-checks
         # _grandstand_mounted() so the legacy path is byte-for-byte.
         self.grandstand.account_save_requested.connect(self._on_account_save)

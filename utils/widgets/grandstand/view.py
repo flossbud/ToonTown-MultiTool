@@ -36,6 +36,9 @@ from utils.widgets.grandstand.draft import MODE_ADD, AccountDraft
 # takes what is left of the 688px content area.
 SELECTOR_H = 72
 HERO_H = 232
+# An account in one of these is on its way in (tabs/launch_tab.py's
+# _IN_FLIGHT_STATES): the hero's Play says Launching… in the toon look.
+LAUNCHING_STATES = frozenset({"logging_in", "launching", "loading", "queued", "need_2fa"})
 STACK_MARGINS = (14, 14, 14, 16)
 STACK_GAP = 10
 ADVISORY_STACK_GAP = 8
@@ -222,6 +225,7 @@ class GrandstandView(QWidget):
         # carries the state at render time, and the sheet's preview must open
         # showing what the card shows now.
         self._live_states: dict[tuple[str, str], tuple] = {}
+        self._staged: set[str] = set()
         # The in-flight page collapse: (group, proxy label) or None.
         self._transition = None
 
@@ -270,9 +274,14 @@ class GrandstandView(QWidget):
         if self._toon:
             stack.addSpacing(TOON_HERO_GAP)
 
-        from utils.widgets.grandstand.hero_stage import HeroStage
-        self.hero = HeroStage(self.roster_page)
-        self.hero.setFixedHeight(HERO_H)
+        if self._toon:
+            from utils.widgets.grandstand.toon import hero as toon_hero
+            self.hero = toon_hero.ToonHeroStage(self.roster_page)
+            self.hero.setFixedHeight(toon_hero.HEIGHT + toon_hero.LIP)
+        else:
+            from utils.widgets.grandstand.hero_stage import HeroStage
+            self.hero = HeroStage(self.roster_page)
+            self.hero.setFixedHeight(HERO_H)
         self.hero.set_game(self._party.active_game())
         self.hero.play_clicked.connect(self._on_play)
         self.hero.official_clicked.connect(self._emit_official_launcher_intent)
@@ -428,6 +437,8 @@ class GrandstandView(QWidget):
         are ignored: a state can arrive for an account already deleted."""
         self._live_states[(game, account_id)] = (state, message, raw)
         if game == self._party.active_game():
+            self.hero.set_launching(self.party_launching(game))
+            self.hero.set_roster_counts(len(self._entries[game]), self._playing(game))
             self.shelf.set_state(account_id, state, message, raw)
             if self.account_sheet.account_id() == account_id:
                 self.account_sheet.set_account_state(state, message, raw)
@@ -575,11 +586,40 @@ class GrandstandView(QWidget):
             clear_selection=bool(selected), clear_main=star is not None)
 
         by_id = {e.account_id: e for e in entries}
+        self.hero.set_roster_counts(len(entries), self._playing(game))
         self.hero.set_party([
             (by_id[aid].display_name if aid in by_id else aid) for aid in order])
         names = self._main_names.get(game, {})
         self.hero.set_main(names.get(star) if star else None)
-        self.hero.set_lineup(lineup_entries(entries, order))
+        self.hero.set_lineup(lineup_entries(entries, order, saved_pose=self._toon))
+        self.hero.set_launching(self.party_launching(game))
+
+    def set_staged_launches(self, account_ids) -> None:
+        """Accounts a party launch has reserved and not started yet: their
+        own state stays idle until their turn. With the live states they
+        tell the hero a launch is under way."""
+        self._staged = set(account_ids)
+        game = self._party.active_game()
+        self.hero.set_launching(self.party_launching(game))
+
+    def _playing(self, game: str) -> int:
+        """How many of the game's accounts are playing now."""
+        count = 0
+        for e in self._entries.get(game, []):
+            live = self._live_states.get((game, e.account_id))
+            if str(live[0] if live is not None else e.state) == "running":
+                count += 1
+        return count
+
+    def party_launching(self, game: str) -> bool:
+        """Some of the picked toons are waiting their turn or signing in."""
+        for aid in self._party.selected(game):
+            if aid in self._staged:
+                return True
+            live = self._live_states.get((game, aid))
+            if live is not None and str(live[0]) in LAUNCHING_STATES:
+                return True
+        return False
 
     def _on_play(self) -> None:
         if self.is_credential_blocked():
