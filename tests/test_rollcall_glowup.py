@@ -200,7 +200,7 @@ def test_the_percent_follows_the_progress():
     window = _ready()
     window.gold.click()
     window.engine.step_progress.emit(GLOWUP_UNPACKING, 0.25)
-    assert round(window.progress() * 100) == 22
+    assert round(window.progress() * 100) == round(G.SPLIT * 25)
     # The percent's text block is rebuilt when the whole number changes.
     assert window._layout.percent is not None
 
