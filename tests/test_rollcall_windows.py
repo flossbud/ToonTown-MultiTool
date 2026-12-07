@@ -477,7 +477,8 @@ def test_self_check_passes_with_the_shipped_art_and_type(qapp, tmp_path):
     shots = tmp_path / "shots"
     assert rollcall_app.self_check(str(shots)) == rollcall_app.EXIT_OK
     assert sorted(os.listdir(shots)) == [
-        "self-check-install.png", "self-check-uninstall.png", "self-check-update.png"]
+        "self-check-glowup.png", "self-check-install.png", "self-check-uninstall.png",
+        "self-check-update.png"]
 
 
 def test_unknown_flags_are_left_for_the_engine():

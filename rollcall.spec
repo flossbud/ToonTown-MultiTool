@@ -26,6 +26,9 @@ hiddenimports = [
     'utils.rollcall.installer',
     'utils.rollcall.updater',
     'utils.rollcall.uninstaller',
+    'utils.rollcall.glowup',
+    'utils.rollcall.glowup_toon',
+    'utils.toon_render_store',      # glowup_toon reads the app's render cache (stdlib only)
 ]
 if sys.platform == 'win32':
     hiddenimports.append('utils.rollcall.winplat')

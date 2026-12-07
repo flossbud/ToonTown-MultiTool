@@ -12,6 +12,8 @@ over when the next one reports, or when the run finishes.
 """
 from __future__ import annotations
 
+import os
+import tempfile
 from dataclasses import dataclass, replace
 
 from PySide6.QtCore import QObject, QTimer, Signal
@@ -19,6 +21,12 @@ from PySide6.QtCore import QObject, QTimer, Signal
 INSTALL_STEPS = ("Unpacking", "Copying files", "Creating shortcuts", "Saving your choices")
 UPDATE_STEPS = ("Closing the app", "Installing", "Reopening")
 REMOVE_STEPS = ("Closing the app", "Removing files", "Removing shortcuts", "Cleaning up")
+# The updater window (glowup.py). Step 0 waits for the app to quit by itself
+# (the in-app handoff; over at once otherwise). Step 1 is Setup up to its
+# last file: can_cancel() holds, and a cancel puts the PC back. Step 2 is
+# everything after the last file, until Setup is done.
+GLOWUP_STEPS = ("Closing the app", "Unpacking", "Installing")
+GLOWUP_CLOSING, GLOWUP_UNPACKING, GLOWUP_INSTALLING = range(3)
 
 INDETERMINATE = -1.0
 
@@ -159,17 +167,56 @@ class Engine(QObject):
         """Installer, "Uninstall instead": hand over to the uninstall window."""
         return False
 
+    def glow_update(self, wait_for_app: bool = False) -> None:
+        """The updater window's run. Steps: GLOWUP_STEPS. Ends in finished,
+        failed or cancelled (a cancel during step 1, or a declined elevation
+        prompt). Does not reopen the app: the window does, from Done."""
+        raise NotImplementedError
+
+    def config_dir(self) -> str:
+        """The app's settings folder for this flavor (read-only here)."""
+        return config_dir_for(self.flavor().config_dir_name)
+
+    def log_file(self) -> str:
+        """The window's log: what Details opens."""
+        return os.path.join(tempfile.gettempdir(), "ttmt-rollcall.log")
+
+
+def config_dir_for(name: str) -> str:
+    """utils/build_flavor.config_dir for a flavor's folder name, without
+    importing the app: TTMT_CONFIG_DIR, then XDG_CONFIG_HOME, then ~/.config."""
+    override = os.environ.get("TTMT_CONFIG_DIR")
+    if override:
+        return override
+    home = os.environ.get("XDG_CONFIG_HOME")
+    if home:
+        return os.path.join(home, name)
+    return os.path.join(os.path.expanduser("~"), ".config", name)
+
 
 class FakeEngine(Engine):
     """A run on a timer. ``fail_at`` (a step index) stops the run there;
     ``running`` starts with the app open; ``installed`` plants an install."""
 
     TICK_MS = 30
+    GLOW_UNPACK_SHARE = 0.9     # of a glow_update run's duration
+    GLOW_START_MS = 400         # Setup starting: nothing measured yet
+    GLOW_APP_QUIT_MS = 900      # the in-app handoff: the app quits by itself
+    STOP_MS = 700               # a cancel, until the folder is back
 
     def __init__(self, *, flavor: Flavor | None = None, installed: Installed | None = None,
                  running: bool = False, fail_at: int | None = None,
-                 duration_ms: int = 7500, previous_version: str = "", parent=None):
+                 duration_ms: int = 7500, previous_version: str = "",
+                 intact: bool = True, declined: bool = False, close_fails: bool = False,
+                 close_ms: int = 0, config_dir: str = "", parent=None):
         super().__init__(parent)
+        self._intact = intact               # a failure leaves the previous version in place
+        self._declined = declined           # glow_update: the elevation prompt is declined
+        self._close_fails = close_fails     # close_app() answers False
+        self._close_ms = max(0, int(close_ms))  # close_app(): how long the app takes
+        self._config_dir = config_dir
+        self._cancel_asked = False
+        self._glow_wait = False
         self._flavor = flavor or Flavor(version="v0.8.0-alpha.2", build=412,
                                         payload_bytes=88_300_000)
         self._installed = installed
@@ -214,14 +261,30 @@ class FakeEngine(Engine):
     # ── Runs ───────────────────────────────────────────────────────────────
 
     def close_app(self) -> None:
+        if self._close_ms or self._close_fails:
+            QTimer.singleShot(self._close_ms, self._closed)
+            return
         self._running = False
         QTimer.singleShot(0, lambda: self.app_closed.emit(True))
+
+    def _closed(self) -> None:
+        if self._close_fails:
+            self.app_closed.emit(False)
+            return
+        self._running = False
+        self.app_closed.emit(True)
+
+    def config_dir(self) -> str:
+        return self._config_dir or super().config_dir()
 
     def install(self, options: InstallOptions) -> None:
         self.last_options = options
         self._begin("install", len(INSTALL_STEPS))
 
     def can_cancel(self) -> bool:
+        if self._kind == "glowup":
+            return (self._timer.isActive() and not self._cancel_asked
+                    and self._glow_step() <= 1)
         return self._kind == "install" and (self._timer.isActive() or self._paused)
 
     def set_paused(self, paused: bool) -> None:
@@ -230,7 +293,70 @@ class FakeEngine(Engine):
     def cancel(self) -> None:
         self._timer.stop()
         self._paused = False
+        if self._kind == "glowup":
+            self._cancel_asked = True
+            QTimer.singleShot(self.STOP_MS, self.cancelled.emit)
+            return
         QTimer.singleShot(0, self.cancelled.emit)
+
+    def glow_update(self, wait_for_app: bool = False) -> None:
+        self._kind = "glowup"
+        self._steps = len(GLOWUP_STEPS)
+        self._elapsed = 0.0
+        self._paused = False
+        self._cancel_asked = False
+        self._glow_wait = bool(wait_for_app and self._running)
+        if self._declined:
+            # The loader exits before Setup proper runs: nothing to undo.
+            QTimer.singleShot(self.GLOW_START_MS, self.cancelled.emit)
+            return
+        self.step_progress.emit(GLOWUP_CLOSING, INDETERMINATE if self._glow_wait else 1.0)
+        self._timer.start()
+
+    def _glow_step(self) -> int:
+        elapsed = self._elapsed - (self.GLOW_APP_QUIT_MS if self._glow_wait else 0)
+        if elapsed < 0:
+            return GLOWUP_CLOSING
+        if elapsed < self._duration * self.GLOW_UNPACK_SHARE:
+            return GLOWUP_UNPACKING
+        return GLOWUP_INSTALLING
+
+    def _glow_tick(self) -> None:
+        self._elapsed += self.TICK_MS
+        wait = self.GLOW_APP_QUIT_MS if self._glow_wait else 0
+        elapsed = self._elapsed - wait
+        if elapsed < 0:
+            return
+        if self._running:
+            self._running = False
+            self.step_progress.emit(GLOWUP_CLOSING, 1.0)
+        unpack_ms = self._duration * self.GLOW_UNPACK_SHARE
+        step = self._glow_step()
+        if step == GLOWUP_UNPACKING:
+            within = (elapsed - self.GLOW_START_MS) / max(1.0, unpack_ms - self.GLOW_START_MS)
+        else:
+            within = (elapsed - unpack_ms) / max(1.0, self._duration - unpack_ms)
+        within = max(0.0, min(1.0, within))
+        if self._fail_at is not None and step >= self._fail_at and (
+                step > self._fail_at or within >= 0.6):
+            self._timer.stop()
+            self.failed.emit(Failure(
+                step=self._fail_at, headline="The update didn\u2019t finish.",
+                body="Setup stopped with an error.",
+                detail="Access is denied \u00b7 0x80070005",
+                log_path=self.log_file(), previous_intact=self._intact))
+            return
+        if elapsed >= self._duration:
+            self._timer.stop()
+            self.step_progress.emit(GLOWUP_INSTALLING, 1.0)
+            self._installed = Installed(self._flavor.version, self._flavor.build,
+                                        self.default_options().directory, False)
+            self.finished.emit()
+            return
+        if step == GLOWUP_UNPACKING and elapsed < self.GLOW_START_MS:
+            self.step_progress.emit(GLOWUP_UNPACKING, INDETERMINATE)
+            return
+        self.step_progress.emit(step, within)
 
     def update(self) -> None:
         self._begin("update", len(UPDATE_STEPS))
@@ -258,6 +384,9 @@ class FakeEngine(Engine):
 
     def _tick(self) -> None:
         if self._paused:
+            return
+        if self._kind == "glowup":
+            self._glow_tick()
             return
         self._elapsed += self.TICK_MS
         overall = min(1.0, self._elapsed / self._duration)
