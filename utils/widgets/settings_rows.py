@@ -91,6 +91,48 @@ class SettingsRowsMixin:
         self._v2_segments.append((seg, accent_key))
         return seg
 
+    # The Hotkeys and Chat handling parts, each made in one place so a
+    # surface with its own look (the launchpad Settings sheet) can supply
+    # its own and keep every handler here.
+    def _hotkey_chord_button(self, chord_text, on_chord, on_capture_end):
+        """The press-to-record control of one hotkey row."""
+        from utils.widgets.pill_controls import ChordPill
+        return ChordPill(chord_text, on_chord, on_capture_end=on_capture_end)
+
+    def _hotkey_slot_picker(self):
+        """The account picker of a launch-slot row (a QComboBox's calls)."""
+        combo = DropdownPill()
+        combo.setFixedWidth(200)
+        self._v2_dropdowns.append(combo)
+        return combo
+
+    def _hotkey_more_parts(self):
+        """(container, add_row, toggle, toggle_row): where the rows below the
+        fold go, how one is added, the Show more control (set_state, clicked)
+        and the widget that goes on the card for it."""
+        container = QWidget()
+        container.setStyleSheet("background: transparent;")
+        more_lay = QVBoxLayout(container)
+        more_lay.setContentsMargins(0, 0, 0, 0)
+        more_lay.setSpacing(12)
+        toggle = GhostExpander()
+        toggle_row = QWidget()
+        toggle_row.setStyleSheet("background: transparent;")
+        toggle_lay = QHBoxLayout(toggle_row)
+        toggle_lay.setContentsMargins(0, 0, 0, 0)
+        toggle_lay.addStretch(1)
+        toggle_lay.addWidget(toggle)
+        toggle_lay.addStretch(1)
+        return container, more_lay.addWidget, toggle, toggle_row
+
+    def _chat_mode_picker(self, items, accent_key: str):
+        """The Chat handling choice: set_value (silent), value_changed."""
+        from utils.widgets.option_tiles import OptionTileGrid
+        tiles = OptionTileGrid(items)
+        self._v2_tile_grids = getattr(self, "_v2_tile_grids", [])
+        self._v2_tile_grids.append((tiles, accent_key))
+        return tiles
+
     # ── Page builders ─────────────────────────────────────────────────────
     def _build_general_page(self, page):
         from utils import build_info
@@ -819,7 +861,6 @@ class SettingsRowsMixin:
     def _build_hotkeys_card(self, page):
         ACTIONS = self._hotkey_actions()
         from utils.icon_factory import make_nav_keyboard
-        from utils.widgets.pill_controls import ChordPill
 
         lay = page._panel_layout
         insert_at = lay.count() - 1
@@ -848,11 +889,7 @@ class SettingsRowsMixin:
         # default; every later row lives in this collapsible container,
         # revealed by the Show more toggle added below. Collapsed is the
         # default on every construction - no persistence by design.
-        more_container = QWidget()
-        more_container.setStyleSheet("background: transparent;")
-        more_lay = QVBoxLayout(more_container)
-        more_lay.setContentsMargins(0, 0, 0, 0)
-        more_lay.setSpacing(12)
+        more_container, add_more_row, toggle, toggle_row = self._hotkey_more_parts()
         self._hotkey_more_container = more_container
 
         for category in categories:
@@ -867,10 +904,10 @@ class SettingsRowsMixin:
                 else:
                     field_label = f"{category} - {action.label}"
                 row = self._v2_row(field_label)
-                button = ChordPill(
+                button = self._hotkey_chord_button(
                     self._hotkey_stored_chord(action.id),
                     lambda text, aid=action.id: self._on_hotkey_chord(aid, text),
-                    on_capture_end=self._refresh_hotkey_status,
+                    self._refresh_hotkey_status,
                 )
                 if action.id.startswith("launch.slot_"):
                     # The slot's account picker sits inline between the
@@ -878,12 +915,10 @@ class SettingsRowsMixin:
                     # wires the accounts provider after tab construction
                     # and the combos repopulate then (and on every show).
                     slot = action.id.rsplit("_", 1)[-1]
-                    combo = DropdownPill()
-                    combo.setFixedWidth(200)
+                    combo = self._hotkey_slot_picker()
                     combo.currentIndexChanged.connect(
                         lambda _i, s=slot, c=combo:
                         self._on_hotkey_slot_selected(s, c.currentData()))
-                    self._v2_dropdowns.append(combo)
                     row.add_control(combo)
                     row.add_control(button)
                     self._hotkey_slot_combos[slot] = combo
@@ -892,23 +927,15 @@ class SettingsRowsMixin:
                 if category == first_category:
                     card.add_row(row)
                 else:
-                    more_lay.addWidget(row)
+                    add_more_row(row)
                 self._hotkey_rows[action.id] = button
 
         self._hotkey_more_count = sum(
             1 for a in ACTIONS if a.category != first_category)
 
-        toggle = GhostExpander()
         toggle.set_state(expanded=False, more_count=self._hotkey_more_count)
         toggle.clicked.connect(self._on_hotkey_more_toggled)
         self._hotkey_more_toggle = toggle
-        toggle_row = QWidget()
-        toggle_row.setStyleSheet("background: transparent;")
-        toggle_lay = QHBoxLayout(toggle_row)
-        toggle_lay.setContentsMargins(0, 0, 0, 0)
-        toggle_lay.addStretch(1)
-        toggle_lay.addWidget(toggle)
-        toggle_lay.addStretch(1)
         card.add_row(toggle_row)
         card.add_row(more_container)
         more_container.hide()
@@ -1045,7 +1072,6 @@ class SettingsRowsMixin:
             normalize_chat_handling_mode,
         )
         from utils.icon_factory import make_chat_icon
-        from utils.widgets.option_tiles import OptionTileGrid
 
         lay = page._panel_layout
         insert_at = lay.count() - 1
@@ -1066,7 +1092,7 @@ class SettingsRowsMixin:
             (CHAT_HANDLING_PER_TOON, "Per-Toon (manual)",
              "Pick per toon with a chat button on each card"),
         ]
-        tiles = OptionTileGrid(items)
+        tiles = self._chat_mode_picker(items, "blue")
         # Initial selection BEFORE connecting: building the card must never
         # write the setting (set_value is silent by contract).
         tiles.set_value(normalize_chat_handling_mode(
@@ -1075,8 +1101,6 @@ class SettingsRowsMixin:
         tiles.value_changed.connect(self._on_chat_handling_mode_changed)
         card.add_row(tiles)
         self._chat_handling_tiles = tiles
-        self._v2_tile_grids = getattr(self, "_v2_tile_grids", [])
-        self._v2_tile_grids.append((tiles, "blue"))
 
         lay.insertWidget(insert_at, card)
 

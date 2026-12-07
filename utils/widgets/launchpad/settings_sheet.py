@@ -227,6 +227,13 @@ class SettingsSheet(QWidget):
 
     IDENTITY = IDENTITY
     TITLE = TITLE
+    # What a subclass changes to regroup the same rows (the toon Settings
+    # sheet, utils/widgets/launchpad/settings_toon.py): the rows class, whether
+    # the Features group card is built here, and which shared cards go into
+    # which group card after the game cards (key, (colour, title), card ids).
+    ROWS_CLASS = None                        # SheetSettingsRows
+    FEATURES_GROUP = True
+    APP_GROUPS = (("app", APP, APP_CARDS),)
     header_changed = Signal(str, str)        # title, sub
     tab_changed = Signal(str)
 
@@ -265,9 +272,9 @@ class SettingsSheet(QWidget):
 
 
         # Settings page: the shared rows, regrouped.
-        self.rows = SheetSettingsRows(self, settings_manager, keymap_manager,
-                                      credentials_manager, dialog_parent=self,
-                                      is_dark=self._is_dark)
+        self.rows = (self.ROWS_CLASS or SheetSettingsRows)(
+            self, settings_manager, keymap_manager, credentials_manager,
+            dialog_parent=self, is_dark=self._is_dark)
         stub = _PageStub()
         self.rows._build_general_page(stub)
         self.rows._build_games_page(stub)
@@ -380,18 +387,25 @@ class SettingsSheet(QWidget):
         card.add_row(self._caption("Instant action"))
         row = SheetRow("Enable Instant action", self.INSTANT_ACTION_HELP,
                        is_dark=self._is_dark)
-        self._instant_toggle = SheetToggle(
-            bool(self._sm.get(sk.INSTANT_ACTION_ENABLED, sk.INSTANT_ACTION_ENABLED_DEFAULT)),
-            self.INSTANT_ACTION_ACCENT, is_dark=self._is_dark)
-        self._instant_toggle.setObjectName("instant_action_switch")
-        self._instant_toggle.toggled.connect(
-            lambda v: self._sm.set(sk.INSTANT_ACTION_ENABLED, bool(v)))
+        self._wire_instant_toggle(SheetToggle(
+            self._instant_action_on(), self.INSTANT_ACTION_ACCENT, is_dark=self._is_dark))
         row.set_control(self._instant_toggle)
         self._instant_row = row
         card.add_row(row)
 
+    def _instant_action_on(self) -> bool:
+        return bool(self._sm.get(sk.INSTANT_ACTION_ENABLED, sk.INSTANT_ACTION_ENABLED_DEFAULT))
+
+    def _wire_instant_toggle(self, toggle) -> None:
+        """Make `toggle` (isChecked, setChecked, toggled) the Instant action
+        switch: it writes the setting, and follows it when it changes
+        elsewhere (_sync_instant_action)."""
+        toggle.setObjectName("instant_action_switch")
+        toggle.toggled.connect(lambda v: self._sm.set(sk.INSTANT_ACTION_ENABLED, bool(v)))
+        self._instant_toggle = toggle
+
     def _sync_instant_action(self) -> None:
-        on = bool(self._sm.get(sk.INSTANT_ACTION_ENABLED, sk.INSTANT_ACTION_ENABLED_DEFAULT))
+        on = self._instant_action_on()
         toggle = getattr(self, "_instant_toggle", None)
         if toggle is not None and toggle.isChecked() != on:
             toggle.setChecked(on)
@@ -555,21 +569,22 @@ class SettingsSheet(QWidget):
         self._cards: dict[str, GroupCard] = {}
 
         # Features
-        features = GroupCard(FEATURES[0], FEATURES[1], make_bolt_icon(15, white),
-                             is_dark=self._is_dark)
-        for card_id in FEATURE_CARDS:
-            sink = self._sinks.get(card_id)
-            if sink is None:
-                continue
-            features.add_row(self._caption(sink.title))
-            if sink.sub:
-                features.add_row(note_label(sink.sub, self._is_dark))
-            for row in self._take_rows(card_id):
-                features.add_row(row)
-            if card_id == "click_sync":
-                self._add_instant_action(features)
-        lay.addWidget(features)
-        self._cards["features"] = features
+        if self.FEATURES_GROUP:
+            features = GroupCard(FEATURES[0], FEATURES[1], make_bolt_icon(15, white),
+                                 is_dark=self._is_dark)
+            for card_id in FEATURE_CARDS:
+                sink = self._sinks.get(card_id)
+                if sink is None:
+                    continue
+                features.add_row(self._caption(sink.title))
+                if sink.sub:
+                    features.add_row(note_label(sink.sub, self._is_dark))
+                for row in self._take_rows(card_id):
+                    features.add_row(row)
+                if card_id == "click_sync":
+                    self._add_instant_action(features)
+            lay.addWidget(features)
+            self._cards["features"] = features
 
         # Float strips (the three new keys)
         strips = GroupCard(STRIPS[0], STRIPS[1], make_strip_icon(15, white),
@@ -665,17 +680,18 @@ class SettingsSheet(QWidget):
             self._cards[card_id] = card
 
         # App
-        app = GroupCard(APP[0], APP[1], make_window_icon(15, white), is_dark=self._is_dark)
-        for card_id in APP_CARDS:
-            for row in self._take_rows(card_id):
-                label = getattr(row, "label_widget", None)
-                if label is not None and label.text() == "Enable Logging":
-                    # Logs is always a chip now; the row only switches the
-                    # extra debug logging.
-                    label.setText("Verbose logging")
-                app.add_row(row)
-        lay.addWidget(app)
-        self._cards["app"] = app
+        for key, (color, title), card_ids in self.APP_GROUPS:
+            app = GroupCard(color, title, make_window_icon(15, white), is_dark=self._is_dark)
+            for card_id in card_ids:
+                for row in self._take_rows(card_id):
+                    label = getattr(row, "label_widget", None)
+                    if label is not None and label.text() == "Enable Logging":
+                        # Logs is always a chip now; the row only switches the
+                        # extra debug logging.
+                        label.setText("Verbose logging")
+                    app.add_row(row)
+            lay.addWidget(app)
+            self._cards[key] = app
         return page
 
     def _cards_in_order(self) -> list:
