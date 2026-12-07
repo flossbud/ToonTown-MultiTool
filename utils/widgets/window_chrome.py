@@ -7,7 +7,10 @@ startSystemResize(), which is the only reliable cross-platform path
 (X11, Wayland, Windows) and preserves native snap/tiling. We never hand-roll
 move()/resize() — that breaks on Wayland."""
 
-from PySide6.QtCore import Qt, QObject, QEvent, QPointF, QRectF, Property, QPropertyAnimation, QEasingCurve
+from PySide6.QtCore import (
+    Qt, QObject, QEvent, QPointF, QRectF, Property, QPropertyAnimation, QEasingCurve,
+    SignalInstance,
+)
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen
 from PySide6.QtWidgets import QAbstractButton, QWidget, QHBoxLayout
 from utils.widgets.window_chrome_style import (
@@ -15,6 +18,25 @@ from utils.widgets.window_chrome_style import (
     hover_targets, brighten, inactive_grey,
 )
 import utils.motion as motion
+
+
+# The toon look's window lights (toon redesign handoff, .lights): 15 px dots
+# 8 apart with a hard 2 px lip, the dots at right 14 / top 16 of the band.
+# Odd hit boxes keep each dot centred on whole pixels.
+TOON_LIGHTS = {
+    "colors": {
+        "min": ("#ffbd2e", "#7a4e00"),
+        "max": ("#28c840", "#0c5a1e"),
+        "close": ("#ff5f57", "#7a1410"),
+    },
+    "diameter": 15,
+    "hit": 21,
+    "gap": 8,
+    "lip": 2,
+    "lip_alpha": 0.22,
+    "right": 14,
+    "top": 16,
+}
 
 
 def resize_edge_for_pos(x: int, y: int, w: int, h: int, margin: int = 6):
@@ -51,8 +73,15 @@ class _TrafficDot(QAbstractButton):
     _HIT = 22
 
     def __init__(self, dot_color: str, glyph: str, glyph_color: str,
-                 accessible_name: str, parent=None):
+                 accessible_name: str, parent=None, *, diameter: int | None = None,
+                 hit: int | None = None, lip: int = 0):
         super().__init__(parent)
+        # The toon look's lights (TOON_LIGHTS): 15 px dots with a hard lip.
+        if diameter is not None:
+            self._VISUAL_DIAMETER = diameter
+        if hit is not None:
+            self._HIT = hit
+        self._lip = lip
         self._dot_color = QColor(dot_color)
         self._glyph = glyph
         self._glyph_color = QColor(glyph_color)
@@ -183,6 +212,9 @@ class _TrafficDot(QAbstractButton):
         d = self._VISUAL_DIAMETER
         off = (self._HIT - d) / 2.0
         p.setPen(Qt.NoPen)
+        if self._lip:
+            p.setBrush(QColor(0, 0, 0, round(255 * TOON_LIGHTS["lip_alpha"])))
+            p.drawEllipse(QRectF(off, off + self._lip, d, d))
         p.setBrush(fill)
         p.drawEllipse(QRectF(off, off, d, d))
         if self._glyph and self._glyph_opacity > 0.001:
@@ -240,10 +272,13 @@ class _TrafficCluster(QWidget):
 
     _GAP = 8
 
-    def __init__(self, controller, parent=None):
+    def __init__(self, controller, parent=None, *, hit: int | None = None,
+                 gap: int | None = None):
         super().__init__(parent)
         self._controller = controller
-        self.setFixedSize(3 * _TrafficDot._HIT + 2 * self._GAP, _TrafficDot._HIT)
+        self.hit = hit if hit is not None else _TrafficDot._HIT
+        self.gap = gap if gap is not None else self._GAP
+        self.setFixedSize(3 * self.hit + 2 * self.gap, self.hit)
 
     def enterEvent(self, event):
         self._controller.set_cluster_hovered(True)
@@ -343,23 +378,32 @@ class WindowChromeController(QObject):
 
     _RESIZE_MARGIN = 6
 
-    def __init__(self, window, header, parent=None):
+    def __init__(self, window, header, parent=None, *, toon: bool = False):
         super().__init__(parent or window)
         self._win = window
         self._header = header
+        self._toon = bool(toon)
         self._is_maximized = bool(window.isMaximized())
         self._logged_move_fail = False
         self._logged_resize_fail = False
 
-        self._cluster = _TrafficCluster(self, header)
-        self.btn_min = _TrafficDot(TRAFFIC["min"][0], "−", TRAFFIC["min"][1], "Minimize", self._cluster)
-        self.btn_max = _TrafficDot(TRAFFIC["max"][0], maximize_glyph(self._is_maximized), TRAFFIC["max"][1], "Maximize", self._cluster)
-        self.btn_close = _TrafficDot(TRAFFIC["close"][0], "×", TRAFFIC["close"][1], "Close", self._cluster)
+        if self._toon:
+            look = TOON_LIGHTS
+            colors = look["colors"]
+            hit = look["hit"]
+            gap = look["gap"] - (hit - look["diameter"])
+            dot = dict(diameter=look["diameter"], hit=hit, lip=look["lip"])
+        else:
+            colors, hit, gap, dot = TRAFFIC, None, None, {}
+        self._cluster = _TrafficCluster(self, header, hit=hit, gap=gap)
+        self.btn_min = _TrafficDot(colors["min"][0], "−", colors["min"][1], "Minimize", self._cluster, **dot)
+        self.btn_max = _TrafficDot(colors["max"][0], maximize_glyph(self._is_maximized), colors["max"][1], "Maximize", self._cluster, **dot)
+        self.btn_close = _TrafficDot(colors["close"][0], "×", colors["close"][1], "Close", self._cluster, **dot)
         self.btn_min.setObjectName("win_ctl_min")
         self.btn_max.setObjectName("win_ctl_max")
         self.btn_close.setObjectName("win_ctl_close")
         _lay = QHBoxLayout(self._cluster)
-        _lay.setContentsMargins(0, 0, 0, 0); _lay.setSpacing(_TrafficCluster._GAP)
+        _lay.setContentsMargins(0, 0, 0, 0); _lay.setSpacing(self._cluster.gap)
         _lay.addWidget(self.btn_min); _lay.addWidget(self.btn_max); _lay.addWidget(self.btn_close)
 
         self._window_focused = bool(window.isActiveWindow())
@@ -407,7 +451,14 @@ class WindowChromeController(QObject):
         self.btn_max.set_glyph(maximize_glyph(is_maximized))
 
     def reposition(self):
-        """Pin the control cluster to the header's top-right corner."""
+        """Pin the control cluster to the header's top-right corner. The toon
+        look puts the dots themselves at right 14 / top 16."""
+        if self._toon:
+            look = TOON_LIGHTS
+            inset = (look["hit"] - look["diameter"]) // 2
+            x = self._header.width() - look["right"] - self._cluster.width() + inset
+            self._cluster.move(x, look["top"] - inset)
+            return
         x = self._header.width() - 12 - self._cluster.width()
         self._cluster.move(x, 12)
 
@@ -429,9 +480,22 @@ class WindowChromeController(QObject):
             )
             if edge is not None:
                 return ("resize", edge)
+        if self._handles_its_own_press(obj):
+            return None
         if obj is self._header or self._header.isAncestorOf(obj):
             return ("move", None)
         return None
+
+    def _handles_its_own_press(self, obj) -> bool:
+        """A button, or a painted control (the toon kit's keys are plain
+        QWidgets with a clicked signal), or anything inside one, up to the
+        header: never a window move or a maximize toggle."""
+        while obj is not None and obj is not self._header and obj is not self._win:
+            if isinstance(obj, QAbstractButton) or isinstance(
+                    getattr(obj, "clicked", None), SignalInstance):
+                return True
+            obj = obj.parentWidget()
+        return False
 
     def eventFilter(self, obj, event):
         # Guard against Shiboken teardown ordering: Qt may fire eventFilter
@@ -459,7 +523,7 @@ class WindowChromeController(QObject):
             win_pos = event.position().toPoint()
             obj = win.childAt(win_pos) or win
             if et == QEvent.MouseButtonDblClick:
-                if not isinstance(obj, QAbstractButton) and (
+                if not self._handles_its_own_press(obj) and (
                     obj is header or header.isAncestorOf(obj)
                 ):
                     self._toggle_max_restore()

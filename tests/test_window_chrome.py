@@ -118,6 +118,31 @@ def test_press_on_control_button_is_ignored(qapp):
     assert ctl._press_action(ctl.btn_close, QPoint(560, 12)) is None
 
 
+def test_press_on_a_painted_key_is_ignored_but_its_label_neighbour_moves(qapp):
+    """The toon kit's keys are painted QWidgets with a clicked signal, not
+    QAbstractButtons: a press on one (or on anything inside one) is its own
+    click, never a window move or a maximize toggle."""
+    from PySide6.QtCore import Signal
+    from PySide6.QtWidgets import QLabel
+    from utils.widgets.window_chrome import WindowChromeController
+
+    class PaintedKey(QWidget):
+        clicked = Signal()
+
+    win = _FakeWindow(); win.resize(575, 770)
+    header = QFrame(win)
+    ctl = WindowChromeController(win, header)
+    key = PaintedKey(header)
+    inside = QWidget(key)
+    label = QLabel("Idle", header)
+    assert ctl._press_action(key, QPoint(100, 40)) is None
+    assert ctl._press_action(inside, QPoint(100, 40)) is None
+    assert ctl._press_action(label, QPoint(300, 40)) == ("move", None)
+    # Edges still resize first, as for a plain child.
+    action = ctl._press_action(key, QPoint(573, 768))
+    assert action is not None and action[0] == "resize"
+
+
 def test_traffic_dot_diameter_is_16_and_glyph_scales():
     from utils.widgets.window_chrome import _TrafficDot
     dot = _TrafficDot("#febc2e", "-", "#7a4e00", "Minimize")
