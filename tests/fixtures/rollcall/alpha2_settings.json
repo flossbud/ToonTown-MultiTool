@@ -1,0 +1,185 @@
+{
+  "_made_by": "tests/fixtures/rollcall/make_alpha2_settings.py",
+  "_tag": "v0.8.0-alpha.2",
+  "last_launched_ttr": {
+    "show_debug_tab": false,
+    "show_diagnostics_tab": false,
+    "keep_alive_enabled": false,
+    "keep_alive_action": "jump",
+    "keep_alive_delay": "30 sec",
+    "theme": "system",
+    "use_system_title_bar": false,
+    "enable_companion_app": true,
+    "input_backend": "xlib",
+    "active_profile": -1,
+    "reduce_motion": false,
+    "reduce_motion_set_explicitly": false,
+    "advanced_collapsed": true,
+    "launch_section_ttr_collapsed": false,
+    "launch_section_cc_collapsed": false,
+    "macos_permissions_onboarding_shown": false,
+    "saved_colors": [],
+    "window_compositing_cache": {},
+    "recent_launches": [
+      "acct-B",
+      "acct-C",
+      "acct-A"
+    ],
+    "recent_toons": {
+      "_v": 2,
+      "accounts": {
+        "acct-A": {
+          "toons": [
+            {
+              "toon_name": "Flossbud",
+              "game": "ttr",
+              "dna": "74050101010101010101010101010101010101010101",
+              "laff": 98,
+              "max_laff": 98,
+              "species": "CAT",
+              "accent": "#ff8a3d"
+            }
+          ],
+          "primary": "Flossbud"
+        },
+        "acct-B": {
+          "toons": [
+            {
+              "toon_name": "Pickles",
+              "game": "ttr",
+              "dna": "740d0303030303030303030303030303030303030303",
+              "laff": 77,
+              "max_laff": 77,
+              "species": "MOUSE",
+              "accent": "#ff8a3d"
+            },
+            {
+              "toon_name": "Hector",
+              "game": "ttr",
+              "dna": "74100202020202020202020202020202020202020202",
+              "laff": 120,
+              "max_laff": 120,
+              "species": "RABBIT",
+              "accent": "#ff8a3d"
+            }
+          ],
+          "primary": null
+        },
+        "acct-C": {
+          "toons": [
+            {
+              "toon_name": "Clashy",
+              "game": "cc",
+              "dna": "",
+              "laff": 40,
+              "max_laff": 40,
+              "species": null,
+              "accent": "#ff8a3d"
+            }
+          ],
+          "primary": null
+        }
+      }
+    }
+  },
+  "last_launched_cc": {
+    "show_debug_tab": false,
+    "show_diagnostics_tab": false,
+    "keep_alive_enabled": false,
+    "keep_alive_action": "jump",
+    "keep_alive_delay": "30 sec",
+    "theme": "system",
+    "use_system_title_bar": false,
+    "enable_companion_app": true,
+    "input_backend": "xlib",
+    "active_profile": -1,
+    "reduce_motion": false,
+    "reduce_motion_set_explicitly": false,
+    "advanced_collapsed": true,
+    "launch_section_ttr_collapsed": false,
+    "launch_section_cc_collapsed": false,
+    "macos_permissions_onboarding_shown": false,
+    "saved_colors": [],
+    "window_compositing_cache": {},
+    "recent_launches": [
+      "acct-C",
+      "acct-A"
+    ],
+    "recent_toons": {
+      "_v": 2,
+      "accounts": {
+        "acct-A": {
+          "toons": [
+            {
+              "toon_name": "Flossbud",
+              "game": "ttr",
+              "dna": "74050101010101010101010101010101010101010101",
+              "laff": 98,
+              "max_laff": 98,
+              "species": "CAT",
+              "accent": "#ff8a3d"
+            }
+          ],
+          "primary": null
+        },
+        "acct-C": {
+          "toons": [
+            {
+              "toon_name": "Clashy",
+              "game": "cc",
+              "dna": "",
+              "laff": 40,
+              "max_laff": 40,
+              "species": null,
+              "accent": "#ff8a3d"
+            }
+          ],
+          "primary": null
+        }
+      }
+    }
+  },
+  "last_launch_saw_no_toon": {
+    "show_debug_tab": false,
+    "show_diagnostics_tab": false,
+    "keep_alive_enabled": false,
+    "keep_alive_action": "jump",
+    "keep_alive_delay": "30 sec",
+    "theme": "system",
+    "use_system_title_bar": false,
+    "enable_companion_app": true,
+    "input_backend": "xlib",
+    "active_profile": -1,
+    "reduce_motion": false,
+    "reduce_motion_set_explicitly": false,
+    "advanced_collapsed": true,
+    "launch_section_ttr_collapsed": false,
+    "launch_section_cc_collapsed": false,
+    "macos_permissions_onboarding_shown": false,
+    "saved_colors": [],
+    "window_compositing_cache": {},
+    "recent_launches": [
+      "acct-B",
+      "acct-A"
+    ],
+    "recent_toons": {
+      "_v": 2,
+      "accounts": {
+        "acct-A": {
+          "toons": [
+            {
+              "toon_name": "Flossbud",
+              "game": "ttr",
+              "dna": "74050101010101010101010101010101010101010101",
+              "laff": 98,
+              "max_laff": 98,
+              "species": "CAT",
+              "accent": "#ff8a3d"
+            }
+          ],
+          "primary": null
+        }
+      }
+    }
+  }
+}

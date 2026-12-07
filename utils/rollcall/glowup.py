@@ -831,7 +831,7 @@ class GlowupWindow(QWidget):
         if pick.data:
             image.loadFromData(pick.data)
             if image.isNull():
-                pick = toons.default(toons.BAD_IMAGE, pick.toon)
+                pick = toons.default(toons.BAD_IMAGE, pick.toon, pick.rule)
         self.pick = pick
         self._set_toon_image(image)
         self._toon_ready = True
