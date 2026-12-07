@@ -452,15 +452,22 @@ def test_capture_repaints_only_when_it_changes_what_the_card_shows(
         tab.capture_toon(4242, "Flossbud", "7400", species="cat", laff=15)
         card = tab.grandstand.shelf.card_for("a")
         assert card.name_text() == "Flossbud"
+        # A render is what would disturb the card; count them. (The shelf
+        # keeps a card across renders of the same accounts, so the card
+        # object is no longer the evidence.)
+        renders = []
+        set_accounts = tab.grandstand.set_accounts
+        monkeypatch.setattr(tab.grandstand, "set_accounts",
+                            lambda game, entries: (renders.append(game),
+                                                   set_accounts(game, entries)))
 
         tab.capture_toon(4242, "Flossbud", "7400", species="cat", laff=16)
-        assert tab.grandstand.shelf.card_for("a") is card       # laff only
+        assert renders == []                                     # laff only
         assert tab._recent_toons.get("a").laff == 16            # still recorded
 
         tab.capture_toon(4242, "Hiro", "7401", species="dog", laff=16)
-        after = tab.grandstand.shelf.card_for("a")
-        assert after is not card
-        assert after.name_text() == "Hiro"
+        assert renders == ["ttr"]
+        assert tab.grandstand.shelf.card_for("a").name_text() == "Hiro"
     finally:
         tab.shutdown()
         tab.close()
