@@ -1,0 +1,969 @@
+"""Render the real launchpad window offscreen, one PNG per state.
+
+The construction check for the toon redesign: the real LaunchpadWindow (not
+a stand-in), seeded with the design handoff's sample data, walked through
+every state the handoff has a screenshot for, plus a few it does not. Files
+are named like the handoff's screenshots so a render and its reference sit
+side by side; ``--compare`` also writes them as one picture.
+
+    python scripts/toon_render.py OUTDIR [--theme light|dark|both]
+                                         [--scale 1,0.8,1.25,1.5]
+                                         [--only 01,07,22] [--cc two]
+                                         [--compare] [--list]
+
+Seed (docs/design/design_handoff_toon_redesign/reference/demo-launcher.js):
+four TTR accounts - Hector Pepperoni / flossbud27, Flossbud / flossbud (the
+main toon), Hiro / hirofloss, Chinese Buffet / crimsondeku with two toons -
+their saved looks (CUSTOM in the demo) and their Rendition renders from
+reference/assets/rendition/, put where ToonRenderStore reads them; nothing
+is fetched. Corporate Clash is empty, or holds two accounts with --cc two.
+
+Each theme and scale runs in its own process on a fresh config folder: the
+scale has to be set before Qt starts (QT_SCALE_FACTOR, as utils/ui_scale
+does), and a fresh folder means no state leaks from one run to the next.
+
+A state the app does not have yet is skipped with a line saying why, so the
+script works on today's window and keeps working as surfaces are converted.
+Output: OUTDIR/ at scale 1, OUTDIR/scale-<s>/ otherwise, each with
+index-<theme>.txt (every state: written or skipped, and its reference).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+HANDOFF = os.path.join(ROOT, "docs", "design", "design_handoff_toon_redesign")
+if not os.path.isdir(HANDOFF):
+    # docs/ is not tracked: a worktree reads the main checkout's copy.
+    _main = os.path.join(os.path.dirname(os.path.dirname(ROOT)), "docs", "design",
+                         "design_handoff_toon_redesign")
+    if os.path.isdir(_main):
+        HANDOFF = _main
+RENDITION = os.path.join(HANDOFF, "reference", "assets", "rendition")
+
+# ── The seed ───────────────────────────────────────────────────────────────
+
+TTR_ACCOUNTS = (
+    # id, username, toons [(name, dna, species)], look
+    ("29c699ad", "flossbud27", [
+        ("Hector Pepperoni",
+         "74130101016c1b5f1b5110250025250104002959000a0500000000202c00012b00", "duck")],
+     {"accent": "#d9a04e", "pose": "portrait-surprise",
+      "portrait": {"gradient": {"start": "#56c856", "end": "#e6d35a"},
+                   "pattern": {"name": "chevrons", "color": "#ffffff"}}}),
+    ("b724ab77", "flossbud", [
+        ("Flossbud",
+         "7401020101030003009d1b2500252501040007000000000005c100120000000000", "dog")],
+     {"portrait": {"gradient": {"start": "#82a4ff", "end": "#002a97"},
+                   "pattern": {"name": "stars", "color": "#ffffff"}}}),
+    ("ad6c821b", "hirofloss", [
+        ("Hiro",
+         "740001010108200820090214000808010400202b00000000000000202c00011200", "dog")],
+     {"accent": "#854ae7",
+      "portrait": {"gradient": {"start": "#b1c7ff", "end": "#ff7b7b"},
+                   "pattern": {"name": "dots", "color": "#000000"}}}),
+    ("69430c06", "crimsondeku", [
+        # The demo says two toons and names one. The second has no render:
+        # it shows the app's "no picture yet" look wherever it appears.
+        ("Chinese Buffet",
+         "74050102013b1b301bb31b12001212010400113800020000016000000000020800", "cat"),
+        ("Lil Dumpling", "", "mouse")],
+     {"accent": "#7c7cf0", "pose": "waving",
+      "portrait": {"gradient": {"start": "#4a5fe7", "end": "#9c8cf2"},
+                   "pattern": {"name": "dots", "color": "#ffffff"}}}),
+)
+MAIN_TTR = "b724ab77"           # Flossbud: the demo's GAMES.ttr.main
+CC_ACCOUNTS = (                 # --cc two: Clash has no art, stock heads
+    ("c1a55001", "flossclash", [("Professor Pickles", "", "bear")],
+     {"accent": "#ff8f4d"}),
+    ("c1a55002", "deku_clash", [("Captain Crumbs", "", "rabbit")], {}),
+)
+PASSWORD = "hunter2secret"
+NO_PASSWORD = "ad6c821b"        # the account the failed sign-in state uses
+
+# ── The states ─────────────────────────────────────────────────────────────
+# (key, light file, dark file or None for "<key>-dark", reference) - the
+# reference is the handoff's screenshot, or its recapture where the
+# screenshot is a copy of 01.
+
+
+def _ref(name: str) -> str:
+    rec = os.path.join(HANDOFF, "recaptured", name + ".png")
+    if os.path.exists(rec):
+        return rec
+    return os.path.join(HANDOFF, "screenshots", name + ".png")
+
+
+STATES = [
+    ("01", "01-launcher-idle", None),
+    ("02", "02-launcher-selected", "24-dark-launcher"),        # 24 has three picked
+    ("03", "03-launcher-launching", None),
+    ("04", "04-launcher-running", None),
+    ("04b", "04b-launcher-failed", None),
+    ("05", "05-launcher-cc-empty", None),
+    ("05b", "05b-launcher-cc-two", None),
+    ("06", "06-accounts", "25-dark-accounts"),
+    ("07", "07-accounts-edit", None),
+    ("08", "08-appearance", "26-dark-appearance"),
+    ("09", "09-keysets", None),
+    ("10", "10-keysets-edit", "27-dark-keysets"),             # 27 has the editor open
+    ("11", "11-settings-features", "28-dark-settings-features"),
+    ("12", "12-settings-strips", None),
+    ("13", "13-settings-sites", None),
+    ("14", "14-settings-games", None),
+    ("15", "15-settings-app", None),
+    ("16", "16-settings-advanced", None),
+    ("17", "17-settings-logs", "29-dark-settings-logs"),
+    ("18", "18-settings-about", None),
+    ("19", "19-popup-keep-alive", "30-dark-popup-keep-alive"),
+    ("20", "20-popup-clear-credentials", None),
+    ("21", "21-popup-xdotool", None),
+    ("22", "22-popup-login-failed", "31-dark-popup-login-failed"),
+    ("23", "23-popup-cc-update-failed", None),
+]
+
+
+def out_name(state, theme: str) -> str:
+    key, light, dark = state
+    if theme == "light":
+        return light
+    if dark:
+        return dark
+    num, _, rest = light.partition("-")
+    return f"{num}-dark-{rest}"
+
+
+def ref_for(state, theme: str) -> str | None:
+    key, light, dark = state
+    name = light if theme == "light" else dark
+    if not name:
+        return None
+    path = _ref(name)
+    return path if os.path.exists(path) else None
+
+
+# ── Parent: one child per (scale, theme) ───────────────────────────────────
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("outdir", nargs="?")
+    ap.add_argument("--theme", default="both", choices=("light", "dark", "both"))
+    ap.add_argument("--scale", default="1",
+                    help="comma list, e.g. 1,0.8,1.25,1.5 (default 1)")
+    ap.add_argument("--only", default="",
+                    help="comma list of state keys (01,04b,22) or name parts")
+    ap.add_argument("--cc", default="empty", choices=("empty", "two"),
+                    help="Corporate Clash accounts for the whole run "
+                         "(05b always seeds two)")
+    ap.add_argument("--compare", action="store_true",
+                    help="also write compare/<name>.png: reference | render")
+    ap.add_argument("--list", action="store_true", help="list the states and exit")
+    ap.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
+    a = ap.parse_args(argv)
+
+    if a.list:
+        for st in STATES:
+            refs = [ref_for(st, t) for t in ("light", "dark")]
+            print(f"{st[0]:4} {st[1]:30} ref: "
+                  + ", ".join(os.path.relpath(r, HANDOFF) for r in refs if r))
+        return 0
+    if not a.outdir:
+        ap.error("OUTDIR is required")
+    if a.child:
+        return child(a)
+
+    scales = [s.strip() for s in a.scale.split(",") if s.strip()]
+    themes = ("light", "dark") if a.theme == "both" else (a.theme,)
+    status = 0
+    for scale in scales:
+        sub = a.outdir if float(scale) == 1.0 else os.path.join(a.outdir, f"scale-{scale}")
+        for theme in themes:
+            cmd = [sys.executable, os.path.abspath(__file__), sub, "--child",
+                   "--theme", theme, "--scale", scale, "--cc", a.cc]
+            if a.only:
+                cmd += ["--only", a.only]
+            if a.compare:
+                cmd += ["--compare"]
+            print(f"== scale {scale} {theme} -> {sub}", flush=True)
+            rc = subprocess.call(cmd)
+            if rc != 0:
+                print(f"!! scale {scale} {theme}: exit {rc}", flush=True)
+                status = rc
+    return status
+
+
+# ── Child: one theme, one scale ────────────────────────────────────────────
+
+def _isolate(theme: str, scale: str, tmp: str) -> None:
+    """Environment for a run that touches nothing of the user's and asks the
+    network for nothing. Set before any Qt or app import."""
+    os.environ["QT_QPA_PLATFORM"] = "offscreen"
+    os.environ["HOME"] = tmp
+    os.environ["TTMT_CONFIG_DIR"] = os.path.join(tmp, "config")
+    os.environ["TTMT_NO_VENV_REEXEC"] = "1"
+    os.environ["TTMT_SELF_CHECK"] = "1"             # no update thread
+    os.environ["TTMT_EXTRAS_CHOOSER"] = "0"         # not the first-launch chooser
+    os.environ["TTMT_WEB_PANELS_FAKE"] = "1"        # no web engine, no sites
+    os.environ["TTMT_GRANDSTAND"] = "1"
+    os.environ["TTMT_UI_SCALE"] = "off"
+    os.environ.pop("QT_SCREEN_SCALE_FACTORS", None)
+    if float(scale) != 1.0:
+        os.environ["QT_SCALE_FACTOR"] = scale
+    else:
+        os.environ.pop("QT_SCALE_FACTOR", None)
+    sys.path.insert(0, ROOT)
+
+
+class MemoryKeyring:
+    """Built on first use (keyring imports late)."""
+
+    @staticmethod
+    def install():
+        import keyring
+        import keyring.core
+        from keyring.backend import KeyringBackend
+
+        class _Mem(KeyringBackend):
+            priority = 999
+
+            def __init__(self):
+                self.store = {}
+
+            def get_password(self, service, username):
+                return self.store.get((service, username))
+
+            def set_password(self, service, username, password):
+                self.store[(service, username)] = password
+
+            def delete_password(self, service, username):
+                self.store.pop((service, username), None)
+
+        backend = _Mem()
+        keyring.set_keyring(backend)
+        keyring.get_keyring = lambda: backend
+        return backend
+
+
+def seed(theme: str, cc_two: bool, keyring_store: dict) -> None:
+    """Write the sample data through the app's own stores, before the window
+    reads them."""
+    from utils.build_flavor import config_dir, keyring_service
+    from utils.recent_toons import RecentToonsStore
+    from utils.settings_manager import SettingsManager
+    from utils import settings_keys as sk
+    from utils.toon_customizations_manager import ToonCustomizationsManager
+    from utils.toon_render_store import ToonRenderStore
+
+    cfg = config_dir()
+    os.makedirs(cfg, exist_ok=True)
+    rows = [(TTR_ACCOUNTS, "ttr")] + ([(CC_ACCOUNTS, "cc")] if cc_two else [])
+    accounts = []
+    for table, game in rows:
+        for aid, user, _toons, _look in table:
+            accounts.append({"id": aid, "label": "", "username": user, "game": game})
+            keyring_store[(keyring_service(), aid)] = PASSWORD
+    with open(os.path.join(cfg, "accounts.json"), "w") as f:
+        json.dump(accounts, f, indent=4)
+
+    settings = SettingsManager()
+    settings.set(sk.THEME, theme)
+    settings.set(sk.LAUNCHER_STAR_TTR, MAIN_TTR)
+    settings.set(sk.LAUNCHER_ACTIVE_GAME, "ttr")
+    toons = RecentToonsStore(settings)
+    looks = ToonCustomizationsManager()
+    store = ToonRenderStore(os.path.join(cfg, "rendition_cache"))
+    files = os.listdir(RENDITION) if os.path.isdir(RENDITION) else []
+    for table, game in rows:
+        for aid, _user, records, look in table:
+            # Oldest first: record() puts the newest at the front.
+            for name, dna, species in reversed(records):
+                toons.record(aid, name, game, dna, species=species,
+                             accent=look.get("accent"))
+            toons.set_primary(aid, records[0][0])
+            if look:
+                looks.set(game, records[0][0], dict(look))
+            for name, dna, _species in records:
+                if not dna:
+                    continue
+                store.note_dna(game, name, dna)
+                for fn in files:
+                    if not fn.startswith(dna + "__"):
+                        continue
+                    pose = fn.split("__")[1]
+                    dest = store.path_for(game, name, dna, pose)
+                    os.makedirs(os.path.dirname(dest), exist_ok=True)
+                    shutil.copyfile(os.path.join(RENDITION, fn), dest)
+                    store.mark_landed(game, name, dna, pose)
+
+
+def install_offline_renders() -> None:
+    """The app's render facade over the seeded cache, with a prefetcher that
+    never asks the network for anything."""
+    from utils.build_flavor import config_dir
+    from utils.render_prefetcher import RenderPrefetcher
+    from utils.toon_render_store import ToonRenderStore
+    from utils.toon_renders import ToonRenders
+
+    class OfflinePrefetcher(RenderPrefetcher):
+        def _enqueue(self, key, priority):          # noqa: ARG002
+            return
+
+        def _ensure_probe(self):
+            return
+
+    store = ToonRenderStore(os.path.join(config_dir(), "rendition_cache"))
+    ToonRenders.install_for_tests(ToonRenders(store, OfflinePrefetcher(store)))
+
+
+def app_setup():
+    """What main.py does to the QApplication before the window: identity,
+    the app style, the bundled UI font, the theme. Keep in step with
+    main.py's startup."""
+    from PySide6.QtGui import QFont, QFontDatabase
+    from PySide6.QtWidgets import QApplication
+    from utils.build_flavor import app_name
+    from utils.settings_manager import SettingsManager
+    from utils.theme_manager import apply_theme, resolve_theme
+
+    QApplication.setApplicationName(app_name())
+    QApplication.setApplicationDisplayName(app_name())
+    QApplication.setOrganizationName("flossbud")
+    app = QApplication.instance() or QApplication([sys.argv[0]])
+    from utils.app_style import AppStyle
+    app.setStyle(AppStyle(app.style()))
+    for fn in ("DejaVuSans.ttf", "DejaVuSans-Bold.ttf"):
+        path = os.path.join(ROOT, "assets", "fonts", fn)
+        if os.path.exists(path):
+            QFontDatabase.addApplicationFont(path)
+    app.setFont(QFont("DejaVu Sans"))
+    apply_theme(app, resolve_theme(SettingsManager()))
+    return app
+
+
+def child(a) -> int:
+    tmp = tempfile.mkdtemp(prefix="toon-render-")
+    _isolate(a.theme, a.scale, tmp)
+    try:
+        return _child_run(a, tmp)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _child_run(a, tmp) -> int:
+    keyring = MemoryKeyring.install()
+    seed(a.theme, a.cc == "two", keyring.store)
+    install_offline_renders()
+    app = app_setup()
+    import utils.motion as motion
+    motion.is_reduced = lambda: True          # every animation at its end state
+    import utils.launchpad_window as lw
+    lw._quit_app = lambda: None
+    import utils.update_checker as uc
+    uc.UpdateChecker.check_async = lambda self, *, manual: True
+
+    stage = Stage(app, a)
+    try:
+        stage.run()
+    finally:
+        stage.close()
+    return 0
+
+
+# ── Driving the window ─────────────────────────────────────────────────────
+
+class Skip(Exception):
+    """This state does not exist in the app yet (or not in this run)."""
+
+
+class Stage:
+    W, H = 880, 860           # today's window; B1 moves the design to 852 x 830
+
+    def __init__(self, app, a):
+        from utils.launchpad_window import LaunchpadWindow
+        self.app = app
+        self.a = a
+        self.theme = a.theme
+        self.outdir = a.outdir
+        os.makedirs(self.outdir, exist_ok=True)
+        self.win = LaunchpadWindow()
+        self.win.resize(self.W, self.H)
+        self.win.show()
+        self.tab = self.win.launch_tab
+        self._quiet_launches()
+        self._finish_keyring_probe()
+        self.pump(0.3)
+
+    # ── plumbing ────────────────────────────────────────────────────────
+
+    def pump(self, seconds: float = 0.05) -> None:
+        from PySide6.QtCore import QCoreApplication, QEvent
+        end = time.monotonic() + seconds
+        while True:
+            self.app.processEvents()
+            # deleteLater() only runs from an event loop; this is not one.
+            try:
+                QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+            except RuntimeError as exc:
+                # An app event handler raising on a widget mid-delete: the
+                # real event loop prints it and goes on; so does this.
+                self._note(f"handler error during a delete: {exc}")
+            if time.monotonic() >= end:
+                break
+            time.sleep(0.01)
+
+    def wait(self, cond, seconds: float, what: str) -> bool:
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            self.app.processEvents()
+            if cond():
+                return True
+            time.sleep(0.02)
+        print(f"   (gave up waiting for {what})")
+        return False
+
+    def _finish_keyring_probe(self) -> None:
+        """TTMT_SELF_CHECK keeps the probe thread from starting (it would
+        look through every keyring on the machine); finish it the way the
+        probe does, on the in-memory keyring."""
+        creds = self.tab.cred_manager
+        creds._probe_complete = True
+        creds._use_keyring = True
+        creds._recover_password_from_compatible_backends = lambda account_id: ""
+        self.tab._on_keyring_probe_complete(True)
+
+    def _quiet_launches(self) -> None:
+        """Nothing is ever started: a launch stops at a stand-in worker,
+        and the game install is a folder of empty files."""
+        import tabs.launch_tab as lt
+        tab = self.tab
+
+        class _Signal:
+            def connect(self, *_a):
+                pass
+
+        class _Worker:
+            launcher_token_obtained = _Signal()
+
+            def login(self, *_a):
+                pass
+
+            def login_with_token(self, *_a):
+                pass
+
+            def register_and_login(self, *_a, **_k):
+                pass
+
+            def cancel(self):
+                pass
+
+        class _Launcher:
+            running = False
+
+            def is_running(self):
+                return self.running
+
+            def kill(self):
+                self.running = False
+
+        self.Launcher = _Launcher
+
+        def make(game, account_id):
+            slot = tab._slots[game][account_id]
+            slot.worker = _Worker()
+            slot.launcher = _Launcher()
+            return slot.worker, slot.launcher
+
+        engine = os.path.join(os.environ["HOME"], "engine")
+        for binary in (lt.engine_binary_path(engine),
+                       os.path.join(engine, lt.get_cc_engine_executable_name())):
+            os.makedirs(os.path.dirname(binary), exist_ok=True)
+            open(binary, "w").close()
+        tab._make_launchers = make
+        tab._get_engine_dir = lambda game: engine
+        tab._cc_gate_ok = lambda game, account_id: True
+
+    def grab(self, widget=None):
+        widget = widget or self.win
+        self.pump(0.15)
+        return widget.grab()
+
+    def save(self, state, pixmap) -> str:
+        name = out_name(state, self.theme)
+        path = os.path.join(self.outdir, name + ".png")
+        pixmap.save(path)
+        if self.a.compare:
+            ref = ref_for(state, self.theme)
+            if ref:
+                self._compare(ref, pixmap, os.path.join(self.outdir, "compare",
+                                                        name + ".png"))
+        return path
+
+    def _compare(self, ref_path, pixmap, path) -> None:
+        from PySide6.QtCore import QRect, Qt
+        from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
+        ref = QImage(ref_path)
+        img = pixmap.toImage()
+        h = max(img.height(), 1)
+        ref = ref.scaledToHeight(h, Qt.SmoothTransformation)
+        gap = 16
+        out = QImage(ref.width() + gap + img.width(), h, QImage.Format_RGB32)
+        out.fill(QColor("#808080"))
+        p = QPainter(out)
+        p.drawImage(0, 0, ref)
+        p.drawImage(ref.width() + gap, 0, img)
+        p.end()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        out.save(path)
+
+    # ── the walk ─────────────────────────────────────────────────────────
+
+    def run(self) -> None:
+        only = [s.strip() for s in self.a.only.split(",") if s.strip()]
+        index = []
+        for state in STATES:
+            key, light, _dark = state
+            if only and not any(o == key or o in light for o in only):
+                continue
+            fn = getattr(self, "state_" + key, None)
+            name = out_name(state, self.theme)
+            ref = ref_for(state, self.theme)
+            ref_txt = os.path.relpath(ref, HANDOFF) if ref else "-"
+            try:
+                if fn is None:
+                    raise Skip("no driver for this state yet")
+                pixmap = fn()
+                path = self.save(state, pixmap)
+                line = f"wrote   {name}.png   ref {ref_txt}"
+            except Skip as why:
+                line = f"skipped {name}: {why}   ref {ref_txt}"
+            except Exception as exc:              # noqa: BLE001
+                import traceback
+                traceback.print_exc()
+                line = f"FAILED  {name}: {type(exc).__name__}: {exc}"
+            finally:
+                try:
+                    self.reset()
+                except Exception:                 # noqa: BLE001
+                    import traceback
+                    traceback.print_exc()
+            print("   " + line, flush=True)
+            index.append(line)
+        with open(os.path.join(self.outdir, f"index-{self.theme}.txt"), "w") as f:
+            f.write("\n".join(index) + "\n")
+
+    def reset(self) -> None:
+        """Back to the idle launcher on TTR, nothing picked, nothing
+        running, no sheet, no popup, no extra accounts."""
+        from services.ttr_login_service import LoginState
+        self.drop_focus()
+        self.close_dialogs()
+        self.win.open_sheet(None)
+        view = self.view
+        if view.in_focus_mode() or view.browser_open():
+            view.close_sheet()
+        for aid in list(self._added):
+            self.remove_account(aid)
+        self.show_game("ttr")
+        for game in ("ttr", "cc"):
+            for aid, slot in self.tab._slots[game].items():
+                slot.launcher = None
+                if slot.state != LoginState.IDLE:
+                    self.tab._update_status(game, aid, LoginState.IDLE, "")
+            self.tab._party_pending.clear()
+            view.party().clear(game)
+        view.party().set_star("ttr", MAIN_TTR)
+        view.refresh("ttr")
+        self.pump(0.05)
+
+    def close(self) -> None:
+        try:
+            self.win.shutdown()
+            self.win.close()
+            self.pump(0.1)
+        except Exception:                         # noqa: BLE001
+            pass
+
+    # ── helpers ───────────────────────────────────────────────────────────
+
+    _added: list = []
+
+    @property
+    def view(self):
+        return self.tab.grandstand
+
+    _noted: set = set()
+
+    def _note(self, text: str) -> None:
+        if text not in self._noted:
+            self._noted = self._noted | {text}
+            print(f"   note: {text}", flush=True)
+
+    def drop_focus(self) -> None:
+        """A focused roster card restyles itself on focus-out; if a rebuild
+        deletes it first, that runs on a dead object (the suite's _dispose
+        does the same). Take the focus away before the shelf is rebuilt."""
+        focused = self.app.focusWidget()
+        if focused is not None:
+            focused.clearFocus()
+
+    def show_game(self, game: str) -> None:
+        self.drop_focus()
+        if self.view.active_game() != game:
+            self.view._on_game_clicked(game)      # the game key's own path
+        self.pump(0.05)
+
+    def pick(self, *ids) -> None:
+        for aid in ids:
+            self.view._on_card_clicked(aid)       # a card's click
+        self.pump(0.05)
+
+    def set_state(self, aid, state, message="", game="ttr", running=False) -> None:
+        if running:
+            launcher = self.Launcher()
+            launcher.running = True
+            self.tab._slots[game][aid].launcher = launcher
+        self.tab._update_status(game, aid, state, message)
+
+    def add_account(self, game, username, toon, species, look=None) -> str:
+        """An account added the way the Accounts sheet adds one, with one
+        toon seen on it."""
+        self.drop_focus()
+        creds = self.tab.cred_manager
+        before = {a.id for a in creds.get_accounts_metadata(game)}
+        creds.add_account(label="", username=username, password=PASSWORD, game=game)
+        aid = next(a.id for a in creds.get_accounts_metadata(game) if a.id not in before)
+        self.tab._recent_toons.record(aid, toon, game, "", species=species,
+                                      accent=(look or {}).get("accent"))
+        if look:
+            self.win.session.customizations.set(game, toon, dict(look))
+        self.tab._reconcile_slots()
+        self.tab._render_current_view(game)
+        self._added = self._added + [aid]
+        self.pump(0.05)
+        return aid
+
+    def remove_account(self, aid) -> None:
+        self.drop_focus()
+        game = self.tab.game_of_account(aid)
+        if game is not None:
+            self.tab.delete_account_confirmed(game, aid)
+        self._added = [a for a in self._added if a != aid]
+        self.pump(0.05)
+
+    def open_sheet(self, name: str):
+        self.win.open_sheet(name)
+        self.pump(0.1)
+        content = self.win.sheet_host.current_content()
+        if content is None:
+            raise Skip(f"the {name} sheet did not open")
+        return content
+
+    def settings_page(self, key: str, *cards: str):
+        """A Settings page. Today's sheet is one scrolling page of group
+        cards (plus Logs and About chips): the page's card is scrolled to
+        the top. A tabbed sheet that has the page is switched to it."""
+        from utils.widgets.launchpad.header import SHEET_SETTINGS
+        sheet = self.open_sheet(SHEET_SETTINGS)
+        pages = getattr(sheet, "pages", {}) or {}
+        if key in pages:
+            sheet.set_tab(key)
+            self.pump(0.1)
+            return sheet
+        sheet.set_tab("settings")
+        self.pump(0.05)
+        have = getattr(sheet, "_cards", {}) or {}
+        target = next((have[c] for c in cards
+                       if c in have and not have[c].isHidden()), None)
+        if target is None:
+            raise Skip(f"no {key!r} page and no {'/'.join(cards)} card "
+                       "in the Settings sheet")
+        self.scroll_to(target)
+        return sheet
+
+    def scroll_to(self, widget) -> None:
+        from PySide6.QtWidgets import QScrollArea
+        area = widget.parentWidget()
+        while area is not None and not isinstance(area, QScrollArea):
+            area = area.parentWidget()
+        if area is None:
+            return
+        self.pump(0.05)
+        y = widget.mapTo(area.widget(), widget.rect().topLeft()).y()
+        area.verticalScrollBar().setValue(max(0, y - 8))
+        self.pump(0.05)
+
+    # ── popups ───────────────────────────────────────────────────────────
+    # Today's popups are QMessageBox / QDialog windows run with exec(). For
+    # a render, exec() shows the box, takes its picture over the window,
+    # and answers Cancel, so nothing a popup guards is ever done. A popup
+    # drawn inside the window (the redesign's popup card) needs none of
+    # this: the window's own picture has it.
+
+    _captured = None
+    _open_dialogs: list = []
+
+    def capture_popup(self, trigger):
+        from PySide6.QtWidgets import QDialog, QMessageBox
+        stage = self
+        self._captured = None
+        saved = {cls: cls.__dict__.get("exec") for cls in (QDialog, QMessageBox)}
+
+        def fake_exec(dialog, *_a, **_k):
+            dialog.show()
+            stage.pump(0.15)
+            if stage._captured is None:
+                stage._captured = stage._over_window(dialog)
+            dialog.hide()
+            return 0                      # Rejected / Cancel
+
+        for cls in saved:
+            setattr(cls, "exec", fake_exec)
+        try:
+            trigger()
+            self.pump(0.1)
+        finally:
+            for cls, original in saved.items():
+                if original is not None:
+                    setattr(cls, "exec", original)
+        if self._captured is not None:
+            return self._captured
+        return self.grab()
+
+    def _over_window(self, dialog):
+        """The window's picture with the popup's drawn over its centre."""
+        from PySide6.QtGui import QPainter
+        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QPalette
+        base = self.win.grab()
+        pop = dialog.grab()
+        dpr = base.devicePixelRatio() or 1.0
+        pw = pop.width() / (pop.devicePixelRatio() or 1.0)
+        ph = pop.height() / (pop.devicePixelRatio() or 1.0)
+        x = (base.width() / dpr - pw) / 2
+        y = (base.height() / dpr - ph) / 2
+        p = QPainter(base)
+        corner = pop.toImage().pixelColor(2, 2)
+        if corner.alpha() < 255:
+            # A dialog parented under a "background: transparent" sheet
+            # grabs with no background of its own; its words would sit on
+            # the page behind. Drawn on the app's window colour, and said so.
+            self._note(f"{type(dialog).__name__} '{dialog.windowTitle()}' grabs with a "
+                       "transparent background (parent stylesheet); drawn on the "
+                       "app palette's window colour")
+            p.fillRect(QRectF(x, y, pw, ph), self.app.palette().color(QPalette.Window))
+        p.drawPixmap(int(x), int(y), pop)
+        p.end()
+        return base
+
+    def close_dialogs(self) -> None:
+        from PySide6.QtWidgets import QApplication, QDialog
+        for w in QApplication.topLevelWidgets():
+            if isinstance(w, QDialog) and w.isVisible():
+                w.hide()
+
+    # ── states ────────────────────────────────────────────────────────────
+
+    HECTOR, FLOSSBUD, HIRO, BUFFET = (a[0] for a in TTR_ACCOUNTS)
+
+    def state_01(self):
+        return self.grab()
+
+    def state_02(self):
+        self.pick(self.HECTOR, self.FLOSSBUD, self.HIRO)
+        return self.grab()
+
+    def state_03(self):
+        """The demo's moment: the first toon is in, the next two wait their
+        turn (today: one signing in, one reserved by the party)."""
+        from services.ttr_login_service import LoginState
+        self.pick(self.HECTOR, self.FLOSSBUD, self.HIRO)
+        self.set_state(self.HECTOR, LoginState.RUNNING, "Game running", running=True)
+        self.set_state(self.FLOSSBUD, LoginState.LOGGING_IN, "Logging in…")
+        self.tab._party_pending.add(("ttr", self.HIRO))
+        self.tab.launch_states_changed.emit()
+        return self.grab()
+
+    def state_04(self):
+        from services.ttr_login_service import LoginState
+        self.set_state(self.HECTOR, LoginState.RUNNING, "Game running", running=True)
+        self.set_state(self.FLOSSBUD, LoginState.RUNNING, "Game running", running=True)
+        return self.grab()
+
+    def state_04b(self):
+        from services.ttr_login_service import LoginState
+        self.set_state(self.HECTOR, LoginState.RUNNING, "Game running", running=True)
+        self.set_state(self.FLOSSBUD, LoginState.RUNNING, "Game running", running=True)
+        self.set_state(self.HIRO, LoginState.FAILED, "No password is saved for hirofloss.")
+        return self.grab()
+
+    def state_05(self):
+        if self.tab._ordered_accounts("cc"):
+            raise Skip("Corporate Clash has accounts in this run (--cc two)")
+        self.show_game("cc")
+        return self.grab()
+
+    def state_05b(self):
+        if not self.tab._ordered_accounts("cc"):
+            for _aid, user, toons, look in CC_ACCOUNTS:
+                self.add_account("cc", user, toons[0][0], toons[0][2], look)
+        self.show_game("cc")
+        return self.grab()
+
+    def state_06(self):
+        from utils.widgets.launchpad.header import SHEET_ACCOUNTS
+        self.open_sheet(SHEET_ACCOUNTS)
+        return self.grab()
+
+    def state_07(self):
+        """The demo opens Hector's sign-in under his row; today that is the
+        account's own page."""
+        self.win.open_account(self.HECTOR)
+        self.pump(0.15)
+        return self.grab()
+
+    def state_08(self):
+        if not self.tab.open_appearance_for_toon("ttr", "Flossbud", self.FLOSSBUD):
+            raise Skip("the Appearance editor did not open for Flossbud")
+        self.pump(0.15)
+        return self.grab()
+
+    def _seed_keysets(self) -> None:
+        """The demo's TTR sets: 1 WASD (the default), 2 arrows, 3 IJKL,
+        4 the number pad (hidden). Added once per run."""
+        km = self.win.keymap_manager
+        if len(km.get_sets("ttr")) >= 4:
+            return
+        km.add_set("ttr", keys={"forward": "Up", "left": "Left", "reverse": "Down",
+                                "right": "Right", "jump": "Control_L"})
+        km.add_set("ttr", keys={"forward": "i", "left": "j", "reverse": "k",
+                                "right": "l", "jump": "Shift_R"})
+        four = km.add_set("ttr", keys={"forward": "KP_8", "left": "KP_4",
+                                       "reverse": "KP_5", "right": "KP_6",
+                                       "jump": "KP_0"})
+        if four:
+            km.set_hidden("ttr", four, True)
+
+    def state_09(self):
+        from utils.widgets.launchpad.header import SHEET_KEYSETS
+        self._seed_keysets()
+        self.open_sheet(SHEET_KEYSETS)
+        return self.grab()
+
+    def state_10(self):
+        from utils.widgets.launchpad.header import SHEET_KEYSETS
+        self._seed_keysets()
+        sheet = self.open_sheet(SHEET_KEYSETS)
+        if not hasattr(sheet, "expand_index"):
+            raise Skip("the Keysets sheet has no editor to open (expand_index)")
+        sheet.expand_index(0)
+        self.pump(0.15)
+        return self.grab()
+
+    def state_11(self):
+        self.settings_page("features", "features")
+        return self.grab()
+
+    def state_12(self):
+        self.settings_page("strips", "strips")
+        return self.grab()
+
+    def state_13(self):
+        self.settings_page("sites", "integrations")
+        return self.grab()
+
+    def state_14(self):
+        self.settings_page("games", "game_windows", "ttr")
+        return self.grab()
+
+    def state_15(self):
+        self.settings_page("app", "app")
+        return self.grab()
+
+    def state_16(self):
+        """Advanced: today the logging switch, input backend and Clear
+        stored credentials sit at the end of the App card."""
+        sheet = self.settings_page("advanced", "app")
+        if "advanced" not in (getattr(sheet, "pages", {}) or {}):
+            rows = getattr(sheet, "rows", None)
+            target = getattr(rows, "_backend_segment", None)
+            if target is not None:
+                self.scroll_to(target)
+        return self.grab()
+
+    def state_17(self):
+        self.settings_page("logs")
+        return self.grab()
+
+    def state_18(self):
+        self.settings_page("about")
+        return self.grab()
+
+    def state_19(self):
+        sheet = self.settings_page("features", "features")
+        rows = getattr(sheet, "rows", None)
+        toggle = getattr(rows, "_on_keep_alive_master_toggle", None)
+        if toggle is None:
+            raise Skip("no Keep-Alive switch handler on the Settings rows")
+        return self.capture_popup(lambda: toggle(True))
+
+    def state_20(self):
+        sheet = self.settings_page("advanced", "app")
+        rows = getattr(sheet, "rows", None)
+        ask = getattr(rows, "_on_clear_credentials_clicked", None)
+        if ask is None:
+            raise Skip("no Clear stored credentials handler on the Settings rows")
+        return self.capture_popup(ask)
+
+    def state_21(self):
+        if sys.platform == "win32":
+            raise Skip("there is no xdotool on Windows")
+        sheet = self.settings_page("advanced", "app")
+        rows = getattr(sheet, "rows", None)
+        switch = getattr(rows, "_on_input_backend_changed", None)
+        if switch is None:
+            raise Skip("no input backend handler on the Settings rows")
+        saved = {k: os.environ.get(k) for k in ("XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP")}
+        os.environ["XDG_SESSION_TYPE"] = "wayland"      # the popup is GNOME Wayland's
+        os.environ["XDG_CURRENT_DESKTOP"] = "GNOME"
+        try:
+            return self.capture_popup(lambda: switch(1))
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+    def state_22(self):
+        # The handoff's popup is account 1's: flossbud27 (Hector).
+        from services.ttr_login_service import LoginState
+        msg = "No password is saved for flossbud27."
+        self.set_state(self.HECTOR, LoginState.FAILED, msg)
+        return self.capture_popup(
+            lambda: self.tab._show_failure_dialog("ttr", self.HECTOR, msg))
+
+    def state_23(self):
+        accounts = self.tab._ordered_accounts("cc")
+        if accounts:
+            aid = accounts[0].id
+        else:
+            _aid, user, toons, look = CC_ACCOUNTS[0]
+            aid = self.add_account("cc", user, toons[0][0], toons[0][2], look)
+        self.show_game("cc")
+        offer = getattr(self.tab, "_offer_cc_launcher_fallback", None)
+        if offer is None:
+            raise Skip("no CC update failure handler on the launcher")
+        return self.capture_popup(
+            lambda: offer(aid, "Patch server timed out after 30 s (manifest.json)."))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
