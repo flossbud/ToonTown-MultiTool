@@ -203,7 +203,7 @@ class LaunchpadWindow(QMainWindow):
         from tabs.launch_tab import LaunchTab
         self.launch_tab = LaunchTab(
             settings_manager=self.settings_manager, logger=self.logger,
-            window_manager=self.window_manager)
+            window_manager=self.window_manager, toon_look=True)
         # Toons the game APIs resolve update the launching account's record.
         self.session.set_toon_capture_sink(self.launch_tab.capture_toon)
         # One looks store: the launcher's portraits and the strips' accents.

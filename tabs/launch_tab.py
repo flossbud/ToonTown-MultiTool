@@ -428,8 +428,13 @@ class LaunchTab(QWidget):
 
     def __init__(self, settings_manager=None, logger=None, parent=None,
                  credentials_manager=None, cred_manager=None,
-                 window_manager=None):
+                 window_manager=None, toon_look=False):
         super().__init__(parent)
+        # The launchpad window shows the launcher in the toon look on its
+        # blue sheet; the classic window keeps the look it had. Kept on the
+        # tab so the view's rebuilds keep it too.
+        self._toon_look = bool(toon_look)
+        self.setObjectName("launch_tab")
         self.settings_manager = settings_manager
         self.logger = logger
         if self.logger is not None:
@@ -507,6 +512,8 @@ class LaunchTab(QWidget):
         outer.setSpacing(0)
 
         self._scroll = QScrollArea()
+        self._scroll.setObjectName("launch_tab_scroll")
+        self._scroll.viewport().setObjectName("launch_tab_viewport")
         self._scroll.setWidgetResizable(True)
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
@@ -516,6 +523,7 @@ class LaunchTab(QWidget):
         install_modern_scrollbar(self._scroll, is_dark=is_dark)
 
         self._scroll_widget = QWidget()
+        self._scroll_widget.setObjectName("launch_tab_body")
         self._layout = QVBoxLayout(self._scroll_widget)
         self._layout.setContentsMargins(16, 16, 16, 16)
         self._layout.setSpacing(12)
@@ -1243,13 +1251,16 @@ class LaunchTab(QWidget):
         for game in ("ttr", "cc"):
             self._party.prune(game, valid_ids[game])
 
-        self.grandstand = GrandstandView(self._party, log=self.log, parent=self)
+        self.grandstand = GrandstandView(self._party, log=self.log, parent=self,
+                                         toon=self._toon_look)
         # The view brings its own top and bottom margins. Stacked on the
         # tab's 16px they made the roster need 678px, more than the content
         # band has once a banner is showing (measured live on Windows: the
         # tab's scroll bar appeared for a few pixels of travel and took an
         # 18px gutter out of the right side only).
-        self._layout.setContentsMargins(*GRANDSTAND_TAB_MARGINS)
+        # In the toon look the window's area already pads the launcher.
+        self._layout.setContentsMargins(
+            *((0, 0, 0, 0) if self._toon_look else GRANDSTAND_TAB_MARGINS))
         self._push_credential_state()
         # star_changed needs no handler here: LaunchParty persists the star
         # and the view restyles its own surfaces; a rerender would only
@@ -2994,12 +3005,24 @@ class LaunchTab(QWidget):
         c = self._c()
         is_dark = resolve_theme(self.settings_manager) == "dark"
 
-        self.setStyleSheet(f"background: {c['bg_app']}; color: {c['text_primary']};")
+        if self._toon_look:
+            # The launcher sits on the window's blue sheet: the tab, its
+            # scroll area and body paint nothing. Pieces not yet in the toon
+            # look still get the page colour from the QWidget rule.
+            self.setStyleSheet(
+                f"QWidget {{ background: {c['bg_app']}; color: {c['text_primary']}; }}\n"
+                "#launch_tab, #launch_tab_scroll, #launch_tab_viewport,"
+                " #launch_tab_body { background: transparent; }")
+        else:
+            self.setStyleSheet(f"background: {c['bg_app']}; color: {c['text_primary']};")
         self._scroll.setStyleSheet(self._scroll.styleSheet())
         bar = getattr(self._scroll, "_auto_hide_scrollbar", None)
         if bar is not None:
             bar.set_theme(is_dark)
-        self._scroll_widget.setStyleSheet(f"background: {c['bg_app']};")
+        if self._toon_look:
+            self._scroll_widget.setStyleSheet("#launch_tab_body { background: transparent; }")
+        else:
+            self._scroll_widget.setStyleSheet(f"background: {c['bg_app']};")
 
         # Propagate the theme dict to every theme-aware child.
         for section in (self.ttr_section, self.cc_section):
