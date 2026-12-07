@@ -12,6 +12,7 @@ Widgets (all custom-painted ToonWidgets; apply_theme(is_dark) themes a
 widget and everything inside it):
 
     SoftKey, IconKey, AddKey     keys
+    DropKey                      a key that opens a menu of choices
     Switch, Slider               pills
     Segmented, OptionPicker      pick one
     Plate, Sticker               a page's title label and its toon
@@ -22,9 +23,10 @@ widget and everything inside it):
 
 look.register(name) / look.stamp(is_dark) is the start-up proof line.
 """
-from utils.toonkit import fonts, icons, look, motion, paint, tokens  # noqa: F401
+from utils.toonkit import art, fonts, icons, look, motion, paint, tokens  # noqa: F401
 from utils.toonkit import tokens as T  # noqa: F401
 from utils.toonkit.base import FocusRing, ToonWidget, mark_focus_host  # noqa: F401
+from utils.toonkit.drop_key import DropKey  # noqa: F401
 from utils.toonkit.page import Page, ScrollThumb  # noqa: F401
 from utils.toonkit.plate import Plate, Sticker  # noqa: F401
 from utils.toonkit.row import Note, Row, RowStack, SectionHead, SubRows  # noqa: F401
