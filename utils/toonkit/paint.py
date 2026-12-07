@@ -280,8 +280,10 @@ class Wrapped:
     then draw."""
 
     def __init__(self, text: str, font: QFont, line_height: float = 1.4,
-                 max_lines: int = 0):
+                 max_lines: int = 0, anywhere: bool = False, center: bool = False):
         self.text = text or ""
+        self.anywhere = anywhere            # break inside a word (a path)
+        self.center = center                # each line centred in the width
         self.font = QFont(font)
         self.line_px = math.ceil(font.pixelSize() * line_height)
         self.max_lines = max_lines
@@ -302,7 +304,10 @@ class Wrapped:
         self._width = width
         lay = QTextLayout(self.text, self.font)
         opt = QTextOption()
-        opt.setWrapMode(QTextOption.WordWrap)
+        opt.setWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere if self.anywhere
+                        else QTextOption.WordWrap)
+        if self.center:
+            opt.setAlignment(Qt.AlignHCenter)
         lay.setTextOption(opt)
         lay.beginLayout()
         lines = 0
