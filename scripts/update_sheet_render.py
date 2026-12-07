@@ -3,7 +3,7 @@ its variants, the update sheet in each state, and What's new.
 
     python scripts/update_sheet_render.py OUTDIR [--theme dark|light|both] [--scale 2]
 
-The real LaunchpadHeader and UpdateSheetHost in an 880 x 860 stand-in window,
+The real LaunchpadHeader and UpdateSheetHost in an 852 x 830 stand-in window,
 driven by a real UpdateFlow with a stand-in downloader. A construction check
 to hold beside the design's frames B1 to B4 and C3.
 """
@@ -15,7 +15,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-WINDOW_W, WINDOW_H = 880, 860
+WINDOW_W, WINDOW_H = 852, 830
 
 
 def main() -> int:
@@ -43,6 +43,8 @@ def main() -> int:
     from utils import release_highlights, update_flow
     from utils.install_method import InstallMethod
     from utils.rollcall import motion
+    from utils.toonkit import paint as toon_paint
+    from utils.toonkit.tokens import tokens as toon_tokens
     from utils.widgets.launchpad.header import HEADER_H, LaunchpadHeader
     from utils.widgets.launchpad.update_sheet import UpdateSheetHost
 
@@ -77,14 +79,14 @@ def main() -> int:
             self.resize(WINDOW_W, WINDOW_H)
             self.header = LaunchpadHeader(self)
             self.header.setGeometry(0, 0, WINDOW_W, HEADER_H)
-            self.header.apply_theme(is_dark, QColor("#bbbbbb" if is_dark else "#334155"))
-            self.header.setStyleSheet(
-                "QFrame#app_header { background: %s; }" % ("#111111" if is_dark else "#e8ecf1"))
+            self.header.apply_theme(is_dark)
             self.sheet = UpdateSheetHost(self, top=HEADER_H)
 
         def paintEvent(self, _event):
             p = QPainter(self)
-            p.fillRect(self.rect(), QColor("#1a1a1a" if self.is_dark else "#f8fafc"))
+            t = toon_tokens(self.is_dark)               # the window's blue sheet
+            p.fillRect(self.rect(), t.sheet)
+            toon_paint.dot_grid(p, self.rect(), t.dot)
             stripes = ([QColor("#2a4f8a"), QColor("#c0803a")] if self.is_dark
                        else [QColor("#9cc0f0"), QColor("#f2c38c")])
             for i, x in enumerate(range(0, self.width(), 60)):

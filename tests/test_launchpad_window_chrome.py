@@ -66,27 +66,30 @@ def test_the_system_title_bar_when_asked(native):
     assert native._chrome is None
 
 
-def test_frameless_is_a_rounded_card_with_outline_and_rim(frameless):
-    from utils.widgets.window_chrome_style import BOTTOM_INSET, STROKE_INSET
+def test_frameless_is_the_rounded_blue_sheet(frameless):
+    """The toon shell: the sheet paints the window, rounded 16, with no
+    outline, rim or insets; the title band on it is transparent."""
+    from utils.widgets.launchpad.shell import WindowSheet
+    from utils.widgets.window_chrome_style import RADIUS_NORMAL
     frameless._apply_window_corner_state(False, force=True)
-    assert "border-radius: 16px" in frameless.container.styleSheet()
-    assert "border: 1px solid rgba(255,255,255,0.14)" in frameless.container.styleSheet()
-    assert "border-top: 1px solid rgba(255,255,255,0.10)" in frameless.header.styleSheet()
-    assert _margins(frameless) == (STROKE_INSET, STROKE_INSET, STROKE_INSET, BOTTOM_INSET)
+    assert isinstance(frameless.container, WindowSheet)
+    assert frameless.container.corner_radius() == RADIUS_NORMAL == 16
+    assert "border:" not in frameless.container.styleSheet().split("\n")[0]
+    assert "QFrame#app_header { background: transparent" in frameless.container.styleSheet()
+    assert _margins(frameless) == (0, 0, 0, 0)
 
 
 def test_maximized_is_square(frameless):
     frameless._apply_window_corner_state(True, force=True)
+    assert frameless.container.corner_radius() == 0
     assert "border-radius" not in frameless.container.styleSheet()
-    assert "border:" not in frameless.container.styleSheet()
-    assert "border-top:" not in frameless.header.styleSheet()
     assert _margins(frameless) == (0, 0, 0, 0)
+    frameless._apply_window_corner_state(False, force=True)
 
 
 def test_the_system_title_bar_is_square_and_plain(native):
+    assert native.container.corner_radius() == 0
     assert "border-radius" not in native.container.styleSheet()
-    assert "border:" not in native.container.styleSheet()
-    assert "border-top:" not in native.header.styleSheet()
     assert _margins(native) == (0, 0, 0, 0)
 
 

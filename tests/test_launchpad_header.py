@@ -1,53 +1,63 @@
-"""The launchpad header: sheet buttons, session status line, placement."""
+"""The launchpad title band in the toon look (toon redesign handoff, "Window
+shell"; reference/demo-launcher.css .tb .logo .hint .nav .nv .sess): hint
+key, tilted logo plate, nav keys, session status, placement in both themes."""
+import os
 
-import pytest
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest  # noqa: E402
+from PySide6.QtCore import QPoint
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QWidget
 
-from utils.widgets.window_chrome_style import header_top_radius_qss
+from utils import toonkit as tk
+from utils.toonkit import tokens as T
 from utils.widgets.launchpad.header import (
-    BUTTON_H, HEADER_H, LOGO_GAP, LOGO_HEIGHT, ROW_BOTTOM, ROW_LEFT, SHEET_ACCOUNTS, SHEET_BUTTONS,
-    SHEET_KEYSETS, SHEET_SETTINGS, STATUS_RIGHT, STATUS_TOP, LaunchpadHeader,
-    SheetButtonRow, next_open_sheet, session_status_text,
+    HEADER_H, HINT_H, HINT_LEFT, HINT_TOP, HINT_W, LOGO_GAP, LOGO_H, LOGO_TOP,
+    NAV_GAP, NAV_LEFT, NAV_TOP, SHEET_ACCOUNTS, SHEET_BUTTONS, SHEET_KEYSETS,
+    SHEET_SETTINGS, STATUS_RIGHT, STATUS_TOP, LaunchpadHeader, NavKeys, nav_tint,
+    next_open_sheet, session_status_text,
 )
 
 
-HEADER_BG = "#1a1a1a"
-
-
-def _over(colour: str, alpha: float, background: str) -> QColor:
-    """``colour`` at ``alpha`` painted over ``background``."""
-    top, under = QColor(colour), QColor(background)
-    return QColor(*(round(t * alpha + u * (1 - alpha)) for t, u in (
-        (top.red(), under.red()), (top.green(), under.green()),
-        (top.blue(), under.blue()))))
-
-
-def test_pressing_the_lit_button_closes_and_another_swaps():
+def test_pressing_the_open_sheets_key_closes_and_another_swaps():
     assert next_open_sheet(None, SHEET_KEYSETS) == SHEET_KEYSETS
     assert next_open_sheet(SHEET_KEYSETS, SHEET_KEYSETS) is None
     assert next_open_sheet(SHEET_KEYSETS, SHEET_SETTINGS) == SHEET_SETTINGS
 
 
 @pytest.mark.parametrize("count, running, text", [
-    (0, True, ""), (-2, True, ""), (0, False, ""),
+    (0, True, "Idle"), (-2, True, "Idle"), (0, False, "Idle"),
     (1, True, "1 toon"), (2, True, "2 toons"), (4, True, "4 toons"),
-    (1, False, "1 toon \u00b7 stopped"), (3, False, "3 toons \u00b7 stopped"),
+    (1, False, "1 toon · stopped"), (3, False, "3 toons · stopped"),
 ])
 def test_session_status_text(count, running, text):
     assert session_status_text(count, running) == text
 
 
-def test_the_three_buttons_in_order_with_their_identity_colours():
-    assert [(name, label, colour) for name, label, colour, _glyph in SHEET_BUTTONS] == [
-        ("accounts", "Accounts", "#0077ff"),
-        ("keysets", "Keysets", "#DAA520"),
-        ("settings", "Settings", "#3da343"),
+def test_the_three_nav_keys_in_order_with_their_icons_and_tints():
+    assert [(name, label, icon) for name, label, icon in SHEET_BUTTONS] == [
+        ("accounts", "Accounts", "user"),
+        ("keysets", "Keysets", "keys"),
+        ("settings", "Settings", "gear"),
     ]
+    assert [nav_tint(n, False).name() for n, _l, _i in SHEET_BUTTONS] == [
+        "#0077ff", "#d99a00", "#1f9d4a"]
+    # On the dark key face the design brightens them (filter: brightness 1.4).
+    assert [nav_tint(n, True).name() for n, _l, _i in SHEET_BUTTONS] == [
+        "#00a7ff", "#ffd800", "#2bdc68"]
 
 
-def test_row_emits_the_pressed_buttons_name(qapp):
-    row = SheetButtonRow()
+def test_the_nav_keys_are_paper_keys_of_the_nav_size(qapp):
+    row = NavKeys()
+    for key in row.buttons.values():
+        assert isinstance(key, tk.SoftKey)
+        assert key.tone() == "paper"
+        assert key.sizeHint().height() == T.H_KEY + T.LIP_KEY       # 34 + 3
+
+
+def test_row_emits_the_pressed_keys_name(qapp):
+    row = NavKeys()
     seen = []
     row.pressed.connect(seen.append)
     row.buttons[SHEET_SETTINGS].click()
@@ -55,38 +65,33 @@ def test_row_emits_the_pressed_buttons_name(qapp):
     assert seen == [SHEET_SETTINGS, SHEET_ACCOUNTS]
 
 
-def test_row_lights_exactly_the_open_sheet(qapp):
-    row = SheetButtonRow()
+def test_row_remembers_the_open_sheet_but_no_key_stays_lit(qapp):
+    """The keys open sheets over the launcher; they are keys, not tabs."""
+    row = NavKeys()
     assert row.open_sheet() is None
     row.set_open(SHEET_KEYSETS)
-    assert [b.is_open() for b in row.buttons.values()] == [False, True, False]
-    row.set_open(SHEET_ACCOUNTS)
-    assert [b.is_open() for b in row.buttons.values()] == [True, False, False]
+    assert row.open_sheet() == SHEET_KEYSETS
+    assert not any(key.is_on() for key in row.buttons.values())
     row.set_open("no-such-sheet")
     assert row.open_sheet() is None
-    assert not any(b.is_open() for b in row.buttons.values())
 
 
-def test_buttons_are_32_high_and_never_overlap(qapp):
-    row = SheetButtonRow()
-    for lit in (None, SHEET_ACCOUNTS, SHEET_KEYSETS, SHEET_SETTINGS):
-        row.set_open(lit)
-        buttons = list(row.buttons.values())
-        assert all(b.height() == BUTTON_H for b in buttons)
-        for left, right in zip(buttons, buttons[1:]):
-            assert left.geometry().right() + 5 == right.geometry().left() - 1
-        assert row.width() == buttons[-1].geometry().right() + 1
+def test_nav_keys_sit_6_apart(qapp):
+    row = NavKeys()
+    keys = list(row.buttons.values())
+    for left, right in zip(keys, keys[1:]):
+        assert left.geometry().right() + 1 + NAV_GAP == right.geometry().left()
+    assert row.width() == keys[-1].geometry().right() + 1
 
 
-@pytest.fixture
-def mounted(qapp):
-    """The header where it lives: at the top of a parent, 880 wide."""
+@pytest.fixture(params=[False, True], ids=["light", "dark"])
+def mounted(request, qapp):
+    """The band where it lives: at the top of an 852 wide window."""
     parent = QWidget()
-    parent.resize(880, 400)
+    parent.resize(852, 400)
     header = LaunchpadHeader(parent)
-    header.setGeometry(0, 0, 880, HEADER_H)
-    # Styled as the window styles it: the lit fill is 55% over this.
-    header.setStyleSheet(header_top_radius_qss(HEADER_BG, None, 16))
+    header.apply_theme(request.param)
+    header.setGeometry(0, 0, 852, HEADER_H)
     parent.show()
     qapp.processEvents()
     yield header
@@ -94,101 +99,115 @@ def mounted(qapp):
 
 
 def test_placement_follows_the_design(mounted):
-    assert mounted.buttons.pos().x() == ROW_LEFT
-    assert mounted.buttons.geometry().bottom() + 1 == HEADER_H - ROW_BOTTOM
-    assert mounted.status.pos().y() == STATUS_TOP
-    assert mounted.status.geometry().right() + 1 == 880 - STATUS_RIGHT
-    assert (mounted.hint_btn.pos().x(), mounted.hint_btn.pos().y()) == (13, 13)
-    logo = mounted.logo.geometry()
-    assert abs(logo.center().x() - 440) <= 1
-    assert not logo.intersects(mounted.buttons.geometry())
-    assert not logo.intersects(mounted.status.geometry())
+    assert mounted.height() == HEADER_H == 108
+    hint = mounted.hint_btn.geometry()
+    assert (hint.x(), hint.y(), hint.width(), hint.height()) == (
+        HINT_LEFT, HINT_TOP, HINT_W, HINT_H) == (16, 14, 30, 28)
+    assert (mounted.buttons.x(), mounted.buttons.y()) == (NAV_LEFT, NAV_TOP) == (16, 62)
+    assert mounted.status.y() == STATUS_TOP == 70
+    assert mounted.status.geometry().right() + 1 == 852 - STATUS_RIGHT
+    plate = mounted.logo.plate_rect().translated(mounted.logo.pos())
+    assert abs(plate.center().x() - 426) <= 1
+    assert plate.top() == LOGO_TOP == 12
+    assert mounted.logo.logo_height() == LOGO_H == 50
 
 
-def test_status_stays_right_aligned_as_the_count_changes(mounted):
-    mounted.set_toon_count(3)
-    assert mounted.status.text() == "3 toons"
-    assert mounted.status.isVisible()
-    assert mounted.status.geometry().right() + 1 == 880 - STATUS_RIGHT
-    mounted.set_running(False)
-    assert mounted.status.text() == "3 toons \u00b7 stopped"
-    assert mounted.status.geometry().right() + 1 == 880 - STATUS_RIGHT
-    mounted.set_toon_count(0)
-    assert mounted.status.text() == ""
-    assert not mounted.status.isVisible()
-
-
-@pytest.mark.parametrize("width", [820, 880, 1280])
-def test_the_wordmark_stays_clear_of_the_buttons_at_every_width(mounted, width):
-    """The lit button is bold and wider; the wordmark must clear the row in
-    every state, and must not jump when a sheet opens."""
+@pytest.mark.parametrize("width", [820, 852, 1280])
+def test_the_plate_stays_clear_of_the_nav_keys_at_every_width(mounted, width):
     mounted.setGeometry(0, 0, width, HEADER_H)
-    at_rest = mounted.logo.geometry()
-    assert abs(at_rest.center().x() - width // 2) <= 1
-    for lit in (SHEET_ACCOUNTS, SHEET_KEYSETS, SHEET_SETTINGS, None):
-        mounted.set_open_sheet(lit)
-        assert mounted.logo.geometry() == at_rest
-        gap = at_rest.left() - (mounted.buttons.geometry().right() + 1)
-        assert gap >= LOGO_GAP - 1, (width, lit, gap)
-    assert mounted.status.geometry().right() + 1 == width - STATUS_RIGHT
-    assert not at_rest.intersects(mounted.status.geometry())
+    plate = mounted.logo.plate_rect().translated(mounted.logo.pos())
+    assert abs(plate.center().x() - width / 2) <= 1
+    gap = plate.left() - (mounted.buttons.geometry().right() + 1)
+    assert gap >= LOGO_GAP - 1, (width, gap)
+    assert not plate.toRect().intersects(mounted.status.geometry())
 
 
-def test_the_wordmark_is_full_size_when_there_is_room(mounted):
-    assert mounted.logo.height() == LOGO_HEIGHT
-    mounted.setGeometry(0, 0, 820, HEADER_H)
-    assert mounted.logo.height() < LOGO_HEIGHT           # shrunk to fit
-    mounted.setGeometry(0, 0, 880, HEADER_H)
-    assert mounted.logo.height() == LOGO_HEIGHT
+def test_the_logo_is_full_size_when_there_is_room(mounted):
+    assert mounted.logo.logo_height() == LOGO_H
+    mounted.setGeometry(0, 0, 800, HEADER_H)
+    assert mounted.logo.logo_height() < LOGO_H            # shrunk to fit
+    mounted.setGeometry(0, 0, 852, HEADER_H)
+    assert mounted.logo.logo_height() == LOGO_H
 
 
-def _has_colour_like(image, rect, target, tolerance=60):
-    target = QColor(target)
-    for x in range(rect.left(), rect.right(), 2):
-        for y in range(rect.top(), rect.bottom(), 2):
-            c = image.pixelColor(x, y)
-            if (abs(c.red() - target.red()) + abs(c.green() - target.green())
-                    + abs(c.blue() - target.blue())) <= tolerance and c.alpha() > 200:
-                return True
-    return False
+def test_status_stays_right_aligned_and_idle_is_shown(mounted):
+    assert mounted.status.text() == "Idle" and mounted.status.isVisible()
+    assert not mounted.status.is_lit()
+    mounted.set_toon_count(3)
+    assert mounted.status.text() == "3 toons" and mounted.status.is_lit()
+    assert mounted.status.geometry().right() + 1 == 852 - STATUS_RIGHT
+    mounted.set_running(False)
+    assert mounted.status.text() == "3 toons · stopped"
+    assert not mounted.status.is_lit()
+    assert mounted.status.geometry().right() + 1 == 852 - STATUS_RIGHT
+    mounted.set_toon_count(0)
+    assert mounted.status.text() == "Idle"
 
 
-def test_the_lit_button_paints_its_identity_colour_mounted_in_the_header(mounted, qapp):
-    """Rendered in place: a button's own glyph carries its colour at rest,
-    and only the lit one is filled with it."""
-    keysets = mounted.buttons.buttons[SHEET_KEYSETS]
-    rect = keysets.geometry().translated(mounted.buttons.pos())
-    label_area = rect.adjusted(34, 4, -6, -4)       # right of the glyph
-
-    lit_fill = _over("#DAA520", 0.55, HEADER_BG)
-
-    def fill_is_gold():
-        image = mounted.grab().toImage()
-        return _has_colour_like(image, label_area, lit_fill, tolerance=24)
-
-    assert not fill_is_gold()
-    mounted.set_open_sheet(SHEET_KEYSETS)
-    qapp.processEvents()
-    assert fill_is_gold()
-    mounted.set_open_sheet(None)
-    qapp.processEvents()
-    assert not fill_is_gold()
+def _near(c: QColor, target, tol=6) -> bool:
+    t = QColor(target)
+    return (abs(c.red() - t.red()) <= tol and abs(c.green() - t.green()) <= tol
+            and abs(c.blue() - t.blue()) <= tol)
 
 
-def test_hint_button_reports_its_state_and_emits(mounted):
+def _on_sheet(header) -> "QImage":  # noqa: F821
+    """The band grabbed over the sheet colour, as the window shows it."""
+    from PySide6.QtGui import QImage, QPainter
+    image = QImage(header.size(), QImage.Format_ARGB32)
+    image.fill(T.tokens(header._dark).sheet)
+    p = QPainter(image)
+    header.render(p, QPoint(0, 0))
+    p.end()
+    return image
+
+
+def test_the_band_paints_no_fill_of_its_own(mounted):
+    """The sheet shows through between the pieces."""
+    image = _on_sheet(mounted)
+    sheet = T.tokens(mounted._dark).sheet
+    assert _near(image.pixelColor(200, 40), sheet)
+    assert _near(image.pixelColor(600, 100), sheet)
+
+
+def test_the_pieces_paint_their_design_colours(mounted):
+    t = T.tokens(mounted._dark)
+    image = _on_sheet(mounted)
+    # The logo plate's face, beside the wordmark, inside its padding.
+    plate = mounted.logo.plate_rect().translated(mounted.logo.pos())
+    assert _near(image.pixelColor(int(plate.left()) + 8, int(plate.center().y())), t.logo_bg)
+    # A nav key's paper face, right of its label.
+    key = mounted.buttons.buttons[SHEET_SETTINGS]
+    face = key.geometry().translated(mounted.buttons.pos())
+    face_colour = t.kbg if mounted._dark else t.paper
+    assert _near(image.pixelColor(face.right() - 4, face.top() + 17), face_colour)
+    # The nav key's lip, in the sheet's lip colour, under its face.
+    assert _near(image.pixelColor(face.center().x(), face.top() + T.H_KEY + 1), t.lip)
+    # The status dot: pale blue while idle.
+    dot = mounted.status.geometry()
+    assert _near(image.pixelColor(dot.left() + 4, dot.center().y()), t.session_idle, tol=12)
+
+
+def test_hint_key_reports_its_state_and_emits(mounted):
     seen = []
     mounted.hints_toggled.connect(lambda: seen.append(1))
     mounted.hint_btn.click()
     assert seen == [1]
     mounted.set_hints_enabled(False)
-    assert "off" in mounted.hint_btn.toolTip()
+    assert "off" in mounted.hint_btn.toolTip() and not mounted.hint_btn.is_on()
     mounted.set_hints_enabled(True)
-    assert "on" in mounted.hint_btn.toolTip()
+    assert "on" in mounted.hint_btn.toolTip() and mounted.hint_btn.is_on()
     assert mounted.hint_btn.property("_always_tooltip") is True
 
 
 def test_theme_switch_keeps_everything_placed(mounted):
-    before = (mounted.buttons.geometry(), mounted.status.geometry())
-    mounted.apply_theme(False, QColor("#333333"))
-    assert (mounted.buttons.geometry(), mounted.status.geometry()) == before
-    assert mounted.logo.pixmap() is not None and not mounted.logo.pixmap().isNull()
+    before = (mounted.buttons.geometry(), mounted.status.geometry(),
+              mounted.logo.geometry())
+    mounted.apply_theme(not mounted._dark)
+    assert (mounted.buttons.geometry(), mounted.status.geometry(),
+            mounted.logo.geometry()) == before
+    key = mounted.buttons.buttons[SHEET_ACCOUNTS]
+    assert key.is_dark == mounted._dark
+
+
+def test_the_shell_is_on_the_look_line(qapp):
+    assert "shell" in tk.look.surfaces()

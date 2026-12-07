@@ -7,7 +7,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("TTMT_NO_VENV_REEXEC", "1")
 
 import pytest
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QWidget
 
@@ -52,6 +52,7 @@ def test_stagger_is_650ms(qapp):
     assert PARTY_STAGGER_MS == 650
     assert launched == ["a"]
     assert [timer.interval() for timer in tab._party_timers] == [650, 1300, 1950]
+    assert all(timer.timerType() == Qt.PreciseTimer for timer in tab._party_timers)
     for timer in tab._party_timers:
         timer.stop()
         timer.deleteLater()
