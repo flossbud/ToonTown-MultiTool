@@ -310,6 +310,12 @@ def previous_intact(state: P.RunState, upgrade: bool) -> bool:
     if state.backup == "none":
         # Setup found nothing of ours in the folder: nothing was moved.
         return True
+    if state.has_error("backup"):
+        # The folder could not be moved (a file in it is in use): Setup
+        # stops at the first file (RcFileDestDir), after "step 1" but before
+        # anything is written. Unless the run was healing: then {app} holds
+        # half of an earlier run that never finished, which is not a version.
+        return not state.heal
     # Stopped before the move (or never started).
     return not state.installed and state.step < INSTALL_STEP_COPY
 
