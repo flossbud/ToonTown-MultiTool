@@ -102,9 +102,10 @@ COPY = {
     "done_open": ("You’re on {new}", "Everything carried over. Opening {app}…"),
     "running": ("{app} is still open",
                 "It has to close before its files can be replaced. Your games stay open."),
+    # True for every version: the app may have no tray icon (0.8.0-alpha.2
+    # has none), and the window keeps checking once a second.
     "running_stuck": ("{app} is still open",
-                      "It didn’t close. Quit it from its tray icon and this carries on "
-                      "by itself."),
+                      "It didn’t close. Quit it yourself and this carries on by itself."),
     "fail": ("That didn’t work",
              "{old} has been put back exactly as it was. Nothing was lost."),
     # README question 2's fallback: the restore cannot be vouched for.
