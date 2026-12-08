@@ -111,8 +111,14 @@ def test_cc_empty_state_hides_chat(qt_app, monkeypatch, tmp_path):
 
 def test_cc_to_ttr_transition_restores_chat(qt_app, monkeypatch, tmp_path):
     """When a slot was hosting a CC toon (chat hidden) and then a TTR
-    toon takes over that slot, the chat button must come back."""
+    toon takes over that slot, the chat button must come back.
+
+    Chat buttons show only in Per-Toon chat handling (2f1aca98, after this
+    test was written), so the test runs in that mode; under the default
+    mode the slot's wish to show it must still be restored for later."""
+    from utils.settings_keys import CHAT_HANDLING_MODE, CHAT_HANDLING_PER_TOON
     tab = _make_tab(monkeypatch, tmp_path)
+    tab.settings_manager.set(CHAT_HANDLING_MODE, CHAT_HANDLING_PER_TOON)
     wid = 12345
     tab.window_manager.ttr_window_ids = [wid]
 
@@ -148,3 +154,4 @@ def test_cc_to_ttr_transition_restores_chat(qt_app, monkeypatch, tmp_path):
     assert not tab.chat_buttons[0].isHidden(), (
         "chat button must re-show after CC -> TTR transition"
     )
+    assert tab._chat_button_game_wants_visible[0] is True
