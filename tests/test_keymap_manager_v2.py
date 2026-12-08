@@ -38,7 +38,8 @@ class TestFreshInit:
     def test_ttr_default_has_baked_bindings(self, tmp_path):
         mgr, _ = _make_manager_with_file(tmp_path)
         ttr = mgr.get_default("ttr")
-        assert ttr["forward"] == "w"
+        # TTR ships the arrow keys for movement on a clean install (21cd5100).
+        assert ttr["forward"] == "Up"
         assert ttr["jump"] == "space"
         assert ttr["map"] == "Shift_L"
         assert "sprint" not in ttr
@@ -67,7 +68,8 @@ class TestReadAPI:
 
     def test_get_action_in_set_ttr(self, tmp_path):
         mgr, _ = _make_manager_with_file(tmp_path)
-        assert mgr.get_action_in_set("ttr", 0, "w") == "forward"
+        assert mgr.get_action_in_set("ttr", 0, "Up") == "forward"
+        assert mgr.get_action_in_set("ttr", 0, "w") is None
         assert mgr.get_action_in_set("ttr", 0, "space") == "jump"
         assert mgr.get_action_in_set("ttr", 0, "nonexistent") is None
 
@@ -78,7 +80,7 @@ class TestReadAPI:
 
     def test_get_key_for_action(self, tmp_path):
         mgr, _ = _make_manager_with_file(tmp_path)
-        assert mgr.get_key_for_action("ttr", 0, "forward") == "w"
+        assert mgr.get_key_for_action("ttr", 0, "forward") == "Up"
         assert mgr.get_key_for_action("cc", 0, "sprint") == "Shift_L"
         assert mgr.get_key_for_action("ttr", 0, "sprint") is None
         assert mgr.get_key_for_action("ttr", 99, "forward") is None
@@ -107,7 +109,7 @@ class TestUpdateSetKeyGameScope:
         mgr, _ = _make_manager_with_file(tmp_path)
         mgr.update_set_key("xyz", 0, "forward", "z")
         # No crash, no state change
-        assert mgr.get_default("ttr")["forward"] == "w"
+        assert mgr.get_default("ttr")["forward"] == "Up"
 
 
 class TestV1Migration:
@@ -167,7 +169,7 @@ class TestV1Migration:
         assert mgr.num_sets("ttr") == 1
         assert mgr.num_sets("cc") == 1
         # Reset should produce valid seeded defaults, not empty stubs
-        assert mgr.get_default("ttr")["forward"] == "w"
+        assert mgr.get_default("ttr")["forward"] == "Up"
         assert mgr.get_default("cc")["sprint"] == "Shift_L"
 
 
@@ -195,12 +197,12 @@ class TestWriteAPI:
         mgr, _ = _make_manager_with_file(tmp_path)
         mgr.delete_set("ttr", 0)
         assert mgr.num_sets("ttr") == 1
-        assert mgr.get_default("ttr")["forward"] == "w"
+        assert mgr.get_default("ttr")["forward"] == "Up"
 
     def test_update_set_key_writes(self, tmp_path):
         mgr, _ = _make_manager_with_file(tmp_path)
-        mgr.update_set_key("ttr", 0, "forward", "Up")
-        assert mgr.get_key_for_action("ttr", 0, "forward") == "Up"
+        mgr.update_set_key("ttr", 0, "forward", "w")
+        assert mgr.get_key_for_action("ttr", 0, "forward") == "w"
 
     def test_update_set_key_ignores_unknown_action(self, tmp_path):
         mgr, _ = _make_manager_with_file(tmp_path)
@@ -241,8 +243,8 @@ class TestWriteAPI:
         mgr, _ = _make_manager_with_file(tmp_path)
         calls = []
         mgr.on_change(lambda: calls.append(1))
-        # The default already has forward=w; writing w again is a no-op
-        mgr.update_set_key("ttr", 0, "forward", "w")
+        # The default already has forward=Up; writing Up again is a no-op
+        mgr.update_set_key("ttr", 0, "forward", "Up")
         assert calls == []
         # Writing a different value triggers exactly one notification
         mgr.update_set_key("ttr", 0, "forward", "i")
@@ -258,7 +260,7 @@ class TestHasConflicts:
 
     def test_constructed_conflict(self, tmp_path):
         mgr, _ = _make_manager_with_file(tmp_path)
-        mgr.update_set_key("ttr", 0, "gags", "w")  # collides with forward=w
+        mgr.update_set_key("ttr", 0, "gags", "Up")  # collides with forward=Up
         has, pairs = mgr.has_conflicts("ttr", 0)
         assert has is True
         assert ("forward", "gags") in pairs or ("gags", "forward") in pairs
