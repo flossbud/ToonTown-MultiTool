@@ -17,11 +17,11 @@ can fill either.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QRect, QRectF, QSize
+from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QPixmap
-from PySide6.QtWidgets import QSizePolicy, QWidget
+from PySide6.QtWidgets import QAbstractScrollArea, QSizePolicy, QWidget
 
-from utils.toonkit import fonts, motion, paint
+from utils.toonkit import fonts, fx, motion, paint
 from utils.toonkit import tokens as T
 from utils.toonkit.base import ToonWidget
 
@@ -48,10 +48,32 @@ def height_for(widget: QWidget, width: int) -> int:
     return max(widget.sizeHint().height(), widget.minimumSizeHint().height())
 
 
+class _DragBacking(ToonWidget):
+    """The page's paper under a dragged row: rows paint no fill of their
+    own, so without it the row's text would run over the neighbour it is
+    passing (the shelf's cards are opaque by themselves)."""
+
+    def __init__(self, parent=None, is_dark: bool | None = None):
+        super().__init__(parent, is_dark)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.hide()
+
+    def paintEvent(self, _e) -> None:
+        p = self.painter()
+        paint.fill(p, self.box(), T.R_KEY, self.t.paper)
+        p.end()
+
+
 class RowStack(ToonWidget):
     """Stacks widgets top to bottom at its full width. Items are any
     QWidget; `spacing` separates them. It lays out by hand so an item can be
-    drawn offset and faded while it slides in (play_in)."""
+    drawn offset and faded while it slides in (play_in), and rows can be
+    dragged to reorder (set_draggable).
+
+    An item may say how it sits against its neighbours: PULL_UP tucks it up
+    under the item above (an edit panel's pointer in the row's padding),
+    and GAP_BELOW leaves room under it."""
 
     def __init__(self, spacing: int = 0, parent=None, is_dark: bool | None = None):
         super().__init__(parent, is_dark)
@@ -61,6 +83,14 @@ class RowStack(ToonWidget):
         self._offsets: dict = {}             # item -> x offset while sliding in
         self._lifts: dict = {}               # item -> y offset while sliding to its place
         self._placing = False
+        self._drag_owner: dict | None = None # set_draggable's callbacks
+        self._press: dict | None = None      # a press on a draggable row
+        self._drag: dict | None = None       # the drag under way
+        self._edge_timer = QTimer(self)
+        self._edge_timer.setInterval(T.EDGE_TICK_MS)
+        self._edge_timer.timeout.connect(self._edge_tick)
+        self._edge_speed = 0.0
+        self._backing: _DragBacking | None = None
         policy = QSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
         policy.setHeightForWidth(True)
         self.setSizePolicy(policy)
@@ -73,8 +103,10 @@ class RowStack(ToonWidget):
         return self.insert(len(self._items), widget)
 
     def insert(self, index: int, widget: QWidget) -> QWidget:
-        widget.setParent(self)
+        if widget.parentWidget() is not self:
+            widget.setParent(self)
         widget.installEventFilter(self)
+        self._watch_grip(widget)
         self._items.insert(index, widget)
         widget.show()
         self.relayout()
@@ -82,13 +114,38 @@ class RowStack(ToonWidget):
 
     def remove(self, widget: QWidget) -> None:
         if widget in self._items:
+            if self._drag is not None and self._drag["row"] is widget:
+                self.cancel_drag()
+            if self._press is not None and self._press["row"] is widget:
+                self._press = None
             self._items.remove(widget)
             widget.removeEventFilter(self)
-            for move in ("in", "flip", "new", "out"):       # nothing moves a row that left
+            for move in ("in", "flip", "gap"):              # nothing moves a row that left
                 motion.stop(self, f"{move}{id(widget)}")
+            fx.end(widget)
             self._offsets.pop(widget, None)
             self._lifts.pop(widget, None)
             self.relayout()
+
+    def set_items(self, widgets: list[QWidget]) -> None:
+        """Make the items `widgets`, in that order: those that stay keep
+        their place on screen until relayout moves them (no hide, no new
+        parent), those that go are taken out (not hidden or deleted: that
+        is the owner's), the new ones are added."""
+        keep = set(widgets)
+        for widget in [w for w in self._items if w not in keep]:
+            self.remove(widget)
+        old = set(self._items)
+        for widget in widgets:
+            if widget not in old:
+                if widget.parentWidget() is not self:
+                    widget.setParent(self)
+                widget.installEventFilter(self)
+                self._watch_grip(widget)
+                if widget.isHidden():
+                    widget.show()
+        self._items = list(widgets)
+        self.relayout()
 
     def set_insets(self, left: int, top: int, right: int, bottom: int) -> None:
         self._insets = (left, top, right, bottom)
@@ -104,12 +161,18 @@ class RowStack(ToonWidget):
         shown = self._shown()
         total = sum(height_for(w, inner) for w in shown)
         total -= sum(self._pull(w, i) for i, w in enumerate(shown))
+        total += sum(self._gap_below(w, i, len(shown)) for i, w in enumerate(shown))
         return top + total + self._spacing * max(0, len(shown) - 1) + bottom
 
     @staticmethod
     def _pull(widget: QWidget, index: int) -> int:
         """How far an item tucks up under the one above it (its PULL_UP)."""
         return getattr(widget, "PULL_UP", 0) if index else 0
+
+    @staticmethod
+    def _gap_below(widget: QWidget, index: int, count: int) -> int:
+        """Room an item leaves under itself (its GAP_BELOW), but the last."""
+        return getattr(widget, "GAP_BELOW", 0) if index < count - 1 else 0
 
     def hasHeightForWidth(self) -> bool:               # noqa: N802
         return True
@@ -134,12 +197,15 @@ class RowStack(ToonWidget):
             left, top, right, _bottom = self._insets
             inner = max(1, self.width() - left - right)
             y = top
-            for i, w in enumerate(self._shown()):
+            shown = self._shown()
+            for i, w in enumerate(shown):
                 h = height_for(w, inner)
                 y -= self._pull(w, i)
                 w.setGeometry(QRect(left + round(self._offsets.get(w, 0)),
                                     y + round(self._lifts.get(w, 0)), inner, h))
-                y += h + self._spacing
+                y += h + self._spacing + self._gap_below(w, i, len(shown))
+            if self._drag is not None and self._backing is not None:
+                self._backing.setGeometry(self._drag["row"].geometry())
         finally:
             self._placing = False
         want = self.height_for(self.width())
@@ -157,9 +223,277 @@ class RowStack(ToonWidget):
         return super().event(e)
 
     def eventFilter(self, obj, e) -> bool:
-        if e.type() in (QEvent.ShowToParent, QEvent.HideToParent) and obj in self._items:
+        kind = e.type()
+        if kind in (QEvent.ShowToParent, QEvent.HideToParent) and obj in self._items:
             self.relayout()
+            return False
+        if self._drag_owner is not None and kind in (
+                QEvent.MouseButtonPress, QEvent.MouseMove, QEvent.MouseButtonRelease):
+            return self._drag_event(obj, e)
         return False
+
+    def hideEvent(self, e) -> None:
+        self.cancel_drag()
+        super().hideEvent(e)
+
+    # ── drag to reorder ─────────────────────────────────────────────────
+    def set_draggable(self, rows, can_drag, on_drop, before_drag=None) -> None:
+        """Let rows be dragged up and down to reorder, as the launcher's
+        cards are dragged sideways: a press anywhere on a row but its keys
+        that moves T.DRAG_THRESHOLD px, or any press on its tk.Grip, lifts
+        it. It follows the pointer (up and down only, kept within the
+        list), the others slide into its gap (T.MS_DRAG_SLIDE on
+        ease_slide), a drag near the edge of the scrolling page scrolls it,
+        and on release the owner reorders and every row settles from where
+        it is drawn. Reduced motion: the row still follows the pointer, the
+        others jump.
+
+        rows()          the rows, top to bottom (a callable: the owner may
+                        rebuild them). They stand one after another, of
+                        one height, while a drag runs.
+        can_drag(row)   False pins a row: it does not move, and no row
+                        lands above a pinned first row or below a pinned
+                        last one.
+        on_drop(row, index)   called when the row lands at another index
+                        of rows(); the owner reorders.
+        before_drag()   called as a drag starts (close an open editor at
+                        once); False refuses the drag.
+        Pass rows=None to stop."""
+        if rows is None:
+            self.cancel_drag()
+            self._drag_owner = None
+            return
+        self._drag_owner = dict(rows=rows, can_drag=can_drag, on_drop=on_drop,
+                                before_drag=before_drag)
+        for widget in self._items:
+            self._watch_grip(widget)
+
+    def is_dragging(self) -> bool:
+        return self._drag is not None
+
+    def dragged(self) -> QWidget | None:
+        return self._drag["row"] if self._drag is not None else None
+
+    def cancel_drag(self) -> None:
+        """Forget a drag under way: nothing is reordered, every row slides
+        back to its place."""
+        self._press = None
+        self._stop_edge_scroll()
+        drag, self._drag = self._drag, None
+        if drag is None:
+            return
+        drag["row"].unsetCursor()
+        self._hide_backing()
+        tops = {w: w.y() for w in drag["rows"] if w in self._items}
+        for w in drag["rows"]:
+            motion.stop(self, f"gap{id(w)}")
+            self._lifts.pop(w, None)
+        self.slide_from(tops, T.MS_DRAG_SLIDE)
+
+    def _watch_grip(self, widget: QWidget) -> None:
+        """A row's tk.Grip starts the drag at once: the stack hears its
+        presses as the row's."""
+        if self._drag_owner is None:
+            return
+        from utils.toonkit.key_cap import Grip
+        for grip in widget.findChildren(Grip):
+            if not grip.property("_stack_grip"):
+                grip.setProperty("_stack_grip", True)
+                grip.installEventFilter(self)
+
+    def _row_of(self, obj) -> QWidget | None:
+        """The draggable row `obj` is, or the row whose grip it is."""
+        rows = self._drag_owner["rows"]() if self._drag_owner else []
+        widget = obj
+        while widget is not None and widget is not self:
+            if widget in rows:
+                return widget
+            widget = widget.parentWidget()
+        return None
+
+    def _drag_event(self, obj, e) -> bool:
+        from utils.toonkit.key_cap import Grip
+        kind = e.type()
+        on_grip = isinstance(obj, Grip)
+        if kind == QEvent.MouseButtonPress:
+            if e.button() != Qt.LeftButton or self._drag is not None:
+                return False
+            row = self._row_of(obj)
+            if row is None or (on_grip and not obj.is_active()):
+                return False
+            gy = e.globalPosition().y()
+            self._press = dict(row=row, gy=gy, top=row.y(), scroll=self._scroll_value(),
+                               now=gy)
+            if on_grip:
+                self._start_drag()
+            return False                      # the row and the grip still see their press
+        if self._press is None:
+            return False
+        if kind == QEvent.MouseMove and e.buttons() & Qt.LeftButton:
+            self._press["now"] = e.globalPosition().y()
+            if self._drag is None:
+                if abs(self._press["now"] - self._press["gy"]) < T.DRAG_THRESHOLD:
+                    return False
+                if not self._start_drag():
+                    self._press = None
+                    return False
+            self._follow_pointer()
+            self._edge_check()
+            return True
+        if kind == QEvent.MouseButtonRelease and e.button() == Qt.LeftButton:
+            self._press["now"] = e.globalPosition().y()
+            if self._drag is not None:
+                self._follow_pointer()
+                self._drop()
+                self._press = None
+                return not on_grip            # a drag is not a click (the grip resets itself)
+            self._press = None
+        return False
+
+    def _start_drag(self) -> bool:
+        owner, press = self._drag_owner, self._press
+        row = press["row"]
+        rows = list(owner["rows"]())
+        if row not in rows or len(rows) < 2 or not owner["can_drag"](row):
+            return False
+        before = owner.get("before_drag")
+        if before is not None and before() is False:
+            return False
+        rows = list(owner["rows"]())          # closing an editor may rebuild
+        if row not in rows or self._drag_owner is None:
+            return False
+        for w in rows:                         # start from settled places
+            motion.stop(self, f"flip{id(w)}")
+            motion.stop(self, f"gap{id(w)}")
+            self._lifts.pop(w, None)
+        self.relayout()
+        pinned = [not owner["can_drag"](w) for w in rows]
+        lo = 0
+        while lo < len(rows) - 1 and pinned[lo]:
+            lo += 1
+        hi = len(rows) - 1
+        while hi > lo and pinned[hi]:
+            hi -= 1
+        index = rows.index(row)
+        # From the row's settled place now: an editor closed above it moved
+        # it, and the press must not count that as the player's move.
+        press["top"] = row.y()
+        press["scroll"] = self._scroll_value()
+        self._drag = dict(row=row, rows=rows, slots=[w.y() for w in rows], start=index,
+                          index=index, lo=lo, hi=hi)
+        if self._backing is None:
+            self._backing = _DragBacking(self, is_dark=self._dark)
+        self._backing.apply_theme(self._dark)
+        self._backing.setGeometry(row.geometry())
+        self._backing.show()
+        self._backing.raise_()
+        row.raise_()
+        row.setCursor(Qt.ClosedHandCursor)
+        return True
+
+    def _follow_pointer(self) -> None:
+        """The dragged row under the pointer: where it was pressed, moved by
+        the pointer and by any scrolling since, kept within the list."""
+        d, press = self._drag, self._press
+        if d is None or press is None:
+            return
+        slots = d["slots"]
+        y = press["top"] + (press["now"] - press["gy"]) + \
+            (self._scroll_value() - press["scroll"])
+        y = max(slots[d["lo"]], min(slots[d["hi"]], y))
+        row = d["row"]
+        self._lifts[row] = y - slots[d["start"]]
+        index = min(range(d["lo"], d["hi"] + 1), key=lambda i: abs(slots[i] - y))
+        if index != d["index"]:
+            d["index"] = index
+            order = [w for w in d["rows"] if w is not row]
+            order.insert(index, row)
+            for place, w in enumerate(order):
+                if w is not row:
+                    self._slide_gap(w, slots[place] - slots[d["rows"].index(w)])
+        self.relayout()
+
+    def _slide_gap(self, widget: QWidget, lift: float) -> None:
+        def frame(v: float, w=widget) -> None:
+            if v:
+                self._lifts[w] = v
+            else:
+                self._lifts.pop(w, None)
+            self.relayout()
+
+        motion.run(self, f"gap{id(widget)}", T.MS_DRAG_SLIDE, T.ease_slide(), frame,
+                   start=self._lifts.get(widget, 0.0), end=float(lift))
+
+    def _drop(self) -> None:
+        drag, self._drag = self._drag, None
+        self._stop_edge_scroll()
+        row = drag["row"]
+        row.unsetCursor()
+        self._hide_backing()
+        drawn = {w: w.y() for w in drag["rows"] if w in self._items}
+        for w in drag["rows"]:
+            motion.stop(self, f"gap{id(w)}")
+            self._lifts.pop(w, None)          # (no relayout: the rows stay drawn)
+        if drag["index"] != drag["start"]:
+            self._drag_owner["on_drop"](row, drag["index"])
+        self.slide_from({w: y for w, y in drawn.items() if w in self._items},
+                        T.MS_DRAG_SLIDE)
+
+    # Edge auto-scroll: the page holding the stack scrolls while a row is
+    # dragged near its top or bottom edge (the launcher's shelf does the
+    # same sideways), so a row can reach a place that is off screen.
+    def _scroll_area(self) -> QAbstractScrollArea | None:
+        widget = self.parentWidget()
+        while widget is not None and not isinstance(widget, QAbstractScrollArea):
+            widget = widget.parentWidget()
+        return widget
+
+    def _scroll_value(self) -> int:
+        area = self._scroll_area()
+        return area.verticalScrollBar().value() if area is not None else 0
+
+    @staticmethod
+    def edge_speed(y: float, height: int) -> float:
+        """Scroll px per tick for a pointer at viewport y (negative: up)."""
+        if y < T.EDGE_ZONE:
+            depth = (T.EDGE_ZONE - max(0.0, y)) / T.EDGE_ZONE
+            return -max(T.EDGE_MIN_STEP, T.EDGE_STEP * depth)
+        if y > height - T.EDGE_ZONE:
+            depth = (min(float(height), y) - (height - T.EDGE_ZONE)) / T.EDGE_ZONE
+            return max(T.EDGE_MIN_STEP, T.EDGE_STEP * depth)
+        return 0.0
+
+    def _edge_check(self) -> None:
+        area = self._scroll_area()
+        if self._drag is None or self._press is None or area is None:
+            self._stop_edge_scroll()
+            return
+        viewport = area.viewport()
+        y = viewport.mapFromGlobal(QPoint(0, round(self._press["now"]))).y()
+        self._edge_speed = self.edge_speed(y, viewport.height())
+        if self._edge_speed and not self._edge_timer.isActive():
+            self._edge_timer.start()
+        elif not self._edge_speed:
+            self._edge_timer.stop()
+
+    def _edge_tick(self) -> None:
+        area = self._scroll_area()
+        if self._drag is None or self._press is None or area is None or not self._edge_speed:
+            self._stop_edge_scroll()
+            return
+        bar = area.verticalScrollBar()
+        before = bar.value()
+        bar.setValue(before + round(self._edge_speed))
+        if bar.value() != before:
+            self._follow_pointer()
+
+    def _hide_backing(self) -> None:
+        if self._backing is not None:
+            self._backing.hide()
+
+    def _stop_edge_scroll(self) -> None:
+        self._edge_timer.stop()
+        self._edge_speed = 0.0
 
     # ── motion ──────────────────────────────────────────────────────────
     def tops(self) -> dict:
@@ -194,44 +528,45 @@ class RowStack(ToonWidget):
             motion.out(self, f"flip{id(w)}", ms, frame, on_done=done)
         return moved
 
-    def drop_in(self, widget: QWidget, ms: int = T.MS_ROW_NEW) -> None:
-        """A new item drops in from 12 px up, fading in."""
+    def drop_in(self, widget: QWidget, ms: int = T.MS_ROW_NEW) -> bool:
+        """rowNew: a new item drops in from 12 px up at 96 %, fading in, on
+        the plate's spring, as one picture. Returns whether it moved (not
+        under reduced motion, nor for an item not shown)."""
         if widget not in self._items:
-            return
+            return False
+        dy, scale = T.ROW_NEW
+        curve = T.ease_plate()
 
-        def frame(t: float) -> None:
-            self._lifts[widget] = T.ROW_NEW[0] * (1.0 - t)
-            if isinstance(widget, ToonWidget):
-                widget.set_fade(min(1.0, max(0.0, t)))
-            self.relayout()
+        def frame(layer, _values, t: float) -> None:
+            eased = curve.valueForProgress(t)
+            layer.alpha = min(1.0, max(0.0, t * 1.6))
+            layer.dy = dy * (1.0 - eased)
+            layer.sx = layer.sy = scale + (1.0 - scale) * eased
 
-        def done() -> None:
-            self._lifts.pop(widget, None)
-            if isinstance(widget, ToonWidget):
-                widget.set_fade(1.0)
-            self.relayout()
-
-        motion.run(self, f"new{id(widget)}", ms, T.ease_plate(), frame, on_done=done)
+        return fx.play(widget, "row", ms, None, None, frame)
 
     def send_out(self, widget: QWidget, on_done=None, ms: int = T.MS_ROW_OUT) -> None:
-        """An item leaves 24 px to the right, fading out; then on_done()."""
+        """rowOut: an item leaves 24 px to the right at 96 %, fading out, as
+        one picture; then on_done() (at once under reduced motion). It takes
+        no input on the way. Taken out of the stack meanwhile, it stops and
+        on_done is not called."""
         if widget not in self._items:
             if on_done is not None:
                 on_done()
             return
+        dx, scale = T.ROW_OUT
+        curve = T.ease_css_in()
+        widget.setEnabled(False)
 
-        def frame(t: float) -> None:
-            self._offsets[widget] = T.ROW_OUT[0] * t
-            if isinstance(widget, ToonWidget):
-                widget.set_fade(1.0 - min(1.0, max(0.0, t)))
-            self.relayout()
+        def frame(layer, _values, t: float) -> None:
+            eased = curve.valueForProgress(t)
+            layer.alpha = 1.0 - eased
+            layer.dx = dx * eased
+            layer.sx = layer.sy = 1.0 - (1.0 - scale) * eased
 
-        def done() -> None:
-            self._offsets.pop(widget, None)
+        if not fx.play(widget, "row", ms, None, None, frame, on_done=on_done):
             if on_done is not None:
                 on_done()
-
-        motion.run(self, f"out{id(widget)}", ms, T.ease_css_in(), frame, on_done=done)
 
     def play_in(self, first_delay: int = T.MS_ROW_DELAY) -> None:
         """Rows slide in from 18 px to the right and fade in, 32 ms apart."""

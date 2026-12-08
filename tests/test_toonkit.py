@@ -2120,36 +2120,256 @@ def test_row_stack_slides_rows_from_where_they_were(qapp, monkeypatch):
 
 
 def test_row_stack_drops_a_row_in_and_sends_one_out(qapp, monkeypatch):
+    """rowNew and rowOut: the row moves as one picture on the kit's layer,
+    12 px up / 24 px right at 96 %, as the reference has it."""
     host, stack, items = _stack_of(qapp)
     monkeypatch.setattr(app_motion, "_TEST_DURATION_SCALE", 1.0)
+    monkeypatch.setattr(app_motion, "is_reduced", lambda: False)
     rest = items[3].y()
-    stack.drop_in(items[3])
-    assert items[3]._fade == 0.0 and items[3].y() == rest + round(T.ROW_NEW[0])
+    assert stack.drop_in(items[3]) is True
+    layer = tk.fx.layer_of(items[3])
+    assert layer is not None and layer.dy == T.ROW_NEW[0] and layer.sx == T.ROW_NEW[1]
+    assert layer.alpha == 0.0 and items[3].y() == rest       # the row keeps its place
     done = []
     stack.send_out(items[0], lambda: done.append("out"))
-    assert done == [] and tk.motion.running(stack, f"out{id(items[0])}")
+    assert done == [] and tk.fx.moving(items[0]) and not items[0].isEnabled()
     for _ in range(80):
         QTest.qWait(15)
-        if done and not stack._lifts:
+        if done and not tk.fx.moving(items[3]):
             break
-    assert done == ["out"] and items[0]._fade == 0.0 and items[0] in stack.items()
-    assert items[3].y() == rest and items[3]._fade == 1.0
+    assert done == ["out"] and items[0] in stack.items()     # the owner takes it out
+    assert not tk.fx.moving(items[0]) and not tk.fx.moving(items[3])
+    assert items[3].y() == rest
 
     stack.send_out(items[1], lambda: done.append("late"))
     stack.remove(items[1])                                  # taken out mid-slide: it stops
-    assert not tk.motion.running(stack, f"out{id(items[1])}")
+    assert not tk.fx.moving(items[1])
     QTest.qWait(260)
     assert done == ["out"]
     stranger = tk.SoftKey("Not in it", is_dark=False)
     stack.send_out(stranger, lambda: done.append("stranger"))       # still answers
-    stack.drop_in(stranger)
+    assert stack.drop_in(stranger) is False
     assert done == ["out", "stranger"]
 
     monkeypatch.setattr(app_motion, "is_reduced", lambda: True)
-    stack.drop_in(items[2])
+    assert stack.drop_in(items[2]) is False and not tk.fx.moving(items[2])
     stack.send_out(items[2], lambda: done.append("now"))
-    assert done[-1] == "now" and not stack._lifts
+    assert done[-1] == "now" and not tk.fx.moving(items[2])
     host.close()
+
+
+# ── drag to reorder ─────────────────────────────────────────────────────
+class _DragRow(tk.ToonWidget):
+    """A 50 px row with a key on it (a press on the key is the key's) and,
+    if asked, a grip."""
+
+    def __init__(self, name, grip=False, can_drag=True):
+        super().__init__(is_dark=False)
+        self.name = name
+        self.key = tk.IconKey("trash", parent=self)
+        self.key.setGeometry(240, 8, 34, 34)
+        self.grip = tk.Grip(can_drag, parent=self) if grip else None
+        if self.grip is not None:
+            self.grip.setGeometry(0, 8, T.GRIP, 34)
+
+    def sizeHint(self):
+        return QSize(300, 50)
+
+
+def _mouse(widget, kind, glob, buttons=Qt.LeftButton, button=Qt.LeftButton):
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtWidgets import QApplication
+    glob = QPointF(glob)
+    local = QPointF(widget.mapFromGlobal(glob.toPoint()))
+    ev = QMouseEvent(kind, local, glob,
+                     Qt.NoButton if kind == QEvent.MouseMove else button,
+                     buttons, Qt.NoModifier)
+    QApplication.sendEvent(widget, ev)
+
+
+def _drag_rows(qapp, names="abcd", pinned="", grips=False, spacing=6):
+    host = _host(qapp, 320, 400)
+    stack = tk.RowStack(spacing, parent=host, is_dark=False)
+    rows = [_DragRow(n, grips, n not in pinned) for n in names]
+    for row in rows:
+        stack.add(row)
+    stack.setGeometry(0, 0, 320, 400)
+    stack.show()
+    qapp.processEvents()
+    drops, asked = [], []
+
+    def on_drop(row, index):
+        drops.append((row.name, index))
+        order = [r for r in rows if r is not row]
+        order.insert(index, row)
+        rows[:] = order
+        stack.set_items(list(rows))
+
+    stack.set_draggable(lambda: list(rows), lambda r: r.name not in pinned, on_drop,
+                        lambda: asked.append(1) or True)
+    return host, stack, rows, drops, asked
+
+
+def _drag(widget, dy, steps=6, release=True, at=None):
+    start = widget.mapToGlobal(at or QPoint(120, widget.height() // 2))
+    _mouse(widget, QEvent.MouseButtonPress, start)
+    for i in range(1, steps + 1):
+        _mouse(widget, QEvent.MouseMove, start + QPoint(0, round(dy * i / steps)),
+               button=Qt.NoButton)
+    if release:
+        _mouse(widget, QEvent.MouseButtonRelease, start + QPoint(0, dy),
+               buttons=Qt.NoButton)
+
+
+def test_a_dragged_row_follows_the_pointer_and_the_others_make_room(qapp, monkeypatch):
+    monkeypatch.setattr(app_motion, "is_reduced", lambda: True)       # neighbours jump
+    host, stack, rows, drops, asked = _drag_rows(qapp)
+    a, b, c, d = rows
+    slots = [r.y() for r in rows]
+    _drag(a, 60, release=False)                             # past b's middle
+    assert stack.is_dragging() and stack.dragged() is a and asked == [1]
+    assert a.y() == slots[0] + 60                          # under the pointer
+    assert b.y() == slots[0] and c.y() == slots[2]        # b moved up into the gap
+    _mouse(a, QEvent.MouseMove, a.mapToGlobal(QPoint(120, 25)) + QPoint(0, 400),
+           button=Qt.NoButton)
+    assert a.y() == slots[3]                               # kept within the list
+    _mouse(a, QEvent.MouseButtonRelease, a.mapToGlobal(QPoint(120, 25)),
+           buttons=Qt.NoButton)
+    assert drops == [("a", 3)] and not stack.is_dragging()
+    assert [r.name for r in rows] == list("bcda")
+    assert [r.y() for r in rows] == slots                  # settled, in the new order
+    host.close()
+
+
+def test_a_small_wobble_is_a_click_and_a_key_keeps_its_press(qapp, monkeypatch):
+    monkeypatch.setattr(app_motion, "is_reduced", lambda: True)
+    host, stack, rows, drops, asked = _drag_rows(qapp)
+    _drag(rows[0], T.DRAG_THRESHOLD - 1)
+    assert drops == [] and asked == [] and not stack.is_dragging()
+    clicks = []
+    rows[1].key.clicked.connect(lambda: clicks.append(1))
+    _drag(rows[1].key, 80, at=QPoint(17, 17))               # a press on a key is the key's
+    assert drops == [] and not stack.is_dragging()
+    host.close()
+
+
+def test_a_grip_lifts_at_once_and_a_pinned_row_stays_first(qapp, monkeypatch):
+    monkeypatch.setattr(app_motion, "is_reduced", lambda: True)
+    host, stack, rows, drops, asked = _drag_rows(qapp, pinned="a", grips=True)
+    a, b, c, d = rows
+    slots = [r.y() for r in rows]
+    _mouse(c.grip, QEvent.MouseButtonPress, c.grip.mapToGlobal(QPoint(8, 17)))
+    assert stack.is_dragging() and stack.dragged() is c     # no threshold on the grip
+    _mouse(c.grip, QEvent.MouseMove, c.grip.mapToGlobal(QPoint(8, 17)) - QPoint(0, 300),
+           button=Qt.NoButton)
+    assert c.y() == slots[1] and a.y() == slots[0]          # never above the pinned row
+    _mouse(c.grip, QEvent.MouseButtonRelease, c.grip.mapToGlobal(QPoint(8, 17)),
+           buttons=Qt.NoButton)
+    assert drops == [("c", 1)] and [r.name for r in rows] == list("acbd")
+    _drag(rows[0], 120)                                     # the pinned row does not move
+    _mouse(rows[0].grip, QEvent.MouseButtonPress, rows[0].grip.mapToGlobal(QPoint(8, 17)))
+    assert not stack.is_dragging() and drops == [("c", 1)]
+    _mouse(rows[0].grip, QEvent.MouseButtonRelease, rows[0].grip.mapToGlobal(QPoint(8, 17)),
+           buttons=Qt.NoButton)
+    host.close()
+
+
+def test_a_drag_the_owner_refuses_or_that_lands_home_changes_nothing(qapp, monkeypatch):
+    monkeypatch.setattr(app_motion, "is_reduced", lambda: True)
+    host, stack, rows, drops, asked = _drag_rows(qapp)
+    slots = [r.y() for r in rows]
+    stack._drag_owner["before_drag"] = lambda: False      # an editor that cannot close
+    _drag(rows[1], 80)
+    assert drops == [] and [r.y() for r in rows] == slots
+    stack._drag_owner["before_drag"] = None
+    _drag(rows[1], 10)                                     # lifted, put back where it was
+    assert drops == [] and [r.y() for r in rows] == slots
+    host.close()
+
+
+def test_a_drag_stops_cleanly_when_its_row_goes_or_the_stack_hides(qapp, monkeypatch):
+    monkeypatch.setattr(app_motion, "is_reduced", lambda: True)
+    host, stack, rows, drops, asked = _drag_rows(qapp)
+    slots = [r.y() for r in rows]
+    _drag(rows[0], 60, release=False)
+    stack.hide()
+    assert not stack.is_dragging()
+    stack.show()
+    qapp.processEvents()
+    assert [r.y() for r in rows] == slots and drops == []
+    _drag(rows[0], 60, release=False)
+    gone = rows.pop(0)
+    stack.remove(gone)
+    assert not stack.is_dragging() and drops == []
+    host.close()
+
+
+def test_neighbours_slide_into_the_gap_with_motion_on(qapp, monkeypatch):
+    monkeypatch.setattr(app_motion, "_TEST_DURATION_SCALE", 1.0)
+    monkeypatch.setattr(app_motion, "is_reduced", lambda: False)
+    host, stack, rows, drops, asked = _drag_rows(qapp)
+    a, b = rows[0], rows[1]
+    slots = [r.y() for r in rows]
+    _drag(a, 60, release=False)
+    assert tk.motion.running(stack, f"gap{id(b)}")          # sliding, not jumping
+    for _ in range(60):
+        QTest.qWait(15)
+        if not tk.motion.running(stack, f"gap{id(b)}"):
+            break
+    assert b.y() == slots[0]
+    _mouse(a, QEvent.MouseButtonRelease, a.mapToGlobal(QPoint(120, 25)),
+           buttons=Qt.NoButton)
+    assert drops == [("a", 1)]
+    for _ in range(60):
+        QTest.qWait(15)
+        if not stack._lifts:
+            break
+    assert [r.y() for r in rows] == slots and not stack._lifts
+    host.close()
+
+
+def test_rows_and_the_shelf_drag_by_the_same_numbers():
+    """One drag feel: the launcher's shelf (sideways) and the kit's rows
+    (up and down) lift, slide and scroll by the same numbers."""
+    from utils.widgets.grandstand import card_shelf
+    assert card_shelf.DRAG_THRESHOLD == T.DRAG_THRESHOLD
+    assert card_shelf.SLIDE_MS == T.MS_DRAG_SLIDE
+    assert (card_shelf.EDGE_ZONE, card_shelf.EDGE_STEP, card_shelf.EDGE_MIN_STEP,
+            card_shelf.EDGE_TICK_MS) == (T.EDGE_ZONE, T.EDGE_STEP, T.EDGE_MIN_STEP,
+                                         T.EDGE_TICK_MS)
+
+
+def test_a_drag_near_the_page_edge_scrolls_it(qapp, monkeypatch):
+    monkeypatch.setattr(app_motion, "is_reduced", lambda: True)
+    assert tk.RowStack.edge_speed(0, 300) == -T.EDGE_STEP
+    assert tk.RowStack.edge_speed(300, 300) == T.EDGE_STEP
+    assert tk.RowStack.edge_speed(150, 300) == 0.0
+    assert 0 < tk.RowStack.edge_speed(300 - T.EDGE_ZONE + 1, 300) <= T.EDGE_MIN_STEP + 1
+    page = tk.Page("Rows", "", tabbed=False, is_dark=False)
+    page.resize(340, 260)
+    rows = [_DragRow(str(i)) for i in range(12)]
+    for row in rows:
+        page.add(row)
+    page.show()
+    qapp.processEvents()
+    stack = page.rows
+    stack.set_draggable(lambda: list(rows), lambda r: True, lambda r, i: None)
+    area = stack._scroll_area()
+    assert area is not None and area.verticalScrollBar().maximum() > 0
+    bar = area.verticalScrollBar()
+    first = rows[0]
+    viewport_bottom = area.viewport().mapToGlobal(QPoint(0, area.viewport().height() - 4))
+    start = first.mapToGlobal(QPoint(120, 25))
+    _mouse(first, QEvent.MouseButtonPress, start)
+    _mouse(first, QEvent.MouseMove, QPoint(start.x(), viewport_bottom.y()), button=Qt.NoButton)
+    assert stack.is_dragging() and stack._edge_timer.isActive()
+    QTest.qWait(200)
+    assert bar.value() > 0                                 # it scrolled down
+    _mouse(first, QEvent.MouseButtonRelease, QPoint(start.x(), viewport_bottom.y()),
+           buttons=Qt.NoButton)
+    assert not stack._edge_timer.isActive()
+    page.close()
 
 
 def test_add_key_clicks_from_code(qapp):
