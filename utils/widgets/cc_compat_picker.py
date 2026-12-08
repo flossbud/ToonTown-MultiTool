@@ -28,8 +28,33 @@ _SOURCE_TAG_COLOR = {
 }
 
 
+TITLE = "Compatibility runtime"
+INTRO = "How should TTMT launch Corporate Clash through Steam?"
+AUTO_NAME = "Use Steam's selection"
+
+
+def auto_sub(steam_default_display: str) -> str:
+    return f"Resolves to: {steam_default_display}"
+
+
+def source_tag(source: str) -> str:
+    """USER (a build the player added) or OFFICIAL, as the cards tag it."""
+    return _SOURCE_TAG_LABEL.get(source, source.upper())
+
+
+def initial_index(tools, current_override: str) -> int:
+    """The row picked at the start: 0 is Steam's selection, i + 1 is
+    tools[i]. An override that matches no listed tool (uninstalled since it
+    was saved) falls back to 0, as services/cc_launcher.resolve_effective_proton does."""
+    if current_override:
+        for i, tool in enumerate(tools, start=1):
+            if tool.proton_dir == current_override:
+                return i
+    return 0
+
+
 def _format_sub(source: str) -> str:
-    tag = _SOURCE_TAG_LABEL.get(source, source.upper())
+    tag = source_tag(source)
     color = _SOURCE_TAG_COLOR.get(tag, "#888888")
     return (
         f'<span style="color:{color}; font-weight:700; '
@@ -49,7 +74,7 @@ class CCCompatPickerDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setObjectName("picker_dialog")
-        self.setWindowTitle("Compatibility runtime")
+        self.setWindowTitle(TITLE)
         self.setModal(True)
         self._tools = tools
         self._chosen_override: str | None = None
@@ -61,9 +86,7 @@ class CCCompatPickerDialog(QDialog):
         outer.setContentsMargins(18, 18, 18, 18)
         outer.setSpacing(12)
 
-        intro = QLabel(
-            "How should TTMT launch Corporate Clash through Steam?"
-        )
+        intro = QLabel(INTRO)
         intro.setObjectName("picker_intro")
         intro.setWordWrap(True)
         outer.addWidget(intro)
@@ -88,8 +111,8 @@ class CCCompatPickerDialog(QDialog):
         # AUTO card.
         auto_card = PickerCard(
             chip_slug="auto",
-            name="Use Steam's selection",
-            sub=f"Resolves to: {steam_default_display}",
+            name=AUTO_NAME,
+            sub=auto_sub(steam_default_display),
         )
         auto_card.clicked.connect(lambda: self._on_card_clicked(0))
         auto_card.doubleClicked.connect(lambda: self._on_card_double_clicked(0))
@@ -138,13 +161,7 @@ class CCCompatPickerDialog(QDialog):
         # Initial selection: reflect current_override. If override does not
         # match any enumerated tool (e.g. it was uninstalled since saved),
         # fall back to AUTO. Mirrors services/cc_launcher.resolve_effective_proton.
-        matched = 0
-        if current_override:
-            for i, tool in enumerate(tools, start=1):
-                if tool.proton_dir == current_override:
-                    matched = i
-                    break
-        self._select_card(matched)
+        self._select_card(initial_index(tools, current_override))
 
     # -- Public API (preserved) --------------------------------------------
     def cards(self) -> list[PickerCard]:

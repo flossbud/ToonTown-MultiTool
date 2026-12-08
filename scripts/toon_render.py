@@ -107,7 +107,7 @@ STATE_SURFACES = {
     "09": ("shell", "keysets"), "10": ("shell", "keysets"),
     **{k: ("shell", "settings") for k in ("11", "12", "13", "14", "15", "16", "18")},
     "17": ("shell", "settings", "logs"),
-    **{k: ("shell", "launcher", "popups") for k in ("19", "20", "21", "22", "23")},
+    **{k: ("shell", "launcher", "popups") for k in ("19", "20", "21", "22", "23", "40", "41")},
 }
 
 
@@ -155,6 +155,9 @@ STATES = [
     ("21", "21-popup-xdotool", None),
     ("22", "22-popup-login-failed", "31-dark-popup-login-failed"),
     ("23", "23-popup-cc-update-failed", None),
+    # Not in the handoff: surfaces that had no mock, drawn in its language.
+    ("40", "40-popup-cc-install-picker", None),
+    ("41", "41-popup-cc-compat-picker", None),
 ]
 
 
@@ -589,6 +592,39 @@ class Stage:
             index.append(line)
         with open(os.path.join(self.outdir, f"index-{self.theme}.txt"), "w") as f:
             f.write("\n".join(index) + "\n")
+
+    def state_40(self):
+        from services.wine_runtimes import WineInstall, install_signature
+        from utils.widgets.launchpad import popups
+        root = os.path.join(os.environ["HOME"], "Games")
+        installs = []
+        for launcher, name, sub in (
+                ("bottles", "Bottles \u00b7 Corporate-Clash", "bottles/Corporate-Clash"),
+                ("steam-proton", "Steam \u00b7 Proton", "steam/steamapps/common/Corporate Clash"),
+                ("lutris", "Lutris \u00b7 corporate-clash", "lutris/corporate-clash")):
+            folder = os.path.join(root, sub)
+            os.makedirs(folder, exist_ok=True)
+            exe = os.path.join(folder, "CorporateClash.exe")
+            if launcher != "lutris":                 # the Lutris one is gone from disk
+                open(exe, "w").close()
+            installs.append(WineInstall(exe_path=exe, launcher=launcher, prefix_path=folder,
+                                        display_name=name, metadata={}))
+        installs.append(installs.pop(1))             # the stale one in the middle
+        stale = install_signature(installs[1])
+        return self.capture_popup(lambda: popups.pick_cc_install(self.win, installs, stale))
+
+    def state_41(self):
+        from services.steam_proton_tools import ProtonTool
+        from utils.widgets.launchpad import popups
+        names = [("Proton 9.0", "official"), ("Proton Experimental", "official"),
+                 ("GE-Proton 9-20", "compatibilitytools.d"),
+                 ("Proton CachyOS", "compatibilitytools.d"), ("Proton 8.0", "official"),
+                 ("Proton 7.0", "official")]
+        tools = [ProtonTool(name=f"p{i}", display_name=n, nickname=n, proton_dir=f"/steam/{i}",
+                            source=src, steam_root="/steam", version_key=(i,))
+                 for i, (n, src) in enumerate(names)]
+        return self.capture_popup(
+            lambda: popups.pick_cc_compat(self.win, tools, "/steam/2", "Proton 9.0"))
 
     def reset(self) -> None:
         """Back to the idle launcher on TTR, nothing picked, nothing
