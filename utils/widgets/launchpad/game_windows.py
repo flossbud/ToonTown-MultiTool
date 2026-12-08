@@ -3,7 +3,7 @@
 
 The switch (on by default), the main screen (only with more than one
 screen; "" in the setting means the primary), and Arrange now. Shown only
-where there is an arranging backend (not Windows and macOS for now).
+where there is an arranging backend (X11, Windows, macOS).
 
 The screens come from the arranger's worker thread (screens_changed); the
 surface rebuilds its screen picker when they change.

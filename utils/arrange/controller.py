@@ -691,20 +691,25 @@ def create_arranger(settings_manager, window_manager=None, parent=None,
                     qt_platform: str | None = None) -> WindowArranger:
     """The launchpad's arranger: an X11 backend on Linux while Qt itself is
     on X (xcb), the Win32 backend on Windows while Qt draws on the desktop
-    ("windows"), none elsewhere (macOS for now; offscreen, as in the tests
-    and --self-check, never moves a window on any display)."""
+    ("windows"), the macOS backend while Qt draws through Cocoa, none
+    elsewhere (offscreen, as in the tests and --self-check, never moves a
+    window on any display)."""
     platform = sys.platform if platform is None else platform
     if qt_platform is None:
         from PySide6.QtGui import QGuiApplication
         qt_platform = QGuiApplication.platformName() if QGuiApplication.instance() else ""
     backend = None
     label = platform
-    native = {"win32": "windows"}.get(platform, "xcb" if platform.startswith("linux") else None)
+    native = {"win32": "windows", "darwin": "cocoa"}.get(
+        platform, "xcb" if platform.startswith("linux") else None)
     if native is not None and qt_platform != native:
         label = f"{platform} (Qt {qt_platform or 'none'})"
     elif platform == "win32":
         from utils.arrange.win32 import create_backend as create_win32
         backend = create_win32(platform, environ)
+    elif platform == "darwin":
+        from utils.arrange.macos import create_backend as create_macos
+        backend = create_macos(platform, environ)
     else:
         from utils.arrange.x11 import create_backend
         backend = create_backend(platform, environ)
