@@ -318,6 +318,21 @@ def apply_startup_ui_scale(
     return ScaleDecision(scale, f"{where} is too small for the {design_w}x{design_h} window")
 
 
+def primary_screen_logical_height(environ=os.environ) -> float | None:
+    """The primary screen's height in the system's logical pixels (1470 x
+    956 on a 13" MacBook), or None without a screen. Qt reports its own
+    logical pixels, which a UI scale (this module's, or a QT_SCALE_FACTOR
+    the user set, which stays in the environment) makes larger by 1 / scale,
+    so its height is multiplied back. Needs the QApplication."""
+    from PySide6.QtGui import QGuiApplication
+    screen = QGuiApplication.primaryScreen()
+    if screen is None:
+        return None
+    active = _parse_scale(environ.get(ENV_ACTIVE, "")) \
+        or _parse_scale(environ.get(_QT_VAR, "")) or 1.0
+    return screen.geometry().height() * active
+
+
 def release_qt_env(environ=os.environ) -> None:
     """Call once the QApplication exists. Qt has read QT_SCALE_FACTOR by then;
     dropping it keeps games and launchers we start from inheriting our scale.

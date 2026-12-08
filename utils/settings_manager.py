@@ -31,6 +31,7 @@ class SettingsManager:
             _sk.FLOAT_STRIP_STYLE:            _sk.FLOAT_STRIP_STYLE_DEFAULT,
             _sk.FLOAT_STRIP_SIZE:             _sk.FLOAT_STRIP_SIZE_DEFAULT,
             _sk.FLOAT_STRIP_SIZE_CUSTOM:      None,
+            _sk.FLOAT_STRIP_SIZE_CHOSEN:      _sk.FLOAT_STRIP_SIZE_CHOSEN_DEFAULT,
             _sk.FLOAT_STRIP_PLACES:           {},
             _sk.FLOAT_STRIP_BACKDROP:         _sk.FLOAT_STRIP_BACKDROP_DEFAULT,
             _sk.FLOAT_STRIP_BACKDROP_OPACITY: _sk.FLOAT_STRIP_BACKDROP_OPACITY_DEFAULT,

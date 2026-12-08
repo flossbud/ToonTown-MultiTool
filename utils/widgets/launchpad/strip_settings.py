@@ -20,6 +20,7 @@ from __future__ import annotations
 from PySide6.QtCore import QTimer
 
 from utils import settings_keys as sk
+from utils import ui_scale
 
 
 class StripSettingsLogic:
@@ -49,12 +50,19 @@ class StripSettingsLogic:
     def _custom_size(self):
         return sk.normalize_float_strip_size_custom(self._sm.get(sk.FLOAT_STRIP_SIZE_CUSTOM))
 
+    def _size_in_use(self) -> str:
+        """The preset the strips are at: the player's, or the screen's while
+        they never chose one (sk.float_strip_size_in_use)."""
+        return sk.float_strip_size_in_use(
+            self._sm.get(sk.FLOAT_STRIP_SIZE), self._sm.get(sk.FLOAT_STRIP_SIZE_CHOSEN),
+            self._sm.get(sk.FLOAT_STRIP_SIZE_CUSTOM), ui_scale.primary_screen_logical_height())
+
     def _sync_size_row(self) -> None:
-        """Small / Medium / Large, and a fourth, Custom, selected while a
-        size dragged on a strip is in force."""
+        """Small / Medium / Large, the one in use selected, and a fourth,
+        Custom, selected while a size dragged on a strip is in force."""
         custom = self._custom_size()
         labels = list(self.SIZE_LABELS) + (["Custom"] if custom is not None else [])
-        preset = sk.normalize_float_strip_size(self._sm.get(sk.FLOAT_STRIP_SIZE))
+        preset = self._size_in_use()
         index = 3 if custom is not None else sk.FLOAT_STRIP_SIZE_VALUES.index(preset)
         if self._strip_size.options() != labels:
             self._strip_size.set_options(labels, index)
@@ -68,7 +76,11 @@ class StripSettingsLogic:
     def _pick_size(self, index: int) -> None:
         if index >= len(sk.FLOAT_STRIP_SIZE_VALUES):
             return                                  # Custom: it already is
+        # The size first, then the mark that it was chosen: between the two
+        # the strips stay at the size in use, never at a stored one.
         self._sm.set(sk.FLOAT_STRIP_SIZE, sk.FLOAT_STRIP_SIZE_VALUES[index])
+        if self._sm.get(sk.FLOAT_STRIP_SIZE_CHOSEN) is not True:
+            self._sm.set(sk.FLOAT_STRIP_SIZE_CHOSEN, True)
         if self._custom_size() is not None:
             self._sm.set(sk.FLOAT_STRIP_SIZE_CUSTOM, None)   # a preset replaces it
         self._sync_size_row()
@@ -80,7 +92,7 @@ class StripSettingsLogic:
         self._sync_size_row()
 
     def _on_strip_setting(self, key, _value) -> None:
-        if key in (sk.FLOAT_STRIP_SIZE, sk.FLOAT_STRIP_SIZE_CUSTOM,
+        if key in (sk.FLOAT_STRIP_SIZE, sk.FLOAT_STRIP_SIZE_CUSTOM, sk.FLOAT_STRIP_SIZE_CHOSEN,
                    sk.INSTANT_ACTION_ENABLED):
             self._strip_setting.emit(key)     # to this thread before touching widgets
 
@@ -92,6 +104,14 @@ class StripSettingsLogic:
             lambda key: self._sync_instant_action() if key == sk.INSTANT_ACTION_ENABLED
             else self._sync_size_row())
         self._sm.on_change(self._on_strip_setting)
+        # A size nobody chose follows the screen, which may change under it.
+        from PySide6.QtGui import QGuiApplication
+        app = QGuiApplication.instance()
+        if app is not None:
+            app.primaryScreenChanged.connect(self._screen_changed)
+
+    def _screen_changed(self, _screen) -> None:
+        self._sync_size_row()
 
     # -- the window and the tray --
     def _hide_window_on(self) -> bool:

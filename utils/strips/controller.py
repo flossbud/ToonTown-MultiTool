@@ -11,7 +11,7 @@ from typing import Callable
 
 from PySide6.QtCore import QObject, Signal
 
-from utils import cartoonival, logical_actions, settings_keys
+from utils import cartoonival, logical_actions, settings_keys, ui_scale
 from utils.strips import layout as L
 from utils.strips import backdrop, tokens
 from utils.strips.follow import StripFollower
@@ -209,6 +209,10 @@ def build_editor_model(keymap_manager, game: str, number: int, *,
     )
 
 
+# The size line is printed once per process, like the strips' own.
+_size_stamped = False
+
+
 class StripController(QObject):
     # What a strip cannot do alone: the shell connects these.
     appearance_requested = Signal(str, str)     # game, toon name: open the looks editor
@@ -319,6 +323,14 @@ class StripController(QObject):
         self._connect(self._places_changed, self._apply_places)
         if settings_manager is not None:
             settings_manager.on_change(self._weak_callback("_on_setting"))
+            # A size nobody chose follows the screen: another primary screen
+            # (a laptop plugged into a monitor) may change it.
+            from PySide6.QtGui import QGuiApplication
+            app = QGuiApplication.instance()
+            if app is not None:
+                self._connect(app.primaryScreenChanged,
+                              lambda _screen: self._size_setting_changed())
+            self._stamp_size()
 
     # -- lifecycle ----------------------------------------------------------
 
@@ -429,14 +441,40 @@ class StripController(QObject):
             return tokens.NEON
 
     def _size_from_settings(self) -> str:
+        """The size preset in use (settings_keys.float_strip_size_in_use):
+        the player's choice, or the screen's default while there is none."""
         if self._settings is None:
             return settings_keys.FLOAT_STRIP_SIZE_DEFAULT
         try:
-            return settings_keys.normalize_float_strip_size(self._settings.get(
-                settings_keys.FLOAT_STRIP_SIZE,
-                settings_keys.FLOAT_STRIP_SIZE_DEFAULT))
+            get = self._settings.get
+            return settings_keys.float_strip_size_in_use(
+                get(settings_keys.FLOAT_STRIP_SIZE),
+                get(settings_keys.FLOAT_STRIP_SIZE_CHOSEN),
+                get(settings_keys.FLOAT_STRIP_SIZE_CUSTOM),
+                ui_scale.primary_screen_logical_height())
         except Exception:
             return settings_keys.FLOAT_STRIP_SIZE_DEFAULT
+
+    def _stamp_size(self) -> None:
+        """Once per process: the size in use and what decided it."""
+        global _size_stamped
+        if _size_stamped:
+            return
+        _size_stamped = True
+        get = self._settings.get
+        try:
+            height = ui_scale.primary_screen_logical_height()
+            chosen = settings_keys.float_strip_size_is_chosen(
+                get(settings_keys.FLOAT_STRIP_SIZE), get(settings_keys.FLOAT_STRIP_SIZE_CHOSEN),
+                get(settings_keys.FLOAT_STRIP_SIZE_CUSTOM))
+        except Exception as exc:                          # noqa: BLE001
+            print(f"[StripSize] unreadable: {exc}", flush=True)
+            return
+        screen = "unknown" if height is None else f"{height:.0f} high"
+        how = "the player's choice" if chosen else (
+            f"the screen, {screen} (Small below "
+            f"{settings_keys.FLOAT_STRIP_SMALL_SCREEN_BELOW})")
+        print(f"[StripSize] in use={self._size_from_settings()} by {how}", flush=True)
 
     def _custom_size_from_settings(self) -> float | None:
         if self._settings is None:
@@ -470,11 +508,11 @@ class StripController(QObject):
     def _on_setting(self, key, value) -> None:
         if key == settings_keys.FLOAT_STRIP_STYLE:
             self._style_changed.emit(tokens.style_for(value).name)
-        elif key in (settings_keys.FLOAT_STRIP_SIZE, settings_keys.FLOAT_STRIP_SIZE_CUSTOM):
-            # Either key: read both back (a preset picked clears the dragged
-            # size in the same breath).
-            self._size_changed.emit(self._size_from_settings(),
-                                    self._custom_size_from_settings())
+        elif key in (settings_keys.FLOAT_STRIP_SIZE, settings_keys.FLOAT_STRIP_SIZE_CUSTOM,
+                     settings_keys.FLOAT_STRIP_SIZE_CHOSEN):
+            # Any of them: read them all back (a preset picked clears the
+            # dragged size in the same breath).
+            self._size_setting_changed()
         elif key == settings_keys.FLOAT_STRIP_PLACES:
             self._places_changed.emit()
         elif key in (settings_keys.FLOAT_STRIP_BACKDROP,
@@ -596,13 +634,23 @@ class StripController(QObject):
             if have is None or max(abs(want.fx - have.fx), abs(want.fy - have.fy)) > 1e-3:
                 surface.set_place(want)
 
+    def _size_setting_changed(self) -> None:
+        """Read the size back from the settings (and the screen); any thread."""
+        self._size_changed.emit(self._size_from_settings(), self._custom_size_from_settings())
+
     def _player_resized(self, factor: float) -> None:
         """The player let go of a strip's corner handle: every strip takes
-        that size (the dragged one has it already)."""
+        that size (the dragged one has it already). It is a choice: the
+        preset in use is written down first, so a reset of the dragged size
+        (a double-click on the handle, Reset strips) comes back to it rather
+        than to whatever the file held."""
         if self._settings is None:
             self.set_size(self._follower.size(), factor)
-        else:
-            self._settings.set(settings_keys.FLOAT_STRIP_SIZE_CUSTOM, round(float(factor), 3))
+            return
+        if self._settings.get(settings_keys.FLOAT_STRIP_SIZE_CHOSEN) is not True:
+            self._settings.set(settings_keys.FLOAT_STRIP_SIZE, self._size_from_settings())
+            self._settings.set(settings_keys.FLOAT_STRIP_SIZE_CHOSEN, True)
+        self._settings.set(settings_keys.FLOAT_STRIP_SIZE_CUSTOM, round(float(factor), 3))
 
     def _player_size_reset(self) -> None:
         """A double-click on a corner handle: back to the size in Settings."""

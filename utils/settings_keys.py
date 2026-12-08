@@ -161,6 +161,15 @@ FLOAT_STRIP_SIZE_FACTORS = {FLOAT_STRIP_SIZE_SMALL: 1.0,
 FLOAT_STRIP_SIZE_CUSTOM = "float_strip_size_custom"
 FLOAT_STRIP_SIZE_CUSTOM_MIN = 0.8
 FLOAT_STRIP_SIZE_CUSTOM_MAX = 1.75
+# Whether the player chose a strip size: picked one in Settings > Float
+# strips or dragged a strip's corner. Until then the size follows the screen
+# (float_strip_size_in_use): float_strip_size was written as "medium" on any
+# save, so the stored value alone cannot tell a choice from the default.
+FLOAT_STRIP_SIZE_CHOSEN = "float_strip_size_chosen"
+FLOAT_STRIP_SIZE_CHOSEN_DEFAULT = False
+# A primary screen shorter than this, in the system's logical pixels, starts
+# the strips at Small (a 13" MacBook's 956, 1366x768, 1080p at 125 %).
+FLOAT_STRIP_SMALL_SCREEN_BELOW = 1000
 
 # Where the player put each toon seat's strip, so it comes back there, in
 # this run or the next: {"<seat>": {"fx": 0..1, "fy": 0..1}}, the place as
@@ -240,6 +249,39 @@ def normalize_float_strip_style(raw) -> str:
 def normalize_float_strip_size(raw) -> str:
     """A stored strip size, or the default for anything unknown."""
     return raw if raw in FLOAT_STRIP_SIZE_VALUES else FLOAT_STRIP_SIZE_DEFAULT
+
+
+def float_strip_size_for_screen(screen_height) -> str:
+    """The strip size a player who never chose one gets: Small on a primary
+    screen under FLOAT_STRIP_SMALL_SCREEN_BELOW logical pixels high, Medium
+    on a taller one or when the height is unknown."""
+    height = _finite_number(screen_height)
+    if height is None or height <= 0:
+        return FLOAT_STRIP_SIZE_DEFAULT
+    return FLOAT_STRIP_SIZE_SMALL if height < FLOAT_STRIP_SMALL_SCREEN_BELOW \
+        else FLOAT_STRIP_SIZE_MEDIUM
+
+
+def float_strip_size_is_chosen(stored, chosen, custom) -> bool:
+    """Whether the player chose the strip size: picked one in Settings or
+    dragged a strip's corner (`chosen`, float_strip_size_chosen), has a
+    dragged size stored (`custom`), or has Small or Large stored (`stored`):
+    the default was always Medium, so only a player put those there. A
+    stored Medium alone says nothing: it may be the default written on a
+    save."""
+    return chosen is True or normalize_float_strip_size_custom(custom) is not None \
+        or (stored in FLOAT_STRIP_SIZE_VALUES and stored != FLOAT_STRIP_SIZE_DEFAULT)
+
+
+def float_strip_size_in_use(stored, chosen, custom, screen_height) -> str:
+    """The strip size preset in use, from float_strip_size (`stored`),
+    float_strip_size_chosen, float_strip_size_custom and the primary screen's
+    logical height: the stored size once the player chose one, else the
+    screen's default (float_strip_size_for_screen), whatever the file says.
+    The one rule; the strips and the Settings row both read it."""
+    if float_strip_size_is_chosen(stored, chosen, custom):
+        return normalize_float_strip_size(stored)
+    return float_strip_size_for_screen(screen_height)
 
 
 def float_strip_size_factor(raw) -> float:
