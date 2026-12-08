@@ -1332,3 +1332,385 @@ def test_a_page_sized_while_hidden_comes_up_with_the_right_scroll_range(qapp):
     assert page.rows.height() == page.scroll_area().viewport().height()
     assert bar.maximum() == 0 and not page._thumb.isVisible()
     host.close()
+
+
+# ── The number badge, the edit panel, the editor's fields ───────────────
+def test_num_key_is_a_34_px_badge_in_its_accent(qapp, dark):
+    key = tk.NumKey(3, "#0070f0", is_dark=dark)
+    assert (key.sizeHint().width(), key.sizeHint().height()) == (34, 37)
+    assert key.number() == "3" and key.focusPolicy() == Qt.NoFocus
+    c = key.colors()
+    assert c["face"].name() == "#0070f0" and c["ink"].name() == "#ffffff"
+    assert c["edge"].name() == T.mix("#0070f0", "#000000", 0.24).name()
+    key.resize(key.sizeHint())
+    img = _render(key)
+    assert img.pixelColor(5, 17).name() == "#0070f0"
+    assert img.pixelColor(17, 35).name() == c["edge"].name()                # the lip
+    key.set_hidden(True)
+    faint = key.colors()
+    paper = tk.tokens(dark).paper
+    assert faint["face"].name() == (T.mix("#0070f0", paper, 0.78).name() if dark
+                                    else T.mix("#0070f0", "#ffffff", 0.84).name())
+    assert faint["ink"].name() != "#ffffff" and key.is_hidden_look()
+    key.set_number(12)
+    key.set_accent("#2a9d5c")
+    assert key.number() == "12" and key.accent().name() == "#2a9d5c"
+
+
+def test_num_key_pops_and_comes_back_to_its_place(qapp, monkeypatch):
+    monkeypatch.setattr(app_motion, "_TEST_DURATION_SCALE", 1.0)
+    host = _host(qapp)
+    key = tk.NumKey(1, parent=host)
+    key.setGeometry(40, 40, 34, 37)
+    key.show()
+    key.pop()
+    assert tk.motion.running(key, "pop") and key.width() > 34                # it bleeds
+    assert key._state["scale"] == T.NUM_POP_SCALE and key._state["tilt"] == T.NUM_POP_TILT
+    for _ in range(60):
+        QTest.qWait(15)
+        if not tk.motion.running(key, "pop"):
+            break
+    assert key.geometry().getRect() == (40, 40, 34, 37)
+    assert key._state == dict(scale=1.0, tilt=0.0)
+    monkeypatch.setattr(app_motion, "is_reduced", lambda: True)
+    key.pop()
+    assert not tk.motion.running(key, "pop") and key.width() == 34
+    host.close()
+
+
+def test_field_editor_size_bad_edge_and_icon_key(qapp, dark):
+    t = tk.tokens(dark)
+    field = tk.Field("Password", size="editor", is_dark=dark)
+    assert field.height() == 38 and "border-radius: 11px" in field.styleSheet()
+    assert field.font().family() == tk.fonts.ui(13, 600).family()
+    assert T.css(t.field_bad) not in field.styleSheet() and not field.is_bad()
+    field.set_bad(True)
+    assert field.styleSheet().count(T.css(t.field_bad)) == 2                 # at rest and focused
+    assert "QLineEdit:focus { border-color: " + T.css(t.field_bad) in field.styleSheet()
+    field.set_bad(False)
+    assert "QLineEdit:focus { border-color: " + T.css(t.field_focus) in field.styleSheet()
+    assert T.css(t.field_bad) not in field.styleSheet()
+    assert t.field_bad.name() == ("#ff7575" if dark else "#d13c3c")
+    with pytest.raises(ValueError):
+        tk.Field("x", size="huge")
+
+    assert field.trailing() is None
+    field.resize(220, 38)
+    eye = field.set_trailing("eye", "Show password")
+    assert eye is field.trailing() and eye.toolTip() == "Show password"
+    assert eye.geometry().getRect() == (220 - 5 - 28, 5, 28, 28)
+    assert "padding: 0 38px 0 8px" in field.styleSheet()                     # the text keeps clear
+    clicks = []
+    eye.clicked.connect(lambda: clicks.append(1))
+    field.show()
+    QTest.mouseClick(eye, Qt.LeftButton)
+    _key(eye, Qt.Key_Space)
+    assert clicks == [1, 1]
+    assert field.set_trailing("eye_off", "Hide password") is eye and eye.icon() == "eye_off"
+    field.apply_theme(not dark)
+    assert eye.is_dark is (not dark)
+    field.resize(300, 38)
+    assert eye.x() == 300 - 33
+    field.set_trailing(None)
+    assert field.trailing() is None and "padding: 0 8px 0 8px" in field.styleSheet()
+    field.close()
+
+
+def _panel(qapp, host, dark=False):
+    panel = tk.EditPanel("#0070f0", parent=host, is_dark=dark)
+    form = QWidget()
+    form.setFixedHeight(88)
+    first = tk.Field("Username", size="editor", parent=form)
+    first.setGeometry(0, 0, 200, 38)
+    panel.set_body(form)
+    panel.set_foot_text("Passwords are kept in your system keyring.")
+    cancel = panel.add_foot_widget(tk.SoftKey("Cancel", display=True))
+    done = panel.add_foot_widget(tk.SoftKey("Done", "primary", display=True))
+    panel.setGeometry(20, 20, 476, panel.height_for(476))
+    panel.show()
+    return panel, form, first, cancel, done
+
+
+def test_edit_panel_lays_out_body_rule_and_foot(qapp, dark):
+    host = _host(qapp)
+    panel, form, first, cancel, done = _panel(qapp, host, dark)
+    host.show()
+    qapp.processEvents()
+    # pointer 10 + edge 2 + pad 12 | body 88 | 12 | rule 2 + 10 | foot | pad 12 + edge 2 + lip 3
+    foot_h = done.sizeHint().height()
+    assert panel.height_for(476) == 10 + 2 + 12 + 88 + 12 + 2 + 10 + foot_h + 12 + 2 + 3
+    assert form.geometry().getRect() == (16, 24, 476 - 32, 88)
+    assert done.geometry().right() == 476 - 16 - 1
+    assert cancel.geometry().right() + 1 + 8 == done.x() and cancel.y() == done.y()
+    assert panel.foot_widgets() == [cancel, done] and panel.foot_text().startswith("Passwords")
+    assert panel._foot_rect.width() == 476 - 32 - cancel.width() - done.width() - 8 - 12
+    c = panel.colors()
+    paper = tk.tokens(dark).paper
+    assert c["face"].name() == (T.mix("#0070f0", paper, 0.86) if dark
+                                else T.mix("#0070f0", "#ffffff", 0.90)).name()
+    assert c["edge"].name() == (T.mix("#0070f0", paper, 0.45) if dark
+                                else T.mix("#0070f0", "#ffffff", 0.58)).name()
+    img = _render(panel)
+    assert img.pixelColor(100, 10).name() == c["edge"].name()                # the top edge
+    assert img.pixelColor(T.EDIT_POINTER_X, 5).name() == c["face"].name()    # inside the pointer
+    assert img.pixelColor(T.EDIT_POINTER_X, 11).name() == c["face"].name()   # it opens the edge
+    assert img.pixelColor(100, 5).name() not in (c["face"].name(), c["edge"].name())   # beside it
+    assert img.pixelColor(238, panel.height() - 2).name() == c["edge"].name()    # the lip
+    wide = panel.height_for(476)
+    panel.set_foot_text("")
+    for w in (cancel, done):
+        w.hide()
+    panel._foot_widgets.clear()
+    assert panel.height_for(476) == wide - 12 - 2 - 10 - foot_h              # no foot, no rule
+    host.close()
+
+
+def test_edit_panel_pops_in_then_focuses_and_shrinks_away(qapp, monkeypatch):
+    monkeypatch.setattr(app_motion, "_TEST_DURATION_SCALE", 1.0)
+    host = _host(qapp)
+    panel, form, first, cancel, done = _panel(qapp, host)
+    host.show()
+    host.activateWindow()
+    seen = []
+    panel.opened.connect(lambda: seen.append("opened"))
+    panel.closed.connect(lambda: seen.append("closed"))
+    panel.open(focus=first)
+    assert panel._phase == "wait" and not form.isVisible()                   # nothing flashes
+    qapp.processEvents()
+    assert panel._phase == "fly" and not form.isVisible() and panel._pm is not None
+    for _ in range(80):
+        QTest.qWait(15)
+        if panel._phase == "":
+            break
+    assert seen == ["opened"] and form.isVisible() and qapp.focusWidget() is first
+    gone = []
+    assert panel.close(on_done=lambda: gone.append(1))
+    assert panel._phase == "fly" and not form.isVisible() and gone == []
+    for _ in range(60):
+        QTest.qWait(15)
+        if gone:
+            break
+    assert gone == [1] and seen == ["opened", "closed"] and not panel.is_open()
+    assert panel.close() is False
+    host.close()
+
+
+def test_edit_panel_is_instant_under_reduced_motion(qapp, monkeypatch):
+    monkeypatch.setattr(app_motion, "is_reduced", lambda: True)
+    host = _host(qapp)
+    panel, form, first, cancel, done = _panel(qapp, host)
+    host.show()
+    panel.open()
+    qapp.processEvents()
+    assert panel._phase == "" and form.isVisible()
+    gone = []
+    panel.close(on_done=lambda: gone.append(1))
+    assert gone == [1] and not panel.is_open()
+    host.close()
+
+
+# ── The popup card ──────────────────────────────────────────────────────
+P = tk.popup
+CLEAR_KEYS = [tk.PopupKey("Cancel", "", default=True),
+              tk.PopupKey("Clear credentials", "ok", "danger")]
+CLEAR_BODY = ["This deletes every saved password. It can’t be undone.",
+              P.risk("You will need to enter each password again."),
+              P.message("keyring: SecretService"), P.fine("Your accounts stay in the list.")]
+
+
+def _popup_window(qapp, dark=False):
+    win = _host(qapp, 852, 830)
+    host = tk.PopupHost(win, is_dark=dark)
+    win.toon_popup_host = host
+    return win, host
+
+
+def test_popup_card_lays_out_plate_blocks_rule_and_keys(qapp, dark):
+    card = tk.PopupCard("Clear stored credentials?", CLEAR_BODY, CLEAR_KEYS, is_dark=dark)
+    assert card.sizeHint().width() == 460
+    card.resize(card.sizeHint())
+    _lay(qapp, card, 460)
+    assert card.title() == card.plate.text() == "Clear stored credentials?"
+    assert [k for k, _ in card.blocks()] == ["text", "risk", "message", "fine"]
+    assert "It can’t be undone." in card.accessibleDescription()
+    origin = card.plate.box_origin()
+    assert (card.plate.x() + origin.x(), card.plate.y() + origin.y()) == (24, 34)
+    cancel, clear = card.keys()
+    assert clear.tone() == "danger" and cancel.tone() == "plain"
+    assert clear.height() == 40 + 3 and clear.geometry().right() == 460 - 24 - 1
+    assert clear.x() - (cancel.geometry().right() + 1) == 8
+    assert card.height() - 8 - (clear.geometry().bottom() + 1) == 22 - 3     # pad under the lip
+    assert card.default_key() is cancel and card.first_focus() is cancel
+    assert card.key("ok") is clear and card.key("nope") is None
+    t = tk.tokens(dark)
+    img = _render(card)
+    risk = card._items[1].rect
+    assert img.pixelColor(risk.x() + 3, risk.center().y()).name(QColor.HexArgb) in (
+        t.warn_tint.name(QColor.HexArgb), _over(t.warn_tint, t.paper))
+    msg = card._items[2].rect
+    assert img.pixelColor(msg.right() - 3, msg.center().y()).name() == t.kbg.name()
+    assert img.pixelColor(230, card.height() - 3).alpha() == 255              # the 8 px lip
+    assert card._items[0].words.line_px == 20 and card._items[3].words.line_px == 18
+
+
+def _over(top, under) -> str:
+    """`top` (with alpha) painted over `under`, as a HexArgb name."""
+    img = _canvas(4, 4)
+    p = QPainter(img)
+    p.fillRect(0, 0, 4, 4, under)
+    p.fillRect(0, 0, 4, 4, top)
+    p.end()
+    return img.pixelColor(1, 1).name(QColor.HexArgb)
+
+
+def test_popup_body_takes_a_string_and_widgets(qapp):
+    card = tk.PopupCard("Enter your ToonGuard code", "One line.",
+                        [tk.PopupKey("OK", "ok", "primary", default=True)])
+    plain = card.height_for(460)
+    field = tk.Field("Code")
+    card = tk.PopupCard("Enter your ToonGuard code", ["One line.", field],
+                        [tk.PopupKey("Cancel"), tk.PopupKey("OK", "ok", "primary", default=True)])
+    card.set_first_focus(field)
+    assert card.height_for(460) == plain + 10 + 34 and card.first_focus() is field
+    _lay(qapp, card, 460)
+    assert field.parent() is card and field.width() == 460 - 48
+
+
+def test_popup_host_opens_over_the_window_and_answers(qapp):
+    win, host = _popup_window(qapp)
+    opener = tk.SoftKey("Clear", "danger", parent=win)
+    opener.setGeometry(10, 10, 80, 37)
+    opener.show()
+    win.activateWindow()
+    opener.setFocus()
+    answers = []
+    card = tk.PopupCard("Clear stored credentials?", CLEAR_BODY, CLEAR_KEYS)
+    assert host.open(card, answers.append, art_index=5)
+    assert host.is_open() and host.current() is card and host.isVisible()
+    assert host.geometry() == win.rect() and host.scrim.opacity() == 1.0
+    r = host.card_rect()
+    assert r.width() == 460 and r.center().x() in (425, 426)
+    assert card.geometry() == r and card.isVisible()
+    assert (r.y() + (r.height() - 8) / 2.0) - 415 == pytest.approx(18, abs=1)  # 18 px low
+    box = host.sticker.geometry().topLeft() + host.sticker.box_origin()
+    assert (r.right() + 1 - (box.x() + 100), box.y() - r.y()) == (30, -72)
+    assert host.sticker.isVisible() and not host.sticker.is_empty()
+    assert qapp.focusWidget() is card.default_key()
+    refused = []
+    assert host.open(tk.PopupCard("Second", "No.", CLEAR_KEYS), refused.append) is False
+    assert refused == [""] and host.current() is card                        # one at a time
+    QTest.mouseClick(host.scrim, Qt.LeftButton, pos=QPoint(20, 400))
+    assert host.is_open()                                                    # the scrim is no answer
+    QTest.mouseClick(card.key("ok"), Qt.LeftButton)
+    assert answers == ["ok"] and not host.is_open() and host.isHidden()
+    assert qapp.focusWidget() is opener                                      # focus goes back
+    win.close()
+
+
+def test_popup_keyboard_escape_cancels_and_tab_stays_inside(qapp):
+    win, host = _popup_window(qapp)
+    win.activateWindow()
+    answers = []
+    card = tk.PopupCard("Switch to xdotool?", "Xlib is strongly recommended here.",
+                        [tk.PopupKey("Keep Xlib", "", default=True),
+                         tk.PopupKey("Switch anyway", "ok", "warn")])
+    host.open(card, answers.append)
+    keep, switch = card.keys()
+    assert qapp.focusWidget() is keep
+    for expected in (switch, keep, switch):
+        host.focusNextPrevChild(True)
+        assert qapp.focusWidget() is expected
+    host.focusNextPrevChild(False)
+    assert qapp.focusWidget() is keep
+    _press(keep, Qt.Key_Escape)                      # a key leaves Esc to the popup
+    QTest.keyClick(qapp.focusWidget(), Qt.Key_Escape)
+    assert answers == [""] and not host.is_open()
+    card = tk.PopupCard("Switch to xdotool?", "Again.", [tk.PopupKey("Keep Xlib", default=True),
+                                                         tk.PopupKey("Switch anyway", "ok", "warn")])
+    host.open(card, answers.append)
+    QTest.keyClick(card.key("ok"), Qt.Key_Return)
+    assert answers == ["", "ok"]
+    win.close()
+
+
+def test_popup_stickers_warning_own_head_and_none(qapp):
+    win, host = _popup_window(qapp)
+    host.open(tk.PopupCard("Enable Keep-Alive?", "Risky.", CLEAR_KEYS, tone="danger"), None, "warn")
+    r = host.card_rect()
+    box = host.sticker.geometry().topLeft() + host.sticker.box_origin()
+    assert host.sticker._warning and (r.right() + 1 - (box.x() + 100), box.y() - r.y()) == (34, -62)
+    assert host.current().plate._tone == "danger"
+    host.answer("")
+    own = QImage(60, 60, QImage.Format_ARGB32_Premultiplied)
+    own.fill(QColor("#22aa55"))
+    host.set_heads(lambda: [(own, (0, 0, 60, 60))])
+    host.open(tk.PopupCard("Login failed", "No.", CLEAR_KEYS))
+    assert host.sticker._head is own
+    host.answer("")
+    host.set_heads(lambda: 1 / 0)                    # art must never stop a question
+    assert host.open(tk.PopupCard("Login failed", "No.", CLEAR_KEYS))
+    assert not host.sticker.is_empty()
+    host.answer("")
+    host.open(tk.PopupCard("Plain", "No.", CLEAR_KEYS), None, None)
+    assert host.sticker.is_empty() and not host.sticker.isVisible()
+    host.abort()
+    assert not host.is_open() and host.isHidden()
+    win.close()
+
+
+def test_popup_flies_in_as_one_picture_then_lands(qapp, monkeypatch):
+    monkeypatch.setattr(app_motion, "_TEST_DURATION_SCALE", 1.0)
+    win, host = _popup_window(qapp)
+    win.activateWindow()
+    answers = []
+    card = tk.PopupCard("Clear stored credentials?", CLEAR_BODY, CLEAR_KEYS)
+    host.open(card, answers.append)
+    assert host.picture.isVisible() and not card.isVisible()
+    s = host.picture.state()
+    assert (s["scale"], s["tilt"], s["dy"], s["opacity"]) == (
+        T.POPUP_SCALE, T.POPUP_TILT, T.POPUP_RISE, 0.0)
+    QTest.keyClick(qapp.focusWidget(), Qt.Key_Escape)           # Esc answers mid-flight
+    assert answers == [""] and not host.is_open()
+    card = tk.PopupCard("Clear stored credentials?", CLEAR_BODY, CLEAR_KEYS)
+    host.open(card, answers.append)
+    for _ in range(80):
+        QTest.qWait(15)
+        if card.isVisible():
+            break
+    assert card.isVisible() and host.picture.isHidden() and qapp.focusWidget() is card.default_key()
+    QTest.mouseClick(card.key("ok"), Qt.LeftButton)
+    assert answers == [""] and host.picture.isVisible() and not card.isVisible()   # shrinking away
+    for _ in range(60):
+        QTest.qWait(15)
+        if host.isHidden():
+            break
+    assert answers == ["", "ok"] and host.isHidden()
+    win.close()
+
+
+def test_ask_waits_like_a_dialog_and_confirm_is_a_bool(qapp):
+    from PySide6.QtCore import QTimer
+    win, host = _popup_window(qapp)
+    inner = QWidget(win)                             # any widget of the window will do
+    assert tk.popup.host_for(inner) is host and tk.popup.host_for(QWidget()) is None
+    assert tk.popup.host_for(None) is None
+    QTimer.singleShot(0, lambda: host.answer("ok"))
+    assert tk.ask(inner, "Clear stored credentials?", CLEAR_BODY, CLEAR_KEYS) == "ok"
+    QTimer.singleShot(0, lambda: QTest.keyClick(qapp.focusWidget() or host, Qt.Key_Escape))
+    assert tk.confirm(inner, "Remove this account?", "It leaves the list.", "Remove") is False
+    QTimer.singleShot(0, lambda: QTest.mouseClick(host.current().key("ok"), Qt.LeftButton))
+    assert tk.confirm(inner, "Remove this account?", "It leaves the list.", "Remove") is True
+    with pytest.raises(RuntimeError):
+        tk.ask(QWidget(), "No host", "x", CLEAR_KEYS)
+    win.close()
+
+
+def test_popup_recolours_with_the_theme(qapp):
+    win, host = _popup_window(qapp)
+    card = tk.PopupCard("Clear stored credentials?", CLEAR_BODY, CLEAR_KEYS)
+    host.open(card, None)
+    host.apply_theme(True)
+    assert card.is_dark and card.keys()[0].is_dark and host.sticker.is_dark
+    assert host.scrim._color == tk.tokens(True).scrim
+    host.abort()
+    win.close()

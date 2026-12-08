@@ -290,6 +290,11 @@ class LaunchpadWindow(QMainWindow):
         self.toon_sheet_host = SheetHost(self.container, is_dark=self._is_dark())
         self.toon_sheet_host.opened.connect(self._on_toon_sheet_opened)
         self.toon_sheet_host.closed.connect(self._on_toon_sheet_closed)
+        # Popups in the toon look belong to the window, over any sheet:
+        # tk.popup.host_for() finds this host from any widget inside.
+        from utils.toonkit import PopupHost, art
+        self.toon_popup_host = PopupHost(self.container, is_dark=self._is_dark())
+        self.toon_popup_host.set_heads(lambda: art.own_heads(self.settings_manager))
 
         # The update sheet and What's new drop in under the header.
         from utils.widgets.launchpad.update_sheet import UpdateSheetHost
@@ -1004,6 +1009,7 @@ class LaunchpadWindow(QMainWindow):
             extras.set_dark(is_dark)
         self.sheet_host.apply_theme(is_dark)
         self.toon_sheet_host.apply_theme(is_dark)
+        self.toon_popup_host.apply_theme(is_dark)
         for content in self._sheets.values():
             if content is not self.sheet_host.current_content() \
                     and hasattr(content, "apply_theme"):
@@ -1103,6 +1109,9 @@ class LaunchpadWindow(QMainWindow):
         toon_host = getattr(self, "toon_sheet_host", None)
         if toon_host is not None:
             toon_host.set_frame(inset, bottom_radius)
+        popup_host = getattr(self, "toon_popup_host", None)
+        if popup_host is not None:
+            popup_host.set_frame(inset, bottom_radius)
 
     def _update_window_mask(self) -> None:
         """Opaque-chrome experiment only (TTMT_OPAQUE_MASK_CHROME): mask the
