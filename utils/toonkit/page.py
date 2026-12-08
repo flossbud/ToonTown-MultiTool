@@ -35,13 +35,22 @@ class ScrollThumb(ToonWidget):
     def __init__(self, area: QScrollArea, parent=None, is_dark: bool | None = None):
         super().__init__(parent, is_dark)
         self._area = area
-        self._bar = area.verticalScrollBar()
         self._drag: tuple[float, int] | None = None
-        self._bar.rangeChanged.connect(lambda *_: self._sync())
-        self._bar.valueChanged.connect(lambda *_: self.update())
+        bar = area.verticalScrollBar()
+        bar.rangeChanged.connect(lambda *_: self._sync())
+        bar.valueChanged.connect(lambda *_: self.update())
         self.setFocusPolicy(Qt.NoFocus)
         self.setCursor(Qt.ArrowCursor)
         self._sync()
+
+    @property
+    def _bar(self):
+        """The area's scroll bar, asked for each time. Qt made it, so a
+        Python handle kept from earlier can go stale while the bar lives:
+        a focus walk (nextInFocusChain) ties each handle to the one before
+        it, and deleting any widget in that chain drops the Qt-made handles
+        after it. The area is ours, so its handle stays good."""
+        return self._area.verticalScrollBar()
 
     def _overflows(self) -> bool:
         return self._bar.maximum() > self._bar.minimum()
