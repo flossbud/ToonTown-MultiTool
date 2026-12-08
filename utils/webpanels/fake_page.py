@@ -4,7 +4,10 @@ It stands in for the engine's web view in every window, so the windows can
 be seen and tried with no web engine. It has what the live checks need: a
 text field to type in (keyboard focus), a line that says where the keyboard
 is, and two links that move the address line (the urlChanged signal the
-windows follow, as they follow a QWebEngineView's).
+windows follow, as they follow a QWebEngineView's). Its moves keep a
+history as a browser's do, so Back can be tried: a link adds a page,
+navigate(url, replace=True) stands for a page that replaces the history (a
+sign-in that does window.location.replace), back() steps back.
 """
 from __future__ import annotations
 
@@ -34,6 +37,8 @@ class FakePage(QWidget):
         self.instance = instance
         self._start = QUrl(site.start_url)
         self._url = QUrl(self._start)
+        self._history: list[QUrl] = [QUrl(self._start)]
+        self._at = 0
         self.setObjectName(f"fake_page_{site.id}")
         self.setFocusPolicy(Qt.ClickFocus)
         self.setAttribute(Qt.WA_OpaquePaintEvent, True)
@@ -94,12 +99,43 @@ class FakePage(QWidget):
         return QUrl(self._url)
 
     def set_path(self, path: str) -> None:
+        """A link on the site: another page of it."""
         url = QUrl(self._start)
         url.setPath(path)
         if url != self._url:
-            self._url = url
-            self._refresh()
-            self.urlChanged.emit(QUrl(url))
+            self.navigate(url.toString())
+
+    def navigate(self, address: str, replace: bool = False) -> None:
+        """Go to `address`, as a link does (a new history entry), or as a
+        page replacing itself (the history keeps its length)."""
+        url = QUrl(address)
+        if replace:
+            self._history[self._at] = url
+        else:
+            del self._history[self._at + 1:]
+            self._history.append(url)
+            self._at = len(self._history) - 1
+        self._go(url)
+
+    def can_go_back(self) -> bool:
+        return self._at > 0
+
+    def back(self) -> None:
+        if self._at > 0:
+            self._at -= 1
+            self._go(self._history[self._at])
+
+    def load_start(self) -> None:
+        """The engine loads the site's start page in this page."""
+        self.navigate(self._start.toString())
+
+    def history_urls(self) -> list[str]:
+        return [u.toString() for u in self._history]
+
+    def _go(self, url: QUrl) -> None:
+        self._url = QUrl(url)
+        self._refresh()
+        self.urlChanged.emit(QUrl(url))
 
     # -- where the keyboard is ------------------------------------------------
 

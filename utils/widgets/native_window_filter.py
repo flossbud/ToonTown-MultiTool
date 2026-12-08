@@ -18,8 +18,8 @@ from PySide6.QtCore import QEvent, QObject
 
 
 class _Follow(QObject):
-    def __init__(self, widget, receiver):
-        super().__init__(widget)
+    def __init__(self, widget, receiver, owner=None):
+        super().__init__(owner if owner is not None else widget)
         self._widget = widget
         self._receiver = receiver
         widget.installEventFilter(self)
@@ -38,8 +38,10 @@ class _Follow(QObject):
         return False
 
 
-def filter_native_window(widget, receiver) -> QObject:
+def filter_native_window(widget, receiver, owner=None) -> QObject:
     """Install `receiver` as an event filter on `widget`'s native window,
     now if it exists and again whenever Qt makes a new one. The returned
-    object belongs to `widget`."""
-    return _Follow(widget, receiver)
+    object belongs to `widget`, or to `owner` when given: a receiver that
+    may go before the window (a child of it) passes itself, so nothing is
+    left following the window after it."""
+    return _Follow(widget, receiver, owner)

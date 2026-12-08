@@ -32,7 +32,7 @@ import shutil
 import sys
 import time
 
-from PySide6.QtCore import QCoreApplication, QEventLoop, Qt, QUrl, qVersion
+from PySide6.QtCore import QCoreApplication, QEventLoop, Qt, QTimer, QUrl, qVersion
 from PySide6.QtGui import QDesktopServices
 from shiboken6 import delete, isValid
 
@@ -106,6 +106,7 @@ class QtWebPanels(WebPanels):
         self._pending_clear = set()
         self.local_access = {}       # site id -> how its profile was prepared
         self._bound = _ByInstance()  # instance -> the game port its pages may reach
+        self._start_loads = set()    # instances loading their site's start page
         for sid in SITE_IDS:
             if self._marker(sid).exists():
                 self._clear_session(sid)
@@ -185,6 +186,7 @@ class QtWebPanels(WebPanels):
             page.selectClientCertificate.connect(lambda request: request.selectNone())
             page.newWindowRequested.connect(_new_window)
             page.loadingChanged.connect(partial(self._loading, key))
+            page.urlChanged.connect(partial(self._url_moved, key))
             page.renderProcessTerminated.connect(partial(self._crashed, key))
             self._bind(key, page)
         except Exception:
@@ -324,15 +326,28 @@ class QtWebPanels(WebPanels):
         sid = site_of(key)
         return site(sid).start_url if is_site(sid) else ""
 
+    def _url_moved(self, key, *_):
+        """The page moved or a load ended: Back and the address follow, a
+        turn later, once the page's history has the new entry."""
+        QTimer.singleShot(0, self, lambda k=key: self._tabs.get(k) and self._nav(k))
+
     def _loading(self, key, info):
         if self._closed or key not in self._tabs:
             return
         status = info.status()
         values = self._core.QWebEngineLoadingInfo.LoadStatus
+        if status != values.LoadStartedStatus:
+            self._url_moved(key)
         if status == values.LoadStartedStatus:
             self._update(key, load=S.LOADING)
         elif status == values.LoadSucceededStatus:
-            self._tabs[key].has_document = True
+            tab = self._tabs[key]
+            tab.has_document = True
+            if key in self._start_loads:
+                # Where the start page ended (after any redirect) counts as
+                # the start for Back.
+                self._start_loads.discard(key)
+                self._landed_at_start(key, tab.page.url().toString())
             self._update(key, load=S.READY)
         elif status == values.LoadStoppedStatus:
             # For example a refused download leaves the previous page usable.
@@ -359,13 +374,32 @@ class QtWebPanels(WebPanels):
         self._game_port_changed(key)      # the game may have started since
         self._update(key, load=S.LOADING)
         if self._tabs.get(key) is tab:
+            self._start_loads.add(key)
             tab.page.load(QUrl(site(sid).start_url))
+
+    # -- Back: the page's own history, else the site's start page -------------
+
+    def _history_can_go_back(self, key):
+        tab = self._tabs.get(key)
+        return bool(tab and isValid(tab.page) and tab.page.history().canGoBack())
+
+    def _history_back(self, key):
+        tab = self._tabs.get(key)
+        if tab and isValid(tab.page):
+            tab.page.history().back()
+
+    def _load_start(self, key):
+        tab = self._tabs.get(key)
+        if tab and isValid(tab.page):
+            self._start_loads.add(key)
+            tab.page.load(QUrl(site(site_of(key)).start_url))
 
     def _release(self, key, hung_up=False):
         if not hung_up:
             self._hang_up([key])
         tab = self._tabs.pop(key, None)
         self._bound.pop(key, None)
+        self._start_loads.discard(key)
         if tab and isValid(tab.view):
             # The page is parented to the view: both go, on the GUI thread.
             delete(tab.view)

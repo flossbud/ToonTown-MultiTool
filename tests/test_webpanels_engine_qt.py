@@ -237,6 +237,45 @@ def test_main_frame_error_and_retry(real_engine, local_site):
     wait_for(lambda: ctl.state(TOONHQ).load == S.ERROR)
 
 
+def test_back_walks_the_pages_history_then_returns_to_the_start(real_engine, local_site,
+                                                                monkeypatch):
+    """Back on the real engine: a link, then Back through the page's own
+    history; a page that replaces its history (location.replace, as some
+    sign-ins do) is off the start with no history, and Back loads the start."""
+    import dataclasses
+    from utils.webpanels import panels as P, sites
+    start = local_site + '/start'
+    real = sites.site(TOONHQ)
+
+    def patched(sid):
+        return dataclasses.replace(real, start_url=start) if sid == TOONHQ else sites.site(sid)
+    monkeypatch.setattr(P, 'site', patched)
+    monkeypatch.setattr(engine, 'site', patched)
+    ctl = real_engine()
+    key = TOONHQ + '@0'
+    moved = []
+    ctl.nav_changed.connect(moved.append)
+    ctl.connect_site(TOONHQ)
+    ctl.load(key)
+    wait_for(lambda: ctl.state(key).load == S.READY)
+    assert ctl.page_url(key) == start and ctl.can_go_back(key) == ''
+    page = ctl.page_widget(key).page()
+
+    js(page, "location.href = '/second'")
+    wait_for(lambda: ctl.page_url(key).endswith('/second') and ctl.can_go_back(key) == 'history')
+    assert ctl.go_back(key) == 'history'
+    wait_for(lambda: ctl.page_url(key) == start and ctl.can_go_back(key) == '')
+
+    js(page, "location.replace('/signin')")
+    wait_for(lambda: ctl.page_url(key).endswith('/signin') and ctl.state(key).load == S.READY)
+    assert not page.history().canGoBack()
+    assert ctl.can_go_back(key) == 'start'
+    assert ctl.go_back(key) == 'start'
+    wait_for(lambda: ctl.page_url(key) == start and ctl.state(key).load == S.READY)
+    wait_for(lambda: ctl.can_go_back(key) == 'history')       # and on, to the sign-in
+    assert key in moved
+
+
 def test_refused_download_leaves_previous_page_ready(real_engine, local_site, tmp_path):
     ctl = real_engine()
     profile = ctl.profile(TOONHQ)
