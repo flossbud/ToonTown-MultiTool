@@ -10,6 +10,8 @@ filter of its own.
 """
 from __future__ import annotations
 
+import math
+
 from PySide6.QtCore import QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtWidgets import QSizePolicy
 
@@ -196,15 +198,18 @@ class StatusLine(tk.ToonWidget):
     def _beat(self) -> None:
         def frame(v: float) -> None:
             # 1 -> PULSE_LOW -> 1, eased in and out like the CSS keyframe.
-            import math
             self._glow = PULSE_LOW + (1.0 - PULSE_LOW) * (0.5 + 0.5 * math.cos(2 * math.pi * v))
             self.update()
 
         def again() -> None:
-            if self._on and self.isVisible() and not motion.reduced():
+            # A run that ended inside the call that started it took no time
+            # (motion is off): beating again from here would never return.
+            if not starting and self._on and self.isVisible() and not motion.reduced():
                 self._beat()
 
+        starting = True
         motion.linear(self, "pulse", PULSE_MS, frame, on_done=again)
+        starting = False
 
     def showEvent(self, e) -> None:
         super().showEvent(e)
