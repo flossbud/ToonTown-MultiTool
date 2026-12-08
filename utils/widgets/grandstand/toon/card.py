@@ -27,6 +27,7 @@ from utils.toon_silhouette import paint_race_silhouette
 from utils.toonkit import tokens as T
 from utils.widgets.grandstand.look_paint import paint_look_panel
 from utils.widgets.grandstand.model import PORTRAIT_RENDER
+from utils.widgets.grandstand.toon import motion as fx
 from utils.widgets.grandstand.roster_card import (
     ACTION_MAP, CardLayout, RosterCard, _ActionButton, _Chip,
     art_frame as classic_art_frame,
@@ -85,6 +86,22 @@ GO_TEXT_PAD = 1
 TONES = {"idle": "play", "running": "danger", "loading": "danger",
          "queued": "paper", "need_2fa": "warn", "failed": "warn"}
 
+# hdBop (400 ms ease-out, about the art's bottom centre), numPop (360 ms on
+# the pop curve) and starPop (420 ms ease-out).
+MS_HEAD_BOP = T.MS_HEAD_BOP
+MS_NUMBER = T.MS_NUMBER
+MS_STAR = T.MS_STAR
+HEAD_BOP = tk.motion.Keyframes([(0.0, dict(head_dy=0, head_sx=1, head_sy=1)),
+                                (0.28, dict(head_dy=4, head_sx=1.08, head_sy=0.9)),
+                                (0.60, dict(head_dy=-9, head_sx=0.95, head_sy=1.1)),
+                                (1.0, dict(head_dy=0, head_sx=1, head_sy=1))])
+NUM_POP = tk.motion.Keyframes([(0.0, dict(num_scale=0.5, num_rot=-18)),
+                               (1.0, dict(num_scale=1, num_rot=0))])
+STAR_POP = tk.motion.Keyframes([(0.0, dict(star_scale=1, star_rot=0)),
+                                (0.40, dict(star_scale=1.5, star_rot=-18)),
+                                (0.70, dict(star_scale=0.92, star_rot=6)),
+                                (1.0, dict(star_scale=1, star_rot=0))])
+
 
 def toon_card_layout(w: int, h: int, dy: int = 0) -> CardLayout:
     """Every rectangle on a toon card `w` x `h` (its lip included), pushed
@@ -135,11 +152,17 @@ class _Disc(_Chip):
         self.update()
 
     def paintEvent(self, _e) -> None:
+        p = QPainter(self)
+        self.paint_into(p)
+        p.end()
+
+    def paint_into(self, p: QPainter) -> None:
+        """Paint the disc at the painter's origin; a pop can reach past its
+        box when the card's motion layer paints it."""
         card = _card_of(self)
         if card is None:
             return
         t = card.t
-        p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
         p.setPen(Qt.NoPen)
         disc = QRectF(0, 0, CHIP, CHIP)
@@ -185,7 +208,6 @@ class _Disc(_Chip):
             else:
                 tk.paint.text_line(p, disc, self.text(), tk.fonts.display(14, 700), ink,
                                    Qt.AlignCenter, elide=False)
-        p.end()
 
 
 class _Mini(_Chip):
@@ -289,6 +311,7 @@ class ToonRosterCard(RosterCard):
     def __init__(self, parent: QWidget | None = None) -> None:
         self._fx_values = {}
         self._pressed = False
+        self._settled = False          # no motion before the first entry lands
         super().__init__(parent)
         self.setObjectName("gs_card")
         self.setStyleSheet("#gs_card { background: transparent; }")
@@ -343,6 +366,53 @@ class ToonRosterCard(RosterCard):
         self.update()
         for chip in (self.star, self.ribbon):
             chip.update()
+        fx.refresh(self)
+
+    def settle_fx(self) -> None:
+        """Every move stopped: the head and the discs back at rest."""
+        self._fx_values = {}
+        self.update()
+
+    def _track(self, key: str, ms: int, frames, curve) -> bool:
+        def frame(_layer, values, _t):
+            for k, v in values.items():
+                self._fx_values[k] = v
+            self.update()
+
+        return fx.play(self, key, ms, frames, curve, frame)
+
+    # ── motion (the shelf starts these; behaviour never waits on them) ──
+    def play_pick(self, before) -> None:
+        """cdIn or cdOut from `before` (the card a moment ago), with the
+        badge's numPop and, on a pick, the head's hdBop."""
+        if not fx.pick(self, self._selected, before, PICKED_DY):
+            return
+        self._track("num", MS_NUMBER, NUM_POP, T.ease_pop())
+        if self._selected:
+            self.head_bop()
+
+    def head_bop(self) -> bool:
+        return self._track("head", MS_HEAD_BOP, HEAD_BOP, T.ease_css_out())
+
+    def star_pop(self) -> bool:
+        return self._track("star", MS_STAR, STAR_POP, T.ease_css_out())
+
+    def run_pop(self) -> bool:
+        """.cd.run.fx: the toon just went in."""
+        if not fx.key_pop(self, fx.MS_RUN_POP):
+            return False
+        self.head_bop()
+        return True
+
+    def set_entry(self, entry) -> None:
+        super().set_entry(entry)
+        self._settled = True
+
+    def set_state(self, state: str, message: str = "", raw: str = "") -> None:
+        was = self._state
+        super().set_state(state, message, raw)
+        if self._settled and was != "running" and self._state == "running":
+            self.run_pop()
 
     # ── pieces ──────────────────────────────────────────────────────────
     def _make_chip(self, role: str, size: int, on_hover=None, on_focus=None):
@@ -491,19 +561,19 @@ class ToonRosterCard(RosterCard):
         return T.mix(QColor("#ffffff"), accent, 0.30)
 
     def paintEvent(self, _event) -> None:
-        e = self._entry
         p = QPainter(self)
+        self.paint_body(p)
+        p.end()
+
+    def paint_body(self, p: QPainter) -> None:
+        """The card without its child widgets, at the painter's origin (the
+        motion layer paints it under a transform)."""
+        e = self._entry
         p.setRenderHint(QPainter.Antialiasing, True)
         p.setRenderHint(QPainter.SmoothPixmapTransform, True)
         p.setPen(Qt.NoPen)
         face_c, edge, lip_c = self.face_colours()
         rect = self.face_rect()
-        sx, sy = self.fx("sx", 1.0), self.fx("sy", 1.0)
-        if sx != 1.0 or sy != 1.0:
-            p.translate(rect.center().x(), rect.bottom())
-            p.scale(sx, sy)
-            p.translate(-rect.center().x(), -rect.bottom())
-        p.translate(0, self.fx("dy", 0.0))
         tk.paint.slab(p, rect, RADIUS, face_c, edge=edge, border=BORDER,
                       lip=self.lip_height(), lip_color=lip_c)
         if e is not None:
@@ -512,7 +582,6 @@ class ToonRosterCard(RosterCard):
             ink = self.ink()
             tk.paint.dashed_rule(p, lay.footer.x(), lay.footer.right() + 1,
                                  lay.rule_y, ink["rule"], width=BORDER)
-        p.end()
 
     def _paint_art(self, p: QPainter, e) -> None:
         t = self.t

@@ -113,6 +113,10 @@ class NoticeStrip(tk.ToonWidget):
         self.updateGeometry()
         self.update()
 
+    def set_copy(self, text: str, tooltip: str) -> None:
+        """The launcher's advisory strip speaks this (as _AdvisoryLabel)."""
+        self.set_text(text, tooltip)
+
     def set_action(self, label: str) -> None:
         self.action_key.setText(label)
         self.action_key.setVisible(bool(label))
