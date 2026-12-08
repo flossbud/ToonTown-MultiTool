@@ -33,6 +33,28 @@ def qapp():
 
 
 @pytest.fixture(autouse=True)
+def _app_theme_put_back():
+    """A theme applied in a test (a Settings row, a window's theme switch)
+    restyles the whole test application: its stylesheet, its palette, and
+    theme_manager's idea of what is applied. Put all three back after every
+    test, or each later test that paints sees the dark #1a1a1a and fails
+    depending on the order the files ran in."""
+    app = QApplication.instance()
+    if app is None:
+        yield
+        return
+    from utils import theme_manager
+    sheet, palette = app.styleSheet(), app.palette()
+    applied = getattr(theme_manager, "_APPLIED_THEME", None)
+    yield
+    if app.styleSheet() != sheet:
+        app.setStyleSheet(sheet)
+    if app.palette() != palette:
+        app.setPalette(palette)
+    theme_manager._APPLIED_THEME = applied
+
+
+@pytest.fixture(autouse=True)
 def _shutdown_multitoon_input_services():
     """Defense in depth: after every test, walk all top-level Qt widgets,
     find any MultitoonTab (anything that owns an `input_service` attribute),
