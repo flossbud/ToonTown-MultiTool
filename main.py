@@ -2525,6 +2525,32 @@ def _leave_install_folder(platform: str = sys.platform,
         return False
 
 
+def _offer_macos_permissions_at_startup(window, fallback_settings) -> str:
+    """The macOS permissions question at start-up: on the first run, or any
+    later run while a required grant is still missing (it nags until
+    granted); the toon window's card once the window is up and free, the
+    classic window's non-blocking dialog (popups.offer_macos_permissions).
+
+    It is marked as shown through the WINDOW's own settings manager. Every
+    SettingsManager saves its whole copy of settings.json, so the mark set
+    through a second one (main's, made for the theme before the window
+    existed) was put back by the window's next save, and the question came
+    back on every start."""
+    from utils import macos_permissions as _mp
+    from utils.widgets.launchpad import popups as _popups
+    settings = getattr(window, "settings_manager", None) or fallback_settings
+    manager = _mp.PermissionManager()
+    if not _popups.macos_permissions_due(settings, manager):
+        return ""
+    try:
+        import AppKit
+        bundle_path = AppKit.NSBundle.mainBundle().bundlePath()
+    except Exception:
+        bundle_path = sys.executable
+    return _popups.offer_macos_permissions(
+        window, manager, _mp.is_install_location_ok(bundle_path), settings)
+
+
 def _install_pending_update() -> bool:
     """True if a waiting update was handed to the update window (exit now)."""
     try:
@@ -2718,21 +2744,9 @@ if __name__ == "__main__":
     _lock_cc_prefs_silently()
     # macOS first-run permission onboarding. Fired POST-show (so --self-check,
     # which exits before this block and never shows the window, never triggers
-    # it). Shows on first run or any later run where a required grant is
-    # still missing (nags until granted): the toon window's card, once it is
-    # up and free; the classic window's non-blocking dialog.
+    # it).
     if sys.platform == "darwin":
-        from utils import macos_permissions as _mp
-        from utils.widgets.launchpad import popups as _popups
-        _pm = _mp.PermissionManager()
-        if _popups.macos_permissions_due(settings, _pm):
-            try:
-                import AppKit
-                _bundle_path = AppKit.NSBundle.mainBundle().bundlePath()
-            except Exception:
-                _bundle_path = sys.executable
-            _popups.offer_macos_permissions(
-                window, _pm, _mp.is_install_location_ok(_bundle_path), settings)
+        _offer_macos_permissions_at_startup(window, settings)
     # Fire the multi-install picker on a 0-delay timer so Qt has finished
     # processing the show event before any modal dialog steals focus.
     def _boot_cc_pick():
