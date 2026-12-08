@@ -87,6 +87,26 @@ def _resolve_keysym(key):
 
 
 
+class _Routing:
+    """One routing decision for the focused window: the grabber command
+    (("install", canonical, passthrough, route_all, route_keys), ("uninstall",)
+    or None for none), the TTR strict intent, the game whose keys are routed
+    (None: routing is off) and, when it is off, why."""
+
+    __slots__ = ("command", "intent", "game", "window_id", "reason")
+
+    def __init__(self, command, intent, game, window_id, reason):
+        self.command = command
+        self.intent = intent
+        self.game = game
+        self.window_id = window_id
+        self.reason = reason
+
+    def same_as(self, other: "_Routing") -> bool:
+        return (self.command == other.command and self.intent == other.intent
+                and self.game == other.game and self.window_id == other.window_id)
+
+
 class InputService(QObject):
     log_signal = Signal(str)
     input_log = Signal(str)
@@ -138,6 +158,10 @@ class InputService(QObject):
         # but installs no key grabs, so the focused game window receives its
         # keys natively. Callers pair it with reporting no toon as enabled.
         self._routing_suspended = False
+        # The last routing decision applied (_apply_routing), and the game whose
+        # keys the log last said were routed (None: off).
+        self._routing: _Routing | None = None
+        self._routing_said: str | None = None
         self.running = False
         self.thread = None
         self._stop_event = threading.Event()
@@ -400,6 +424,13 @@ class InputService(QObject):
             )
         except Exception as e:  # noqa: BLE001
             print(f"[InputService] active_window_changed connect failed: {e}")
+        # ... and to the window list, which the decision reads as well.
+        try:
+            self.window_manager.window_ids_updated.connect(
+                self._on_window_ids_changed_for_grabber
+            )
+        except Exception as e:  # noqa: BLE001
+            print(f"[InputService] window_ids_updated connect failed: {e}")
         try:
             seed = self.window_manager.get_active_window()
         except Exception:
@@ -461,6 +492,9 @@ class InputService(QObject):
         strict suppression); the grabber's on_grabs_changed callback then sets
         self._ttr_grabs_active once grabs ACTUALLY change, so the router never
         synthesizes to a focused TTR window whose keys aren't yet suppressed.
+
+        The routing itself is _routing_decision's; what is done here and not on
+        a window-list change belongs to a focus change only.
         """
         # FSM hook, BEFORE the chat/phantom grabs-off branch below: a focus
         # switch between managed game windows during a capture means the box
@@ -472,30 +506,48 @@ class InputService(QObject):
         # Record intent before any grabber call so the (possibly synchronous in
         # tests, async in production) completion callback observes the right
         # value. Default: not a TTR strict focus.
-        _prev_intent = self._intended_ttr_strict
         self._intended_ttr_strict = False
         # Any focus change releases held focused-passthrough keys to the window
         # they were sent to, so a modifier/char is never left down on the old
         # focused toon when focus moves.
         self._drain_focused_passthrough()
+        self._apply_routing(self._routing_decision(window_id), "focused")
+
+    def _on_window_ids_changed_for_grabber(self, _ids=None) -> None:
+        """Slot for WindowManager.window_ids_updated.
+
+        Routing depends on the listed game windows as well as on the focus,
+        and the window manager announces a new focus before its next scan
+        lists a new window: a game that had the keyboard before it was listed
+        was judged "not a game" and nothing looked again until the focus
+        moved. So the same decision is made again whenever the list changes,
+        and applied only when its answer changed (no grab churn, and none of
+        a focus change's side effects: the focus did not move)."""
         if self._key_grabber is None:
-            if _ITRACE:
-                _itrace("focus", f"win={window_id!r} no-grabber intent {_prev_intent}->False")
             return
+        try:
+            window_id = self.window_manager.get_active_window() or ""
+        except Exception:
+            return
+        decision = self._routing_decision(window_id)
+        if self._routing is not None and decision.same_as(self._routing):
+            return
+        self._apply_routing(decision, "listed while focused")
+
+    def _routing_decision(self, window_id: str) -> "_Routing":
+        """The one place that decides the key grabs for the focused window.
+        Nothing here changes state except the UIPI capability refresh, which
+        the delivery-safe gate below reads."""
+        if self._key_grabber is None:
+            return _Routing(None, False, None, window_id, "there is no key grabber")
         if not window_id:
-            if _ITRACE:
-                _itrace("focus", f"win=<empty> uninstall intent {_prev_intent}->False")
-            self._key_grabber.uninstall_grabs()
-            return
+            return _Routing(("uninstall",), False, None, window_id,
+                            "no window has the focus")
         if self._routing_suspended:
             # No grabs while suspended: a grabbed key is only ever re-delivered
             # to an ENABLED toon, so grabbing now would swallow the focused
             # window's keys outright.
-            if _ITRACE:
-                _itrace("focus", f"win={window_id} suspended uninstall "
-                                 f"intent {_prev_intent}->False")
-            self._key_grabber.uninstall_grabs()
-            return
+            return _Routing(("uninstall",), False, None, window_id, "the broadcast is stopped")
         try:
             from utils.game_registry import GameRegistry
             game = GameRegistry.instance().get_game_for_window(str(window_id))
@@ -510,22 +562,19 @@ class InputService(QObject):
         self._refresh_uipi_capabilities()
         # TTR strict separation is supported on Linux/X11, Windows, and macOS;
         # other platforms keep pre-feature behavior (_ttr_strict_supported).
-        if game == "ttr" and not (
-            self._strict_ttr_enabled()
-            and self._ttr_strict_supported()
-            and self._focused_strict_delivery_safe()
-        ):
-            if _ITRACE:
-                _itrace("focus", f"win={window_id} game=ttr strict-unsupported uninstall "
-                                 f"intent {_prev_intent}->False")
-            self._key_grabber.uninstall_grabs()
-            return
+        if game == "ttr":
+            if not self._strict_ttr_enabled():
+                return _Routing(("uninstall",), False, None, window_id,
+                                "strict separation is off in Settings")
+            if not self._ttr_strict_supported():
+                return _Routing(("uninstall",), False, None, window_id,
+                                "strict separation is not supported here")
+            if not self._focused_strict_delivery_safe():
+                return _Routing(("uninstall",), False, None, window_id,
+                                "keys cannot be sent to this game window")
         if game not in ("cc", "ttr"):
-            if _ITRACE:
-                _itrace("focus", f"win={window_id} game={game} non-game uninstall "
-                                 f"intent {_prev_intent}->False")
-            self._key_grabber.uninstall_grabs()
-            return
+            return _Routing(("uninstall",), False, None, window_id,
+                            "the focused window is not a game")
         try:
             window_ids = self.window_manager.get_window_ids()
             toon_index = next(
@@ -535,22 +584,13 @@ class InputService(QObject):
         except Exception:
             toon_index = -1
         if toon_index < 0:
-            if _ITRACE:
-                _itrace("focus", f"win={window_id} game={game} toon_index<0 uninstall "
-                                 f"intent {_prev_intent}->False")
-            self._key_grabber.uninstall_grabs()
-            return
+            return _Routing(("uninstall",), False, None, window_id,
+                            "the focused game window is not listed")
         canonical = self._canonical_set_for_toon_index(toon_index)
         if canonical is None:
-            if _ITRACE:
-                _itrace("focus", f"win={window_id} game={game} idx={toon_index} canonical=None "
-                                 f"uninstall intent {_prev_intent}->False")
-            self._key_grabber.uninstall_grabs()
-            return
-        # Set intent BEFORE install so on_grabs_changed credits this as a TTR
-        # strict focus. CC focus installs the same way but intent stays False
-        # (CC has its own always-on routing and must not flip the TTR gate).
-        self._intended_ttr_strict = (game == "ttr")
+            return _Routing(("uninstall",), False, None, window_id,
+                            "this toon's keyset is neither WASD nor the arrows")
+        passthrough = tuple(_passthrough_keysyms_for_canonical(canonical))
         if game == "ttr":
             # Linux (X11 passive grab), Windows (Win32 LL hook), and macOS
             # (darwin_intercept filter), gated above: route both keysets,
@@ -559,16 +599,7 @@ class InputService(QObject):
                 # Input capture (chat/whisper) is active: keep grabs OFF so
                 # keystrokes land natively in the focused TTR window. Intent
                 # stays True so the capture-close resync reinstalls route_all.
-                if _ITRACE:
-                    _itrace("focus", f"win={window_id} ttr idx={toon_index} chat/phantom-> grabs OFF "
-                                     f"intent {_prev_intent}->True (chat={self.global_chat_active} "
-                                     f"phantom={self._phantom_active})")
-                self._key_grabber.uninstall_grabs()
-                return
-            if _ITRACE:
-                _itrace("focus", f"win={window_id} ttr idx={toon_index} install route_all "
-                                 f"intent {_prev_intent}->True")
-            passthrough = list(_passthrough_keysyms_for_canonical(canonical))
+                return _Routing(("uninstall",), True, game, window_id, "chat is open")
             # Every key bound in ANY of the foreground game's sets must be
             # suppressed, not just the 8 preset movement keys: an unsuppressed
             # bound key reaches the focused client natively (raw Alt_R read as
@@ -584,18 +615,48 @@ class InputService(QObject):
                     route_keys = self.keymap_manager.get_keys_for_game(game)
                 except Exception:
                     route_keys = None
-            self._key_grabber.install_grabs(
-                canonical_set=canonical, passthrough_keysyms=passthrough,
-                route_all=True, route_keys=route_keys)
-        else:
-            # CC: legacy path. Omit route_all so CC keeps opposite-keyset-only
-            # suppression on both platforms; both grabbers default route_all=False.
-            if _ITRACE:
-                _itrace("focus", f"win={window_id} cc idx={toon_index} install legacy "
-                                 f"intent {_prev_intent}->False")
-            passthrough = list(_passthrough_keysyms_for_canonical(canonical))
-            self._key_grabber.install_grabs(
-                canonical_set=canonical, passthrough_keysyms=passthrough)
+            return _Routing(("install", canonical, passthrough, True, route_keys),
+                            True, game, window_id, "")
+        # CC: legacy path. Omit route_all so CC keeps opposite-keyset-only
+        # suppression on both platforms; both grabbers default route_all=False.
+        # CC has its own always-on routing and must not flip the TTR gate.
+        return _Routing(("install", canonical, passthrough, False, None),
+                        False, game, window_id, "")
+
+    def _apply_routing(self, decision: "_Routing", cause: str) -> None:
+        """Carry out a routing decision and say so when routing turns on or off."""
+        # Intent BEFORE install so on_grabs_changed credits this as a TTR
+        # strict focus.
+        self._intended_ttr_strict = decision.intent
+        grabber = self._key_grabber
+        command = decision.command
+        if _ITRACE:
+            _itrace("focus", f"win={decision.window_id or '<empty>'} cause={cause} "
+                             f"game={decision.game} command={command and command[:2]} "
+                             f"intent={decision.intent} reason={decision.reason!r}")
+        if grabber is not None and command is not None:
+            if command[0] == "install":
+                _, canonical, passthrough, route_all, route_keys = command
+                if route_all:
+                    grabber.install_grabs(
+                        canonical_set=canonical, passthrough_keysyms=list(passthrough),
+                        route_all=True, route_keys=route_keys)
+                else:
+                    grabber.install_grabs(
+                        canonical_set=canonical, passthrough_keysyms=list(passthrough))
+            else:
+                grabber.uninstall_grabs()
+        self._routing = decision
+        routed = decision.game
+        if routed != self._routing_said:     # turned on, off, or to the other game
+            if routed:
+                line = (f"[Input] strict routing on: {routed.upper()} window "
+                        f"{decision.window_id} {cause}")
+            else:
+                line = f"[Input] strict routing off: {decision.reason}"
+            self._routing_said = routed
+            print(line, flush=True)
+            self.input_log.emit(line)
 
     def _on_grabs_changed(self, canonical) -> None:
         """Called by the grabber AFTER grabs actually change (worker thread on
@@ -1059,6 +1120,7 @@ class InputService(QObject):
             self._key_grabber = None
         self._ttr_grabs_active = False  # grabs are gone; keep the flag accurate
         self._intended_ttr_strict = False
+        self._routing = None
         try:
             from utils import wine_input_bridge
             wine_input_bridge.shutdown_all()

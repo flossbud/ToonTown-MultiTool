@@ -148,6 +148,13 @@ class HotkeyManager(QObject):
 
         # We hook into active window changes to start/stop the listener dynamically
         self.window_manager.active_window_changed.connect(self._on_active_window_changed)
+        # The answer also reads the listed game windows, and the window manager
+        # announces a new focus before its next scan lists a new window: a game
+        # focused before it was listed kept the listener off (and, on macOS,
+        # the game-PID gate empty) until the focus moved again.
+        listed = getattr(self.window_manager, "window_ids_updated", None)
+        if listed is not None:
+            listed.connect(self._on_window_ids_changed)
 
         # macOS: precompute the keyboard layout on THIS (main) thread and shim
         # pynput's keycode_context, so the pynput listener thread never calls the
@@ -186,6 +193,15 @@ class HotkeyManager(QObject):
 
     def stop(self):
         self._stop_listener()
+
+    def _on_window_ids_changed(self, _ids=None):
+        """The same decision as a focus change, for the focus there is now.
+        Starting a running listener or stopping a stopped one does nothing."""
+        try:
+            active = self.window_manager.active_window_id or ""
+        except Exception:
+            active = ""
+        self._on_active_window_changed(str(active))
 
     def _on_active_window_changed(self, active_win_id: str):
         capture = self.window_manager.should_capture_input()
