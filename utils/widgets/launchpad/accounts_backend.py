@@ -40,6 +40,11 @@ class AccountsBackend(QObject):
     def keyring_available(self) -> bool:
         raise NotImplementedError
 
+    def main_toon(self, game: str):
+        """The game's main toon (the launcher's star): the starred account's
+        shown toon, or None."""
+        return None
+
     def set_active(self, active: bool) -> None:
         """Whether anyone is looking. A backend whose reads are costly (the
         keyring) only follows changes while active, and announces once on

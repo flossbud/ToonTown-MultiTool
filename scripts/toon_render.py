@@ -102,7 +102,7 @@ NO_PASSWORD = "ad6c821b"        # the account the failed sign-in state uses
 STATE_SURFACES = {
     **{k: ("shell", "launcher")
        for k in ("01", "02", "03", "04", "04b", "04c", "04d", "04e", "05", "05b")},
-    "06": ("shell", "accounts"), "07": ("shell", "accounts"),
+    **{k: ("shell", "accounts") for k in ("06", "07", "07b", "07c", "07d")},
     "08": ("shell", "appearance"),
     "09": ("shell", "keysets"), "10": ("shell", "keysets"),
     **{k: ("shell", "settings") for k in ("11", "12", "13", "14", "15", "16", "18")},
@@ -140,6 +140,9 @@ STATES = [
     ("05b", "05b-launcher-cc-two", None),
     ("06", "06-accounts", "25-dark-accounts"),
     ("07", "07-accounts-edit", None),
+    ("07b", "07b-accounts-launch-question", None),
+    ("07c", "07c-accounts-fix-login", None),
+    ("07d", "07d-accounts-add", None),
     ("08", "08-appearance", "26-dark-appearance"),
     ("09", "09-keysets", None),
     ("10", "10-keysets-edit", "27-dark-keysets"),             # 27 has the editor open
@@ -1022,11 +1025,44 @@ class Stage:
         return self.grab()
 
     def state_07(self):
-        """The demo opens Hector's sign-in under his row; today that is the
-        account's own page."""
+        """Hector's sign-in open under his row, as the demo has it."""
         self.win.open_account(self.HECTOR)
-        self.pump(0.15)
+        self.pump(0.4)
         return self.grab()
+
+    def state_07b(self):
+        """An account launched with no saved password: its editor asks for
+        the password alone (Cancel / Launch)."""
+        sheet = getattr(self.win, "accounts_sheet", None)
+        if not hasattr(sheet, "open_launch_login"):
+            raise Skip("no launch question on this Accounts sheet")
+        from utils.widgets.launchpad.header import SHEET_ACCOUNTS
+        self.open_sheet(SHEET_ACCOUNTS)
+        if not sheet.open_launch_login(self.BUFFET):
+            raise Skip("the launch question did not open")
+        self.pump(0.4)
+        image = self.grab()
+        sheet.cancel_launch_login()
+        return image
+
+    def state_07c(self):
+        """A rejected sign-in: the gear opens the fix, with the server's words."""
+        self.tab.cred_manager.set_login_failed(self.HIRO, True, "Incorrect password.")
+        self.tab._render_current_view("ttr")
+        self.win.open_account(self.HIRO)
+        self.pump(0.4)
+        return self.grab()
+
+    def state_07d(self):
+        """+ Add account: a new row at the end, its editor open and empty."""
+        sheet = getattr(self.win, "accounts_sheet", None)
+        if not hasattr(sheet, "open_add_form"):
+            raise Skip("no add form on this Accounts sheet")
+        self.win.open_add("ttr")
+        self.pump(0.4)
+        image = self.grab()
+        sheet.close_editor(force=True)
+        return image
 
     def state_08(self):
         if not self.tab.open_appearance_for_toon("ttr", "Flossbud", self.FLOSSBUD):

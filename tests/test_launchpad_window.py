@@ -62,7 +62,16 @@ def isolated(qapp, monkeypatch, tmp_path):
     # Closing the window must not quit the test run's QApplication.
     quits = []
     monkeypatch.setattr("utils.launchpad_window._quit_app", lambda: quits.append(1))
-    return quits
+    # A theme picked in the window applies to the whole app (its stylesheet,
+    # its palette): put them back, or every later test paints over #1a1a1a.
+    from utils import theme_manager
+    sheet, palette = qapp.styleSheet(), qapp.palette()
+    applied = getattr(theme_manager, "_APPLIED_THEME", None)
+    yield quits
+    if qapp.styleSheet() != sheet:
+        qapp.setStyleSheet(sheet)
+    qapp.setPalette(palette)
+    theme_manager._APPLIED_THEME = applied
 
 
 @pytest.fixture
@@ -351,25 +360,15 @@ def test_pressing_another_button_swaps_sheets(window, qapp):
     assert window.toon_sheet_host.current() is window.settings_sheet
 
 
-def test_one_sheet_is_open_at_a_time_across_the_two_hosts(window, qapp):
-    """The slide-over (Accounts) and the toon host (Settings, Keysets) never
-    show a sheet each."""
-    window.open_sheet(SHEET_ACCOUNTS)
-    window.open_sheet(SHEET_SETTINGS)
-    assert window.toon_sheet_host.is_open() and not window.sheet_host.is_open()
-    assert window.open_sheet_name() == SHEET_SETTINGS
-    _settle(qapp)                               # the slide-over's closing motion ends
-    assert window.header.open_sheet() == SHEET_SETTINGS
-    window.open_sheet(SHEET_ACCOUNTS)
-    assert window.sheet_host.is_open() and not window.toon_sheet_host.is_open()
-    assert window.open_sheet_name() == SHEET_ACCOUNTS
-    _settle(qapp)
-    assert window.header.open_sheet() == SHEET_ACCOUNTS
-    window.open_sheet(SHEET_KEYSETS)
-    assert window.toon_sheet_host.is_open() and not window.sheet_host.is_open()
-    assert window.open_sheet_name() == SHEET_KEYSETS
-    _settle(qapp)
-    assert window.header.open_sheet() == SHEET_KEYSETS
+def test_every_sheet_opens_in_the_toon_host_one_at_a_time(window, qapp):
+    """Accounts, Keysets and Settings are all toon sheets: they share the
+    centred host, one at a time, and the old slide-over shows none of them."""
+    for name in (SHEET_ACCOUNTS, SHEET_SETTINGS, SHEET_ACCOUNTS, SHEET_KEYSETS):
+        window.open_sheet(name)
+        assert window.toon_sheet_host.is_open() and not window.sheet_host.is_open()
+        assert window.open_sheet_name() == name
+        _settle(qapp)
+        assert window.header.open_sheet() == name
     window.open_sheet(SHEET_SETTINGS)
     window.open_sheet(None)
     assert window.open_sheet_name() is None and window.header.open_sheet() is None
@@ -378,7 +377,7 @@ def test_one_sheet_is_open_at_a_time_across_the_two_hosts(window, qapp):
 
 def test_closing_from_the_sheet_itself_unlights_the_button(window, qapp):
     window.header.buttons.buttons[SHEET_ACCOUNTS].click()
-    window.sheet_host.close()                   # scrim click, Esc, close button
+    window.toon_sheet_host.current().close_key.click()
     assert window.header.open_sheet() is None
     assert window.open_sheet_name() is None
     window.header.buttons.buttons[SHEET_KEYSETS].click()

@@ -2933,13 +2933,50 @@ class LaunchTab(QWidget):
         slot = self._slots[game].get(account_id)
         asker = slot.worker if slot is not None else None
         self._prepare_launch_dialog(game, account_id)
+        from utils.widgets.launchpad import popups
+        if popups.can_ask(self.window()):               # the toon look's popup card
+            name = self._account_display_name(game, account_id)
+
+            def ask() -> None:
+                answer = popups.ask_toonguard(self.window(), name, banner or "")
+                self._finish_2fa(game, account_id, asker, answer)
+
+            # A code is asked for by the sign-in, not by a click: wait for a
+            # popup that is up (another account's code, say) to be answered.
+            popups.when_free(self.window(), ask)
+            return
         token, ok = QInputDialog.getText(
             self, "Two-Factor Authentication",
             f"{banner}\n\nEnter your authenticator code:",
             QLineEdit.Password,
         )
+        self._finish_2fa(game, account_id, asker, token if ok else None)
+
+    def _account_display_name(self, game: str, account_id: str) -> str:
+        """The name a question about an account uses: the toon it shows,
+        else its label, else its username (as the Accounts sheet's rows)."""
+        try:
+            shown = self._recent_toons.get(account_id)
+        except Exception:  # noqa: BLE001
+            shown = None
+        if shown is not None and getattr(shown, "toon_name", ""):
+            return shown.toon_name
+        global_idx = self._global_index_of(account_id)
+        acct = self.cred_manager.get_account_metadata(global_idx) \
+            if global_idx is not None else None
+        if acct is not None and (acct.label or acct.username):
+            return acct.label or acct.username
+        return f"Account {self._position_of(game, account_id)}"
+
+    def _finish_2fa(self, game, account_id, asker, token) -> None:
+        """The answer to a code question: `token` as typed, or None when it
+        was cancelled."""
+        key = (game, account_id)
+        game_label = "TTR" if game == "ttr" else "CC"
         self._pending_2fa.discard(key)
-        # The dialog ran a nested event loop. A relaunch meanwhile put a new
+        ok = token is not None
+        token = token or ""
+        # The question ran a nested event loop. A relaunch meanwhile put a new
         # worker on the slot; on the flagged path the answer belongs to the
         # one that asked, so the newcomer gets neither the token nor a
         # cancellation. The legacy launcher keeps delivering to whichever
