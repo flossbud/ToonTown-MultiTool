@@ -78,6 +78,13 @@ RUN_DOT = QColor("#22b455")
 # The toon look names the running toon's key Stop (the handoff); the rest
 # keep the app's words.
 LABELS = {"running": "Stop", "loading": "Stop", "need_2fa": "Enter 2FA"}
+# Hover hints, the reference's words (demo-launcher.js, the card).
+STAR_HINT, STAR_MAIN_HINT = "Make main toon", "Current main toon"
+STAR_NO_TOON_HINT = "Play once to discover a toon"
+CARD_HINT = "Add {name} to this launch"
+CARD_PICKED_HINT = "In this launch, position {n}"
+CARD_RUNNING_HINT = "{name} is playing"
+GO_HINT, STOP_HINT = "Launch only {name}", "Close this toon’s game"
 GO_PX = 13                 # the key's label, shrunk to GO_MIN_PX before eliding
 GO_MIN_PX = 11
 GO_TEXT_PAD = 1
@@ -425,6 +432,41 @@ class ToonRosterCard(RosterCard):
                                       else f"Number {self._position} in the launch")
         for chip in (self.pencil, self.gear):
             chip.setAccessibleName(chip.toolTip())
+        self._hints()
+
+    def _has_toon(self) -> bool:
+        return self._entry is not None and self._entry.toon_name is not None
+
+    def card_hint(self) -> str:
+        """The card's hover hint: what a click on it does."""
+        name = self.name_text()
+        if self._state == "running":
+            return CARD_RUNNING_HINT.format(name=name)
+        if self._selected and self._position is not None:
+            return CARD_PICKED_HINT.format(n=self._position)
+        return CARD_HINT.format(name=name)
+
+    def _hints(self) -> None:
+        """Hover hints for the card, its star and its key (the hint key in
+        the title band turns them all off). A tooltip never names a piece:
+        each keeps the accessible name it was given. With no toon yet, the
+        star has nothing to name and waits, as the pencil does, unless the
+        account is already the main one and can be let go."""
+        can_star = self._has_toon() or self._starred
+        self.star.setEnabled(can_star)
+        self.star.setToolTip(STAR_MAIN_HINT if self._starred
+                             else STAR_HINT if can_star else STAR_NO_TOON_HINT)
+        label = self.action.text()
+        self.action.setToolTip(STOP_HINT if label == "Stop"
+                               else GO_HINT.format(name=self.name_text()) if label == "Launch"
+                               else "")
+        self.setToolTip(self._portrait_tooltip())
+
+    def _portrait_tooltip(self) -> str:
+        """The card's hint, and under it what the portrait is waiting on."""
+        status = super()._portrait_tooltip()
+        hint = self.card_hint() if self._entry is not None else ""
+        return "\n".join(t for t in (hint, status) if t)
 
     def set_state(self, state: str, message: str = "", raw: str = "") -> None:
         was = self._state
@@ -484,6 +526,7 @@ class ToonRosterCard(RosterCard):
         if changed:
             tk.a11y.state_changed(self, checked=True)
             self._place()
+            self._hints()
 
     def face_rect(self) -> QRectF:
         return QRectF(0, self.press_dy(), self.width(), self.height() - LIP)
@@ -505,6 +548,7 @@ class ToonRosterCard(RosterCard):
             fitted = _elide(text, font, label.width())
             label.setText(fitted)
             label.setToolTip(text if fitted != text else "")
+        self._hints()
 
     # ── colours ─────────────────────────────────────────────────────────
     def ink(self) -> dict:
@@ -564,6 +608,7 @@ class ToonRosterCard(RosterCard):
         self.action.setEnabled(bool(enabled))
         self.action.setVisible(self._should_show_action())
         self.action.update()
+        self._hints()
         ink = self.ink()
         status = {"running": ink["run"], "failed": ink["bad"]}.get(self._state, ink["foot"])
         foot_font = tk.fonts.ui(FOOT_PX, 600)
