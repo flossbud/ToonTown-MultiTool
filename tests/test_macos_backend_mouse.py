@@ -124,7 +124,11 @@ def test_mouse_delivery_ready_reason(monkeypatch):
 
 def test_mouse_delivery_ready_fails_closed_on_probe_exception(monkeypatch):
     # the engine's lazy import (or .available) raising must yield (False, reason), never ready
+    from utils import macos_platform_binary
     b = MacOSBackend()
+    # Skip the CLT gate (fa5a1c40) as _backend() does, so the probe under test
+    # is reached on any host interpreter, not only a platform-binary python.
+    monkeypatch.setattr(macos_platform_binary, "is_platform_binary", lambda: True)
     monkeypatch.setattr(b, "has_post_access", lambda: True)
     def _boom():
         raise ImportError("no SkyLight on this host")
