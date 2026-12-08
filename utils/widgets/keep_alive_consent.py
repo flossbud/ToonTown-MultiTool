@@ -1,7 +1,9 @@
 """Keep-Alive's terms-of-service confirmation, asked before it first runs.
 
-One dialog for every place that can switch Keep-Alive on (Settings, the
-first-launch extras chooser), so the wording cannot drift between them.
+One question for every place that can switch Keep-Alive on (Settings, the
+first-launch extras chooser), so the wording cannot drift between them. A
+window in the toon look asks on its popup card; any other window asks with
+the message box below.
 """
 from __future__ import annotations
 
@@ -23,6 +25,9 @@ TEXT = (
 
 def ask_keep_alive_consent(parent: QWidget | None) -> bool:
     """True when the player pressed Enable; Cancel and Esc are the default."""
+    from utils.widgets.launchpad import popups
+    if popups.can_ask(parent):
+        return popups.ask_keep_alive(parent)
     box = QMessageBox(parent)
     box.setIcon(QMessageBox.Warning)
     box.setWindowTitle(TITLE)

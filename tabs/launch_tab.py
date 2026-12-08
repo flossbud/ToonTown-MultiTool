@@ -2086,6 +2086,12 @@ class LaunchTab(QWidget):
         acct = self.cred_manager.get_account_metadata(global_idx)
         name = (acct.label or acct.username) if acct else f"account {self._position_of(game, account_id)}"
 
+        from utils.widgets.launchpad import popups
+        if popups.can_ask(self.window()):               # the toon look's popup card
+            if not popups.confirm_delete_account(self.window(), name):
+                return
+            self.delete_account_confirmed(game, account_id)
+            return
         dlg = ConfirmDialog(
             title=f"Delete {name}?",
             body=(
@@ -2154,7 +2160,19 @@ class LaunchTab(QWidget):
         dismissed = False
         if self.settings_manager is not None:
             dismissed = bool(self.settings_manager.get(LAUNCH_QUIT_CONFIRM_DISMISSED, False))
-        if not dismissed:
+        from utils.widgets.launchpad import popups
+        if not dismissed and popups.can_ask(self.window()):   # the toon look's popup card
+            quit_it, never_again = popups.confirm_quit_game(self.window())
+            if not quit_it:
+                return
+            if never_again and self.settings_manager is not None:
+                self.settings_manager.set(LAUNCH_QUIT_CONFIRM_DISMISSED, True)
+            # The popup ran a nested event loop: the game may have closed.
+            slot = self._slots[game].get(account_id)
+            launcher = slot.launcher if slot is not None else None
+            if launcher is None or not launcher.is_running():
+                return
+        elif not dismissed:
             dlg = ConfirmDialog(
                 title="Quit this game?",
                 body="The running game window will be closed immediately.",
@@ -2205,6 +2223,10 @@ class LaunchTab(QWidget):
             tile = self._visible_tiles[game].get(account_id)
             raw = getattr(tile, "raw_error_message", "") if tile is not None else ""
         raw = raw or "No additional detail."
+        from utils.widgets.launchpad import popups
+        if popups.can_ask(self.window()):               # the toon look's popup card
+            popups.launch_error(self.window(), name, game, raw)
+            return
         ErrorModal(
             account_name=name, game=game, raw_message=raw, parent=self.window(),
         ).exec()
@@ -2680,20 +2702,25 @@ class LaunchTab(QWidget):
             return
         self._update_status("cc", account_id, LoginState.FAILED, msg)
         self._prepare_launch_dialog("cc", account_id)   # window up before parenting
-        box = QMessageBox(self.window())
-        box.setIcon(QMessageBox.Warning)
-        box.setWindowTitle("Corporate Clash update failed")
-        box.setText("Could not update Corporate Clash automatically.")
-        box.setInformativeText(
-            f"{msg}\n\nOpen the official Corporate Clash launcher to update?"
-        )
-        open_btn = box.addButton("Open official launcher", QMessageBox.AcceptRole)
-        box.addButton("Cancel", QMessageBox.RejectRole)
-        if self._overlay_active():
-            box.setWindowFlag(Qt.WindowStaysOnTopHint, True)
-        box.exec()
-        if box.clickedButton() is not open_btn:
-            return
+        from utils.widgets.launchpad import popups
+        if popups.can_ask(self.window()):               # the toon look's popup card
+            if not popups.cc_update_failed(self.window(), msg):
+                return
+        else:
+            box = QMessageBox(self.window())
+            box.setIcon(QMessageBox.Warning)
+            box.setWindowTitle("Corporate Clash update failed")
+            box.setText("Could not update Corporate Clash automatically.")
+            box.setInformativeText(
+                f"{msg}\n\nOpen the official Corporate Clash launcher to update?"
+            )
+            open_btn = box.addButton("Open official launcher", QMessageBox.AcceptRole)
+            box.addButton("Cancel", QMessageBox.RejectRole)
+            if self._overlay_active():
+                box.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+            box.exec()
+            if box.clickedButton() is not open_btn:
+                return
         if self._grandstand_mounted():
             # The box ran a nested event loop. On the flagged path opening
             # the launcher is the same action as the hero's button, so it
@@ -2754,6 +2781,17 @@ class LaunchTab(QWidget):
         from PySide6.QtWidgets import QMessageBox
         game_label = "Toontown Rewritten" if game == "ttr" else "Corporate Clash"
         self._prepare_launch_dialog(game, account_id)   # window up before parenting
+        from utils.widgets.launchpad import popups
+        if popups.can_ask(self.window()):               # the toon look's popup card
+            router = self._accounts_router
+            answer = popups.login_failed(
+                self.window(), game, self._position_of(game, account_id), msg,
+                can_edit=router is not None)
+            if answer == "edit" and router is not None:
+                # The popup ran a nested event loop: the account may be gone.
+                if self._global_index_of(account_id) is not None:
+                    (getattr(router, "open_fix", None) or router.open_account)(account_id)
+            return
         box = QMessageBox(self.window())
         box.setIcon(QMessageBox.Warning)
         box.setWindowTitle(f"{game_label} login failed")

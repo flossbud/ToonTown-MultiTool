@@ -513,24 +513,28 @@ def test_chat_state_is_passed_on_once_per_change(window):
 def test_the_elevation_prompt_opens_for_blocked_input(window, monkeypatch):
     shown = []
 
-    class FakeDialog:
-        def __init__(self, affected_toons, parent=None):
-            shown.append(affected_toons)
-            self.restart_as_admin = self.dont_ask_again = self
+    answers = [""]                                  # "not now"
 
-        def connect(self, _slot):
-            pass
+    def ask(parent, toons):
+        shown.append(toons)
+        assert parent is window
+        return answers[-1]
 
-        def exec(self):
-            pass
-
-    monkeypatch.setattr("utils.widgets.uipi_elevation_dialog.UipiElevationDialog",
-                        FakeDialog)
+    monkeypatch.setattr("utils.widgets.launchpad.popups.uipi_elevation", ask)
+    restarts = []
+    monkeypatch.setattr(window, "_restart_elevated_from_prompt", lambda: restarts.append(1))
     details = {"targets": [{"toon_index": 1}, {"toon_index": 2}]}
     window.session.input_service.uipi_blocked_movement_detected.emit(details)
-    assert shown == [["Toon 2", "Toon 3"]]
+    assert shown == [["Toon 2", "Toon 3"]] and restarts == []
     from utils.settings_keys import UIPI_ELEVATION_PROMPT_DISMISSED
-    window.settings_manager.set(UIPI_ELEVATION_PROMPT_DISMISSED, True)
+    assert not window.settings_manager.get(UIPI_ELEVATION_PROMPT_DISMISSED, False)
+    answers.append("restart")
+    window.session.input_service.uipi_blocked_movement_detected.emit(details)
+    assert restarts == [1] and len(shown) == 2
+    answers.append("never")
+    window.session.input_service.uipi_blocked_movement_detected.emit(details)
+    assert window.settings_manager.get(UIPI_ELEVATION_PROMPT_DISMISSED) is True
+    shown[:] = shown[:1]
     window.session.input_service.uipi_blocked_movement_detected.emit(details)
     assert len(shown) == 1                          # dismissed for good
 
@@ -557,8 +561,8 @@ def test_the_logging_setting_reaches_the_router_live(window):
 def test_keep_alive_sleep_warning_shows_once(window, monkeypatch):
     from types import SimpleNamespace
     shown = []
-    monkeypatch.setattr("PySide6.QtWidgets.QMessageBox.exec",
-                        lambda self: shown.append(self.windowTitle()))
+    monkeypatch.setattr("utils.widgets.launchpad.popups.notice",
+                        lambda parent, title, body, **k: shown.append(title))
     held = SimpleNamespace(sleep_blocked=True, method="x")
     missing = SimpleNamespace(sleep_blocked=False, method="x")
     window.session.keep_alive_inhibit_status.emit(held)
