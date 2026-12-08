@@ -15,7 +15,7 @@ from __future__ import annotations
 from PySide6.QtCore import QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtWidgets import QSizePolicy
 
-from utils.toonkit import fonts, paint
+from utils.toonkit import a11y, fonts, paint
 from utils.toonkit import tokens as T
 from utils.toonkit.base import ToonWidget
 from utils.toonkit.soft_key import SoftKey
@@ -26,6 +26,8 @@ FULL_ROW_CHARS = 34                  # longer than this in all: its own line
 
 class Segmented(ToonWidget):
     index_changed = Signal(int)
+    # A group of radio buttons: the row it sits on names it.
+    a11y_role = a11y.Role.Grouping
 
     def __init__(self, options: list[str], current: int = 0, size: str = "sheet",
                  parent=None, is_dark: bool | None = None):
@@ -52,6 +54,7 @@ class Segmented(ToonWidget):
         self._keys = []
         for i, label in enumerate(options):
             key = SoftKey(label, size=self._size, parent=self, is_dark=self._dark)
+            key.a11y_role = a11y.Role.RadioButton
             key.clicked.connect(lambda i=i: self._pick(i))
             key.show()
             self._keys.append(key)
@@ -152,6 +155,8 @@ class Segmented(ToonWidget):
 class _OptionKey(SoftKey):
     """A tall key: a 13 px title over a wrapped 11.5 px description."""
 
+    a11y_role = a11y.Role.RadioButton
+
     PAD_X, PAD_Y = 14, 11            # the 2 px edge included
     double_clicked = Signal()
 
@@ -160,6 +165,7 @@ class _OptionKey(SoftKey):
         self._m["radius"] = T.R_OPT
         self._title_font = fonts.ui(13, 700)
         self._desc = paint.Wrapped(description, fonts.ui(11.5, 500), 1.35)
+        self.setAccessibleDescription(description)
         self._title_h = 16
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
@@ -203,6 +209,7 @@ class OptionPicker(ToonWidget):
 
     value_changed = Signal(str)
     activated = Signal(str)          # an option was double-clicked: take it and go
+    a11y_role = a11y.Role.Grouping
 
     COLUMNS = 2
     GAP_X, GAP_Y = 8, 9

@@ -17,7 +17,7 @@ from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import QLineEdit, QSizePolicy
 
 from utils.theme_manager import is_dark_palette
-from utils.toonkit import fonts, icons, paint
+from utils.toonkit import a11y, fonts, icons, paint
 from utils.toonkit import tokens as T
 from utils.toonkit.base import FocusRing, ToonWidget, _nearest_toon
 
@@ -35,6 +35,7 @@ class FieldKey(ToonWidget):
     until the pointer is on it."""
 
     clicked = Signal()
+    a11y_role = a11y.Role.Button
 
     def __init__(self, icon: str, tooltip: str = "", parent=None, is_dark: bool | None = None):
         super().__init__(parent, is_dark)

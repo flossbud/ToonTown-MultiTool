@@ -24,7 +24,7 @@ from PySide6.QtCore import QEvent, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPixmap, QRegion
 from PySide6.QtWidgets import QApplication, QSizePolicy, QWidget
 
-from utils.toonkit import fonts, motion, paint
+from utils.toonkit import a11y, fonts, motion, paint
 from utils.toonkit import tokens as T
 from utils.toonkit.base import FocusRing, ToonWidget, focus_chain_step, mark_focus_host
 from utils.toonkit.page import Page
@@ -52,6 +52,7 @@ class Tab:
 
 class _TabKey(ToonWidget):
     clicked = Signal()
+    a11y_role = a11y.Role.PageTab
 
     def __init__(self, tab: Tab, parent=None, is_dark: bool | None = None):
         super().__init__(parent, is_dark)
@@ -73,11 +74,19 @@ class _TabKey(ToonWidget):
     def is_on(self) -> bool:
         return self._on
 
+    def click(self) -> None:
+        self.clicked.emit()
+
+    def a11y_state(self, state) -> None:
+        state.selectable = True
+        state.selected = self._on
+
     def set_on(self, on: bool, animate: bool = False) -> None:
         on = bool(on)
         if on == self._on:
             return
         self._on = on
+        a11y.state_changed(self, selected=True)
         motion.stop(self, "w")
         if on and animate:
             # The active tab grows out to the page; its dot pops.
@@ -173,6 +182,7 @@ class _TabKey(ToonWidget):
 
 class TabColumn(ToonWidget):
     changed = Signal(str)            # the player picked another tab
+    a11y_role = a11y.Role.PageTabList
 
     def __init__(self, tabs: list[Tab], current: str | None = None, parent=None,
                  is_dark: bool | None = None):
@@ -247,6 +257,7 @@ class SheetFrame(ToonWidget):
     close_requested = Signal()
     page_changed = Signal(str)       # the player switched tab
     lip = T.LIP_SHEET
+    a11y_role = a11y.Role.Dialog
 
     def __init__(self, title: str, parent=None, is_dark: bool | None = None):
         super().__init__(parent, is_dark)
@@ -430,7 +441,11 @@ class SheetFrame(ToonWidget):
 
 
 class _Scrim(QWidget):
+    """The dimmed window behind a sheet or a popup. Its owner names it and
+    says whether a click on it does anything (a sheet's closes)."""
+
     clicked = Signal()
+    a11y_role = a11y.Role.Pane
 
     def __init__(self, parent: QWidget):
         super().__init__(parent)
@@ -519,6 +534,9 @@ class SheetHost(QWidget):
         self._shift = 0.0            # px below its resting place
         self.scrim = _Scrim(self)
         self.scrim.clicked.connect(self.close)
+        self.scrim.a11y_role = a11y.Role.Button
+        self.scrim.click = self.close
+        self.scrim.setAccessibleName("Close the sheet")
         self.scrim.set_color(T.tokens(self._dark).scrim)
         self.ghost = _Ghost(self)
         self.setFocusPolicy(Qt.NoFocus)

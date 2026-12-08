@@ -8,7 +8,7 @@ from __future__ import annotations
 from PySide6.QtCore import QEvent, QRect, QRectF, QTimer, Qt
 from PySide6.QtWidgets import QWidget
 
-from utils.toonkit import fonts, motion, paint
+from utils.toonkit import a11y, fonts, motion, paint
 from utils.toonkit import tokens as T
 from utils.toonkit.base import ToonWidget
 
@@ -21,6 +21,8 @@ HOLD_MS = 2400
 
 class Toast(ToonWidget):
     _toasts: dict = {}
+    # An alert: a screen reader reads the words out as they appear.
+    a11y_role = a11y.Role.AlertMessage
 
     def __init__(self, parent: QWidget, is_dark: bool | None = None):
         super().__init__(parent, is_dark)
@@ -61,6 +63,7 @@ class Toast(ToonWidget):
         self._place()
         self.show()
         self.raise_()
+        a11y.alert(self)
         motion.pop(self, "rise", T.MS_TOAST, self._rise_to, start=0.0, end=1.0)
         motion.ease(self, "fade", T.MS_TOAST_FADE, self._fade_to, start=self._opacity, end=1.0)
         self._timer.start(ms)

@@ -11,7 +11,7 @@ from PySide6.QtCore import QPoint, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QSizePolicy
 
-from utils.toonkit import fonts, icons, motion, paint
+from utils.toonkit import a11y, fonts, icons, motion, paint
 from utils.toonkit import tokens as T
 from utils.toonkit.base import FocusRing, ToonWidget
 
@@ -32,9 +32,11 @@ def _tone_edge(t: T.Tokens, tone: str) -> QColor | None:
 
 
 class KeyCap(ToonWidget):
-    """A 26 px cap with a 2 px lip, as wide as its text (28 at least)."""
+    """A 26 px cap with a 2 px lip, as wide as its text (28 at least).
+    Not a control: a screen reader reads it as text ("Forward: W")."""
 
     lip = T.LIP_CAP
+    a11y_role = a11y.Role.StaticText
 
     def __init__(self, text: str = "", tooltip: str = "", parent=None,
                  is_dark: bool | None = None):
@@ -46,7 +48,11 @@ class KeyCap(ToonWidget):
         self.setFocusPolicy(Qt.NoFocus)
         if tooltip:
             self.setToolTip(tooltip)
-        self.setAccessibleName(f"{tooltip}: {text}" if tooltip else text)
+        self._tip = tooltip
+        self._name()
+
+    def _name(self) -> None:
+        self.setAccessibleName(f"{self._tip}: {self._text}" if self._tip else self._text)
 
     def text(self) -> str:
         return self._text
@@ -54,6 +60,7 @@ class KeyCap(ToonWidget):
     def set_text(self, text: str) -> None:
         if text != self._text:
             self._text = text
+            self._name()
             self.updateGeometry()
             self.update()
 
@@ -101,6 +108,16 @@ class BindKey(ToonWidget):
     captured = Signal(str)
     cancelled = Signal()
     lip = T.LIP_KEY
+    # Its name says the action and the binding ("Jump: Space. Click to
+    # rebind"); busy while it waits for a key.
+    a11y_role = a11y.Role.Button
+
+    def a11y_value(self) -> str:
+        return self.shown_text()
+
+    def a11y_state(self, state) -> None:
+        if self._listening:
+            state.busy = True
 
     def __init__(self, label: str, text: str = "", reader=None, parent=None,
                  is_dark: bool | None = None):
@@ -175,6 +192,7 @@ class BindKey(ToonWidget):
         if on == self._listening:
             return
         self._listening = on
+        a11y.state_changed(self, busy=True)
         motion.stop(self, "listen")
         self._pulse = 0.0
         if on:
@@ -374,6 +392,9 @@ class Grip(ToonWidget):
     pressed = Signal(QPoint)
     moved = Signal(QPoint)
     released = Signal(QPoint)
+    # Pointer only, on purpose: the row's own Alt + Up / Down moves it from
+    # the keyboard. Named by its tooltip.
+    a11y_role = a11y.Role.Grip
 
     def __init__(self, active: bool = True, tooltip: str = "", parent=None,
                  is_dark: bool | None = None):

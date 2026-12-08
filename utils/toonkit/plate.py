@@ -12,7 +12,7 @@ from PySide6.QtCore import QPoint, QRectF, QSize, QSizeF, Qt
 from PySide6.QtGui import QColor, QImage, QPixmap
 from PySide6.QtWidgets import QSizePolicy
 
-from utils.toonkit import fonts, motion, paint
+from utils.toonkit import a11y, fonts, motion, paint
 from utils.toonkit import tokens as T
 from utils.toonkit.base import ToonWidget, device_ratio
 
@@ -26,7 +26,10 @@ PLATE_POP = motion.Keyframes([
 class Plate(ToonWidget):
     """`tone`: "page" (blue, on paper), "hero" (paper, on a game banner) or
     "danger" (red, the Keep-Alive popup). `color` overrides the tone's face;
-    its lip is then 72 % colour and 28 % black."""
+    its lip is then 72 % colour and 28 % black. A heading to a screen
+    reader."""
+
+    a11y_role = a11y.Role.Heading
 
     def __init__(self, text: str = "", px: float = 26, tone: str = "page", color=None,
                  pad=paint.PLATE_PAD, parent=None, is_dark: bool | None = None):
@@ -148,9 +151,10 @@ class Sticker(ToonWidget):
     """A 100 x 104 box holding a toon head (bottom-centred in it), a CC
     species silhouette, or the warning triangle. The widget is larger than
     the box so the tilt, the pop and the bop stay inside: place it with
-    box_origin()."""
+    box_origin(). Decoration: a screen reader is told it is a picture."""
 
     MARGIN_X, MARGIN_TOP, MARGIN_BOTTOM = 30, 34, 16
+    a11y_role = a11y.Role.Graphic
 
     def __init__(self, parent=None, is_dark: bool | None = None):
         super().__init__(parent, is_dark)
