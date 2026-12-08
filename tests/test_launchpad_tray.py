@@ -85,6 +85,19 @@ def test_menu_rows_in_order(qapp):
     assert all(not a.icon().isNull() for a in t.menu.actions() if not a.isSeparator())
 
 
+def test_the_kept_rows_are_made_in_python(qapp):
+    """The tray keeps its five rows for later (texts, triggers): each is
+    made here, so the handle cannot be dropped under it while the menu
+    lives (the toon kit's rule on Qt-made objects)."""
+    import shiboken6
+    t, _ = _tray()
+    kept = (t.launch_action, t.settings_action, t.open_action, t.toggle_action,
+            t.quit_action)
+    assert all(shiboken6.createdByPython(a) for a in kept)
+    assert [a for a in t.menu.actions() if not a.isSeparator()] == list(kept)
+    assert all(a.parent() is t.menu for a in kept)
+
+
 @pytest.mark.parametrize("action,signal", [
     ("launch_action", "launch_accounts_requested"),
     ("settings_action", "settings_requested"),
