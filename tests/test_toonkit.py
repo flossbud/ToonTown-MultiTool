@@ -2222,3 +2222,43 @@ def test_a_sheet_that_fits_is_as_tall_as_its_page_and_no_taller_than_the_window(
     assert frame.geometry().height() == full
     host.close()
     win.close()
+
+
+def test_kit_pieces_keep_their_own_paint_under_the_apps_stylesheet(qapp):
+    """The real window sets 'QWidget { background-color: ... }' on the app.
+    No kit piece may show that colour through one of its plain inner widgets."""
+    loud = QColor("#ff00ff")
+    before = qapp.styleSheet()
+    qapp.setStyleSheet("QWidget { background-color: #ff00ff; }")
+    try:
+        host = _host(qapp, 600, 900)
+        panel = tk.EditPanel("#0070f0", parent=host, is_dark=False)
+        panel.set_body(QWidget())
+        panel.set_foot_text("A foot.")
+        panel.add_foot_widget(tk.SoftKey("Done", is_dark=False))
+        panel.setGeometry(0, 0, 400, panel.height_for(400))
+        panel.show()
+        panel.open()
+        many = tk.OptionPicker([(str(i), f"Choice {i}", "A line") for i in range(8)], "1",
+                               columns=1, is_dark=False)
+        box = tk.ScrollBox(many, 200, parent=host, is_dark=False)
+        box.setGeometry(0, 300, 400, 200)
+        box.show()
+        page = tk.Page("Plate", "A line.", tabbed=False, parent=host, is_dark=False)
+        page.add(tk.Note("A note.", is_dark=False))
+        page.setGeometry(0, 520, 400, 300)
+        page.show()
+        qapp.processEvents()
+        for piece in (panel, box, page):
+            img = _render(piece)
+            hits = sum(1 for y in range(0, img.height(), 3) for x in range(0, img.width(), 3)
+                       if img.pixelColor(x, y) == loud)
+            # A grab fills what the piece leaves unpainted (round corners, its
+            # lip's margin) with the parent's colour; a covered piece is all of it.
+            assert hits < (img.width() // 3) * (img.height() // 3) * 0.25, type(piece).__name__
+        c = panel.colors()
+        assert _render(panel).pixelColor(100, 10).name() == c["edge"].name()
+        assert _render(panel).pixelColor(100, 30).name() == c["face"].name()
+        host.close()
+    finally:
+        qapp.setStyleSheet(before)
