@@ -45,6 +45,11 @@ def _key(widget, key, text=""):
         widget.event(QKeyEvent(kind, key, Qt.NoModifier, text))
 
 
+def _press(widget, key):
+    """A key press alone, for a key that closes the widget it is sent to."""
+    widget.event(QKeyEvent(QEvent.KeyPress, key, Qt.NoModifier))
+
+
 def _host(qapp, width=600, height=400):
     w = QWidget()
     w.resize(width, height)
@@ -930,7 +935,7 @@ def test_a_faded_piece_keeps_its_device_pixels(qapp, dpr):
 
 def test_a_busy_play_key_keeps_its_face_when_disabled(qapp):
     t = tk.tokens(False)
-    key = tk.SoftKey("Launching", "play", "play")
+    key = tk.SoftKey("Launching", "play", "play", is_dark=False)   # not the app's palette
     key.setEnabled(False)
     assert key._palette() == dict(face=t.off, edge=t.offd, ink=t.tx2, lip=t.offd, hover=t.off)
     key.set_busy(True)
@@ -1068,3 +1073,262 @@ def test_add_key_with_no_label_centres_its_plus(qapp, vertical):
     assert max(xs) - min(xs) <= 20 and max(ys) - min(ys) <= 20
     if not vertical:
         assert tk.AddKey("").sizeHint().width() == 43
+
+
+# ── A2: field, tag key, emblem, key menu, rows with paths and many keys ──
+def test_field_is_a_34_px_line_edit_in_the_theme(qapp, dark):
+    t = tk.tokens(dark)
+    field = tk.Field("Filter…", mono=True, is_dark=dark)
+    assert field.height() == 34 and field.placeholderText() == "Filter…"
+    assert field.accessibleName() == "Filter"
+    assert T.css(t.field) in field.styleSheet() and T.css(t.field_focus) in field.styleSheet()
+    assert field.font().family() == tk.fonts.mono(12, 400).family()
+    field.apply_theme(not dark)
+    assert field.is_dark is (not dark)
+    assert T.css(tk.tokens(not dark).field) in field.styleSheet()
+    seen = []
+    field.textChanged.connect(seen.append)
+    QTest.keyClicks(field, "api")
+    assert seen[-1] == "api"
+
+
+def test_tag_key_toggles_and_paints_its_dot(qapp):
+    host = _host(qapp)
+    key = tk.TagKey("[Input]", "#6ba8f0", label="Input", parent=host)
+    key.move(10, 10)
+    key.resize(key.sizeHint())
+    key.show()
+    assert key.text() == "[Input]" and key.label() == "Input"
+    assert key.sizeHint().height() == 24 + 2 and key.lip == 2
+    seen = []
+    key.toggled.connect(seen.append)
+    QTest.mouseClick(key, Qt.LeftButton)
+    assert seen == [True] and key.isChecked()
+    _key(key, Qt.Key_Space)
+    assert seen == [True, False] and not key.isChecked()
+    img = _render(key)
+    dots = [img.pixelColor(x, 12).name() for x in range(6, 16)]
+    assert "#6ba8f0" in dots
+    host.close()
+
+
+def test_emblem_is_a_ringed_circle_that_can_go_grey(qapp):
+    src = QImage(64, 64, QImage.Format_ARGB32_Premultiplied)
+    src.fill(QColor("#ff0000"))
+    emblem = tk.Emblem(src, is_dark=False)
+    assert (emblem.sizeHint().width(), emblem.sizeHint().height()) == (42, 42)
+    emblem.resize(emblem.sizeHint())
+    img = _render(emblem)
+    assert img.pixelColor(21, 21).name() == "#ff0000"
+    assert img.pixelColor(21, 1).name() == tk.tokens(False).kbd.name()      # the 2 px ring
+    assert img.pixelColor(0, 0).name() not in ("#ff0000", tk.tokens(False).kbd.name())
+    emblem.set_grey(True)
+    c = _render(emblem).pixelColor(21, 21)
+    assert emblem.is_grey() and c.red() == c.green() == c.blue() and c.red() < 255
+    grey = tk.emblem.greyed(src)
+    assert grey.pixelColor(5, 5).alpha() == 255
+
+
+def test_key_menu_picks_by_mouse_and_keyboard(qapp):
+    menu = tk.KeyMenu(["(none)", "Flossbud (TTR)", "Second (CC)"], current=1, min_width=180)
+    assert menu.width() >= 180 and menu.highlighted() == 1
+    assert menu.windowFlags() & Qt.Popup
+    picked, closed = [], []
+    menu.picked.connect(picked.append)
+    menu.closed.connect(lambda: closed.append(1))
+    menu.show()
+    _key(menu, Qt.Key_Down)
+    assert menu.highlighted() == 2
+    _key(menu, Qt.Key_Down)
+    assert menu.highlighted() == 2                            # stops at the end
+    _key(menu, Qt.Key_Home)
+    _press(menu, Qt.Key_Return)                               # it closes, and is gone
+    assert picked == [0] and closed == [1]
+
+    menu = tk.KeyMenu(["a", "b", "c"], current=0)
+    menu.picked.connect(picked.append)
+    menu.show()
+    QTest.mouseMove(menu, menu.item_rect(2).center().toPoint())
+    QTest.mouseClick(menu, Qt.LeftButton, pos=menu.item_rect(2).center().toPoint())
+    assert picked == [0, 2]
+    menu = tk.KeyMenu(["a", "b"], current=1)
+    menu.picked.connect(picked.append)
+    menu.show()
+    _press(menu, Qt.Key_Escape)
+    assert picked == [0, 2]                                   # Esc picks nothing
+
+
+def test_key_menu_scrolls_a_long_list_to_the_picked_item(qapp):
+    items = [f"Toon {i}" for i in range(25)]
+    menu = tk.KeyMenu(items, current=20)
+    shown = tk.KeyMenu.MAX_ITEMS
+    assert menu.height() == shown * tk.KeyMenu.ITEM_H + 2 * (tk.KeyMenu.PAD + 2) + tk.KeyMenu.LIP
+    assert 0 <= menu.item_rect(20).y() < menu.height() - tk.KeyMenu.ITEM_H
+    menu.show()
+    _key(menu, Qt.Key_Home)
+    assert menu.highlighted() == 0 and menu.item_rect(0).y() == tk.KeyMenu.PAD + 2
+    _key(menu, Qt.Key_End)
+    assert menu.highlighted() == 24 and menu.item_rect(24).bottom() <= menu.height()
+    menu.close()
+
+
+def test_drop_key_opens_the_kit_menu_under_itself(qapp):
+    host = _host(qapp)
+    key = tk.DropKey(180, parent=host)
+    key.move(20, 20)
+    key.resize(key.sizeHint())
+    key.show()
+    assert key.open_menu() is None                            # nothing to pick
+    key.addItem("(none)", None)
+    key.addItem("Flossbud (TTR)", "a")
+    seen = []
+    key.currentIndexChanged.connect(seen.append)
+    QTest.mouseClick(key, Qt.LeftButton)
+    menu = next(w for w in qapp.topLevelWidgets() if isinstance(w, tk.KeyMenu) and w.isVisible())
+    assert menu.items() == ["(none)", "Flossbud (TTR)"] and menu.is_dark is key.is_dark
+    assert menu.y() >= key.mapToGlobal(QPoint(0, key.height())).y()
+    menu.pick(1)
+    assert seen == [1] and key.currentData() == "a" and not menu.isVisible()
+    host.close()
+
+
+def test_row_boxed_description_breaks_a_path_anywhere(qapp):
+    row = tk.Row("Install folder")
+    path = "~/.var/app/com.toontownrewritten.Launcher/data/ToontownRewritten"
+    row.set_description(path, "path_ink", mono=True, boxed=True)
+    plain = tk.Row("Install folder", path)
+    _lay(qapp, row, 220)
+    _lay(qapp, plain, 220)
+    assert row.height() > plain.height() - 20
+    assert row.height_for(220) > row.height_for(460)          # it wraps, though one word
+    img = _render(row)
+    t = tk.tokens(row.is_dark)
+    assert img.pixelColor(3, row.height() - 16).name() == t.kbg.name()      # the soft box
+    row.helper_widget.setText("/opt/ttr")                     # the builders push a new path
+    assert row.description() == "/opt/ttr" and row._desc_boxed and row._desc_tone == "path_ink"
+
+
+def test_row_helper_filter_restyles_what_the_builders_push(qapp):
+    row = tk.Row("Version")
+    row.set_helper_filter(lambda text: (text.upper(), "ok_text", True))
+    row.helper_widget.setText("v1")
+    assert row.description() == "V1" and row._desc_tone == "ok_text"
+    plain = tk.Row("Compatibility runtime", None)
+    plain.helper_widget.setText(" ")
+    assert plain.description() == ""
+
+
+def test_row_keys_go_under_a_title_they_would_cut(qapp):
+    row = tk.Row("External CC log directory (advanced)", "Leave blank for auto-detection.")
+    keys = [tk.SoftKey(text, display=True) for text in ("Browse", "Clear", "Detect")]
+    for key in keys:
+        row.add_control(key)
+    assert row.controls() == keys
+    _lay(qapp, row, 460)
+    assert keys[0].x() == 0 and len({k.y() for k in keys}) == 1 and keys[0].y() > 40
+    assert keys[1].x() == keys[0].geometry().right() + 1 + 8
+    assert row.height() == row.height_for(460) >= keys[0].geometry().bottom() + 1
+    wide = tk.Row("Install folder")
+    two = [tk.SoftKey("Browse", display=True), tk.SoftKey("Auto-detect", display=True)]
+    for key in two:
+        wide.add_control(key)
+    _lay(qapp, wide, 460)
+    assert two[1].geometry().right() == 459 and two[0].y() == two[1].y() < 20    # beside it
+
+
+def test_row_gives_a_hidden_keys_room_back(qapp):
+    row = tk.Row("Compatibility runtime", "Proton 9 · default")
+    change = tk.SoftKey("Change...", display=True)
+    row.set_control(change)
+    _lay(qapp, row, 460)
+    with_key = row._text_width(460)
+    change.hide()
+    qapp.processEvents()
+    assert row._text_width(460) > with_key
+    change.show()
+    qapp.processEvents()
+    assert row._text_width(460) == with_key and change.geometry().right() == 459
+
+
+def test_wrapped_centres_its_lines(qapp):
+    text = tk.paint.Wrapped("A multitoon controller for Toontown Rewritten", tk.fonts.ui(13, 400),
+                            1.5, center=True)
+    assert text.layout(400) == 20 and text.layout(150) > 20
+    img = _canvas(420, 60)
+    p = QPainter(img)
+    text.layout(400)
+    text.draw(p, 10, 10, "#000000")
+    p.end()
+    dark_px = [x for x in range(420) if img.pixelColor(x, 20).lightness() < 128]
+    assert abs((dark_px[0] - 10) - (410 - dark_px[-1])) <= 6  # equal margins either side
+
+
+def test_the_jump_key_floats_in_blue_with_its_own_edge(qapp, dark):
+    t = tk.tokens(dark)
+    key = tk.SoftKey("3 new lines", "jump", "jump", icon="arrow_down", is_dark=dark)
+    assert key.sizeHint().height() == 28 + 3
+    c = key._palette()
+    assert (c["face"], c["edge"], c["lip"]) == (t.sel, t.jump_edge, t.jump_lip)
+    assert t.jump_edge.name() == ("#4468a8" if dark else "#ffffff")
+
+
+def test_a_closing_sheet_fades_as_one_picture(qapp, monkeypatch):
+    monkeypatch.setattr(app_motion, "_TEST_DURATION_SCALE", 1.0)
+    win = _host(qapp, 852, 830)
+    host = tk.SheetHost(win)
+    frame = _settings_frame(False)
+    host.open(frame)
+    for _ in range(40):                                       # let it rise
+        QTest.qWait(20)
+        if not tk.motion.running(host, "sheet"):
+            break
+    assert frame.isVisible() and host.ghost.isHidden()
+    host.close()
+    assert host.ghost.isVisible() and not frame.isVisible()   # the picture stands in
+    assert host.ghost.geometry() == host.sheet_rect()
+    QTest.qWait(60)
+    assert 0.0 < host.ghost.opacity() < 1.0 and host.ghost.y() > host.sheet_rect().y()
+    host.open(frame)                                          # opened again while closing
+    assert host.ghost.isHidden() and frame.isVisible() and host.is_open()
+    host.close()
+    for _ in range(40):
+        QTest.qWait(20)
+        if host.isHidden():
+            break
+    assert host.isHidden() and host.ghost.isHidden() and frame.fade() == 1.0
+    win.close()
+
+
+def test_a_sheet_closes_at_once_under_reduced_motion(qapp, monkeypatch):
+    monkeypatch.setattr(app_motion, "is_reduced", lambda: True)
+    win = _host(qapp, 852, 830)
+    host = tk.SheetHost(win)
+    host.open(_settings_frame(False))
+    host.close()
+    assert host.isHidden() and host.ghost.isHidden()
+    win.close()
+
+
+def test_a_page_sized_while_hidden_comes_up_with_the_right_scroll_range(qapp):
+    """A hidden page gets its size when its sheet is pictured (the closing
+    sheet is one grab): its rows then shrink with nobody listening."""
+    host = _host(qapp, 600, 700)
+    page = tk.Page("Games", "Where each game lives.", parent=host)
+    for i in range(4):
+        page.add(tk.Row(f"Row {i}", "A long description that wraps onto many lines when the "
+                                    "page is as narrow as an unplaced widget is."))
+    page.hide()
+    page.setGeometry(0, 0, 100, 400)                          # built before it has a place
+    host.grab()
+    tall = page.rows.height()
+    page.setGeometry(20, 20, 504, 640)                        # placed, still hidden
+    host.grab()
+    page.show()
+    for _ in range(3):
+        qapp.processEvents()
+    bar = page.scroll_area().verticalScrollBar()
+    assert tall > page.scroll_area().viewport().height()      # it did overflow when narrow
+    assert page.rows.width() == 504
+    assert page.rows.height() == page.scroll_area().viewport().height()
+    assert bar.maximum() == 0 and not page._thumb.isVisible()
+    host.close()

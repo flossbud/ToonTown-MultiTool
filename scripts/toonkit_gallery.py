@@ -384,8 +384,70 @@ def _child(out: str) -> int:
         tk.Toast.show_in(win, "Hover hints are off.", is_dark=is_dark)
         shoot(win, "sheet", is_dark)
 
+    def logs_board(is_dark: bool) -> None:
+        """The pieces the Logs, Sites and Games pages added."""
+        from PySide6.QtGui import QPixmap
+        tk.FocusRing.pointer_used()
+        b = Board(1000, 760, is_dark, paper=True)
+        b.heading("tag key (24): off, hover, on, pressed")
+        b.put("off", tk.TagKey("[Input]", T.LOG_TAG["[Input]"], label="Input", is_dark=is_dark))
+        b.put("hover", hover(tk.TagKey("[Hotkey]", T.LOG_TAG["[Hotkey]"], label="Hotkey",
+                                       is_dark=is_dark)))
+        on = tk.TagKey("[Launch]", T.LOG_TAG["[Launch]"], label="Launch", is_dark=is_dark)
+        on.set_on(True)
+        b.put("on", on)
+        b.put("pressed", down(tk.TagKey("[Profile]", T.LOG_TAG["[Profile]"], label="Profile",
+                                        is_dark=is_dark)))
+        b.put("unknown tag", tk.TagKey("[Mystery]", T.LOG_TAG_FALLBACK, label="Mystery",
+                                       is_dark=is_dark))
+        b.heading("field, the jump key, emblems")
+        b.put("empty", tk.Field("Filter…", mono=True, is_dark=is_dark), width=200)
+        typed = tk.Field("Filter…", mono=True, is_dark=is_dark)
+        typed.setText("login")
+        b.put("typed", typed, width=200)
+        b.put("jump", tk.SoftKey("3 new lines", "jump", "jump", icon="arrow_down",
+                                 is_dark=is_dark))
+        b.put("jump, pressed", down(tk.SoftKey("1 new line", "jump", "jump", icon="arrow_down",
+                                               is_dark=is_dark)))
+        b.put("emblem", tk.Emblem(QPixmap(asset_path("toonhq.png")), is_dark=is_dark))
+        grey = tk.Emblem(QPixmap(asset_path("ttrtracker.png")), is_dark=is_dark)
+        grey.set_grey(True)
+        b.put("not connected", grey)
+        b.heading("the list a drop key opens")
+        b.put("picked: 2nd", tk.KeyMenu(["(none)", "Flossbud (TTR)", "Hector Pepperoni (TTR)",
+                                         "A much longer account name (CC)"], 1, min_width=180,
+                                        is_dark=is_dark))
+        other = tk.KeyMenu(["(none)", "Flossbud (TTR)", "Hector Pepperoni (TTR)"], 0,
+                           min_width=180, is_dark=is_dark)
+        other._hot = 2
+        b.put("pointer on the 3rd", other)
+        b.heading("rows: a site, an install folder, three keys under a title")
+        site = tk.Row("ToonHQ", "Connected as flossbud · toonhq.org", is_dark=is_dark)
+        site.set_leading(tk.Emblem(QPixmap(asset_path("toonhq.png")), is_dark=is_dark))
+        site.add_control(tk.SoftKey("Disconnect", display=True, is_dark=is_dark))
+        site.add_control(tk.Switch(True, T.CATEGORY["sites"], is_dark=is_dark))
+        b.put("site", site, width=460)
+        folder = tk.Row("Install folder", is_dark=is_dark)
+        folder.set_description("~/.var/app/com.toontownrewritten.Launcher/data/ToontownRewritten",
+                               "path_ink", mono=True, boxed=True)
+        folder.add_control(tk.SoftKey("Browse", display=True, is_dark=is_dark))
+        folder.add_control(tk.SoftKey("Auto-detect", display=True, is_dark=is_dark))
+        b.put("install folder", folder, width=460)
+        b.newline()
+        missing = tk.Row("Install folder", is_dark=is_dark)
+        missing.set_description("Not found. Click Browse or Auto-detect.", "danger_text")
+        missing.add_control(tk.SoftKey("Browse", display=True, is_dark=is_dark))
+        b.put("not found", missing, width=460)
+        three = tk.Row("External CC log directory (advanced)",
+                       "Leave blank for auto-detection. Current: (auto)", is_dark=is_dark)
+        for text in ("Browse", "Clear", "Detect"):
+            three.add_control(tk.SoftKey(text, display=True, is_dark=is_dark))
+        b.put("three keys", three, width=460)
+        shoot(b, "logs-sites-games", is_dark)
+
     for dark in (False, True):
         keys_board(dark)
+        logs_board(dark)
         controls_board(dark)
         rows_board(dark)
         plates_board(dark)

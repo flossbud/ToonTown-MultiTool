@@ -63,9 +63,14 @@ class KeyMenu(ToonWidget):
                      default=0.0)
         width = max(int(min_width), round(widest) + 2 * (self.PAD + self.ITEM_PAD_X)
                     + self.TICK + 10 + 2 * T.BORDER)
-        self.resize(width, self._shown() * self.ITEM_H + 2 * (self.PAD + T.BORDER) + self.LIP)
+        self._size = QSize(width,
+                           self._shown() * self.ITEM_H + 2 * (self.PAD + T.BORDER) + self.LIP)
+        self.resize(self._size)
         self._scroll_to_hot()
         self.setAccessibleName("Choices")
+
+    def sizeHint(self) -> QSize:                       # noqa: N802
+        return QSize(self._size)
 
     # ── state ───────────────────────────────────────────────────────────
     def items(self) -> list[str]:
