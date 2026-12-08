@@ -390,6 +390,13 @@ def test_the_card_wears_the_star_of_the_main_account(sheet):
     assert sheet.side.card.is_starred()
 
 
+@pytest.mark.parametrize("dark,ink", [(False, "#0054b8"), (True, "#6ab4ff")])
+def test_a_picked_looks_name_is_the_selected_ink(sheet, dark, ink):
+    """--seld in light, #6ab4ff in dark (demo-dark.css .p-look.on)."""
+    from utils import toonkit as tk
+    assert tk.tokens(dark).sel_text.name() == ink
+
+
 def test_the_card_follows_the_theme(sheet):
     sheet.apply_theme(True)
     assert sheet.side.card._is_dark is True

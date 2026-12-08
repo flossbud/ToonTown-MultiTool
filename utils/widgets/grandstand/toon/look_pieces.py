@@ -253,7 +253,7 @@ class LookSwatch(_Pressable):
         paint_look_panel(p, tile, LOOK_R, self.entry, fill_fallback=t.kbg,
                          pattern_opacity=0.4)
         p.setFont(_label_font())
-        p.setPen(t.seld if self._on else t.tx2)
+        p.setPen(t.sel_text if self._on else t.tx2)
         text_rect = QRectF(0, LOOK_H + LABEL_GAP, self.width(), _label_h())
         text = p.fontMetrics().elidedText(self.name, Qt.ElideRight, self.width())
         p.drawText(text_rect, Qt.AlignHCenter | Qt.AlignTop, text)
@@ -615,7 +615,7 @@ class PoseTile(_Pressable):
             p.drawPixmap(QPointF(inner.center().x() - w / 2, inner.center().y() - h / 2), art)
             p.restore()
         p.setFont(_label_font())
-        p.setPen(t.seld if self._on else t.tx2)
+        p.setPen(t.sel_text if self._on else t.tx2)
         text = p.fontMetrics().elidedText(self.label, Qt.ElideRight, self.width())
         p.drawText(QRectF(0, side + LABEL_GAP, self.width(), _label_h()),
                    Qt.AlignHCenter | Qt.AlignTop, text)
