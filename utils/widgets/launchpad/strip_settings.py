@@ -1,6 +1,6 @@
 """What the Float strips settings and the Instant action switch do, apart
-from how they look. The Settings sheet (settings_sheet.py) and the toon
-Settings sheet (settings_toon.py) both build their rows on it.
+from how they look. The Settings sheet (settings_toon.py) builds its rows
+on it.
 
 The surface is a QObject that provides:
 

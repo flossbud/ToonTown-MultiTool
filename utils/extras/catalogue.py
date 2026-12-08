@@ -9,8 +9,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-# Where each extra lives in the launchpad's Settings sheet (the card titles
-# in utils/widgets/launchpad/settings_sheet.py).
+# Where each extra lives in the launchpad's Settings, as the chooser's
+# footer names it.
 FEATURES = "Features"
 GAME_WINDOWS = "Game windows"
 INTEGRATIONS = "Integrations"

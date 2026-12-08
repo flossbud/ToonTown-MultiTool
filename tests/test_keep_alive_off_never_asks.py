@@ -20,7 +20,7 @@ from PySide6.QtWidgets import QDialog
 from utils.settings_keys import KEEP_ALIVE_CONSENT_ACKNOWLEDGED, KEEP_ALIVE_ENABLED
 
 # Shared helpers and fixtures of the suites these surfaces already have.
-from tests.test_launchpad_settings_sheet import _Settings, _sheet, quiet  # noqa: F401
+from tests.settings_fakes import FakeSettings as _Settings, quiet  # noqa: F401
 from tests.test_settings_rows import _page
 from tests.test_strips_controller import click, model, rig, settle  # noqa: F401
 from tests.toon_session_harness import KEEP_ALIVE_ON, Rig
@@ -79,8 +79,9 @@ def test_turning_it_on_still_asks(qapp, quiet, monkeypatch, asked):
 
 def test_the_settings_sheet_switch_turns_off_without_asking(
         qapp, quiet, monkeypatch, asked):
+    from utils.widgets.launchpad.settings_toon import ToonSettingsSheet
     sm = _Settings({KEEP_ALIVE_ENABLED: True, KEEP_ALIVE_CONSENT_ACKNOWLEDGED: True})
-    s = _sheet(sm)
+    s = ToonSettingsSheet(sm, is_dark=False)
     switch = s.keep_alive_row().control_widget
     assert switch.isChecked()
     QTest.mouseClick(switch, Qt.LeftButton)
