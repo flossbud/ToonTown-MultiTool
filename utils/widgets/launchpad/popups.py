@@ -99,13 +99,14 @@ def confirm_xdotool(parent: QWidget | None) -> bool:
 
 
 CLEAR_TITLE = "Clear stored credentials?"
+# What clearing leaves (CredentialsManager.clear_passwords); the classic
+# window's dialog says the same.
+CLEAR_KEEPS = ("Your accounts stay in the list. You will need to enter each password again "
+               "before launching.")
 CLEAR_BODY = (
     P.text("This deletes every saved Toontown Rewritten and Corporate Clash password from "
            "your system keyring. It can’t be undone."),
-    # The design says the accounts stay in the list. Here they do not:
-    # clearing takes the accounts with their passwords, and stops any launch.
-    P.fine("Your accounts leave the list with them. You will need to add each one again "
-           "before launching."),
+    P.fine(CLEAR_KEEPS),
 )
 CLEARED_TOAST = "Stored credentials cleared."
 

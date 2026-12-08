@@ -1,5 +1,6 @@
 """Preserved external API: update_dot_state (id-keyed, off-page/out-of-range
-safe, repaint-on-flip), clear_all_credentials (tears down off-page slots),
+safe, repaint-on-flip), clear_all_credentials (cancels sign-ins, keeps
+games and accounts),
 and shutdown (cleans transient resources without killing running games)."""
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -28,7 +29,7 @@ def _tab(qapp, n):
     cred.keyring_available = True
     cred.keyring_probe_pending = False
     cred.get_accounts_metadata.return_value = [_meta(f"t{i}") for i in range(n)]
-    cred.clear_all.return_value = []
+    cred.clear_passwords.return_value = []
     sm = MagicMock()
     sm.get.return_value = None
     tab = LaunchTab(cred_manager=cred, settings_manager=sm)
@@ -86,18 +87,62 @@ def test_update_dot_state_repaints_on_flip(qapp):
     assert dot._color.name().lower() == "#e8a838"  # re-applied warn color
 
 
-def test_clear_all_credentials_tears_down_offpage_slots(qapp):
+def test_clear_all_credentials_leaves_a_running_game_alone(qapp):
+    """Off the visible page too: a game that is up keeps its launcher, its
+    window wait and its state; only the logins go."""
     tab = _tab(qapp, 6)
     killed, cancelled = [], []
-    tab._slots["ttr"]["t5"].launcher = SimpleNamespace(
-        is_running=lambda: True, kill=lambda: killed.append("t5"))
-    tab._slots["ttr"]["t5"].worker = SimpleNamespace(cancel=lambda: cancelled.append("t5"))
-    tab._slots["ttr"]["t5"].loading_timer = _FakeTimer()
-    tab.cred_manager.get_accounts_metadata.return_value = []
+    slot = tab._slots["ttr"]["t5"]
+    launcher = SimpleNamespace(is_running=lambda: True, kill=lambda: killed.append("t5"))
+    slot.launcher = launcher
+    slot.worker = SimpleNamespace(cancel=lambda: cancelled.append("t5"))
+    slot.loading_timer = timer = _FakeTimer()
+    slot.state = "loading"
+    tab._loading["ttr"] = ["t5"]
     tab.clear_all_credentials()
-    assert killed == ["t5"]
+    tab.cred_manager.clear_passwords.assert_called_once_with()
+    tab.cred_manager.clear_all.assert_not_called()
+    assert killed == [] and cancelled == []
+    assert slot.launcher is launcher and slot.loading_timer is timer
+    assert tab._loading["ttr"] == ["t5"] and slot.state == "loading"
+
+
+def test_clear_all_credentials_cancels_a_sign_in_under_way(qapp):
+    """Off the visible page too: the sign-in would go on with the login
+    just cleared, so it stops and the card is idle again."""
+    tab = _tab(qapp, 6)
+    cancelled = []
+    slot = tab._slots["ttr"]["t5"]
+    slot.worker = SimpleNamespace(cancel=lambda: cancelled.append("t5"))
+    slot.launcher = SimpleNamespace(is_running=lambda: False, kill=lambda: None)
+    slot.state = "logging_in"
+    tab.clear_all_credentials()
     assert cancelled == ["t5"]
-    assert tab._loading["ttr"] == []
+    assert slot.worker is None and slot.launcher is None
+    assert slot.state == "idle"
+
+
+def test_clear_all_credentials_lets_a_signed_in_game_start(qapp):
+    """Past the sign-in (game files being checked, the game starting) the
+    server's token is already in hand: the game is not stopped."""
+    tab = _tab(qapp, 2)
+    cancelled = []
+    slot = tab._slots["ttr"]["t1"]
+    launcher = SimpleNamespace(is_running=lambda: False, kill=lambda: None)
+    slot.worker = SimpleNamespace(cancel=lambda: cancelled.append("t1"))
+    slot.launcher = launcher
+    slot.state = "launching"
+    tab.clear_all_credentials()
+    assert cancelled == [] and slot.launcher is launcher and slot.state == "launching"
+
+
+def test_clear_all_credentials_drops_party_accounts_waiting_their_turn(qapp):
+    tab = _tab(qapp, 3)
+    timer = _FakeTimer()
+    tab._party_timers.append(timer)
+    tab._party_pending.update({("ttr", "t1"), ("ttr", "t2")})
+    tab.clear_all_credentials()
+    assert tab._party_timers == [] and tab._party_pending == set()
 
 
 def test_shutdown_cleans_transient_but_does_not_kill_games(qapp):
