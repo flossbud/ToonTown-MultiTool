@@ -694,6 +694,30 @@ def test_fetch_runs_off_the_gui_thread_and_applies_on_it(make, monkeypatch, qapp
     assert rig.session._fetch_inflight == set()
 
 
+def test_a_fetch_is_out_of_flight_before_its_answer_lands(make, monkeypatch, qapp):
+    """The worker drops its in-flight mark before it sends the answer, so a
+    fetch asked for once the answer has landed is never taken for this one
+    and dropped. A slow discard (a loaded machine) made the old order fail
+    the test above about one run in many."""
+    import services.toon_session as mod
+
+    class SlowSet(set):
+        def discard(self, item):
+            time.sleep(0.2)
+            super().discard(item)
+
+    monkeypatch.setattr(mod, "get_toon_names_by_slot", lambda count, wids: (
+        ["Flossbud"], [""], ["#4a8fe7"], [1], [2], [3], [4], [None]))
+    rig = make(windows=["a"])
+    rig.session._fetch_inflight = SlowSet()
+    landed = []
+    rig.session.toon_changed.connect(
+        lambda wid: landed.append(set(rig.session._fetch_inflight)))
+    rig.session._fetch_toon_data()
+    assert pump(qapp, lambda: bool(landed))
+    assert landed[0] == set()
+
+
 def test_no_fetch_when_the_companion_apis_are_switched_off(make, monkeypatch):
     import services.toon_session as mod
     monkeypatch.setattr(mod, "get_toon_names_by_slot",
