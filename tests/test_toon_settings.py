@@ -518,6 +518,59 @@ def test_a_dragged_strip_size_shows_as_custom_until_a_preset_or_reset(qapp, quie
     assert s._size_row.description() == s.SIZE_HELP
 
 
+@pytest.fixture
+def screen(monkeypatch):
+    """Pins the primary screen's logical height the strip size rule reads."""
+    from utils import ui_scale
+
+    def pin(height):
+        monkeypatch.setattr(ui_scale, "primary_screen_logical_height",
+                            lambda environ=None: height)
+    pin(1080)
+    return pin
+
+
+def test_strip_size_shows_the_size_in_use_nobody_chose(qapp, quiet, screen):
+    """G3b: on a small screen a stored Medium nobody chose is Small, and the
+    row says so; a chosen Medium stays Medium."""
+    screen(956)
+    s = _opened(qapp, _Settings({sk.FLOAT_STRIP_SIZE: "medium"}))
+    assert s._strip_size.currentIndex() == 0                       # Small
+    s = _opened(qapp, _Settings({sk.FLOAT_STRIP_SIZE: "medium",
+                                 sk.FLOAT_STRIP_SIZE_CHOSEN: True}))
+    assert s._strip_size.currentIndex() == 1                       # Medium
+    screen(1080)
+    s = _opened(qapp, _Settings())
+    assert s._strip_size.currentIndex() == 1
+
+
+def test_picking_a_strip_size_marks_it_chosen(qapp, quiet, screen):
+    screen(956)
+    sm = _Settings({sk.FLOAT_STRIP_SIZE: "medium"})
+    s = _opened(qapp, sm)
+    s.set_tab("strips")
+    qapp.processEvents()
+    assert s._strip_size.currentIndex() == 0
+    QTest.mouseClick(s._strip_size.keys()[1], Qt.LeftButton)       # Medium, on purpose
+    assert sm.data[sk.FLOAT_STRIP_SIZE] == "medium"
+    assert sm.data[sk.FLOAT_STRIP_SIZE_CHOSEN] is True
+    assert s._strip_size.currentIndex() == 1
+    # The size first, then the mark: between the two the size in use is
+    # still the screen's, never the stored one.
+    keys = [k for k, _v in sm.order]
+    assert keys.index(sk.FLOAT_STRIP_SIZE) < keys.index(sk.FLOAT_STRIP_SIZE_CHOSEN)
+
+
+def test_the_strip_size_row_follows_another_primary_screen(qapp, quiet, screen):
+    screen(956)
+    s = _opened(qapp, _Settings())
+    assert s._strip_size.currentIndex() == 0
+    screen(1440)
+    qapp.primaryScreenChanged.emit(qapp.primaryScreen())
+    qapp.processEvents()
+    assert s._strip_size.currentIndex() == 1
+
+
 def test_opacity_is_a_sub_option_shown_only_with_a_solid_background(qapp, quiet, monkeypatch):
     from utils.strips import backdrop
     monkeypatch.setattr(backdrop, "available", lambda: ["none", "shadow", "solid"])

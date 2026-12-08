@@ -105,22 +105,38 @@ def test_a_new_size_reaches_placed_strips_where_they_stand(qapp):
 
 # -- the controller ------------------------------------------------------------
 
-def test_strips_are_medium_unless_told_otherwise(rig):
+@pytest.fixture
+def screen(monkeypatch):
+    """Pins the primary screen's logical height the size rule goes by."""
+    def pin(height):
+        monkeypatch.setattr(ui_scale, "primary_screen_logical_height",
+                            lambda environ=None: height)
+    pin(1080)
+    return pin
+
+
+def test_strips_are_medium_without_settings_and_by_the_screen_with_nothing_chosen(rig, screen):
+    """G3b: Medium was the size for everyone; a size nobody chose now
+    follows the screen (tests/test_strips_size_default.py has the rule)."""
     _session, controller, _rects = rig(size=None)                  # no settings at all
     assert controller.follower.size() == "medium"
     assert controller.follower.surface("101").strip.scale() == 1.25
     _session, controller, _rects = rig(settings=Settings(), size=None)   # nothing stored
     assert controller.follower.surface("101").strip.scale() == 1.25
+    screen(956)
+    _session, controller, _rects = rig(settings=Settings(), size=None)
+    assert controller.follower.surface("101").strip.scale() == 1.0
 
 
 @pytest.mark.parametrize("size,factor", SIZES)
-def test_size_comes_from_settings(rig, size, factor):
-    settings = Settings(**{sk.FLOAT_STRIP_SIZE: size})
+def test_a_chosen_size_comes_from_settings_on_any_screen(rig, screen, size, factor):
+    screen(956)
+    settings = Settings(**{sk.FLOAT_STRIP_SIZE: size, sk.FLOAT_STRIP_SIZE_CHOSEN: True})
     _session, controller, _rects = rig(settings=settings, size=None)
     assert [s.strip.scale() for s in controller.follower.surfaces().values()] == [factor] * 4
 
 
-def test_a_size_change_applies_live_to_every_strip_and_its_counters(rig):
+def test_a_size_change_applies_live_to_every_strip_and_its_counters(rig, screen):
     settings = Settings(**{sk.FLOAT_STRIP_SIZE: "small"})
     _session, controller, _rects = rig(settings=settings, size=None)
     pops = controller.popovers
@@ -148,9 +164,9 @@ def test_a_size_change_applies_live_to_every_strip_and_its_counters(rig):
     settings.set("something_else", "small")
     settle()
     assert controller.follower.size() == "large"
-    settings.set(sk.FLOAT_STRIP_SIZE, "not a size")    # falls back to the default
+    settings.set(sk.FLOAT_STRIP_SIZE, "not a size")    # falls back to the screen's default
     settle()
-    assert controller.follower.size() == "medium"
+    assert controller.follower.size() == "medium"         # a 1080 screen
 
 
 def _on_screen(pops, wid):
