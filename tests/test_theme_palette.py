@@ -35,14 +35,15 @@ def test_dark_palette_segment_active_matches_v203():
     assert c["segment_active"] == "#56c856"
 
 
-def test_dark_palette_full_ui_tokens_paired_with_white_text():
-    """New Full UI tokens (no v2.0.3 equivalent) must clear AA against
-    text_on_accent = white in dark mode."""
+def test_dark_palette_full_ui_tokens():
     c = get_theme_colors(is_dark=True)
     assert c["status_dot_active"] == "#56c856"   # matches segment_active
     assert c["status_dot_idle"] == "#555555"     # matches border_light
-    assert c["game_pill_ttr"] == "#7e57c2"       # ~4.6:1 with white (AA)
-    assert c["game_pill_cc"] == "#0077ff"        # matches accent_blue_btn
+    # The games' brand colours, in both themes since 0656d93c (they were
+    # violet / blue). About 3:1 with white: fine for the card accent they
+    # colour now, short of AA for small white text on them.
+    assert c["game_pill_ttr"] == "#4A8FE7"
+    assert c["game_pill_cc"] == "#F26D21"
 
 
 def test_light_palette_uses_cool_slate_bg():
@@ -89,8 +90,8 @@ def test_light_palette_decorative_greens_remain_vibrant():
 def test_light_palette_includes_full_ui_tokens():
     c = get_theme_colors(is_dark=False)
     assert c["status_dot_idle"] == "#cbd5e1"
-    assert c["game_pill_ttr"] == "#7c3aed"
-    assert c["game_pill_cc"] == "#2563eb"
+    assert c["game_pill_ttr"] == "#4A8FE7"   # brand blue (0656d93c)
+    assert c["game_pill_cc"] == "#F26D21"    # brand orange (0656d93c)
 
 
 def test_text_on_accent_present_in_both_palettes():
