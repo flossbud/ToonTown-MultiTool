@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QHBoxLayout, QLabel, QScrollArea, QToolButton, QWidget,
@@ -46,6 +46,7 @@ from utils.widgets.launchpad.material import (
     GLOW_PAD, GroupCard, PlainCard, SecondaryButton, SheetRow, SheetSegmented,
     SheetSlider, SheetToggle, note_label, sheet_palette, sheet_stack,
 )
+from utils.widgets.launchpad.strip_settings import StripSettingsLogic
 from utils.widgets.settings_rows import SettingsRows
 
 IDENTITY = "#3da343"
@@ -221,7 +222,7 @@ class _Chip(QToolButton):
             f" border-color: #3399ff; color: {on_text}; }}")
 
 
-class SettingsSheet(QWidget):
+class SettingsSheet(StripSettingsLogic, QWidget):
     """Content widget for the sheet host:
     host.open(sheet, sheet.IDENTITY, sheet.TITLE, sheet.sub())."""
 
@@ -328,60 +329,8 @@ class SettingsSheet(QWidget):
         if row is not None and w is not None:
             w.ensureWidgetVisible(row, 0, 40)
 
-    # -- Float strips: the size --
-
-    SIZE_LABELS = ("Small", "Medium", "Large")
-    SIZE_HELP = "How large the strips are on the game window."
-    SIZE_HELP_CUSTOM = ("Custom: {pct} %, dragged on a strip's corner."
-                        " Pick a size to replace it.")
-    RESET_HELP = "Every strip back to top centre, at the size picked above."
+    # The Float strips and Instant action logic is StripSettingsLogic's.
     _strip_setting = Signal(str)
-
-    def _custom_size(self):
-        return sk.normalize_float_strip_size_custom(self._sm.get(sk.FLOAT_STRIP_SIZE_CUSTOM))
-
-    def _sync_size_row(self) -> None:
-        """Small / Medium / Large, and a fourth, Custom, selected while a
-        size dragged on a strip is in force."""
-        custom = self._custom_size()
-        labels = list(self.SIZE_LABELS) + (["Custom"] if custom is not None else [])
-        preset = sk.normalize_float_strip_size(self._sm.get(sk.FLOAT_STRIP_SIZE))
-        index = 3 if custom is not None else sk.FLOAT_STRIP_SIZE_VALUES.index(preset)
-        if self._strip_size.options() != labels:
-            self._strip_size.set_options(labels, index)
-        else:
-            self._strip_size.setCurrentIndex(index)
-        helper = self._size_row.helper_widget
-        if helper is not None:
-            helper.setText(self.SIZE_HELP if custom is None else
-                           self.SIZE_HELP_CUSTOM.format(pct=int(round(custom * 100))))
-
-    def _pick_size(self, index: int) -> None:
-        if index >= len(sk.FLOAT_STRIP_SIZE_VALUES):
-            return                                  # Custom: it already is
-        self._sm.set(sk.FLOAT_STRIP_SIZE, sk.FLOAT_STRIP_SIZE_VALUES[index])
-        if self._custom_size() is not None:
-            self._sm.set(sk.FLOAT_STRIP_SIZE_CUSTOM, None)   # a preset replaces it
-        self._sync_size_row()
-
-    def _reset_strips_clicked(self) -> None:
-        """Every seat's strip back to top centre, at the size in Settings."""
-        self._sm.set(sk.FLOAT_STRIP_PLACES, {})
-        self._sm.set(sk.FLOAT_STRIP_SIZE_CUSTOM, None)
-        self._sync_size_row()
-
-    def _on_strip_setting(self, key, _value) -> None:
-        if key in (sk.FLOAT_STRIP_SIZE, sk.FLOAT_STRIP_SIZE_CUSTOM,
-                   sk.INSTANT_ACTION_ENABLED):
-            self._strip_setting.emit(key)     # to this thread before touching widgets
-
-    # -- Features: Instant action (the launchpad's own; the classic window
-    # has no Instant action) --
-
-    INSTANT_ACTION_ACCENT = "#2ec4c6"
-    INSTANT_ACTION_HELP = ("Each toon's bolt button on its strip sends the Perform "
-                           "Action key as a quick tap, never held. Toontown "
-                           "Rewritten only.")
 
     def _add_instant_action(self, card) -> None:
         card.add_row(self._caption("Instant action"))
@@ -393,87 +342,25 @@ class SettingsSheet(QWidget):
         self._instant_row = row
         card.add_row(row)
 
-    def _instant_action_on(self) -> bool:
-        return bool(self._sm.get(sk.INSTANT_ACTION_ENABLED, sk.INSTANT_ACTION_ENABLED_DEFAULT))
-
-    def _wire_instant_toggle(self, toggle) -> None:
-        """Make `toggle` (isChecked, setChecked, toggled) the Instant action
-        switch: it writes the setting, and follows it when it changes
-        elsewhere (_sync_instant_action)."""
-        toggle.setObjectName("instant_action_switch")
-        toggle.toggled.connect(lambda v: self._sm.set(sk.INSTANT_ACTION_ENABLED, bool(v)))
-        self._instant_toggle = toggle
-
-    def _sync_instant_action(self) -> None:
-        on = self._instant_action_on()
-        toggle = getattr(self, "_instant_toggle", None)
-        if toggle is not None and toggle.isChecked() != on:
-            toggle.setChecked(on)
-
-    # -- Float strips: the background behind the strips --
-
-    BACKDROP_LABELS = {"none": "None", "shadow": "Shadow", "solid": "Solid", "blur": "Blur"}
-    # While the opacity slider is dragged the strips follow it, through the
-    # setting, at most this often (each set writes settings.json).
-    BACKDROP_PREVIEW_MS = 80
-
     def _backdrop_rows(self):
-        """'Strip background' (the choices this platform can draw: a fourth,
-        Blur, shows only where backdrop.available() has it) and the solid
-        bar's opacity, a row shown only while Solid is picked."""
-        from utils.strips import backdrop
-        self._backdrop_values = list(backdrop.available())
-        row = SheetRow("Strip background", "What is drawn behind each strip's buttons.",
-                       is_dark=self._is_dark)
-        self._strip_backdrop = SheetSegmented(
-            [self.BACKDROP_LABELS[v] for v in self._backdrop_values], STRIPS[0],
-            is_dark=self._is_dark)
-        current = backdrop.normalize(self._sm.get(sk.FLOAT_STRIP_BACKDROP))
-        self._strip_backdrop.setCurrentIndex(self._backdrop_values.index(current))
+        """'Strip background' and the solid bar's opacity, a row shown only
+        while Solid is picked."""
+        labels, index, opacity = self._backdrop_state()
+        row = SheetRow(self.BACKDROP_TITLE, self.BACKDROP_HELP, is_dark=self._is_dark)
+        self._strip_backdrop = SheetSegmented(labels, STRIPS[0], is_dark=self._is_dark)
+        self._strip_backdrop.setCurrentIndex(index)
         self._strip_backdrop.index_changed.connect(self._pick_backdrop)
         row.set_control(self._strip_backdrop)
-        opacity_row = SheetRow("Background opacity",
-                               "How much of the game shows through the bar.",
-                               is_dark=self._is_dark)
+        opacity_row = SheetRow(self.OPACITY_TITLE, self.OPACITY_HELP, is_dark=self._is_dark)
         self._backdrop_opacity = SheetSlider(
-            sk.normalize_float_strip_backdrop_opacity(self._sm.get(
-                sk.FLOAT_STRIP_BACKDROP_OPACITY, sk.FLOAT_STRIP_BACKDROP_OPACITY_DEFAULT)),
-            sk.FLOAT_STRIP_BACKDROP_OPACITY_MIN, sk.FLOAT_STRIP_BACKDROP_OPACITY_MAX,
+            opacity, sk.FLOAT_STRIP_BACKDROP_OPACITY_MIN, sk.FLOAT_STRIP_BACKDROP_OPACITY_MAX,
             step=5, accent=STRIPS[0], is_dark=self._is_dark)
-        self._backdrop_opacity.setAccessibleName("Background opacity")
+        self._backdrop_opacity.setAccessibleName(self.OPACITY_TITLE)
         self._backdrop_opacity.value_changed.connect(self._preview_backdrop_opacity)
         self._backdrop_opacity.value_committed.connect(self._commit_backdrop_opacity)
         opacity_row.set_control(self._backdrop_opacity)
         self._backdrop_opacity_row = opacity_row
-        self._opacity_pending = None
-        self._opacity_timer = QTimer(self)
-        self._opacity_timer.setSingleShot(True)
-        self._opacity_timer.setInterval(self.BACKDROP_PREVIEW_MS)
-        self._opacity_timer.timeout.connect(self._flush_backdrop_opacity)
         return row, opacity_row
-
-    def _pick_backdrop(self, index: int) -> None:
-        self._sm.set(sk.FLOAT_STRIP_BACKDROP, self._backdrop_values[index])
-        self._sync_backdrop_rows()
-
-    def _sync_backdrop_rows(self) -> None:
-        solid = self._backdrop_values[self._strip_backdrop.currentIndex()] == "solid"
-        self._backdrop_opacity_row.setVisible(solid)
-
-    def _preview_backdrop_opacity(self, value: int) -> None:
-        self._opacity_pending = int(value)
-        if not self._opacity_timer.isActive():
-            self._opacity_timer.start()
-
-    def _flush_backdrop_opacity(self) -> None:
-        value, self._opacity_pending = self._opacity_pending, None
-        if value is not None and self._sm.get(sk.FLOAT_STRIP_BACKDROP_OPACITY) != value:
-            self._sm.set(sk.FLOAT_STRIP_BACKDROP_OPACITY, value)
-
-    def _commit_backdrop_opacity(self, value: int) -> None:
-        self._opacity_timer.stop()
-        self._opacity_pending = int(value)
-        self._flush_backdrop_opacity()
 
     def apply_theme(self, is_dark: bool) -> None:
         self._is_dark = bool(is_dark)
@@ -589,15 +476,13 @@ class SettingsSheet(QWidget):
         # Float strips (the three new keys)
         strips = GroupCard(STRIPS[0], STRIPS[1], make_strip_icon(15, white),
                            is_dark=self._is_dark)
-        style_row = SheetRow("Strip style", "How the strip on each game window is drawn.",
-                             is_dark=self._is_dark)
-        self._strip_style = SheetSegmented(["Neon", "Flat"], STRIPS[0], is_dark=self._is_dark)
-        current = sk.normalize_float_strip_style(self._sm.get(sk.FLOAT_STRIP_STYLE))
-        self._strip_style.setCurrentIndex(sk.FLOAT_STRIP_STYLE_VALUES.index(current))
-        self._strip_style.index_changed.connect(
-            lambda i: self._sm.set(sk.FLOAT_STRIP_STYLE, sk.FLOAT_STRIP_STYLE_VALUES[i]))
+        style_row = SheetRow(self.STYLE_TITLE, self.STYLE_HELP, is_dark=self._is_dark)
+        self._strip_style = SheetSegmented(list(self.STYLE_LABELS), STRIPS[0],
+                                           is_dark=self._is_dark)
+        self._strip_style.setCurrentIndex(self._strip_style_index())
+        self._strip_style.index_changed.connect(self._pick_strip_style)
         style_row.set_control(self._strip_style)
-        size_row = SheetRow("Strip size", self.SIZE_HELP, is_dark=self._is_dark)
+        size_row = SheetRow(self.SIZE_TITLE, self.SIZE_HELP, is_dark=self._is_dark)
         self._strip_size = SheetSegmented(list(self.SIZE_LABELS), STRIPS[0],
                                           is_dark=self._is_dark)
         self._strip_size.index_changed.connect(self._pick_size)
@@ -605,36 +490,22 @@ class SettingsSheet(QWidget):
         self._size_row = size_row
         self._sync_size_row()
         backdrop_row, opacity_row = self._backdrop_rows()
-        reset_row = SheetRow("Reset strips", self.RESET_HELP, is_dark=self._is_dark)
+        reset_row = SheetRow(self.RESET_TITLE, self.RESET_HELP, is_dark=self._is_dark)
         self._reset_strips = SecondaryButton("Reset", is_dark=self._is_dark)
         self._reset_strips.clicked.connect(self._reset_strips_clicked)
         reset_row.set_control(self._reset_strips)
-        hide_row = SheetRow("Hide this window once toons are up",
-                            "Bring it back from the home block or the tray icon.",
-                            is_dark=self._is_dark)
-        self._hide_toggle = SheetToggle(
-            bool(self._sm.get(sk.HIDE_WINDOW_WHEN_TOONS_UP,
-                              sk.HIDE_WINDOW_WHEN_TOONS_UP_DEFAULT)),
-            STRIPS[0], is_dark=self._is_dark)
-        self._hide_toggle.toggled.connect(
-            lambda v: self._sm.set(sk.HIDE_WINDOW_WHEN_TOONS_UP, bool(v)))
+        hide_row = SheetRow(self.HIDE_TITLE, self.HIDE_HELP, is_dark=self._is_dark)
+        self._hide_toggle = SheetToggle(self._hide_window_on(), STRIPS[0],
+                                        is_dark=self._is_dark)
+        self._hide_toggle.toggled.connect(self._set_hide_window)
         hide_row.set_control(self._hide_toggle)
-        tray_row = SheetRow("Tray icon",
-                            "Keeps MultiTool reachable when every strip is covered.",
-                            is_dark=self._is_dark)
-        self._tray_toggle = SheetToggle(
-            bool(self._sm.get(sk.TRAY_ICON, sk.TRAY_ICON_DEFAULT)), STRIPS[0],
-            is_dark=self._is_dark)
-        self._tray_toggle.toggled.connect(lambda v: self._sm.set(sk.TRAY_ICON, bool(v)))
+        tray_row = SheetRow(self.TRAY_TITLE, self.TRAY_HELP, is_dark=self._is_dark)
+        self._tray_toggle = SheetToggle(self._tray_on(), STRIPS[0], is_dark=self._is_dark)
+        self._tray_toggle.toggled.connect(self._set_tray)
         tray_row.set_control(self._tray_toggle)
         self._strip_rows = [style_row, size_row, backdrop_row, opacity_row,
                             reset_row, hide_row, tray_row]
-        # A strip resized by its corner handle while this is open: Strip
-        # size shows Custom at once.
-        self._strip_setting.connect(
-            lambda key: self._sync_instant_action() if key == sk.INSTANT_ACTION_ENABLED
-            else self._sync_size_row())
-        self._sm.on_change(self._on_strip_setting)
+        self._watch_strip_settings()
         for row in self._strip_rows:
             strips.add_row(row)
         self._sync_backdrop_rows()

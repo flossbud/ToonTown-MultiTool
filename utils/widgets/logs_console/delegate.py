@@ -37,12 +37,21 @@ def _mono(weight=QFont.Normal) -> QFont:
 
 
 class LogLineDelegate(QStyledItemDelegate):
+    """A surface in another look subclasses this: the metrics below, and
+    _tokens / _fonts, are what it changes."""
+
+    LINE_H = LINE_H
+    PAD_V = PAD_V
+    PAD_H = PAD_H
+    GAP = GAP
+    RADIUS = RADIUS
+    COPIED_LABEL = "copied ✓"
+
     def __init__(self, view):
         super().__init__(view)
         self._view = view
-        self._t = get_logs_tokens(True)
-        self._font = _mono()
-        self._font_tag = _mono(QFont.DemiBold)
+        self._t = self._tokens(True)
+        self._font, self._font_tag = self._fonts()
         self._fm = QFontMetricsF(self._font)
         self._fm_tag = QFontMetricsF(self._font_tag)
         self._copied: QPersistentModelIndex | None = None
@@ -54,9 +63,18 @@ class LogLineDelegate(QStyledItemDelegate):
         # heights, so value collisions are harmless.
         self._heights: dict[tuple, int] = {}
 
+    # ── the look ─────────────────────────────────────────────────────────
+    def _tokens(self, is_dark: bool) -> dict:
+        """ts, hover_row, copy_glyph, copied, levels, tags, tag_fallback."""
+        return get_logs_tokens(is_dark)
+
+    def _fonts(self) -> tuple[QFont, QFont]:
+        """The line's face and the tag's."""
+        return _mono(), _mono(QFont.DemiBold)
+
     # ── theme / state ────────────────────────────────────────────────────
     def apply_theme(self, is_dark: bool) -> None:
-        self._t = get_logs_tokens(is_dark)
+        self._t = self._tokens(is_dark)
         self._copy_icon = make_copy_icon(COPY_ICON,
                                          _qcolor_from_rgba(self._t["copy_glyph"]))
         self._view.viewport().update()
@@ -76,9 +94,9 @@ class LogLineDelegate(QStyledItemDelegate):
 
     # ── geometry ─────────────────────────────────────────────────────────
     def _prefix_w(self, line) -> float:
-        w = self._fm.horizontalAdvance(line.time.strftime("%H:%M:%S")) + GAP
+        w = self._fm.horizontalAdvance(line.time.strftime("%H:%M:%S")) + self.GAP
         if line.tag:
-            w += self._fm_tag.horizontalAdvance(line.tag) + GAP
+            w += self._fm_tag.horizontalAdvance(line.tag) + self.GAP
         return w
 
     def _msg_w(self, line, avail_w: float) -> float:
@@ -86,7 +104,7 @@ class LogLineDelegate(QStyledItemDelegate):
         prefix before it, copy reserve + right pad after it. Single source
         of truth — sizeHint and paint MUST both use this or wrap counts
         drift and rows grow dead space."""
-        return avail_w - 2 * PAD_H - self._prefix_w(line) - COPY_RESERVE
+        return avail_w - 2 * self.PAD_H - self._prefix_w(line) - COPY_RESERVE
 
     def _msg_line_count(self, line, msg_w: float) -> int:
         if not line.message:
@@ -115,7 +133,7 @@ class LogLineDelegate(QStyledItemDelegate):
         cached = self._heights.get(key)
         if cached is None:
             msg_w = self._msg_w(line, vw)
-            cached = self._msg_line_count(line, msg_w) * LINE_H + 2 * PAD_V
+            cached = self._msg_line_count(line, msg_w) * self.LINE_H + 2 * self.PAD_V
             if len(self._heights) > 4096:
                 self._heights.clear()
             self._heights[key] = cached
@@ -134,22 +152,22 @@ class LogLineDelegate(QStyledItemDelegate):
         if hovered:
             p.setPen(Qt.NoPen)
             p.setBrush(_qcolor_from_rgba(t["hover_row"]))
-            p.drawRoundedRect(QRectF(r), RADIUS, RADIUS)
+            p.drawRoundedRect(QRectF(r), self.RADIUS, self.RADIUS)
 
-        x = r.x() + PAD_H
-        first_baseline = r.y() + PAD_V + (LINE_H + self._fm.ascent()
+        x = r.x() + self.PAD_H
+        first_baseline = r.y() + self.PAD_V + (self.LINE_H + self._fm.ascent()
                                           - self._fm.descent()) / 2.0
         p.setFont(self._font)
         p.setPen(_qcolor_from_rgba(t["ts"]))
         ts_text = line.time.strftime("%H:%M:%S")
         p.drawText(QPointF(x, first_baseline), ts_text)
-        x += self._fm.horizontalAdvance(ts_text) + GAP
+        x += self._fm.horizontalAdvance(ts_text) + self.GAP
 
         if line.tag:
             p.setFont(self._font_tag)
             p.setPen(QColor(t["tags"].get(line.tag, t["tag_fallback"])))
             p.drawText(QPointF(x, first_baseline), line.tag)
-            x += self._fm_tag.horizontalAdvance(line.tag) + GAP
+            x += self._fm_tag.horizontalAdvance(line.tag) + self.GAP
 
         msg_w = self._msg_w(line, r.width())
         p.setFont(self._font)
@@ -165,22 +183,22 @@ class LogLineDelegate(QStyledItemDelegate):
             if not ln.isValid():
                 break
             ln.setLineWidth(max(20.0, msg_w))
-            ln.setPosition(QPointF(0, i * LINE_H))
+            ln.setPosition(QPointF(0, i * self.LINE_H))
             i += 1
         tl.endLayout()
-        tl.draw(p, QPointF(x, r.y() + PAD_V + (LINE_H - self._fm.height()) / 2.0))
+        tl.draw(p, QPointF(x, r.y() + self.PAD_V + (self.LINE_H - self._fm.height()) / 2.0))
 
         is_copied = (self._copied is not None and self._copied.isValid()
                      and QPersistentModelIndex(index) == self._copied)
         if is_copied:
             p.setFont(self._font)
             p.setPen(QColor(t["copied"]))
-            label = "copied ✓"
+            label = self.COPIED_LABEL
             lw = self._fm.horizontalAdvance(label)
-            p.drawText(QPointF(r.right() - PAD_H - lw, first_baseline), label)
+            p.drawText(QPointF(r.right() - self.PAD_H - lw, first_baseline), label)
         elif hovered:
             self._copy_icon.paint(
-                p, r.right() - PAD_H - COPY_ICON,
-                int(r.y() + PAD_V + (LINE_H - COPY_ICON) / 2),
+                p, r.right() - self.PAD_H - COPY_ICON,
+                int(r.y() + self.PAD_V + (self.LINE_H - COPY_ICON) / 2),
                 COPY_ICON, COPY_ICON)
         p.restore()

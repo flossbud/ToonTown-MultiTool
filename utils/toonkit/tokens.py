@@ -82,6 +82,18 @@ KEYSET = ("#4A8FE7", "#E05252", "#DAA520", "#4CB960",
 KEYSETS_PAGE = "#DAA520"
 
 
+# The Logs pane: dark in both themes, so its inks are the same in both.
+LOG_TAG = {
+    "[Credentials]": "#4dd2c3", "[CCLauncher]": "#ff8f4d", "[Input]": "#6ba8f0",
+    "[Service]": "#6ba8f0", "[KeepAlive]": "#ffb04d", "[Hotkey]": "#e77aa8",
+    "[TTR API]": "#6ba8f0", "[Profile]": "#6fe08a", "[Launch]": "#e8c14d",
+}
+LOG_TAG_FALLBACK = "#9fb3c8"
+LOG_LEVEL = {"info": "#d5dde8", "ok": "#6fe08a", "warn": "#ffbe5c", "error": "#ff8f8f"}
+LOG_COPIED = "#6fe08a"
+LOG_EMPTY = "#9fb3c8"
+
+
 def category(key: str) -> QColor:
     return QColor(CATEGORY[key])
 
@@ -108,6 +120,10 @@ R_PLATE = 12
 R_LOGO = 18
 R_TOAST = 14
 R_PATH = 8
+R_TAG = 9                           # a Logs tag key
+R_MENU = 14                         # the list a drop key opens
+R_LOG_LINE = 6
+R_LOG_PANE = 14
 
 BORDER = 2                          # every key edge, switch edge, dashed rule
 LIP_KEY = 3
@@ -119,6 +135,7 @@ LIP_PLAY = 4
 LIP_TOAST = 4
 LIP_PAGE = 6
 LIP_SHEET = 8
+LIP_TAG = 2
 LIP_PRESSED = 1                     # what is left of a lip while pressed in
 PRESS_DROP = 2                      # how far a pressed key travels
 
@@ -336,6 +353,11 @@ class Tokens:
     log_edge: QColor
     log_tx: QColor
     log_ts: QColor
+    log_hover: QColor           # a line under the pointer
+    tag_dot_ring: QColor        # round a tag key's dot
+    menu_shadow: QColor         # the lip under a drop key's list
+    jump_edge: QColor           # the "N new lines" key over the Logs pane
+    jump_lip: QColor
 
 
 _SHARED = dict(
@@ -353,7 +375,8 @@ _SHARED = dict(
     scroll_thumb=rgba(128, 128, 128, 0.45),
     ttr_banner=QColor("#1d5fc4"), ttr_lip=QColor("#0054b8"), ttr_accent=QColor("#3399ff"),
     cc_banner=QColor("#7a3a12"), cc_lip=QColor("#8a380b"), cc_accent=QColor("#ff8f4d"),
-    log_edge=QColor("#06101f"), log_tx=QColor("#d5dde8"), log_ts=QColor("#8fa3bd"),
+    log_tx=QColor("#d5dde8"), log_ts=QColor("#8fa3bd"),
+    log_hover=rgba(255, 255, 255, 0.08), jump_lip=rgba(0, 0, 0, 0.45),
 )
 
 _LIGHT = Tokens(
@@ -378,7 +401,9 @@ _LIGHT = Tokens(
     toast_bg=QColor("#ffffff"), toast_ink=QColor("#0b2a4a"),
     toast_ring=rgba(0, 0, 0, 0.0), toast_lip=rgba(0, 18, 56, 0.50),
     logo_bg=QColor("#ffffff"), logo_lip=QColor("#0054b8"),
-    log_bg=QColor("#0a1a30"),
+    log_bg=QColor("#0a1a30"), log_edge=QColor("#06101f"),
+    tag_dot_ring=rgba(11, 42, 74, 0.35), menu_shadow=rgba(0, 18, 56, 0.35),
+    jump_edge=QColor("#ffffff"),
     **_SHARED,
 )
 
@@ -404,7 +429,9 @@ _DARK = Tokens(
     toast_bg=QColor("#1b3360"), toast_ink=QColor("#e8f1ff"),
     toast_ring=QColor("#4468a8"), toast_lip=QColor("#000000"),
     logo_bg=QColor("#0f1d36"), logo_lip=QColor("#003f94"),
-    log_bg=QColor("#060f20"),
+    log_bg=QColor("#060f20"), log_edge=QColor("#030812"),
+    tag_dot_ring=rgba(0, 0, 0, 0.0), menu_shadow=rgba(0, 0, 0, 0.55),
+    jump_edge=QColor("#4468a8"),
     **_SHARED,
 )
 

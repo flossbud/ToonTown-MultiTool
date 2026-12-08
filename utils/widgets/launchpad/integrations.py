@@ -75,6 +75,31 @@ def subtitle_html(site, state, is_dark: bool = True) -> str:
     return text
 
 
+def status_text(site, state) -> str:
+    """subtitle_html in plain words, for a surface that paints its own text."""
+    if state.connected:
+        if state.account:
+            return f"Connected as {state.account} · {site.host}"
+        return f"Connected · {site.host}"
+    text = f"Not connected · {site.host}"
+    if site.id == TTRTRACKER:
+        text += " · Toontown Rewritten only"
+    return text
+
+
+def toggle_connection(panels, site_id: str) -> None:
+    """The Connect / Disconnect key. Connect is the player's opt-in: the
+    site is switched on and opens in its own window (there may be no strip
+    to dock under), Loading, then the page. Disconnect: back to Not
+    connected."""
+    if panels.site_state(site_id).connected:
+        panels.disconnect_site(site_id)
+    else:
+        panels.connect_site(site_id)
+        # On for every toon; Toon 1's opens (slot 0 with no game open).
+        panels.pop_out(panels.lead_instance(site_id))
+
+
 class _Emblem(QWidget):
     """The site's emblem, 34 px, clipped to a circle; greyed
     (grayscale(1) brightness(.7)) while not connected."""
@@ -200,15 +225,7 @@ class _SiteRow(SheetRow):
         self.refresh()
 
     def _on_pill(self) -> None:
-        """Connect is the player's opt-in: the site is switched on and opens
-        in its own window (there may be no strip to dock under), Loading,
-        then the page. Disconnect: back to Not connected."""
-        if self._panels.site_state(self.site.id).connected:
-            self._panels.disconnect_site(self.site.id)
-        else:
-            self._panels.connect_site(self.site.id)
-            # On for every toon; Toon 1's opens (slot 0 with no game open).
-            self._panels.pop_out(self._panels.lead_instance(self.site.id))
+        toggle_connection(self._panels, self.site.id)
 
     def refresh(self) -> None:
         st = self._panels.site_state(self.site.id)

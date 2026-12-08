@@ -28,7 +28,14 @@ _ACCENT = V2_ACCENTS["purple"]
 
 
 class LogConsolePane(QFrame):
+    """A surface in another look subclasses this and overrides the hooks:
+    PADDING, _make_delegate, _make_jump_pill, _style_overlays, _place_*,
+    show_toast, apply_theme, paintEvent. The follow contract stays here."""
+
     follow_changed = Signal(bool)
+    PADDING = (4, 7, 4, 7)                  # bundle pane padding 7px 4px
+    EMPTY_AT = (12, 18)                     # bundle empty-state padding 18px 12px
+    JUMP_BOTTOM = 12
 
     def __init__(self, proxy, parent=None):
         super().__init__(parent)
@@ -40,10 +47,10 @@ class LogConsolePane(QFrame):
         self.setStyleSheet("background: transparent;")
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(4, 7, 4, 7)      # bundle pane padding 7px 4px
+        lay.setContentsMargins(*self.PADDING)
         self.view = QListView(self)
         self.view.setModel(proxy)
-        self.delegate = LogLineDelegate(self.view)
+        self.delegate = self._make_delegate(self.view)
         self.view.setItemDelegate(self.delegate)
         self.view.setFrameShape(QFrame.NoFrame)
         self.view.setStyleSheet(
@@ -72,9 +79,7 @@ class LogConsolePane(QFrame):
         self.view.clicked.connect(self._on_clicked)
 
         # Overlays (children of the frame; repositioned in resizeEvent).
-        self.jump_pill = QPushButton(self)
-        self.jump_pill.setCursor(Qt.PointingHandCursor)
-        self.jump_pill.setIcon(make_arrow_down_icon(10, QColor("#ffffff")))
+        self.jump_pill = self._make_jump_pill()
         self.jump_pill.clicked.connect(lambda: self.set_following(True))
         self.jump_pill.hide()
         self.toast = QLabel(self)
@@ -90,6 +95,17 @@ class LogConsolePane(QFrame):
         self._copied_timer.setSingleShot(True)
         self._copied_timer.timeout.connect(self.delegate.clear_copied)
         self._style_overlays()
+
+    # ── the pieces a look replaces ──────────────────────────────────────
+    def _make_delegate(self, view):
+        return LogLineDelegate(view)
+
+    def _make_jump_pill(self):
+        """A widget with clicked, setText, adjustSize."""
+        pill = QPushButton(self)
+        pill.setCursor(Qt.PointingHandCursor)
+        pill.setIcon(make_arrow_down_icon(10, QColor("#ffffff")))
+        return pill
 
     # ── follow contract ─────────────────────────────────────────────────
     def is_following(self) -> bool:
@@ -178,7 +194,7 @@ class LogConsolePane(QFrame):
         self.empty_label.setVisible(empty)
         if empty:
             self.empty_label.adjustSize()
-            self.empty_label.move(12, 18)   # bundle empty-state padding 18px 12px
+            self.empty_label.move(*self.EMPTY_AT)
             self.empty_label.raise_()
 
     def _refresh_jump_pill(self) -> None:
@@ -194,7 +210,7 @@ class LogConsolePane(QFrame):
 
     def _place_jump_pill(self) -> None:
         self.jump_pill.move((self.width() - self.jump_pill.width()) // 2,
-                            self.height() - self.jump_pill.height() - 12)
+                            self.height() - self.jump_pill.height() - self.JUMP_BOTTOM)
 
     def _place_toast(self) -> None:
         self.toast.move((self.width() - self.toast.width()) // 2, 12)
