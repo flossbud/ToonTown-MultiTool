@@ -2,7 +2,7 @@
 in a stable location, it asks the user to move it before any TCC request."""
 from __future__ import annotations
 import time
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QWidget)
 from utils import macos_clt
@@ -13,6 +13,53 @@ _LABELS = {"accessibility": "Accessibility", "input_monitoring": "Input Monitori
 # every tick; cache like the backend's _CLT_TTL. CLT install is a multi-minute
 # GUI flow, so a few seconds of staleness is invisible to the user.
 _CLT_PROBE_TTL = 5.0
+
+MOVE_WARNING = (
+    "Move ToonTown MultiTool into your Applications folder, then "
+    "reopen it. Permissions only stick when the app runs from "
+    "Applications.")
+INTRO = (
+    "ToonTown MultiTool needs these permissions to control your "
+    "background toons. Beta and stable are separate apps, so each "
+    "needs its own grant. After you enable Input Monitoring in System "
+    "Settings, restart ToonTown MultiTool for it to take effect.")
+CLT_NAME = "Command Line Tools"
+CLT_HELPER = "Needed for mouse click sync"
+
+
+def status_text(state: str) -> str:
+    return {"granted": "Granted", "request": "Not granted",
+            "open_settings": "Open Settings"}.get(state, state)
+
+
+def button_text(state: str) -> str:
+    return "Granted" if state == "granted" else ("Grant" if state == "request"
+                                                 else "Open Settings")
+
+
+def grant(manager: mp.PermissionManager, perm: str) -> None:
+    """What a permission's key does: ask once, then send to System Settings."""
+    if manager.next_action(perm) == "request":
+        manager.request(perm)
+    else:
+        mp.open_settings(perm)
+
+
+class CltProbe:
+    """Detection only (xcode-select -p), TTL-cached: never triggers the
+    installer. clt_state() forks xcode-select, so a 1 s refresh must not
+    re-probe it on every tick."""
+
+    def __init__(self):
+        self._cache = None                  # (monotonic_ts, present)
+
+    def present(self) -> bool:
+        now = time.monotonic()
+        if self._cache is not None and now - self._cache[0] <= _CLT_PROBE_TTL:
+            return self._cache[1]
+        present = bool(macos_clt.clt_state()[0])
+        self._cache = (now, present)
+        return present
 
 
 class MacOSPermissionsDialog(QDialog):
@@ -25,17 +72,10 @@ class MacOSPermissionsDialog(QDialog):
         self._clt_cache = None  # (monotonic_ts, present): TTL-cache the xcode-select fork
         lay = QVBoxLayout(self)
         if not location_ok:
-            warn = QLabel(
-                "Move ToonTown MultiTool into your Applications folder, then "
-                "reopen it. Permissions only stick when the app runs from "
-                "Applications.")
+            warn = QLabel(MOVE_WARNING)
             warn.setWordWrap(True)
             lay.addWidget(warn)
-        intro = QLabel(
-            "ToonTown MultiTool needs these permissions to control your "
-            "background toons. Beta and stable are separate apps, so each "
-            "needs its own grant. After you enable Input Monitoring in System "
-            "Settings, restart ToonTown MultiTool for it to take effect.")
+        intro = QLabel(INTRO)
         intro.setWordWrap(True)
         lay.addWidget(intro)
         for perm in mp.PermissionManager.PERMS:
@@ -53,8 +93,8 @@ class MacOSPermissionsDialog(QDialog):
         clt_row = QWidget(); ch = QHBoxLayout(clt_row)
         left = QWidget(); lv = QVBoxLayout(left)
         lv.setContentsMargins(0, 0, 0, 0); lv.setSpacing(0)
-        clt_name = QLabel("Command Line Tools")
-        clt_helper = QLabel("Needed for mouse click sync")
+        clt_name = QLabel(CLT_NAME)
+        clt_helper = QLabel(CLT_HELPER)
         clt_helper.setStyleSheet("color: gray; font-size: 11px;")
         lv.addWidget(clt_name); lv.addWidget(clt_helper)
         self._clt_status = QLabel("…")
@@ -76,11 +116,7 @@ class MacOSPermissionsDialog(QDialog):
         return self._m.next_action(perm)
 
     def _on_grant(self, perm):
-        action = self._m.next_action(perm)
-        if action == "request":
-            self._m.request(perm)
-        else:
-            mp.open_settings(perm)
+        grant(self._m, perm)
         self.refresh()
 
     def clt_present(self) -> bool:
@@ -107,10 +143,7 @@ class MacOSPermissionsDialog(QDialog):
     def refresh(self):
         for perm, (status, btn) in self._rows.items():
             st = self._m.next_action(perm)
-            status.setText({"granted": "Granted",
-                            "request": "Not granted",
-                            "open_settings": "Open Settings"}.get(st, st))
-            btn.setText("Granted" if st == "granted" else
-                        ("Grant" if st == "request" else "Open Settings"))
+            status.setText(status_text(st))
+            btn.setText(button_text(st))
             btn.setEnabled(self._location_ok and st != "granted")
         self._refresh_clt()

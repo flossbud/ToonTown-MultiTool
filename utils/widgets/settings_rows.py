@@ -258,6 +258,11 @@ class SettingsRowsMixin:
             bp = AppKit.NSBundle.mainBundle().bundlePath()
         except Exception:
             bp = sys.executable
+        from utils.widgets.launchpad import popups
+        if popups.can_ask(self._dialog_parent()):
+            popups.macos_permissions(self._dialog_parent(), pm,
+                                     _mp.is_install_location_ok(bp))
+            return
         MacOSPermissionsDialog(
             pm, location_ok=_mp.is_install_location_ok(bp), parent=self._dialog_parent()).show()
 
@@ -701,6 +706,11 @@ class SettingsRowsMixin:
             )
         if not results:
             results.append("No running CC processes detected.")
+        from utils.widgets.launchpad import popups
+        if popups.can_ask(self._dialog_parent()):
+            popups.notice(self._dialog_parent(), "External CC log discovery",
+                          [popups.P.message("\n".join(results))])
+            return
         QMessageBox.information(
             self._dialog_parent(), "External CC log discovery", "\n".join(results),
         )
@@ -728,6 +738,10 @@ class SettingsRowsMixin:
                     "are preserved."))
         master_switch = self._v2_switch(master_initial, "orange")
         master_switch.toggled.connect(self._on_keep_alive_master_toggle)
+        if hasattr(master_switch, "set_guard"):
+            # A switch that can ask first (the toon kit's) stays off until
+            # the warning is accepted, rather than moving and coming back.
+            master_switch.set_guard(lambda on: (not on) or self._keep_alive_may_enable())
         master_row.set_control(master_switch)
         self._ka_master_switch = master_switch
         card.add_row(master_row)
@@ -993,11 +1007,9 @@ class SettingsRowsMixin:
                     holder = action.id
                     break
             if holder is not None:
-                answer = QMessageBox.question(
-                    self._dialog_parent(), "Hotkey in use",
-                    f"'{display_chord(chord_text)}' is already bound to "
-                    f"{next(a.label for a in ACTIONS if a.id == holder)}. Move it here?")
-                if answer != QMessageBox.Yes:
+                if not self._confirm_hotkey_move(
+                        display_chord(chord_text),
+                        next(a.label for a in ACTIONS if a.id == holder)):
                     self._hotkey_rows[action_id].set_chord(
                         self._hotkey_stored_chord(action_id))
                     return
@@ -1115,14 +1127,7 @@ class SettingsRowsMixin:
             self.settings_manager.set(KEEP_ALIVE_ENABLED, False)
             self._refresh_keep_alive_enabled_state(False)
             return
-        if self.settings_manager.get(KEEP_ALIVE_CONSENT_ACKNOWLEDGED, False):
-            self.settings_manager.set(KEEP_ALIVE_ENABLED, True)
-            self._refresh_keep_alive_enabled_state(True)
-            return
-        if self._show_keep_alive_warning_dialog():
-            # Record consent so neither this dialog nor the multitoon
-            # popover's inline confirm asks again on a later re-enable.
-            self.settings_manager.set(KEEP_ALIVE_CONSENT_ACKNOWLEDGED, True)
+        if self._keep_alive_may_enable():
             self.settings_manager.set(KEEP_ALIVE_ENABLED, True)
             self._refresh_keep_alive_enabled_state(True)
         else:
@@ -1131,6 +1136,27 @@ class SettingsRowsMixin:
             sw.blockSignals(True)
             sw.setChecked(False)
             sw.blockSignals(False)
+
+    def _keep_alive_may_enable(self) -> bool:
+        """Whether Keep-Alive may go on: the warning was accepted before, or
+        is accepted now (and that is recorded, so neither this dialog nor the
+        multitoon popover's inline confirm asks again on a later re-enable)."""
+        if self.settings_manager.get(KEEP_ALIVE_CONSENT_ACKNOWLEDGED, False):
+            return True
+        if self._show_keep_alive_warning_dialog():
+            self.settings_manager.set(KEEP_ALIVE_CONSENT_ACKNOWLEDGED, True)
+            return True
+        return False
+
+    def _confirm_hotkey_move(self, chord: str, holder: str) -> bool:
+        """`chord` belongs to the action `holder`: move it to this one?"""
+        from utils.widgets.launchpad import popups
+        if popups.can_ask(self._dialog_parent()):
+            return popups.confirm_hotkey_move(self._dialog_parent(), chord, holder)
+        answer = QMessageBox.question(
+            self._dialog_parent(), "Hotkey in use",
+            f"'{chord}' is already bound to {holder}. Move it here?")
+        return answer == QMessageBox.Yes
 
     def _show_keep_alive_warning_dialog(self) -> bool:
         """Returns True if the user clicked Enable, False otherwise. Factored
@@ -1190,6 +1216,10 @@ class SettingsRowsMixin:
         backend_seg = self._v2_segment(backend_options, "teal")
         backend_seg.setCurrentIndex(backend_idx)
         backend_seg.index_changed.connect(self._on_input_backend_changed)
+        if hasattr(backend_seg, "set_guard"):
+            # A segment that can ask first (the toon kit's) stays on Xlib
+            # until the xdotool warning is accepted.
+            backend_seg.set_guard(self._backend_pick_allowed)
         backend_row.set_control(backend_seg)
         self._backend_segment = backend_seg
         diag.add_row(backend_row)
@@ -1223,23 +1253,39 @@ class SettingsRowsMixin:
             self.input_backend_changed.emit()
             return
         backend = "xlib" if idx == 0 else "xdotool"
-        if backend == "xdotool" and self._is_gnome_wayland():
-            dlg = QMessageBox(self._dialog_parent())
-            dlg.setWindowTitle("Warning: xdotool on GNOME Wayland")
-            dlg.setIcon(QMessageBox.Warning)
-            dlg.setText(
-                "xdotool on GNOME Wayland will trigger repeated Remote Desktop "
-                "authorization prompts and will likely break input sending.\n\n"
-                "Xlib is strongly recommended for GNOME Wayland.\n\n"
-                "This will restart the service.\n\nSwitch to xdotool anyway?"
-            )
-            dlg.setStandardButtons(QMessageBox.Ok | QMessageBox.Cancel)
-            dlg.setDefaultButton(QMessageBox.Cancel)
-            if dlg.exec() != QMessageBox.Ok:
+        asked, self._xdotool_accepted = getattr(self, "_xdotool_accepted", False), False
+        if backend == "xdotool" and self._is_gnome_wayland() and not asked:
+            if not self._confirm_xdotool():
                 self._backend_segment.setCurrentIndex(0)   # silent by contract
                 return
         self.settings_manager.set("input_backend", backend)
         self.input_backend_changed.emit()
+
+    def _backend_pick_allowed(self, idx: int) -> bool:
+        """Asked by a segment that can ask before it moves. An accepted
+        warning is remembered for the change that follows, so it is asked once."""
+        self._xdotool_accepted = False
+        if sys.platform == "win32" or idx == 0 or not self._is_gnome_wayland():
+            return True
+        self._xdotool_accepted = self._confirm_xdotool()
+        return self._xdotool_accepted
+
+    def _confirm_xdotool(self) -> bool:
+        from utils.widgets.launchpad import popups
+        if popups.can_ask(self._dialog_parent()):
+            return popups.confirm_xdotool(self._dialog_parent())
+        dlg = QMessageBox(self._dialog_parent())
+        dlg.setWindowTitle("Warning: xdotool on GNOME Wayland")
+        dlg.setIcon(QMessageBox.Warning)
+        dlg.setText(
+            "xdotool on GNOME Wayland will trigger repeated Remote Desktop "
+            "authorization prompts and will likely break input sending.\n\n"
+            "Xlib is strongly recommended for GNOME Wayland.\n\n"
+            "This will restart the service.\n\nSwitch to xdotool anyway?"
+        )
+        dlg.setStandardButtons(QMessageBox.Ok | QMessageBox.Cancel)
+        dlg.setDefaultButton(QMessageBox.Cancel)
+        return dlg.exec() == QMessageBox.Ok
 
     def _is_gnome_wayland(self) -> bool:
         return (
@@ -1248,6 +1294,12 @@ class SettingsRowsMixin:
         )
 
     def _on_clear_credentials_clicked(self):
+        from utils.widgets.launchpad import popups
+        if popups.can_ask(self._dialog_parent()):
+            if popups.confirm_clear_credentials(self._dialog_parent()):
+                self.clear_credentials_requested.emit()
+                popups.toast(self._dialog_parent(), popups.CLEARED_TOAST)
+            return
         dlg = QMessageBox(self._dialog_parent())
         dlg.setWindowTitle("Clear Stored Credentials")
         dlg.setIcon(QMessageBox.Warning)

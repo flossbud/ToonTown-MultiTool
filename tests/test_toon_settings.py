@@ -212,6 +212,55 @@ def test_keep_alive_on_goes_through_the_one_consent(qapp, quiet, monkeypatch):
     assert asked == [1, 1] and sm.data[sk.KEEP_ALIVE_ENABLED] is True
 
 
+def test_the_keep_alive_switch_waits_for_the_answer(qapp, quiet, monkeypatch):
+    """The switch does not move, and nothing is written, while the warning
+    is up: a risky setting is applied only after its popup is confirmed."""
+    sm = _Settings()
+    s = _opened(qapp, sm)
+    r = s.rows
+    during = []
+
+    def ask():
+        during.append((r._ka_master_switch.isChecked(),
+                       sk.KEEP_ALIVE_ENABLED in sm.data,
+                       sk.KEEP_ALIVE_CONSENT_ACKNOWLEDGED in sm.data))
+        return True
+    monkeypatch.setattr(r, "_show_keep_alive_warning_dialog", ask)
+    QTest.mouseClick(r._ka_master_switch, Qt.LeftButton)
+    assert during == [(False, False, False)]        # asked once, nothing moved yet
+    assert r._ka_master_switch.isChecked() and sm.data[sk.KEEP_ALIVE_ENABLED] is True
+
+
+def test_the_xdotool_pick_waits_for_the_answer(qapp, quiet, monkeypatch):
+    import sys
+    if sys.platform == "win32":
+        pytest.skip("there is no xdotool on Windows")
+    sm = _Settings()
+    s = _opened(qapp, sm)
+    r = s.rows
+    seg = r._backend_segment
+    seg.setCurrentIndex(0)
+    monkeypatch.setattr(r, "_is_gnome_wayland", lambda: True)
+    changed = []
+    r.input_backend_changed.connect(lambda: changed.append(sm.data.get("input_backend")))
+    during, answer = [], [False]
+
+    def ask():
+        during.append(seg.currentIndex())
+        return answer[0]
+    monkeypatch.setattr(r, "_confirm_xdotool", ask)
+    seg.keys()[1].click()                           # Keep Xlib
+    assert during == [0] and seg.currentIndex() == 0 and changed == []
+    answer[0] = True
+    seg.keys()[1].click()                           # Switch anyway: asked once
+    assert during == [0, 0] and seg.currentIndex() == 1 and changed == ["xdotool"]
+    seg.keys()[0].click()                           # back to Xlib never asks
+    assert during == [0, 0] and changed == ["xdotool", "xlib"]
+    monkeypatch.setattr(r, "_is_gnome_wayland", lambda: False)
+    seg.keys()[1].click()                           # elsewhere: no question
+    assert during == [0, 0] and changed[-1] == "xdotool"
+
+
 def test_the_consent_is_the_shared_one(qapp, quiet, monkeypatch):
     """The toon rows do not carry their own dialog: the shared handler asks
     utils.widgets.keep_alive_consent."""
