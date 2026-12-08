@@ -41,8 +41,9 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HANDOFF = os.path.join(ROOT, "docs", "design", "design_handoff_toon_redesign")
-if not os.path.isdir(HANDOFF):
-    # docs/ is not tracked: a worktree reads the main checkout's copy.
+if not os.path.isdir(os.path.join(HANDOFF, "reference")):
+    # docs/ is not tracked: a worktree reads the main checkout's copy. (A
+    # renders folder made inside the worktree is not a handoff.)
     _main = os.path.join(os.path.dirname(os.path.dirname(ROOT)), "docs", "design",
                          "design_handoff_toon_redesign")
     if os.path.isdir(_main):
