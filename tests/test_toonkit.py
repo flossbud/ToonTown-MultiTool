@@ -8,7 +8,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 import shiboken6
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFontInfo, QImage, QKeyEvent, QPainter
+from PySide6.QtGui import QColor, QFocusEvent, QFontInfo, QImage, QKeyEvent, QPainter
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QWidget
 
@@ -1841,3 +1841,257 @@ def test_no_kit_code_walks_the_focus_chain_by_hand():
             if n > allowed:
                 offenders.append(f"{path.name}: {word}")
     assert not offenders, offenders
+
+
+# ── key caps, bind keys, the grip; rows that slide ─────────────────────────
+def test_key_cap_size_and_tones(qapp, dark):
+    t = tk.tokens(dark)
+    cap = tk.KeyCap("W", "Forward", is_dark=dark)
+    assert cap.sizeHint().height() == T.H_CAP + cap.lip
+    assert cap.sizeHint().width() == T.CAP_MIN_W and cap.toolTip() == "Forward"
+    wide = tk.KeyCap("R Shift", is_dark=dark)
+    assert wide.sizeHint().width() > T.CAP_MIN_W
+    cap.set_text("Space")
+    assert cap.text() == "Space" and cap.sizeHint().width() > T.CAP_MIN_W
+    assert cap.tone() == "plain" and cap.colors()["edge"] == t.kbd and cap.colors()["ink"] == t.ktx
+    cap.set_tone("conflict")
+    assert cap.colors()["edge"] == t.field_bad and cap.colors()["ink"] == t.danger_text
+    cap.set_tone("warn")
+    assert cap.colors()["edge"] not in (t.kbd, t.field_bad) and cap.colors()["ink"] == t.ktx
+    with pytest.raises(ValueError):
+        cap.set_tone("loud")
+    assert cap.focusPolicy() == Qt.NoFocus
+    _render(cap)
+
+
+def test_bind_key_is_a_tall_cap_with_its_label_under_it(qapp, dark):
+    t = tk.tokens(dark)
+    key = tk.BindKey("Forward", "W", is_dark=dark)
+    assert key.sizeHint().width() == T.BIND_W
+    assert key.sizeHint().height() == T.H_BIND + T.BIND_LABEL_GAP + T.BIND_LABEL_H == 58
+    key.resize(key.sizeHint())
+    assert key.cap_rect().height() == T.H_BIND and key.focus_shape()[1] == T.R_BIND
+    assert (key.label(), key.text(), key.shown_text(), key.shown_label()) == (
+        "Forward", "W", "W", "Forward")
+    assert key.accessibleName() == "Forward: W. Click to rebind"
+    assert key.colors()["face"] == t.field and key.colors()["label"] == t.tx2
+    key.set_tone("conflict")
+    assert key.colors()["edge"] == t.field_bad and key.colors()["ink"] == t.danger_text
+    key.set_text("↑")
+    assert key.text() == "↑"
+    _render(key)
+
+
+def test_bind_key_listens_for_one_key(qapp):
+    host = _host(qapp)
+    read = []
+
+    def reader(e):
+        read.append(e.key())
+        return None if e.key() == Qt.Key_Shift else f"<{e.text() or e.key()}>"
+
+    key = tk.BindKey("Jump", "Space", reader=reader, parent=host, is_dark=False)
+    key.setGeometry(20, 20, 60, 58)
+    key.show()
+    clicks, got, cancels = [], [], []
+    key.clicked.connect(lambda: clicks.append(1))
+    key.captured.connect(got.append)
+    key.cancelled.connect(lambda: cancels.append(1))
+    QTest.mouseClick(key, Qt.LeftButton)
+    key.click()
+    _key(key, Qt.Key_Return)
+    _key(key, Qt.Key_Space, " ")
+    assert len(clicks) == 4 and not key.is_listening()      # a click only asks
+    _key(key, Qt.Key_Q, "q")                                # not listening: nothing
+    assert got == [] and read == []
+
+    key.set_listening(True)
+    t = tk.tokens(False)
+    assert key.is_listening() and (key.shown_text(), key.shown_label()) == ("…", "Press a key")
+    assert key.colors()["face"] == t.sel and key.accessibleName() == "Jump: press a key"
+    held = QKeyEvent(QEvent.KeyPress, Qt.Key_Q, Qt.NoModifier, "q", True)   # auto-repeat
+    key.event(held)
+    assert held.isAccepted() and got == [] and key.is_listening()
+    _key(key, Qt.Key_Shift)                                 # the reader refuses: still waiting
+    assert got == [] and key.is_listening()
+    _key(key, Qt.Key_Q, "q")
+    assert got == ["<q>"] and not key.is_listening() and key.shown_text() == "Space"
+
+    key.set_listening(True)
+    esc = QKeyEvent(QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier)
+    key.event(esc)
+    assert esc.isAccepted() and cancels == [1] and not key.is_listening()   # Esc stays here
+    esc = QKeyEvent(QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier)
+    key.event(esc)
+    assert not esc.isAccepted()                             # idle: Esc goes on to the sheet
+
+    key.set_listening(True)
+    key.focusOutEvent(QFocusEvent(QEvent.FocusOut, Qt.MouseFocusReason))
+    assert cancels == [1, 1] and not key.is_listening()     # looking away cancels
+    host.close()
+
+
+def test_a_locked_bind_key_does_nothing(qapp):
+    key = tk.BindKey("Forward", "W", is_dark=False)
+    key.resize(key.sizeHint())
+    clicks = []
+    key.clicked.connect(lambda: clicks.append(1))
+    key.set_listening(True)
+    key.set_locked(True, "Locked by the game")
+    assert key.is_locked() and not key.is_listening()       # locking ends a wait
+    assert key.toolTip() == "Locked by the game" and key.focusPolicy() == Qt.NoFocus
+    assert key.accessibleName() == "Forward: W"
+    QTest.mouseClick(key, Qt.LeftButton)
+    key.click()
+    _key(key, Qt.Key_Return)
+    key.set_listening(True)
+    assert clicks == [] and not key.is_listening()
+    key.set_locked(False)
+    assert key.focusPolicy() == Qt.StrongFocus
+    key.click()
+    assert clicks == [1]
+
+
+def test_bind_key_motions_end_at_rest_and_reduced_motion_has_none(qapp, monkeypatch):
+    monkeypatch.setattr(app_motion, "_TEST_DURATION_SCALE", 1.0)
+    host = _host(qapp)
+    key = tk.BindKey("Jump", "Space", parent=host, is_dark=False)
+    key.setGeometry(40, 40, 54, 58)
+    key.show()
+    key.play_in(2)
+    assert tk.motion.running(key, "in") and key._fade == 0.0
+    assert key._state == dict(scale=T.BIND_IN_SCALE, dy=T.BIND_IN_RISE)
+    key.pop()
+    assert tk.motion.running(key, "pop") and key.width() > 54           # it bleeds
+    key.set_listening(True)
+    assert tk.motion.running(key, "listen")
+    for _ in range(80):
+        QTest.qWait(15)
+        if not (tk.motion.running(key, "pop") or tk.motion.running(key, "in")):
+            break
+    assert key._state == dict(scale=1.0, dy=0.0) and key._fade == 1.0
+    assert key.geometry().getRect() == (40, 40, 54, 58)
+    assert tk.motion.running(key, "listen")                             # it beats until told
+    key.set_listening(False)
+    assert not tk.motion.running(key, "listen") and key._pulse == 0.0
+    monkeypatch.setattr(app_motion, "is_reduced", lambda: True)
+    key.pop()
+    key.play_in()
+    key.set_listening(True)
+    assert not any(tk.motion.running(key, k) for k in ("pop", "in", "listen"))
+    assert key._fade == 1.0 and key.is_listening()
+    host.close()
+
+
+def test_grip_reports_a_drag_and_an_idle_one_is_an_empty_slot(qapp):
+    host = _host(qapp)
+    grip = tk.Grip(True, "Drag to renumber", parent=host, is_dark=False)
+    grip.setGeometry(10, 10, T.GRIP, T.H_KEY)
+    grip.show()
+    assert grip.sizeHint().width() == T.GRIP and grip.is_active()
+    assert grip.toolTip() == "Drag to renumber" and grip.focusPolicy() == Qt.NoFocus
+    seen = []
+    grip.pressed.connect(lambda p: seen.append(("press", p)))
+    grip.moved.connect(lambda p: seen.append(("move", p)))
+    grip.released.connect(lambda p: seen.append(("release", p)))
+    QTest.mouseMove(grip, QPoint(3, 3))                     # not held: nothing
+    assert seen == []
+    QTest.mousePress(grip, Qt.LeftButton, pos=QPoint(4, 5))
+    QTest.mouseMove(grip, QPoint(4, 60))
+    QTest.mouseRelease(grip, Qt.LeftButton, pos=QPoint(4, 60))
+    assert [s[0] for s in seen] == ["press", "move", "release"]
+    assert seen[0][1] == grip.mapToGlobal(QPoint(4, 5))
+    assert seen[2][1] == grip.mapToGlobal(QPoint(4, 60))
+    drawn = _render(grip)
+    assert len({drawn.pixel(x, y) for x in range(drawn.width())
+                for y in range(drawn.height())}) > 1         # its six dots
+
+    idle = tk.Grip(False, parent=host, is_dark=False)
+    idle.setGeometry(40, 10, T.GRIP, T.H_KEY)
+    idle.show()
+    idle.pressed.connect(lambda p: seen.append(("idle", p)))
+    QTest.mousePress(idle, Qt.LeftButton, pos=QPoint(4, 5))
+    QTest.mouseRelease(idle, Qt.LeftButton, pos=QPoint(4, 5))
+    assert len(seen) == 3 and not idle.is_active()
+    assert idle.sizeHint() == grip.sizeHint()               # the same slot, so rows line up
+    img = _render(idle)
+    assert len({img.pixel(x, y) for x in range(img.width())
+                for y in range(img.height())}) == 1          # nothing drawn
+    host.close()
+
+
+def _stack_of(qapp, n=4):
+    host = _host(qapp, 300, 400)
+    stack = tk.RowStack(parent=host, is_dark=False)
+    items = [tk.SoftKey(f"Key {i}", is_dark=False) for i in range(n)]
+    for item in items:
+        stack.add(item)
+    stack.setGeometry(0, 0, 300, 400)
+    stack.show()
+    qapp.processEvents()
+    return host, stack, items
+
+
+def test_row_stack_slides_rows_from_where_they_were(qapp, monkeypatch):
+    host, stack, items = _stack_of(qapp)
+    before = stack.tops()
+    assert [before[i] for i in items] == [i.y() for i in items]
+    monkeypatch.setattr(app_motion, "_TEST_DURATION_SCALE", 1.0)
+    gone = items.pop(1)
+    stack.remove(gone)
+    gone.hide()
+    after = [i.y() for i in items]
+    moved = stack.slide_from(before)
+    assert moved == items[1:]                               # the rows under the gap
+    assert [i.y() for i in items] == [before[i] for i in items]     # they start where they were
+    assert stack.tops() == {i: y for i, y in zip(items, after)}     # ... but belong higher
+    for _ in range(80):
+        QTest.qWait(15)
+        if not stack._lifts:
+            break
+    assert [i.y() for i in items] == after and not stack._lifts
+    assert stack.slide_from(stack.tops()) == []             # nothing moved: nothing slides
+    host.close()
+
+
+def test_row_stack_drops_a_row_in_and_sends_one_out(qapp, monkeypatch):
+    host, stack, items = _stack_of(qapp)
+    monkeypatch.setattr(app_motion, "_TEST_DURATION_SCALE", 1.0)
+    rest = items[3].y()
+    stack.drop_in(items[3])
+    assert items[3]._fade == 0.0 and items[3].y() == rest + round(T.ROW_NEW[0])
+    done = []
+    stack.send_out(items[0], lambda: done.append("out"))
+    assert done == [] and tk.motion.running(stack, f"out{id(items[0])}")
+    for _ in range(80):
+        QTest.qWait(15)
+        if done and not stack._lifts:
+            break
+    assert done == ["out"] and items[0]._fade == 0.0 and items[0] in stack.items()
+    assert items[3].y() == rest and items[3]._fade == 1.0
+
+    stack.send_out(items[1], lambda: done.append("late"))
+    stack.remove(items[1])                                  # taken out mid-slide: it stops
+    assert not tk.motion.running(stack, f"out{id(items[1])}")
+    QTest.qWait(260)
+    assert done == ["out"]
+    stranger = tk.SoftKey("Not in it", is_dark=False)
+    stack.send_out(stranger, lambda: done.append("stranger"))       # still answers
+    stack.drop_in(stranger)
+    assert done == ["out", "stranger"]
+
+    monkeypatch.setattr(app_motion, "is_reduced", lambda: True)
+    stack.drop_in(items[2])
+    stack.send_out(items[2], lambda: done.append("now"))
+    assert done[-1] == "now" and not stack._lifts
+    host.close()
+
+
+def test_add_key_clicks_from_code(qapp):
+    key = tk.AddKey("New keyset", is_dark=False)
+    seen = []
+    key.clicked.connect(lambda: seen.append(1))
+    key.click()
+    key.setEnabled(False)
+    key.click()
+    assert seen == [1]
