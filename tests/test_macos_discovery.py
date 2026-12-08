@@ -568,4 +568,71 @@ def test_strip_follower_gets_no_rectangle_for_an_off_screen_window(monkeypatch):
                    on_screen=False),
     ]
     monkeypatch.setattr(md, "_enumerate_game_windows_uncached", lambda: records)
+    monkeypatch.setattr(md, "_ax_has_title_bar", lambda record: False)   # full screen
+    md._inset_cache.clear()
     assert follow._darwin_batch(("11", "22")) == {"11": (0, 33, 1470, 923)}
+
+
+# -- the picture inside the frame (the title bar of a windowed game) ---------
+
+@pytest.fixture
+def _insets(monkeypatch):
+    md._inset_cache.clear()
+    monkeypatch.setattr(md, "_system_title_bar_height", lambda: 28)
+    yield
+    md._inset_cache.clear()
+
+
+def test_a_windowed_game_loses_its_title_bar(monkeypatch, _insets):
+    """Seen live on 2026-12-08: TTR's window is a standard macOS window, 720
+    x 478 with a 28 pt title bar, and the strip sat on the title bar."""
+    monkeypatch.setattr(md, "_ax_has_title_bar", lambda record: True)
+    record = GameWindow(9261, 12110, "ttr", "Toontown Rewritten", (613, 144, 720, 478))
+    assert md.title_bar_inset(record) == 28
+    assert md.content_bounds(record) == (613, 172, 720, 450)
+
+
+def test_a_full_screen_game_keeps_its_whole_frame(monkeypatch, _insets):
+    monkeypatch.setattr(md, "_ax_has_title_bar", lambda record: False)
+    record = GameWindow(1, 2, "ttr", "Toontown Rewritten", (0, 33, 1470, 923))
+    assert md.content_bounds(record) == (0, 33, 1470, 923)
+
+
+def test_a_window_that_cannot_be_asked_is_guessed_by_its_size(monkeypatch, _insets):
+    monkeypatch.setattr(md, "_ax_has_title_bar", lambda record: None)
+    monkeypatch.setattr(md, "_fills_a_screen", lambda bounds: bounds[2] >= 1470)
+    windowed = GameWindow(1, 2, "ttr", "Toontown Rewritten", (613, 144, 720, 478))
+    full = GameWindow(1, 3, "ttr", "Toontown Rewritten", (0, 33, 1470, 923))
+    assert md.content_bounds(windowed) == (613, 172, 720, 450)
+    assert md.content_bounds(full) == (0, 33, 1470, 923)
+
+
+def test_the_window_is_asked_once_per_size_and_a_guess_again_later(monkeypatch, _insets):
+    asked = []
+    answer = [True]
+    monkeypatch.setattr(md, "_ax_has_title_bar",
+                        lambda record: (asked.append(record.bounds), answer[0])[1])
+    monkeypatch.setattr(md, "_fills_a_screen", lambda bounds: False)
+    record = GameWindow(1, 2, "ttr", "Toontown Rewritten", (613, 144, 720, 478))
+    moved = GameWindow(1, 2, "ttr", "Toontown Rewritten", (10, 40, 720, 478))
+    assert md.title_bar_inset(record, now=0.0) == md.title_bar_inset(moved, now=99.0) == 28
+    assert len(asked) == 1                     # a sure answer stands; a move asks nothing
+    resized = GameWindow(1, 2, "ttr", "Toontown Rewritten", (0, 33, 1470, 923))
+    answer[0] = False
+    assert md.title_bar_inset(resized, now=100.0) == 0
+    assert len(asked) == 2                     # a new size asks again
+    answer[0] = None                           # no answer: a guess, asked again later
+    other = GameWindow(1, 7, "ttr", "Toontown Rewritten", (0, 0, 800, 628))
+    assert md.title_bar_inset(other, now=200.0) == 28
+    assert md.title_bar_inset(other, now=202.0) == 28
+    assert len(asked) == 3
+    md.title_bar_inset(other, now=200.0 + md._INSET_RETRY_S + 1)
+    assert len(asked) == 4
+
+
+def test_the_strip_follower_places_on_the_picture_not_the_frame(monkeypatch, _insets):
+    from utils.strips import follow
+    monkeypatch.setattr(md, "_ax_has_title_bar", lambda record: True)
+    records = [GameWindow(9261, 12110, "ttr", "Toontown Rewritten", (613, 144, 720, 478))]
+    monkeypatch.setattr(md, "_enumerate_game_windows_uncached", lambda: records)
+    assert follow._darwin_batch(("12110",)) == {"12110": (613, 172, 720, 450)}

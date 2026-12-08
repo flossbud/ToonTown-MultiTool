@@ -399,6 +399,108 @@ def frontmost_is_self():
         return False
 
 
+# -- the picture inside the frame --------------------------------------------
+# kCGWindowBounds is a window's FRAME. A windowed game is a standard macOS
+# window: its title bar is the top of that frame, above what the game draws.
+# Whatever is placed on the game's picture (a float strip) needs the area
+# under the title bar. A full-screen or borderless window has no title bar.
+
+_AX_TIMEOUT_S = 0.25          # a game that does not answer must not stall us
+_INSET_RETRY_S = 5.0          # how long a guess stands before asking again
+_inset_cache: dict = {}       # (window id, w, h) -> (inset, asked at, sure)
+
+
+def _system_title_bar_height() -> int:
+    try:
+        import AppKit
+        frame = AppKit.NSWindow.frameRectForContentRect_styleMask_(
+            ((0, 0), (100, 100)), AppKit.NSWindowStyleMaskTitled)
+        return max(0, int(round(frame.size.height - 100)))
+    except Exception:                                   # noqa: BLE001
+        return 28
+
+
+def _ax_has_title_bar(record):
+    """What the window itself says, through the Accessibility API: True
+    (a title bar), False (full screen or borderless), None (not allowed to
+    ask, no answer, or no window with this frame)."""
+    try:
+        from ApplicationServices import (
+            AXIsProcessTrusted, AXUIElementCopyAttributeValue,
+            AXUIElementCreateApplication, AXUIElementSetMessagingTimeout,
+            AXValueGetValue, kAXValueCGPointType, kAXValueCGSizeType)
+        if not AXIsProcessTrusted():
+            return None
+        app = AXUIElementCreateApplication(int(record.pid))
+        AXUIElementSetMessagingTimeout(app, _AX_TIMEOUT_S)
+        err, windows = AXUIElementCopyAttributeValue(app, "AXWindows", None)
+        if err != 0 or not windows:
+            return None
+        for win in windows:
+            err_p, pos = AXUIElementCopyAttributeValue(win, "AXPosition", None)
+            err_s, size = AXUIElementCopyAttributeValue(win, "AXSize", None)
+            if err_p != 0 or err_s != 0:
+                continue
+            ok_p, point = AXValueGetValue(pos, kAXValueCGPointType, None)
+            ok_s, extent = AXValueGetValue(size, kAXValueCGSizeType, None)
+            if not ok_p or not ok_s:
+                continue
+            frame = (point.x, point.y, extent.width, extent.height)
+            if any(abs(a - b) > 1 for a, b in zip(frame, record.bounds)):
+                continue
+            err, full = AXUIElementCopyAttributeValue(win, "AXFullScreen", None)
+            if err == 0 and bool(full):
+                return False
+            err, close = AXUIElementCopyAttributeValue(win, "AXCloseButton", None)
+            return err == 0 and close is not None
+    except Exception:                                   # noqa: BLE001
+        return None
+    return None
+
+
+def _fills_a_screen(bounds) -> bool:
+    """The guess when the window cannot be asked: one as wide as a screen
+    and at least as tall as the room under the menu bar is full screen."""
+    try:
+        import AppKit
+        for screen in AppKit.NSScreen.screens():
+            if (bounds[2] >= screen.frame().size.width - 1
+                    and bounds[3] >= screen.visibleFrame().size.height - 1):
+                return True
+    except Exception:                                   # noqa: BLE001
+        pass
+    return False
+
+
+def title_bar_inset(record, now=None) -> int:
+    """Height of the title bar at the top of the window's frame (0: none).
+    Asked once per window and size; a guess is asked again after a while."""
+    import time
+    now = time.monotonic() if now is None else now
+    key = (record.window_id, record.bounds[2], record.bounds[3])
+    hit = _inset_cache.get(key)
+    if hit is not None and (hit[2] or now - hit[1] < _INSET_RETRY_S):
+        return hit[0]
+    titled = _ax_has_title_bar(record)
+    sure = titled is not None
+    if titled is None:
+        titled = not _fills_a_screen(record.bounds)
+    inset = _system_title_bar_height() if titled else 0
+    if inset >= record.bounds[3]:
+        inset = 0
+    if len(_inset_cache) > 64:
+        _inset_cache.clear()
+    _inset_cache[key] = (inset, now, sure)
+    return inset
+
+
+def content_bounds(record) -> tuple:
+    """(x, y, w, h) of what the game draws: the frame less its title bar."""
+    x, y, w, h = record.bounds
+    inset = title_bar_inset(record)
+    return (x, y + inset, w, h - inset)
+
+
 def toplevel_at_point(x, y):
     """Out of scope for v1 click-sync (the safe active-window resolver is used
     instead; see active_source_window). Returns None."""
