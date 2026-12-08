@@ -1,4 +1,5 @@
-"""DropKey: a soft key that shows the picked item and opens a menu of them.
+"""DropKey: a soft key that shows the picked item and opens a list of them
+(KeyMenu, a small paper card under the key).
 
 It answers to the QComboBox calls the Settings rows make (clear, addItem,
 findData, setCurrentIndex, currentData, currentIndexChanged), so a builder
@@ -11,11 +12,12 @@ written for a combo box can fill it.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, QRectF, QSize, Qt, Signal
-from PySide6.QtWidgets import QMenu
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtWidgets import QWidget
 
 from utils.toonkit import fonts, icons, paint
 from utils.toonkit import tokens as T
+from utils.toonkit.base import ToonWidget
 from utils.toonkit.soft_key import SoftKey
 
 CHEVRON = 12
@@ -23,17 +25,163 @@ PAD_LEFT = 13
 PAD_RIGHT = 11
 
 
-def menu_qss(t: T.Tokens) -> str:
-    """The toon look for a QMenu: a paper card with a 2 px edge."""
-    face = t.kbg if t.is_dark else t.paper
-    return (
-        f"QMenu {{ background: {T.css(face)}; border: 2px solid {T.css(t.kbd)};"
-        " border-radius: 12px; padding: 5px; }"
-        f"QMenu::item {{ color: {T.css(t.tx)}; padding: 6px 14px 6px 12px;"
-        " border-radius: 8px; margin: 1px 0; }"
-        f"QMenu::item:selected {{ background: {T.css(t.sel)}; color: {T.css(t.sel_ink)}; }}"
-        f"QMenu::item:checked {{ font-weight: 700; }}"
-        f"QMenu::item:disabled {{ color: {T.css(t.tx2)}; }}")
+class KeyMenu(ToonWidget):
+    """The list a DropKey opens: a paper card with a hard lip, one line per
+    item, the picked one ticked. A popup window: a click outside or Esc
+    closes it; Up / Down / Home / End move, Enter or Space picks.
+
+        menu = KeyMenu(["(none)", "Flossbud (TTR)"], current=1, parent=key)
+        menu.picked.connect(...)
+        menu.popup_under(key)
+    """
+
+    picked = Signal(int)
+    closed = Signal()
+
+    ITEM_H = 30
+    PAD = 5
+    ITEM_PAD_X = 10
+    TICK = 13
+    LIP = 4
+    MAX_ITEMS = 10                       # taller lists scroll with the wheel and the keys
+
+    def __init__(self, items: list[str], current: int = -1, min_width: int = 0,
+                 parent: QWidget | None = None, is_dark: bool | None = None):
+        super().__init__(parent, is_dark)
+        self.setWindowFlags(Qt.Popup | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_DeleteOnClose, True)
+        self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self._items = list(items)
+        self._current = current
+        self._hot = current if 0 <= current < len(items) else (0 if items else -1)
+        self._first = 0
+        self._font = fonts.ui(12.5, 600)
+        self._font_on = fonts.ui(12.5, 700)
+        widest = max((paint.text_width(text, self._font_on) for text in self._items),
+                     default=0.0)
+        width = max(int(min_width), round(widest) + 2 * (self.PAD + self.ITEM_PAD_X)
+                    + self.TICK + 10 + 2 * T.BORDER)
+        self.resize(width, self._shown() * self.ITEM_H + 2 * (self.PAD + T.BORDER) + self.LIP)
+        self._scroll_to_hot()
+        self.setAccessibleName("Choices")
+
+    # ── state ───────────────────────────────────────────────────────────
+    def items(self) -> list[str]:
+        return list(self._items)
+
+    def current(self) -> int:
+        return self._current
+
+    def highlighted(self) -> int:
+        return self._hot
+
+    def _shown(self) -> int:
+        return max(1, min(len(self._items), self.MAX_ITEMS))
+
+    def _scroll_to_hot(self) -> None:
+        if self._hot < self._first:
+            self._first = max(0, self._hot)
+        elif self._hot >= self._first + self._shown():
+            self._first = self._hot - self._shown() + 1
+        self._first = max(0, min(self._first, len(self._items) - self._shown()))
+
+    def item_rect(self, index: int) -> QRectF:
+        inset = self.PAD + T.BORDER
+        return QRectF(inset, inset + (index - self._first) * self.ITEM_H,
+                      self.width() - 2 * inset, self.ITEM_H)
+
+    def _index_at(self, pos) -> int:
+        inset = self.PAD + T.BORDER
+        row = int((pos.y() - inset) // self.ITEM_H)
+        if not (inset <= pos.x() <= self.width() - inset) or not 0 <= row < self._shown():
+            return -1
+        index = self._first + row
+        return index if index < len(self._items) else -1
+
+    def pick(self, index: int) -> None:
+        if 0 <= index < len(self._items):
+            self.picked.emit(index)
+        self.close()
+
+    # ── showing ─────────────────────────────────────────────────────────
+    def popup_under(self, anchor: QWidget, gap: int = 2) -> None:
+        """Open under `anchor`, or above it when the screen has no room."""
+        below = anchor.mapToGlobal(QPoint(0, anchor.height() + gap))
+        pos = QPoint(below)
+        screen = anchor.screen()
+        if screen is not None:
+            area = screen.availableGeometry()
+            if pos.y() + self.height() > area.bottom():
+                pos.setY(anchor.mapToGlobal(QPoint(0, 0)).y() - gap - self.height())
+            pos.setX(max(area.left(), min(pos.x(), area.right() - self.width())))
+        self.move(pos)
+        self.show()
+        self.setFocus(Qt.PopupFocusReason)
+
+    def closeEvent(self, e) -> None:
+        super().closeEvent(e)
+        self.closed.emit()
+
+    # ── paint ───────────────────────────────────────────────────────────
+    def paintEvent(self, _e) -> None:
+        t = self.t
+        p = self.painter()
+        card = QRectF(0, 0, self.width(), self.height() - self.LIP)
+        paint.slab(p, card, T.R_MENU, t.kbg if t.is_dark else t.paper, edge=t.kbd,
+                   border=T.BORDER, lip=self.LIP, lip_color=t.menu_shadow)
+        for index in range(self._first, min(len(self._items), self._first + self._shown())):
+            rect = self.item_rect(index)
+            hot = index == self._hot
+            if hot:
+                paint.fill(p, rect, T.R_PATH, t.sel)
+            ink = t.sel_ink if hot else t.tx
+            text = rect.adjusted(self.ITEM_PAD_X, 0, -(self.ITEM_PAD_X + self.TICK + 6), 0)
+            paint.text_line(p, text, self._items[index],
+                            self._font_on if index == self._current else self._font, ink)
+            if index == self._current:
+                icons.paint(p, "check", QRectF(rect.right() - self.ITEM_PAD_X - self.TICK,
+                                               rect.center().y() - self.TICK / 2.0,
+                                               self.TICK, self.TICK), ink)
+        p.end()
+
+    # ── events ──────────────────────────────────────────────────────────
+    def mouseMoveEvent(self, e) -> None:
+        index = self._index_at(QPointF(e.position()))
+        if index >= 0 and index != self._hot:
+            self._hot = index
+            self.update()
+
+    def mouseReleaseEvent(self, e) -> None:
+        if not QRect(0, 0, self.width(), self.height()).contains(e.position().toPoint()):
+            self.close()                              # let go outside the list
+            return
+        index = self._index_at(QPointF(e.position()))
+        if index >= 0 and e.button() == Qt.LeftButton:
+            self.pick(index)
+
+    def wheelEvent(self, e) -> None:
+        step = -1 if e.angleDelta().y() > 0 else 1
+        self._first = max(0, min(self._first + step, len(self._items) - self._shown()))
+        self.update()
+        e.accept()
+
+    def keyPressEvent(self, e) -> None:
+        key, last = e.key(), len(self._items) - 1
+        if key == Qt.Key_Escape:
+            self.close()
+        elif key in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space):
+            self.pick(self._hot)
+        elif key in (Qt.Key_Down, Qt.Key_Up, Qt.Key_Home, Qt.Key_End) and last >= 0:
+            self._hot = {Qt.Key_Down: min(last, self._hot + 1), Qt.Key_Up: max(0, self._hot - 1),
+                         Qt.Key_Home: 0, Qt.Key_End: last}[key]
+            self._scroll_to_hot()
+            self.update()
+        else:
+            super().keyPressEvent(e)
+            return
+        e.accept()
 
 
 class DropKey(SoftKey):
@@ -102,28 +250,21 @@ class DropKey(SoftKey):
                       chevron.left() - 6 - inner.x() - PAD_LEFT + 2, inner.height())
         paint.text_line(p, text, self._text, self._font, c["ink"])
 
-    def menu(self) -> QMenu:
-        """The menu of items, the picked one checked."""
-        menu = QMenu(self)
-        menu.setWindowFlag(Qt.FramelessWindowHint, True)
-        menu.setWindowFlag(Qt.NoDropShadowWindowHint, True)
-        menu.setAttribute(Qt.WA_TranslucentBackground, True)
-        menu.setStyleSheet(menu_qss(self.t))
-        menu.setFont(fonts.ui(12.5, 600))
-        menu.setMinimumWidth(self.width())
-        for i, (text, _data) in enumerate(self._items):
-            action = menu.addAction(text)
-            action.setCheckable(True)
-            action.setChecked(i == self._index)
-            action.triggered.connect(lambda _=False, i=i: self.setCurrentIndex(i))
+    def menu(self) -> KeyMenu:
+        """A new list of the items, the picked one ticked; picking one sets
+        it. Not shown yet: open_menu() shows it under the key."""
+        menu = KeyMenu([text for text, _data in self._items], self._index,
+                       min_width=self.width(), parent=self, is_dark=self.is_dark)
+        menu.picked.connect(self.setCurrentIndex)
         return menu
 
-    def open_menu(self) -> None:
+    def open_menu(self) -> KeyMenu | None:
         if not self._items:
-            return
+            return None
         menu = self.menu()
-        menu.exec(self.mapToGlobal(QPoint(0, self.height() + 2)))
-        menu.deleteLater()
+        menu.closed.connect(self.setFocus)            # the keyboard is back on the key
+        menu.popup_under(self)
+        return menu
 
     def keyPressEvent(self, e) -> None:
         if e.key() in (Qt.Key_Down, Qt.Key_Up) and self._items:

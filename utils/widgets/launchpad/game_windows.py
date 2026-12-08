@@ -74,44 +74,32 @@ def setting_for(screen) -> str:
     return "" if screen.primary else screen.id
 
 
-class GameWindowsCard(GroupCard):
-    def __init__(self, arranger, settings_manager, is_dark: bool = True, parent=None) -> None:
-        super().__init__(COLOR, TITLE, tiles_icon(15), meta=SUB, is_dark=is_dark,
-                         parent=parent)
-        self.setObjectName("game_windows_card")
-        self._arranger = arranger
-        self._sm = settings_manager
-        self._screens: list = []
+class GameWindowsLogic:
+    """What the Game windows settings do, apart from how they look; the
+    card below and the toon Settings sheet's Games page share it.
 
-        self.arrange_row = SheetRow(ARRANGE_TITLE, ARRANGE_HELP, is_dark=is_dark)
-        self.arrange_toggle = SheetToggle(self._enabled(), COLOR, is_dark=is_dark)
-        self.arrange_toggle.set_accent(COLOR, BORDER)
-        self.arrange_toggle.setAccessibleName(ARRANGE_TITLE)
-        self.arrange_toggle.toggled.connect(
-            lambda on: self._sm.set(sk.ARRANGE_WINDOWS, bool(on)))
-        self.arrange_row.set_control(self.arrange_toggle)
-        self.add_row(self.arrange_row)
+    The surface provides _arranger, _sm, _screens (a list), arrange_toggle
+    (isChecked / setChecked / blockSignals), main_row (setVisible),
+    main_picker (None until built; setCurrentIndex, silent) and:
 
-        self.main_row = SheetRow(MAIN_TITLE, MAIN_HELP, is_dark=is_dark)
-        self.main_picker: SheetSegmented | None = None
-        self.add_row(self.main_row)
+        _show_picker(labels, index)   build the screen picker, connect its
+                                      index_changed to _pick, put it in
+                                      main_row, set main_picker
+        _set_rows_off(off)            dim the rows that need arranging on
+    """
 
-        self.now_row = SheetRow(NOW_TITLE, NOW_HELP, is_dark=is_dark)
-        self.now_button = SecondaryButton(NOW_BUTTON, is_dark=is_dark)
-        self.now_button.clicked.connect(self._arranger.arrange_now)
-        self.now_row.set_control(self.now_button)
-        self.add_row(self.now_row)
-
-        self.set_screens(arranger.screens())
-        arranger.screens_changed.connect(self.set_screens)
-        settings_manager.on_change(self._on_setting)
+    def _watch_game_windows(self) -> None:
+        """Call once the rows exist."""
+        self.set_screens(self._arranger.screens())
+        self._arranger.screens_changed.connect(self.set_screens)
+        self._sm.on_change(self._on_setting)
         self._sync_enabled()
-        self.setVisible(arranger.available())
-
-    # -- state -------------------------------------------------------------
 
     def _enabled(self) -> bool:
         return bool(self._sm.get(sk.ARRANGE_WINDOWS, sk.ARRANGE_WINDOWS_DEFAULT))
+
+    def _set_enabled(self, on: bool) -> None:
+        self._sm.set(sk.ARRANGE_WINDOWS, bool(on))
 
     def _main(self) -> str:
         return str(self._sm.get(sk.ARRANGE_MAIN_SCREEN, sk.ARRANGE_MAIN_SCREEN_DEFAULT) or "")
@@ -131,24 +119,7 @@ class GameWindowsCard(GroupCard):
         if screens == self._screens and self.main_picker is not None:
             return
         self._screens = screens
-        old = self.main_picker
-        labels = self.screen_labels() or ["-"]
-        picker = SheetSegmented(labels, COLOR, is_dark=self._is_dark)
-        wide = picker.sizeHint().width() > WIDE_PICKER_PX
-        if wide:                      # under the text, across the row
-            picker.deleteLater()
-            picker = SheetSegmented(labels, COLOR, is_dark=self._is_dark, stretch=True)
-        picker.setAccessibleName(MAIN_TITLE)
-        picker.setCurrentIndex(chosen_index(screens, self._main()))
-        picker.index_changed.connect(self._pick)
-        if wide:
-            self.main_row.set_full_width_control(picker)
-        else:
-            self.main_row.set_control(picker)
-        self.main_picker = picker
-        if old is not None:
-            old.hide()
-            old.deleteLater()
+        self._show_picker(self.screen_labels() or ["-"], chosen_index(screens, self._main()))
         self.main_row.setVisible(len(screens) > 1)
         self._sync_enabled()
 
@@ -167,7 +138,61 @@ class GameWindowsCard(GroupCard):
             self.main_picker.setCurrentIndex(chosen_index(self._screens, str(value or "")))
 
     def _sync_enabled(self) -> None:
-        off = not self._enabled()
+        self._set_rows_off(not self._enabled())
+
+
+class GameWindowsCard(GameWindowsLogic, GroupCard):
+    def __init__(self, arranger, settings_manager, is_dark: bool = True, parent=None) -> None:
+        super().__init__(COLOR, TITLE, tiles_icon(15), meta=SUB, is_dark=is_dark,
+                         parent=parent)
+        self.setObjectName("game_windows_card")
+        self._arranger = arranger
+        self._sm = settings_manager
+        self._screens: list = []
+
+        self.arrange_row = SheetRow(ARRANGE_TITLE, ARRANGE_HELP, is_dark=is_dark)
+        self.arrange_toggle = SheetToggle(self._enabled(), COLOR, is_dark=is_dark)
+        self.arrange_toggle.set_accent(COLOR, BORDER)
+        self.arrange_toggle.setAccessibleName(ARRANGE_TITLE)
+        self.arrange_toggle.toggled.connect(self._set_enabled)
+        self.arrange_row.set_control(self.arrange_toggle)
+        self.add_row(self.arrange_row)
+
+        self.main_row = SheetRow(MAIN_TITLE, MAIN_HELP, is_dark=is_dark)
+        self.main_picker: SheetSegmented | None = None
+        self.add_row(self.main_row)
+
+        self.now_row = SheetRow(NOW_TITLE, NOW_HELP, is_dark=is_dark)
+        self.now_button = SecondaryButton(NOW_BUTTON, is_dark=is_dark)
+        self.now_button.clicked.connect(self._arranger.arrange_now)
+        self.now_row.set_control(self.now_button)
+        self.add_row(self.now_row)
+
+        self._watch_game_windows()
+        self.setVisible(arranger.available())
+
+    # -- the look's part of GameWindowsLogic ------------------------------
+
+    def _show_picker(self, labels, index: int) -> None:
+        old = self.main_picker
+        picker = SheetSegmented(labels, COLOR, is_dark=self._is_dark)
+        wide = picker.sizeHint().width() > WIDE_PICKER_PX
+        if wide:                      # under the text, across the row
+            picker.deleteLater()
+            picker = SheetSegmented(labels, COLOR, is_dark=self._is_dark, stretch=True)
+        picker.setAccessibleName(MAIN_TITLE)
+        picker.setCurrentIndex(index)
+        picker.index_changed.connect(self._pick)
+        if wide:
+            self.main_row.set_full_width_control(picker)
+        else:
+            self.main_row.set_control(picker)
+        self.main_picker = picker
+        if old is not None:
+            old.hide()
+            old.deleteLater()
+
+    def _set_rows_off(self, off: bool) -> None:
         for row in (self.main_row, self.now_row):
             if row.isEnabled() == off:
                 row.set_row_disabled(off)

@@ -21,7 +21,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from PySide6.QtCore import QEvent, QRect, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QPixmap, QRegion
+from PySide6.QtGui import QColor, QPainter, QPixmap, QRegion
 from PySide6.QtWidgets import QApplication, QSizePolicy, QWidget
 
 from utils.toonkit import fonts, motion, paint
@@ -441,6 +441,39 @@ class _Scrim(QWidget):
         e.accept()
 
 
+class _Ghost(QWidget):
+    """A picture of the sheet, shown in its place while it closes, so the
+    whole sheet fades as one piece: a key over the paper does not show the
+    paper through it, and the parts that are not kit widgets (a text field,
+    the log lines) fade with the rest."""
+
+    def __init__(self, parent: QWidget):
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self._picture: QPixmap | None = None
+        self._opacity = 1.0
+        self.hide()
+
+    def set_picture(self, picture: QPixmap | None) -> None:
+        self._picture = picture
+        self.update()
+
+    def set_opacity(self, value: float) -> None:
+        self._opacity = min(1.0, max(0.0, float(value)))
+        self.update()
+
+    def opacity(self) -> float:
+        return self._opacity
+
+    def paintEvent(self, _e) -> None:
+        if self._picture is None:
+            return
+        p = QPainter(self)
+        p.setOpacity(self._opacity)
+        p.drawPixmap(0, 0, self._picture)
+        p.end()
+
+
 class SheetHost(QWidget):
     """Shows one SheetFrame at a time over its parent.
 
@@ -466,6 +499,7 @@ class SheetHost(QWidget):
         self.scrim = _Scrim(self)
         self.scrim.clicked.connect(self.close)
         self.scrim.set_color(T.tokens(self._dark).scrim)
+        self.ghost = _Ghost(self)
         self.setFocusPolicy(Qt.NoFocus)
         self.hide()
         parent.installEventFilter(self)
@@ -499,6 +533,7 @@ class SheetHost(QWidget):
         frame.close_requested.connect(self.close)
         self._open = True
         self._sync_geometry()
+        self._drop_ghost()                  # opened again while closing
         self.show()
         self.raise_()
         frame.show()
@@ -584,19 +619,36 @@ class SheetHost(QWidget):
                         start=self.scrim.opacity(), end=1.0)
         else:
             start = self.scrim.opacity()
+            rest = self.sheet_rect()
+            ghost = self.ghost
+            if frame.isVisible() and not motion.reduced():
+                # One picture of the sheet sinks and fades in its place.
+                frame.set_fade(1.0)
+                ghost.set_picture(frame.grab())
+                ghost.set_opacity(1.0)
+                ghost.setGeometry(frame.geometry())
+                ghost.show()
+                ghost.raise_()
+                frame.hide()
 
             def sink(t: float) -> None:
-                self._set_shift(T.MS_SHEET_SINK * t)
-                frame.set_fade(1.0 - min(1.0, max(0.0, t)))
+                self._shift = T.MS_SHEET_SINK * t
+                ghost.move(rest.x(), rest.y() + round(self._shift))
+                ghost.set_opacity(1.0 - min(1.0, max(0.0, t)))
 
             motion.run(self, "sheet", T.MS_SHEET_OUT, T.ease_css_in(), sink,
                        on_done=self._finish_close)
             motion.ease(self, "scrim", T.MS_SHEET_OUT, self.scrim.set_opacity,
                         start=start, end=0.0)
 
+    def _drop_ghost(self) -> None:
+        self.ghost.hide()
+        self.ghost.set_picture(None)
+
     def _finish_close(self) -> None:
         if self._open:
             return                   # opened again while closing
+        self._drop_ghost()
         self.hide()
         if self._frame is not None:
             self._frame.hide()

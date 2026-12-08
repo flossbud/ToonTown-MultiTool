@@ -1,32 +1,41 @@
 """The Settings sheet in the toon look: a SheetFrame for the toon SheetHost.
 
 Eight tabs: Features, Float strips, Sites, Games, App, Advanced, then Logs
-and About. Features is built from the toon kit and wired to the shared
-Settings rows (utils/widgets/settings_rows.py): the rows class below hands
-the shared builders kit widgets with the names they expect, so every handler
-(the Keep-Alive consent, the hotkey conflict prompt, the chat mode) is the
-one the classic window runs.
+and About, every one built from the toon kit.
 
-INTERIM, until each page is converted: the other seven tabs show today's
-group cards (utils/widgets/launchpad/settings_sheet.py builds them, as it
-always has) inside the new pages. Nothing is left out; they are just not
-in the toon look yet.
+No setting's logic lives here. The rows of Features, Games, App and Advanced
+come from the shared Settings rows (utils/widgets/settings_rows.py): the
+rows class below hands the shared builders kit widgets with the names they
+expect, so every handler (the Keep-Alive consent, the hotkey conflict
+prompt, the install pickers, the update check) is the one the classic
+window runs. Float strips and Instant action are StripSettingsLogic, Game
+windows is GameWindowsLogic, Sites calls the web panels controller through
+integrations.py, and Logs is logs_toon.py over the console's own model.
 
 Wiring for the window: `sheet.rows` is the SettingsRows instance, as before.
 """
 from __future__ import annotations
 
+import html
+import re
+import sys
+
 from PySide6.QtCore import QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
 from utils import settings_keys as sk
 from utils import toonkit as tk
+from utils.asset_paths import asset_path
 from utils.hotkey_capture import ChordCaptureButton
 from utils.toonkit import look
 from utils.toonkit import tokens as T
+from utils.widgets.launchpad import game_windows as gw
+from utils.widgets.launchpad import integrations as sites_ui
 from utils.widgets.launchpad.settings_sheet import (
-    APP, FEATURE_CARDS, SettingsSheet, SheetSettingsRows,
+    DROPPED_CONTROLS, PRIVACY_URL, BUG_URL, REPO_URL, SheetSettingsRows, _CardSink, _PageStub,
 )
+from utils.widgets.launchpad.strip_settings import StripSettingsLogic
 
 look.register("settings")
 
@@ -47,7 +56,8 @@ NO_SITES = "Sites need the built-in web view, which this build does not have."
 
 # The shared builders' label -> (title, description, is a sub-option). A
 # sub-option shows no description: what the builders give as its helper
-# becomes its tooltip.
+# becomes its tooltip. KEEP: the builders' own helper text.
+KEEP = object()
 COPY = {
     "Enable Keep-Alive": (
         "Keep-Alive",
@@ -64,7 +74,47 @@ COPY = {
         "Shows each toon’s glove cursor on its own window while Click Sync mirrors "
         "your mouse there.", False),
     "Ghost cursors can use card controls": ("Ghost cursors can use card controls", None, True),
+    # Games
+    "Strict keyset separation (TTR)": (
+        "Strict keyset separation",
+        "Keep each toon on its own assigned keys no matter which window is in front. "
+        "Turn off to control the front window with the default keys.", False),
+    "Hide CC launch console": (
+        "Hide CC launch console", "Turn off to see TTCCLauncher output when debugging.",
+        False),
+    # App
+    "Theme": ("Appearance", "Follow the system, or pick a theme.", False),
+    "Reduce motion": (
+        "Reduce motion",
+        "System follows your desktop’s reduce-motion setting. Choose On or Off to "
+        "override.", False),
+    # Advanced. The switch records what the app does (with it off the logger
+    # keeps nothing but credential diagnostics), which is what the design's
+    # words say.
+    "Enable Logging": ("Enable logging", "Records what the app does. Read it under Logs.",
+                       False),
+    "Input Backend": ("Input backend", KEEP, False),
+    "Clear Stored Credentials": ("Clear stored credentials", KEEP, False),
 }
+VERSION_LABEL = "Check for updates now"        # the shared builders' label for it
+VERSION_TITLE = "Version"
+VERSION_PREFIX = "Current build: "
+UP_TO_DATE = "You're on the latest version."
+INSTALL_TITLE = "Install folder"
+NO_FOLDER = "Not set yet. Click Browse or Auto-detect."   # until the rows report one
+ERROR_COLOR = "#e05252"                        # what the shared rows colour a problem
+GAME_WINDOWS_TITLE = "Game windows"
+SITES_NOTE = "The switch on each site shows or hides its button on every strip."
+PRELOAD_HELP = ("Sites load in the background, so sign-in and in-game prompts happen "
+                "once, up front.")
+ABOUT_TEXT = ("A multitoon controller for Toontown Rewritten and Corporate Clash. "
+              "Made by Flossbud.")
+ABOUT_LINKS = (("github.com/flossbud/ToonTown-MultiTool", REPO_URL),
+               ("Report a bug", BUG_URL), ("Privacy Policy", PRIVACY_URL))
+# Which shared card's rows go on which page, in order.
+PAGE_CARDS = {"app": ("appearance", "updates", "macos"),
+              "advanced": ("diagnostics", "storage")}
+GAMES = (("ttr", "ttr.png"), ("cc", "cc.png"))
 CHAT_COPY = {
     sk.CHAT_HANDLING_FOCUSED_ONLY: ("Focused toon only",
                                     "Chat affects only the toon you are playing"),
@@ -76,7 +126,14 @@ CHAT_COPY = {
 CHAT_TITLE = "Chat handling"
 HOTKEYS_TITLE = "Hotkeys"
 INSTANT_TITLE = "Instant action"
-SWITCH_ACCENT = {"keep_alive": T.CATEGORY["features"], "click_sync": T.FEATURE["click_sync"]}
+# A card's switches take its page's colour, but for Click Sync's pink.
+CARD_ACCENT = {
+    "keep_alive": T.CATEGORY["features"], "click_sync": T.FEATURE["click_sync"],
+    "hotkeys": T.CATEGORY["features"], "chat_handling": T.CATEGORY["features"],
+    "ttr": T.CATEGORY["games"], "cc": T.CATEGORY["games"],
+    "appearance": T.CATEGORY["app"], "updates": T.CATEGORY["app"], "macos": T.CATEGORY["app"],
+    "diagnostics": T.CATEGORY["advanced"], "storage": T.CATEGORY["advanced"],
+}
 
 
 class ChordKey(ChordCaptureButton):
@@ -134,8 +191,11 @@ class ChordKey(ChordCaptureButton):
         p.setRenderHint(QPainter.Antialiasing, True)
         p.setRenderHint(QPainter.TextAntialiasing, True)
         p.setPen(Qt.NoPen)
+        row = self.parentWidget()
+        if isinstance(row, tk.ToonWidget):
+            p.setOpacity(row.fade())               # it fades in with its row
         if not self.isEnabled():
-            p.setOpacity(T.DIM)
+            p.setOpacity(p.opacity() * T.DIM)
         recording = self.is_capturing()
         if recording:
             face, edge, ink = t.sel, t.seld, t.sel_ink
@@ -196,34 +256,35 @@ class _KeyLine(tk.ToonWidget):
 
 
 class ToonSettingsRows(SheetSettingsRows):
-    """The shared Settings rows, with toon-kit widgets for the Features
-    cards (Keep-Alive, Click Sync, Hotkeys, Chat handling). The other cards
-    still get the sheet material, until their pages are converted."""
-
-    def _toon(self) -> bool:
-        return self._card_id in FEATURE_CARDS
+    """The shared Settings rows, built from toon-kit widgets."""
 
     def _v2_row(self, label, helper=None):
-        if not self._toon():
-            return super()._v2_row(label, helper)
+        dark = self._is_dark
         if self._card_id == "hotkeys":
-            return tk.Row(label, None, sub=True, is_dark=self._is_dark)
-        title, description, sub = COPY.get(label, (label, helper, False))
-        row = tk.Row(title, description, sub=sub, is_dark=self._is_dark)
+            return tk.Row(label, None, sub=True, is_dark=dark)
+        if label == VERSION_LABEL:
+            row = tk.Row(VERSION_TITLE, None, is_dark=dark)
+            row.set_helper_filter(version_line)
+            row.helper_widget.setText(helper or "")
+            return row
+        title, description, sub = COPY.get(label, (label, KEEP, False))
+        if description is KEEP:
+            description = (helper or "").strip() or None
+        row = tk.Row(title, description, sub=sub, is_dark=dark)
         if sub and helper:
             row.setToolTip(helper)
         return row
 
     def _v2_switch(self, checked, accent_key):
-        if not self._toon():
-            return super()._v2_switch(checked, accent_key)
-        return tk.Switch(bool(checked), SWITCH_ACCENT.get(self._card_id, T.CATEGORY["features"]),
+        return tk.Switch(bool(checked), CARD_ACCENT.get(self._card_id, T.CATEGORY["features"]),
                          is_dark=self._is_dark)
 
     def _v2_segment(self, options, accent_key, stretch=False):
-        if not self._toon():
-            return super()._v2_segment(options, accent_key, stretch)
         return tk.Segmented(list(options), is_dark=self._is_dark)
+
+    def _v2_button(self, text, tone="neutral"):
+        return tk.SoftKey(text, "danger" if tone == "danger" else "plain", display=True,
+                          is_dark=self._is_dark)
 
     def _hotkey_chord_button(self, chord_text, on_chord, on_capture_end):
         return ChordKey(chord_text, on_chord, on_capture_end=on_capture_end,
@@ -243,36 +304,233 @@ class ToonSettingsRows(SheetSettingsRows):
              for value, title, description in items], is_dark=self._is_dark)
 
 
-class _Parts(SettingsSheet):
-    """Today's Settings sheet as a builder: it makes the rows and the group
-    cards, and the toon sheet shows them. It is never shown itself."""
+def version_line(text: str) -> tuple[str, str, bool]:
+    """The Version row's line, from what the update check reports: the
+    build in the mono face; a problem in plain words."""
+    from utils import build_info
+    text = (text or "").strip()
+    if text.startswith(VERSION_PREFIX):
+        return text[len(VERSION_PREFIX):], "tx2", True
+    if text == UP_TO_DATE:
+        return f"{build_info.version_string()} · up to date", "tx2", True
+    return text, "tx2", False
 
-    ROWS_CLASS = ToonSettingsRows
-    FEATURES_GROUP = False
-    APP_GROUPS = (
-        ("app", APP, ("appearance", "updates", "macos")),
-        ("advanced", (T.CATEGORY["advanced"], "Advanced"), ("diagnostics", "storage")),
-    )
+
+def plain_text(rich: str) -> str:
+    """Rich text without its tags, its runs of spaces closed up."""
+    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", rich))).strip()
 
 
-class ToonSettingsSheet(tk.SheetFrame):
+class _Link(tk.ToonWidget):
+    """A line of text that opens a page: underlined, in the link ink,
+    brighter under the pointer."""
+
+    clicked = Signal()
+
+    def __init__(self, text: str, px: float = 13, parent=None, is_dark: bool | None = None):
+        super().__init__(parent, is_dark)
+        self._text = text
+        self._font = tk.fonts.ui(px, 500)
+        self._font.setUnderline(True)
+        self._hot = False
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setAttribute(Qt.WA_Hover, True)
+        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self.setAccessibleName(text)
+
+    def text(self) -> str:
+        return self._text
+
+    def sizeHint(self) -> QSize:                       # noqa: N802
+        return QSize(round(tk.paint.text_width(self._text, self._font)) + 4,
+                     self._font.pixelSize() + 8)
+
+    minimumSizeHint = sizeHint                         # noqa: N815
+
+    def focus_shape(self):
+        return QRectF(self.rect()), 6
+
+    def focusInEvent(self, e) -> None:
+        super().focusInEvent(e)
+        tk.FocusRing.focus_in(self, e.reason())
+
+    def focusOutEvent(self, e) -> None:
+        tk.FocusRing.focus_out(self)
+        super().focusOutEvent(e)
+
+    def enterEvent(self, e) -> None:
+        self._hot = True
+        self.update()
+
+    def leaveEvent(self, e) -> None:
+        self._hot = False
+        self.update()
+
+    def mousePressEvent(self, e) -> None:
+        tk.FocusRing.pointer_used()
+        e.accept()
+
+    def mouseReleaseEvent(self, e) -> None:
+        if e.button() == Qt.LeftButton and self.rect().contains(e.position().toPoint()):
+            self.clicked.emit()
+
+    def keyPressEvent(self, e) -> None:
+        if e.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space) and not e.isAutoRepeat():
+            tk.FocusRing.keyboard_used()
+            self.clicked.emit()
+            e.accept()
+        else:
+            e.ignore()
+
+    def paintEvent(self, _e) -> None:
+        t = self.t
+        p = self.painter()
+        tk.paint.text_line(p, QRectF(self.rect()), self._text, self._font,
+                           t.link_hover if self._hot else t.link, Qt.AlignCenter, elide=False)
+        p.end()
+
+
+class AboutPanel(tk.ToonWidget):
+    """About: the wordmark, the version, one line, the links; centred."""
+
+    LOGO_H = 56
+    GAP = 10
+    PAD = (20, 28)
+    TEXT_W = 380
+    LINK_GAP = 16
+
+    def __init__(self, parent=None, is_dark: bool | None = None):
+        super().__init__(parent, is_dark)
+        from utils import build_info
+        self._logos: dict[bool, QPixmap] = {}
+        self._version = build_info.version_string()
+        self._version_font = tk.fonts.mono(12, 400)
+        self._text = tk.paint.Wrapped(ABOUT_TEXT, tk.fonts.ui(13, 400), 1.5, center=True)
+        self.links: list[_Link] = []
+        for i, (text, url) in enumerate(ABOUT_LINKS):
+            link = _Link(text, 13 if i == 0 else 12, parent=self, is_dark=self._dark)
+            link.clicked.connect(lambda url=url: self._open(url))
+            self.links.append(link)
+        policy = QSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
+
+    def version(self) -> str:
+        return self._version
+
+    def _open(self, url: str) -> None:
+        # Through utils.open_url (Qt's own opener fails inside an AppImage).
+        from utils import open_url as opener
+        opener.open_url(url)
+
+    def _logo(self) -> QPixmap:
+        dark = self._dark
+        if dark not in self._logos:
+            name = "ttmt_logo_textonly.png" if dark else "ttmt_logo_textonly_shadow.png"
+            self._logos[dark] = QPixmap(asset_path(f"logos/{name}"))
+        return self._logos[dark]
+
+    def _text_w(self, width: int) -> int:
+        return max(120, min(self.TEXT_W, width - 2 * self.PAD[0]))
+
+    def _lines(self, width: int) -> dict:
+        """y of each piece."""
+        y = self.PAD[1]
+        out = {"logo": y}
+        y += self.LOGO_H + self.GAP
+        out["version"] = y
+        y += 16 + self.GAP
+        out["text"] = y
+        y += self._text.layout(self._text_w(width)) + self.GAP
+        out["link"] = y
+        y += self.links[0].sizeHint().height() + 2
+        out["more"] = y
+        y += self.links[1].sizeHint().height()
+        out["end"] = y + self.PAD[1]
+        return out
+
+    def height_for(self, width: int) -> int:
+        return self._lines(width)["end"]
+
+    def hasHeightForWidth(self) -> bool:               # noqa: N802
+        return True
+
+    def heightForWidth(self, width: int) -> int:       # noqa: N802
+        return self.height_for(width)
+
+    def sizeHint(self) -> QSize:                       # noqa: N802
+        return QSize(420, self.height_for(420))
+
+    def _place(self) -> None:
+        width = self.width()
+        if width <= 0:
+            return
+        at = self._lines(width)
+        first, *rest = self.links
+        hint = first.sizeHint()
+        first.setGeometry(QRect((width - hint.width()) // 2, at["link"], hint.width(),
+                                hint.height()))
+        total = sum(k.sizeHint().width() for k in rest) + self.LINK_GAP * (len(rest) - 1)
+        x = (width - total) // 2
+        for link in rest:
+            hint = link.sizeHint()
+            link.setGeometry(QRect(x, at["more"], hint.width(), hint.height()))
+            x += hint.width() + self.LINK_GAP
+
+    def resizeEvent(self, e) -> None:
+        super().resizeEvent(e)
+        self._place()
+
+    def paintEvent(self, _e) -> None:
+        t = self.t
+        p = self.painter()
+        width = self.width()
+        at = self._lines(width)
+        logo = self._logo()
+        if not logo.isNull():
+            p.setRenderHint(p.RenderHint.SmoothPixmapTransform, True)
+            w = logo.width() * self.LOGO_H / max(1, logo.height())
+            p.drawPixmap(QRectF((width - w) / 2.0, at["logo"], w, self.LOGO_H), logo,
+                         QRectF(logo.rect()))
+        tk.paint.text_line(p, QRectF(0, at["version"], width, 16), self._version,
+                           self._version_font, t.tx2, Qt.AlignCenter)
+        tw = self._text_w(width)
+        self._text.layout(tw)
+        self._text.draw(p, (width - tw) / 2.0, at["text"], t.tx2)
+        p.end()
+
+
+class ToonSettingsSheet(StripSettingsLogic, gw.GameWindowsLogic, tk.SheetFrame):
     """Settings, for the toon SheetHost: host.open(sheet)."""
 
     TITLE = TITLE
     tab_changed = Signal(str)
+    _strip_setting = Signal(str)
+    _logging_setting = Signal(bool)
 
     def __init__(self, settings_manager, keymap_manager=None, credentials_manager=None,
                  logs_widget: QWidget | None = None, is_dark: bool | None = None,
                  parent=None, web_panels=None, arranger=None):
         super().__init__(TITLE, parent, is_dark)
         self._sm = settings_manager
-        self._parts = _Parts(settings_manager, keymap_manager, credentials_manager,
-                             logs_widget=logs_widget, is_dark=self._dark, parent=self,
-                             web_panels=web_panels, arranger=arranger)
-        self._parts.hide()
-        self.rows = self._parts.rows
-        self.rows.set_dialog_parent(self)
+        self._web_panels = web_panels
+        self._arranger = arranger
+        self._sinks: dict[str, _CardSink] = {}
+        self._path_rows: dict[str, tk.Row] = {}
         self._own_heads: list = []
+        self._dropped = QWidget(self)            # keeps dropped rows alive, hidden
+        self._dropped.hide()
+
+        # The shared rows: built once, into sinks, then laid out on pages.
+        self.rows = ToonSettingsRows(self, settings_manager, keymap_manager,
+                                     credentials_manager, dialog_parent=self,
+                                     is_dark=self._dark)
+        stub = _PageStub()
+        self.rows._build_general_page(stub)
+        self.rows._build_games_page(stub)
+        self.rows._build_features_page(stub)
+        self.rows._build_advanced_page(stub)
 
         self.set_tabs([tk.Tab(key, label, T.CATEGORY[key], small=key in SMALL_TABS,
                               gap_before=key == SMALL_TABS[0])
@@ -281,8 +539,10 @@ class ToonSettingsSheet(tk.SheetFrame):
         for key, label, description in TABS:
             page = tk.Page(label, description, is_dark=self._dark)
             self._tab_pages[key] = page
-            getattr(self, f"_fill_{key}")(page)
+            getattr(self, f"_fill_{key}")(page, logs_widget) if key == "logs" \
+                else getattr(self, f"_fill_{key}")(page)
             self.add_page(key, page)
+            self._bop_on_change(page)
         self.features_page = self._tab_pages["features"]
         self.logs_page = self._tab_pages["logs"]
         self.about_page = self._tab_pages["about"]
@@ -311,14 +571,73 @@ class ToonSettingsSheet(tk.SheetFrame):
         self._set_art(key)
         super().show_page(key, animate)
 
-    # ── Features (toon kit) ─────────────────────────────────────────────
-    def _rows_of(self, card_id: str) -> list:
-        sink = self._parts._sinks.get(card_id)
-        return list(sink.rows) if sink is not None else []
+    # ── sinks (called by the shared builders) ───────────────────────────
+    def _new_sink(self, card_id: str, title: str, sub) -> _CardSink:
+        sink = _CardSink(self, card_id, title, sub)
+        self._sinks[card_id] = sink
+        if card_id in dict(GAMES):
+            # A game card's sub line is its install folder and its header
+            # buttons are Browse and Auto-detect: here they are one row.
+            self._path_rows[card_id] = tk.Row(INSTALL_TITLE, NO_FOLDER, is_dark=self._dark)
+        return sink
 
+    def _card_header_button(self, card_id: str, button) -> None:
+        row = self._path_rows.get(card_id)
+        if row is not None:
+            row.add_control(button)
+
+    def _card_sub(self, card_id, text, color_override, rich_text, mono) -> None:
+        row = self._path_rows.get(card_id)
+        if row is None:
+            return
+        text = plain_text(text) if rich_text else (text or "").strip()
+        if (color_override or "").lower() == ERROR_COLOR:
+            row.set_description(text, "danger_text")
+        else:
+            row.set_description(text, "path_ink", mono=True, boxed=True)
+
+    def _rows_of(self, card_id: str) -> list:
+        """A card's rows, without the ones this sheet drops."""
+        sink = self._sinks.get(card_id)
+        rows = []
+        for row in (sink.rows if sink is not None else []):
+            control = getattr(row, "control_widget", None)
+            if control is not None and control.objectName() in DROPPED_CONTROLS:
+                row.setParent(self._dropped)
+                continue
+            rows.append(row)
+        return rows
+
+    def _bop_on_change(self, page: tk.Page) -> None:
+        """A changed setting makes the sticker bop."""
+        for sw in page.findChildren(tk.Switch):
+            sw.toggled.connect(self._bop)
+        for seg in page.findChildren(tk.Segmented):
+            seg.index_changed.connect(self._bop)
+        for picker in page.findChildren(tk.OptionPicker):
+            picker.value_changed.connect(self._bop)
+
+    def _bop(self, *_a) -> None:
+        self.bop()
+
+    def _row(self, title: str, description: str | None, control: QWidget | None = None,
+             sub: bool = False) -> tk.Row:
+        row = tk.Row(title, None if sub else description, sub=sub, is_dark=self._dark)
+        if sub and description:
+            row.setToolTip(description)
+        if control is not None:
+            control.setAccessibleName(title)
+            row.set_control(control)
+        return row
+
+    def _switch(self, on: bool, accent: str, slot) -> tk.Switch:
+        sw = tk.Switch(bool(on), accent, is_dark=self._dark)
+        sw.toggled.connect(slot)
+        return sw
+
+    # ── Features ────────────────────────────────────────────────────────
     def _fill_features(self, page: tk.Page) -> None:
         rows = self.rows
-        parts = self._parts
 
         master, *options = self._rows_of("keep_alive")
         self._keep_alive_row = page.add(master)
@@ -337,18 +656,16 @@ class ToonSettingsSheet(tk.SheetFrame):
         page.add(ghost_options)
 
         # Instant action: the launchpad's own (the classic window has none).
-        instant = tk.Row(INSTANT_TITLE, parts.INSTANT_ACTION_HELP, is_dark=self._dark)
-        switch = tk.Switch(parts._instant_action_on(), T.FEATURE["instant_action"],
+        switch = tk.Switch(self._instant_action_on(), T.FEATURE["instant_action"],
                            is_dark=self._dark)
-        parts._wire_instant_toggle(switch)
-        instant.set_control(switch)
-        self._instant_row = page.add(instant)
+        self._wire_instant_toggle(switch)
+        self._instant_row = page.add(self._row(INSTANT_TITLE, self.INSTANT_ACTION_HELP, switch))
 
-        chat = tk.Row(CHAT_TITLE, parts._sinks["chat_handling"].sub, is_dark=self._dark)
+        chat = tk.Row(CHAT_TITLE, self._sinks["chat_handling"].sub, is_dark=self._dark)
         chat.set_full_width_control(rows._chat_handling_tiles)
         self._chat_row = page.add(chat)
 
-        hotkeys_sink = parts._sinks["hotkeys"]
+        hotkeys_sink = self._sinks["hotkeys"]
         self._hotkeys_row = page.add(tk.Row(HOTKEYS_TITLE, hotkeys_sink.sub, is_dark=self._dark))
         first = tk.SubRows(is_dark=self._dark)
         more = rows._hotkey_more_container
@@ -363,61 +680,204 @@ class ToonSettingsSheet(tk.SheetFrame):
         page.add(more)
         more.hide()                               # folded until Show more
 
-        # A changed setting makes the sticker bop.
-        for sw in page.findChildren(tk.Switch):
-            sw.toggled.connect(self._bop)
-        for seg in page.findChildren(tk.Segmented):
-            seg.index_changed.connect(self._bop)
-        rows._chat_handling_tiles.value_changed.connect(self._bop)
-
-    def _bop(self, *_a) -> None:
-        self.bop()
-
-    # ── the other tabs (interim: today's cards in the new pages) ────────
-    def _add_cards(self, page: tk.Page, *names: str) -> int:
-        added = 0
-        for name in names:
-            card = self._parts._cards.get(name)
-            if card is not None:
-                page.add(card)
-                added += 1
-        return added
-
+    # ── Float strips ────────────────────────────────────────────────────
     def _fill_strips(self, page: tk.Page) -> None:
-        self._add_cards(page, "strips")
+        accent = T.CATEGORY["strips"]
+        dark = self._dark
+        self._strip_style = tk.Segmented(list(self.STYLE_LABELS), self._strip_style_index(),
+                                         is_dark=dark)
+        self._strip_style.index_changed.connect(self._pick_strip_style)
+        page.add(self._row(self.STYLE_TITLE, self.STYLE_HELP, self._strip_style))
 
+        self._strip_size = tk.Segmented(list(self.SIZE_LABELS), is_dark=dark)
+        self._strip_size.index_changed.connect(self._pick_size)
+        self._size_row = page.add(self._row(self.SIZE_TITLE, self.SIZE_HELP, self._strip_size))
+        self._sync_size_row()
+
+        labels, index, opacity = self._backdrop_state()
+        self._strip_backdrop = tk.Segmented(labels, index, is_dark=dark)
+        self._strip_backdrop.index_changed.connect(self._pick_backdrop)
+        page.add(self._row(self.BACKDROP_TITLE, self.BACKDROP_HELP, self._strip_backdrop))
+        self._backdrop_opacity = tk.Slider(
+            opacity, sk.FLOAT_STRIP_BACKDROP_OPACITY_MIN, sk.FLOAT_STRIP_BACKDROP_OPACITY_MAX,
+            step=5, accent=accent, is_dark=dark)
+        self._backdrop_opacity.value_changed.connect(self._preview_backdrop_opacity)
+        self._backdrop_opacity.value_committed.connect(self._commit_backdrop_opacity)
+        # Shown only while Solid is picked.
+        self._backdrop_opacity_row = tk.SubRows(is_dark=dark)
+        self._backdrop_opacity_row.add(self._row(self.OPACITY_TITLE, self.OPACITY_HELP,
+                                                 self._backdrop_opacity, sub=True))
+        page.add(self._backdrop_opacity_row)
+
+        self._reset_strips = tk.SoftKey("Reset", display=True, is_dark=dark)
+        self._reset_strips.clicked.connect(self._reset_strips_clicked)
+        self._reset_strips.clicked.connect(self._reset_strips.pop)
+        page.add(self._row(self.RESET_TITLE, self.RESET_HELP, self._reset_strips))
+
+        self._hide_toggle = self._switch(self._hide_window_on(), accent, self._set_hide_window)
+        page.add(self._row(self.HIDE_TITLE, self.HIDE_HELP, self._hide_toggle))
+        self._tray_toggle = self._switch(self._tray_on(), accent, self._set_tray)
+        page.add(self._row(self.TRAY_TITLE, self.TRAY_HELP, self._tray_toggle))
+
+        self._sync_backdrop_rows()
+        self._watch_strip_settings()
+
+    # ── Sites ───────────────────────────────────────────────────────────
     def _fill_sites(self, page: tk.Page) -> None:
-        if not self._add_cards(page, "integrations"):
+        panels = self._web_panels
+        self.site_rows: dict[str, tk.Row] = {}
+        if panels is None or not panels.available():
             page.add(tk.Note(NO_SITES, rule=False, is_dark=self._dark))
+            return
+        accent, dark = T.CATEGORY["sites"], self._dark
+        self._site_parts: dict[str, tuple] = {}
+        for site in sites_ui.SITES:
+            row = tk.Row(site.name, None, is_dark=dark)
+            emblem = tk.Emblem(QPixmap(asset_path(site.emblem)), is_dark=dark)
+            row.set_leading(emblem)
+            key = tk.SoftKey("Connect", display=True, is_dark=dark)
+            key.clicked.connect(lambda sid=site.id: sites_ui.toggle_connection(panels, sid))
+            switch = self._switch(panels.site_state(site.id).show_on_strips, accent,
+                                  lambda on, sid=site.id: panels.set_show_on_strips(sid, bool(on)))
+            switch.setToolTip(f"Show {site.name} on strips")
+            switch.setAccessibleName(f"Show {site.name} on strips")
+            row.add_control(key)
+            row.add_control(switch)
+            self.site_rows[site.id] = page.add(row)
+            self._site_parts[site.id] = (site, emblem, key, switch)
+            self._refresh_site(site.id)
+        self._preload_toggle = self._switch(panels.preload(), accent,
+                                            lambda on: panels.set_preload(bool(on)))
+        page.add(self._row(sites_ui.PRELOAD_TITLE, PRELOAD_HELP, self._preload_toggle))
+        self._click_away_toggle = self._switch(
+            panels.close_on_click_away(), accent,
+            lambda on: panels.set_close_on_click_away(bool(on)))
+        page.add(self._row(sites_ui.CLICK_AWAY_TITLE, sites_ui.CLICK_AWAY_HELP,
+                           self._click_away_toggle))
+        page.add(tk.Note(SITES_NOTE, is_dark=dark))
+        panels.site_changed.connect(self._refresh_site)
+        panels.options_changed.connect(self._refresh_site_options)
 
+    def _refresh_site(self, site_id: str) -> None:
+        parts = getattr(self, "_site_parts", {}).get(site_id)
+        if parts is None:
+            return
+        site, emblem, key, switch = parts
+        state = self._web_panels.site_state(site_id)
+        emblem.set_grey(not state.connected)
+        self.site_rows[site_id].set_description(sites_ui.status_text(site, state))
+        key.setText("Disconnect" if state.connected else "Connect")
+        _set_silently(switch, state.show_on_strips)
+
+    def _refresh_site_options(self) -> None:
+        _set_silently(self._preload_toggle, self._web_panels.preload())
+        _set_silently(self._click_away_toggle, self._web_panels.close_on_click_away())
+
+    # ── Games ───────────────────────────────────────────────────────────
     def _fill_games(self, page: tk.Page) -> None:
-        self._add_cards(page, "game_windows", "ttr", "cc")
+        first = True
+        if self._arranger is not None and self._arranger.available():
+            page.add(tk.SectionHead(GAME_WINDOWS_TITLE, first=True, is_dark=self._dark))
+            first = False
+            self._fill_game_windows(page)
+        for game, logo in GAMES:
+            sink = self._sinks.get(game)
+            if sink is None:
+                continue
+            page.add(tk.SectionHead(sink.title, QPixmap(asset_path(logo)), first=first,
+                                    is_dark=self._dark))
+            first = False
+            page.add(self._path_rows[game])
+            for row in self._rows_of(game):
+                page.add(row)
+        # Adding a row shows it: the Compatibility runtime row is hidden
+        # again where there is no install for it.
+        if sys.platform != "win32":
+            self.rows._refresh_compat_runtime_row()
+
+    def _fill_game_windows(self, page: tk.Page) -> None:
+        """Arranging the game windows (GameWindowsLogic). Main screen and
+        Arrange now need arranging on, so they are its sub-options."""
+        dark = self._dark
+        self._screens: list = []
+        self.main_picker = None
+        self.arrange_toggle = self._switch(self._enabled(), T.CATEGORY["games"],
+                                           self._set_enabled)
+        self.arrange_row = page.add(
+            self._row(gw.ARRANGE_TITLE, gw.ARRANGE_HELP, self.arrange_toggle))
+        self._arrange_options = tk.SubRows(is_dark=dark)
+        self.main_row = self._row(gw.MAIN_TITLE, gw.MAIN_HELP, sub=True)
+        self.now_button = tk.SoftKey(gw.NOW_BUTTON, display=True, is_dark=dark)
+        self.now_button.clicked.connect(self._arranger.arrange_now)
+        self.now_row = self._row(gw.NOW_TITLE, gw.NOW_HELP, self.now_button, sub=True)
+        self._arrange_options.add(self.main_row)
+        self._arrange_options.add(self.now_row)
+        page.add(self._arrange_options)
+        self._watch_game_windows()
+
+    def _show_picker(self, labels, index: int) -> None:
+        old = self.main_picker
+        picker = tk.Segmented(list(labels), index, is_dark=self._dark)
+        picker.setAccessibleName(gw.MAIN_TITLE)
+        picker.index_changed.connect(self._pick)
+        picker.index_changed.connect(self._bop)
+        self.main_row.set_control(picker)       # long screen names take a line of their own
+        self.main_picker = picker
+        if old is not None:
+            old.deleteLater()
+
+    def _set_rows_off(self, off: bool) -> None:
+        self._arrange_options.set_off(off)
+
+    # ── App, Advanced ───────────────────────────────────────────────────
+    def _fill_cards(self, page: tk.Page, card_ids) -> None:
+        for card_id in card_ids:
+            for row in self._rows_of(card_id):
+                page.add(row)
 
     def _fill_app(self, page: tk.Page) -> None:
-        self._add_cards(page, "app")
+        self._fill_cards(page, PAGE_CARDS["app"])
 
     def _fill_advanced(self, page: tk.Page) -> None:
-        self._add_cards(page, "advanced")
+        self._fill_cards(page, PAGE_CARDS["advanced"])
+        diagnostics = self._rows_of("diagnostics")
+        self._logging_switch = diagnostics[0].control_widget if diagnostics else None
 
-    def _fill_logs(self, page: tk.Page) -> None:
-        logs = self._parts.logs_widget
-        if logs is not None:
-            # Interim: today's console is narrower here than in the old
-            # sheet. Its status line gives way so the Copy / Export / Clear
-            # keys keep their words.
-            status = getattr(logs, "status", None)
-            if isinstance(status, QWidget):
-                status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-                status.setMinimumWidth(0)
-                row = status.parentWidget()
-                if row is not None and row.layout() is not None:
-                    row.layout().setStretchFactor(status, 1)
-            page.set_body(logs)
-        elif self._parts._logs_note is not None:
-            page.add(self._parts._logs_note)
+    # ── Logs ────────────────────────────────────────────────────────────
+    def _logging_on(self) -> bool:
+        return bool(self._sm.get("show_debug_tab", False))
 
+    def _fill_logs(self, page: tk.Page, logs_widget) -> None:
+        """The console over the model the app's logger fills (`logs_widget`
+        is the logger's own card: its model is what is shown)."""
+        from utils.widgets.launchpad.logs_toon import ToonLogs
+        from utils.widgets.logs_console.model import LogLineModel
+        model = getattr(logs_widget, "model", None)
+        if model is None:
+            model = LogLineModel(self)
+        self.logs = ToonLogs(model, self._logging_on(), is_dark=self._dark)
+        self.logs.turn_on_requested.connect(self._turn_logging_on)
+        page.set_body(self.logs)
+        self._logging_setting.connect(self.logs.set_logging)
+        self._logging_setting.connect(self._sync_logging_switch)
+        self._sm.on_change(self._on_logging_setting)
+
+    def _on_logging_setting(self, key, value) -> None:
+        if key == "show_debug_tab":
+            self._logging_setting.emit(bool(value))   # to this thread before touching widgets
+
+    def _sync_logging_switch(self, on: bool) -> None:
+        if self._logging_switch is not None:
+            _set_silently(self._logging_switch, on)
+
+    def _turn_logging_on(self) -> None:
+        """The Logs page's Turn on key: the Advanced switch's own handler."""
+        self.rows._on_logging_toggled(True)
+
+    # ── About ───────────────────────────────────────────────────────────
     def _fill_about(self, page: tk.Page) -> None:
-        page.add(self._parts.about_card)
+        self.about = AboutPanel(is_dark=self._dark)
+        page.add(self.about)
 
     # ── sticker ─────────────────────────────────────────────────────────
     def _set_art(self, key: str) -> None:
@@ -433,7 +893,10 @@ class ToonSettingsSheet(tk.SheetFrame):
     # ── theme and events ────────────────────────────────────────────────
     def apply_theme(self, is_dark: bool) -> None:
         super().apply_theme(is_dark)
-        self._parts.apply_theme(self._dark)       # the interim cards and the rows
+        # The rows built later (the launch-slot pickers) take this theme,
+        # and the hotkey keys, which are not kit widgets, are told.
+        self.rows._apply_rows_theme(self._dark)
+        self.logs.apply_theme(self._dark)
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
@@ -442,3 +905,10 @@ class ToonSettingsSheet(tk.SheetFrame):
         # launch-slot pickers repopulate (as SettingsTab.showEvent does).
         if getattr(self.rows, "_hotkey_accounts_provider", None) is not None:
             self.rows._rebuild_hotkey_slot_rows()
+
+
+def _set_silently(switch, on: bool) -> None:
+    if switch.isChecked() != bool(on):
+        switch.blockSignals(True)
+        switch.setChecked(bool(on))
+        switch.blockSignals(False)

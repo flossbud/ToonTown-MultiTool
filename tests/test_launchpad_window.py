@@ -746,8 +746,9 @@ def test_the_theme_reaches_the_toon_sheet_open_or_closed(window, qapp):
 
 
 def test_the_logs_console_is_the_one_the_window_feeds(window):
-    assert window.settings_sheet.logs_page.findChild(
-        type(window.debug_tab.card)) is window.debug_tab.card
+    logs = window.settings_sheet.logs
+    assert window.settings_sheet.logs_page.body() is logs
+    assert logs.model is window.debug_tab.card.model
     window.settings_manager.set("show_debug_tab", True)
     window.log("[Test] a line for the console")           # must not raise
 

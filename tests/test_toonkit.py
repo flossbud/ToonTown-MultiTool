@@ -959,10 +959,11 @@ def test_drop_key_answers_like_a_combo_box(qapp):
     key.setCurrentIndex(9)
     assert seen == [1] and key.currentData() == "a"
     menu = key.menu()
-    actions = menu.actions()
-    assert [a.text() for a in actions] == ["(none)", "Flossbud (TTR)", "Second (CC)"]
-    assert [a.isChecked() for a in actions] == [False, True, False]
-    actions[2].trigger()
+    assert isinstance(menu, tk.KeyMenu)
+    assert menu.items() == ["(none)", "Flossbud (TTR)", "Second (CC)"]
+    assert menu.current() == 1 == menu.highlighted()
+    assert menu.width() >= key.width()
+    menu.pick(2)
     assert seen == [1, 2] and key.text() == "Second (CC)"
     _key(key, Qt.Key_Up)
     assert key.currentIndex() == 1
@@ -982,8 +983,8 @@ def test_page_body_fills_the_page_under_the_header(qapp):
     qapp.processEvents()
     assert page.body() is body and body.parent() is page
     assert not page.scroll_area().isVisible()
-    assert body.x() == 12 and body.width() == 504 - 24
-    assert body.y() >= 96 and body.geometry().bottom() <= 600 - 6 - 12
+    assert body.x() == 22 and body.width() == 504 - 44
+    assert body.y() >= 96 and body.geometry().bottom() <= 600 - 6 - 16
     page.set_body(None)
     assert page.scroll_area().isVisible()
     host.close()
