@@ -67,7 +67,6 @@ SPECIES_BODY = ("Corporate Clash publishes no render service, so {toon} is shown
 NO_DNA_BODY = ("Poses need a toon render, and the launcher has not read {toon}'s "
                "look from the game yet. Play this toon once more and every pose "
                "becomes selectable here.")
-NOTE_SAVES = "Saves to toon_customizations.json · {key}"
 
 WRITE_DELAY_MS = 300
 SIDE_W = 190                    # .p-side flex 0 0 190px
@@ -523,8 +522,6 @@ class ToonAppearanceSheet(tk.SheetFrame):
         self.reset_key.clicked.connect(self._on_reset)
         self.acts = _Acts([self.surprise_key, self.undo_key, self.reset_key], is_dark=d)
         page.add(self.acts)
-        self.note = tk.Note("", rule=False, is_dark=d)
-        page.add(self.note)
 
         self._wells = {
             "color": (self.well_color, self.backdrop_pal),
@@ -593,8 +590,6 @@ class ToonAppearanceSheet(tk.SheetFrame):
             self._fill_pose_row()
             self._fill_controls()
             self._fill_toons()
-            self.note.set_text(NOTE_SAVES.format(key=d.store_key) if has else "")
-            self.note.setVisible(has)
             self.undo_key.setEnabled(self._changed_in_visit)
             self._refresh_art()
             self._refresh_card()

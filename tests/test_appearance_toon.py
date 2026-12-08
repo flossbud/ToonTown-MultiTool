@@ -397,6 +397,14 @@ def test_a_picked_looks_name_is_the_selected_ink(sheet, dark, ink):
     assert tk.tokens(dark).sel_text.name() == ink
 
 
+def test_the_sheet_names_no_file_or_store_key(sheet):
+    """The player is not told a file name or an internal key: the header
+    already says changes apply as they are made."""
+    from utils import toonkit as tk
+    words = [n.text() for n in sheet.findChildren(tk.Note)]
+    assert not any("toon_customizations" in w or "::" in w for w in words)
+
+
 def test_the_card_follows_the_theme(sheet):
     sheet.apply_theme(True)
     assert sheet.side.card._is_dark is True
