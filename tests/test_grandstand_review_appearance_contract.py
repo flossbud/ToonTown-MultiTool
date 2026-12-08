@@ -134,18 +134,19 @@ def test_router_retarget_does_not_rebuild_hero_or_change_primary(stage, monkeypa
     tab._open_appearance_sheet('ttr', account)
     rebuilt = []
     monkeypatch.setattr(tab.grandstand, '_rebuild_lineup', lambda game: rebuilt.append(game))
-    tab._on_subject_toon_chosen('ttr', account, 'Hector')
+    box = stage.appearance_sheet.side.toons
+    box.setCurrentIndex([box.itemData(i) for i in range(box.count())].index('Hector'))
     assert rebuilt == []
     assert tab._recent_toons.primary_name(account) == 'Flossbud'
-    assert tab.grandstand.appearance_sheet.draft().toon_name == 'Hector'
+    assert stage.appearance_sheet.draft().toon_name == 'Hector'
 
 
 def test_return_to_account_waits_for_appearance_close_not_generic_page_change(stage):
     account = _two_toons(stage)
     stage._open_look_from_account(account, 'ttr', 'Hector')
     stage.launch_tab.launcher_sheet_closed.emit()
-    assert stage.open_sheet_name() is None
-    stage.launch_tab.grandstand.close_sheet()
+    assert stage.toon_sheet_host.current() is stage.appearance_sheet
+    stage.appearance_sheet.close_key.click()
     assert stage.open_sheet_name() == SHEET_ACCOUNTS
     # The toon Accounts sheet returns to its list with the account's row
     # focused, not into the account's sign-in editor.

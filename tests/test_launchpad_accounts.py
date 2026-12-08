@@ -18,6 +18,8 @@ from PySide6.QtTest import QTest
 
 from tests.test_launchpad_window import _dispose, isolated  # noqa: F401
 from utils.widgets.launchpad import accounts_model as m
+from utils.widgets.grandstand import palette as gp
+from utils.widgets.launchpad import appearance_toon as at
 from utils.widgets.launchpad.header import SHEET_ACCOUNTS, SHEET_KEYSETS, SHEET_SETTINGS
 
 
@@ -683,13 +685,11 @@ def test_a_rows_pencil_opens_its_shown_toon_and_closing_returns_to_the_list(stag
     stage.accounts_backend.set_primary(account_id, "Hector")
     stage.open_list()
     click(stage.accounts_sheet.row(account_id).pencil)
-    assert stage.open_sheet_name() is None           # the editor is in the launcher
-    assert tab.grandstand.in_focus_mode()
-    draft = tab.grandstand.appearance_sheet.draft() \
-        if callable(getattr(tab.grandstand.appearance_sheet, "draft", None)) else None
-    if draft is not None:
-        assert draft.toon_name == "Hector"
-    tab.grandstand.close_sheet()
+    # The Appearance sheet takes the Accounts sheet's place in the toon host.
+    assert stage.toon_sheet_host.current() is stage.appearance_sheet
+    assert not tab.grandstand.in_focus_mode()
+    assert stage.appearance_sheet.draft().toon_name == "Hector"
+    click(stage.appearance_sheet.close_key)
     qapp.processEvents()
     assert stage.open_sheet_name() == SHEET_ACCOUNTS
     assert stage.accounts_sheet.account_id() is None     # the list, not the sign-in
@@ -702,9 +702,43 @@ def test_closing_an_editor_opened_from_a_card_goes_nowhere(stage, qapp):
     tab._recent_toons.record(account_id, "Flossbud", "ttr", dna="bb")
     tab._render_current_view("ttr")
     tab._open_appearance_sheet("ttr", account_id)
-    tab.grandstand.close_sheet()
+    assert stage.toon_sheet_host.current() is stage.appearance_sheet
+    click(stage.appearance_sheet.close_key)
     qapp.processEvents()
-    assert stage.open_sheet_name() is None
+    assert stage.open_sheet_name() is None and not stage.toon_sheet_host.is_open()
+
+
+def test_another_sheet_over_a_look_from_accounts_does_not_lead_back(stage, qapp):
+    tab = stage.launch_tab
+    account_id = add(stage, "ttr", "flossbud")
+    tab._recent_toons.record(account_id, "Flossbud", "ttr", dna="bb")
+    tab._render_current_view("ttr")
+    stage._open_look_from_account(account_id, "ttr", "Flossbud")
+    assert stage.toon_sheet_host.current() is stage.appearance_sheet
+    stage.open_sheet(SHEET_SETTINGS)
+    stage.open_sheet(None)
+    qapp.processEvents()
+    assert stage.open_sheet_name() is None and not stage.toon_sheet_host.is_open()
+
+
+def test_a_change_in_the_appearance_sheet_is_stored_and_passed_on(stage, qapp):
+    tab = stage.launch_tab
+    account_id = add(stage, "ttr", "flossbud")
+    tab._recent_toons.record(account_id, "Flossbud", "ttr", dna="bb")
+    tab._render_current_view("ttr")
+    saved = []
+    tab.look_saved.connect(lambda game, name: saved.append((game, name)))
+    tab._open_appearance_sheet("ttr", account_id)
+    sheet = stage.appearance_sheet
+    sheet._on_look(1)
+    sheet.write_now()
+    entry = tab._customizations.get("ttr", "Flossbud")
+    assert entry["portrait"]["gradient"]["start"] == gp.LOOKS[1][2]
+    assert saved == [("ttr", "Flossbud")]
+    assert tab.grandstand.entry_for("ttr", account_id).look == sheet.draft().preview_entry()
+    click(sheet.undo_key)
+    assert tab._customizations.get("ttr", "Flossbud") == {}
+    assert saved == [("ttr", "Flossbud")] * 2
 
 
 def test_a_launch_state_change_makes_the_backend_ask_the_keyring_again(stage):
@@ -842,47 +876,34 @@ def _two_toons(stage):
     return account_id
 
 
-def test_the_editor_has_no_account_settings_link(stage):
-    account_id = _two_toons(stage)
-    stage.launch_tab._open_appearance_sheet("ttr", account_id)
-    header = stage.launch_tab.grandstand.sheet.header
-    assert header.cross_link_text() == ""
-    assert not header.cross_link.isVisibleTo(header)
-
-
-def test_the_toon_switcher_only_retargets_the_editor(stage):
+def test_other_toons_only_retargets_the_sheet(stage):
     tab = stage.launch_tab
     account_id = _two_toons(stage)
     tab._open_appearance_sheet("ttr", account_id)
-    editor = tab.grandstand.appearance_sheet
-    assert editor.draft().toon_name == "Flossbud"
-    tab.grandstand.subject_toon_chosen.emit("ttr", account_id, "Hector")
-    assert editor.draft().toon_name == "Hector"                      # re-targeted
+    sheet = stage.appearance_sheet
+    assert sheet.draft().toon_name == "Flossbud"
+    box = sheet.side.toons
+    assert box.isVisibleTo(sheet) and box.toolTip() == at.OTHER_TOONS
+    names = [box.itemData(i) for i in range(box.count())]
+    assert sorted(names) == ["Flossbud", "Hector"]
+    box.setCurrentIndex(names.index("Hector"))
+    assert sheet.draft().toon_name == "Hector"                       # re-targeted
+    assert stage.toon_sheet_host.current() is sheet
     assert tab._recent_toons.primary_name(account_id) == "Flossbud"  # untouched
     assert tab.grandstand.entry_for("ttr", account_id).toon_name == "Flossbud"
-
-
-def test_the_switcher_says_what_it_does(stage, qapp):
-    from utils.widgets.grandstand.appearance_controls import SWITCHER_NOTE_RETARGET
-    tab = stage.launch_tab
-    account_id = _two_toons(stage)
-    tab._open_appearance_sheet("ttr", account_id)
-    editor = tab.grandstand.appearance_sheet
-    editor._on_pill_clicked()
-    assert editor.switcher.heading_text() == "2 of 6 toons on Main"
-    assert editor.switcher.note.text() == SWITCHER_NOTE_RETARGET == (
-        "Pick a toon to edit its look. The primary toon is set with the star "
-        "in Accounts.")
-    assert editor.pill.toolTip() == "Edit another toon's look"
-    editor._close_popovers()
 
 
 def test_a_look_saved_for_a_named_toon_goes_under_that_toons_key(stage):
     tab = stage.launch_tab
     account_id = _two_toons(stage)
     assert tab.open_appearance_for_toon("ttr", "Hector", account_id) is True
-    draft = tab.grandstand.appearance_sheet.draft()
+    sheet = stage.appearance_sheet
+    draft = sheet.draft()
     assert draft.toon_name == "Hector" and draft.game == "ttr"
+    sheet._on_look(2)
+    sheet.write_now()
+    assert tab._customizations.get("ttr", "Hector")["portrait"]
+    assert tab._customizations.get("ttr", "Flossbud") == {}
 
 
 def test_without_an_accounts_sheet_the_editor_is_as_it_was(stage):
@@ -891,6 +912,7 @@ def test_without_an_accounts_sheet_the_editor_is_as_it_was(stage):
     tab = stage.launch_tab
     account_id = _two_toons(stage)
     tab.set_accounts_router(None)
+    tab.set_appearance_host(None)                  # the classic window's launcher
     tab._open_appearance_sheet("ttr", account_id)
     editor = tab.grandstand.appearance_sheet
     assert tab.grandstand.sheet.header.cross_link_text() == appearance.CROSS_LINK

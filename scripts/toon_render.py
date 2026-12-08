@@ -103,7 +103,7 @@ STATE_SURFACES = {
     **{k: ("shell", "launcher")
        for k in ("01", "02", "03", "04", "04b", "04c", "04d", "04e", "05", "05b")},
     **{k: ("shell", "accounts") for k in ("06", "07", "07b", "07c", "07d")},
-    "08": ("shell", "appearance"),
+    **{k: ("shell", "appearance") for k in ("08", "08b", "08c", "08d", "08e")},
     "09": ("shell", "keysets"), "10": ("shell", "keysets"),
     **{k: ("shell", "settings") for k in ("11", "12", "13", "14", "15", "16", "18")},
     "17": ("shell", "settings", "logs"),
@@ -144,6 +144,10 @@ STATES = [
     ("07c", "07c-accounts-fix-login", None),
     ("07d", "07d-accounts-add", None),
     ("08", "08-appearance", "26-dark-appearance"),
+    ("08b", "08b-appearance-palette", None),
+    ("08c", "08c-appearance-pose-framing", None),
+    ("08d", "08d-appearance-no-render", None),
+    ("08e", "08e-appearance-clash", None),
     ("09", "09-keysets", None),
     ("10", "10-keysets-edit", "27-dark-keysets"),             # 27 has the editor open
     ("11", "11-settings-features", "28-dark-settings-features"),
@@ -1065,9 +1069,50 @@ class Stage:
         return image
 
     def state_08(self):
-        if not self.tab.open_appearance_for_toon("ttr", "Flossbud", self.FLOSSBUD):
-            raise Skip("the Appearance editor did not open for Flossbud")
+        self._open_look("ttr", "Flossbud", self.FLOSSBUD)
+        return self.grab()
+
+    def _open_look(self, game: str, toon: str, account_id: str):
+        if not self.tab.open_appearance_for_toon(game, toon, account_id):
+            raise Skip(f"the Appearance editor did not open for {toon}")
         self.pump(0.15)
+        return getattr(self.win, "appearance_sheet", None)
+
+    def _toon_look(self, game: str, toon: str, account_id: str):
+        sheet = self._open_look(game, toon, account_id)
+        if sheet is None or not hasattr(sheet, "framing"):
+            raise Skip("no toon Appearance sheet in this window")
+        return sheet
+
+    def state_08b(self):
+        """Hector's gradient start well open, its palette under the row."""
+        sheet = self._toon_look("ttr", "Hector Pepperoni", self.HECTOR)
+        sheet.well_g0.click()
+        self.pump(0.4)
+        return self.grab()
+
+    def state_08c(self):
+        """The bottom of the page: poses, framing and the sheet's keys."""
+        sheet = self._toon_look("ttr", "Flossbud", self.FLOSSBUD)
+        sheet.page_.ensure_visible(sheet.acts)
+        self.pump(0.4)
+        return self.grab()
+
+    def state_08d(self):
+        """A toon the launcher has no look for yet (Lil Dumpling, no DNA)."""
+        self._toon_look("ttr", "Lil Dumpling", self.BUFFET)
+        return self.grab()
+
+    def state_08e(self):
+        """A Clash toon: the race icon, no poses or framing."""
+        accounts = self.tab._ordered_accounts("cc")
+        _aid, user, toons, look = CC_ACCOUNTS[0]
+        if accounts:
+            aid = accounts[0].id
+        else:
+            aid = self.add_account("cc", user, toons[0][0], toons[0][2], look)
+        self.show_game("cc")
+        self._toon_look("cc", toons[0][0], aid)
         return self.grab()
 
     def _seed_keysets(self) -> None:
