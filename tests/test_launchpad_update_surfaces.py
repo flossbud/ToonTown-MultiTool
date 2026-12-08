@@ -65,22 +65,19 @@ def frozen_clock(tmp_path, monkeypatch):
     motion.set_now(None)
 
 
-def _settle(host):
-    for _ in range(30):
-        motion.advance(100)
-        host._on_tick()
-        host.stage._on_tick()
-
-
 @pytest.fixture
 def standin(qapp):
+    """The header and the update sheets on a bare widget: the chip, the
+    flow and the toon sheets, without the rest of the window."""
+    from utils import toonkit as tk
     from utils.widgets.launchpad.header import HEADER_H, LaunchpadHeader
-    from utils.widgets.launchpad.update_sheet import UpdateSheetHost
+    from utils.widgets.launchpad.update_toon import ToonUpdateSheets
     window = QWidget()
     window.resize(880, 860)
     window.header = LaunchpadHeader(window)
     window.header.setGeometry(0, 0, 880, HEADER_H)
-    window.sheet = UpdateSheetHost(window, top=HEADER_H)
+    window.host = tk.SheetHost(window, is_dark=False)
+    window.sheet = ToonUpdateSheets(window.host)
     toons = {"up": False}
     downloader = Downloader()
     flow = update_flow.UpdateFlow(
@@ -94,9 +91,8 @@ def standin(qapp):
     window.flow, window.downloader, window.toons = flow, downloader, toons
     window.show()
     yield window
-    for ticker in (window.sheet._ticker, window.sheet.stage._ticker,
-                   window.sheet.stage.copy._ticker, window.header.update_chip._ticker):
-        ticker.stop()
+    window.header.update_chip._ticker.stop()
+    window.host.close(restore_focus=False)
     window.close()
     window.deleteLater()
 
@@ -156,66 +152,45 @@ def test_the_downloading_chip_carries_the_percentage(standin):
 # ── The update sheet ───────────────────────────────────────────────────────
 
 
-def test_the_sheet_is_inset_14_below_the_header_and_310_high(standin):
-    from utils.widgets.launchpad.header import HEADER_H
+def _keys(sheet):
+    return {k.text(): k for k in sheet.update_frame.actions.keys()}
+
+
+def test_the_offer_shows_the_highlights_and_one_primary_key(standin):
     standin.flow.on_update_available(_info())
     sheet = standin.sheet
-    _settle(sheet)
-    assert sheet.is_open() and sheet.geometry().top() == HEADER_H
-    stage = sheet.stage.geometry()
-    assert (stage.x(), stage.y(), stage.width(), stage.height()) == (14, 14, 880 - 28, 310)
-    # Copy pinned left, crew pinned right with the last toon flush.
-    assert sheet.stage.slot_rect(1).right() == pytest.approx(stage.width())
-    assert sheet.stage.slot_rect(1).x() - sheet.stage.slot_rect(0).x() == 62
-
-
-def test_the_offer_shows_three_highlights_and_one_gold_button(standin):
-    standin.flow.on_update_available(_info())
-    texts = standin.sheet.texts()
-    assert texts[:2] == ["Update \u00b7 v0.8.0-alpha.1 \u2192 v0.8.0-alpha.2",
-                         "A new build is ready."]
+    assert sheet.is_open() and sheet.mode() == "update"
+    texts = sheet.texts()
+    assert "A new build is ready." in texts
     for title in ("Light theme", "Logs console", "Feature discovery"):
         assert title in texts
-    kinds = [getattr(c, "kind", "") for c in standin.sheet.stage.copy.controls()]
-    assert kinds.count("gold") == 1
-    assert standin.sheet.stage.floor_labels() == ["84.2 MB \u00b7 installs after a restart"]
-    assert standin.sheet.stage.crew_present() == 2
+    assert "84.2 MB \u00b7 installs after a restart" in texts
+    frame = sheet.update_frame
+    assert frame.primary.text() == "Update now"
+    assert [k.tone() for k in frame.actions.keys()].count("primary") == 1
 
 
-def test_the_sheet_follows_the_download_without_replaying_the_copy(standin):
+def test_the_sheet_follows_the_download_without_rebuilding_its_rows(standin):
     standin.flow.on_update_available(_info())
-    for control in standin.sheet.stage.copy.controls():
-        if control.text() == "Update now":
-            control.click()
+    _keys(standin.sheet)["Update now"].click()
+    frame = standin.sheet.update_frame
     assert "Getting it ready." in standin.sheet.texts()
-    hide = standin.sheet.stage.copy.controls()[0]
+    actions = frame.actions
     standin.downloader.progress.emit(int(SIZE * 0.5), SIZE)
-    assert standin.sheet.stage.copy.controls()[0] is hide     # same copy, new numbers
-    assert standin.sheet.stage.floor_tail() == "50%"
-    assert standin.sheet.stage.floor_fractions() == [pytest.approx(0.5)]
+    assert frame.actions is actions                       # same rows, new numbers
+    assert frame.meter.tail() == "50%"
+    assert frame.meter.fraction() == pytest.approx(0.5)
     standin.downloader.failed.emit("network")
     assert "Lost the connection." in standin.sheet.texts()
-    assert standin.sheet.stage.crew_bad() == 1 and standin.sheet.stage.floor_failed() == 0
 
 
-def test_the_scrim_hides_the_sheet_and_cancels_nothing(standin):
+def test_closing_the_sheet_cancels_nothing(standin):
     standin.flow.on_update_available(_info())
     standin.flow.update_now()
-    sheet = standin.sheet
-    _settle(sheet)
-    QTest.mouseClick(sheet, Qt.LeftButton, pos=QPoint(400, 500))     # below the sheet
-    _settle(sheet)
-    assert not sheet.is_open() and not sheet.isVisible()
+    standin.host.close()                                  # Esc, the scrim, the close key
+    assert not standin.sheet.is_open()
     assert standin.flow.state == update_flow.DOWNLOADING
     assert standin.header.update_chip.chip().kind == update_flow.CHIP_DOWNLOADING
-
-
-def test_a_click_on_the_sheet_itself_does_not_hide_it(standin):
-    standin.flow.on_update_available(_info())
-    sheet = standin.sheet
-    _settle(sheet)
-    QTest.mouseClick(sheet.stage, Qt.LeftButton, pos=QPoint(500, 100))
-    assert sheet.is_open()
 
 
 def test_ready_shows_in_game_copy_while_toons_are_up(standin):
@@ -227,52 +202,43 @@ def test_ready_shows_in_game_copy_while_toons_are_up(standin):
     assert not standin.sheet.is_open()
     standin.sheet.show_update()
     assert "Your toons are still in game." in standin.sheet.texts()
-    golds = [c.text() for c in standin.sheet.stage.copy.controls()
-             if getattr(c, "kind", "") == "gold"]
-    assert golds == ["Next launch"]
+    assert standin.sheet.update_frame.primary.text() == "Next launch"
 
 
 # ── What's new ─────────────────────────────────────────────────────────────
 
 
-def test_whats_new_pages_through_the_highlights(standin):
+def test_whats_new_lists_the_highlights_and_closes_on_got_it(standin):
     notes = release_highlights._parse(NOTES)
     urls, closed = [], []
-    standin.sheet.open_url.connect(urls.append)
-    standin.sheet.closed.connect(closed.append)
-    standin.sheet.show_whats_new(notes, "https://example.invalid/tag")
     sheet = standin.sheet
-    assert sheet.texts()[:3] == ["New in v0.8.0-alpha.2 \u00b7 1 of 3", "Light theme",
-                                 "Follows your system."]
-    assert sheet.stage.solo() == 2                    # toons 2, 3, 4 present 1, 2, 3
-    controls = {c.text(): c for c in sheet.stage.copy.controls()}
-    controls["Release notes"].click()
+    sheet.open_url.connect(urls.append)
+    sheet.closed.connect(closed.append)
+    sheet.show_whats_new(notes, "https://example.invalid/tag")
+    assert sheet.mode() == "whats_new"
+    texts = sheet.texts()
+    assert "New in v0.8.0-alpha.2" in texts
+    for title, text in (("Light theme", "Follows your system."),
+                        ("Logs console", "One live console."),
+                        ("Feature discovery", "Hints point things out.")):
+        assert title in texts and text in texts
+    keys = {k.text(): k for k in sheet.whats_new_frame.actions.keys()}
+    keys["Release notes"].click()
     assert urls == ["https://example.invalid/tag"]
-    controls["Next"].click()
-    assert sheet.page() == 1 and sheet.stage.solo() == 3 and sheet.stage.page() == 1
-    sheet.stage.page_clicked.emit(2)
-    assert "Feature discovery" in sheet.texts() and sheet.stage.solo() == 4
-    {c.text(): c for c in sheet.stage.copy.controls()}["Got it"].click()
-    _settle(sheet)
+    keys["Got it"].click()
     assert not sheet.is_open() and closed == ["whats_new"]
 
 
-def test_whats_new_with_two_highlights_has_two_pages(standin):
+def test_whats_new_with_two_highlights_lists_two(standin):
     """A release may have fewer than three highlights (the shipped file has
-    two): the sheet counts and pages what there is."""
+    two): the sheet shows what there is."""
     notes = release_highlights._parse({**NOTES, "highlights": NOTES["highlights"][1:]})
-    closed = []
-    standin.sheet.closed.connect(closed.append)
-    standin.sheet.show_whats_new(notes, "https://example.invalid/tag")
-    sheet = standin.sheet
-    assert sheet.texts()[:3] == ["New in v0.8.0-alpha.2 \u00b7 1 of 2", "Logs console",
-                                 "One live console."]
-    {c.text(): c for c in sheet.stage.copy.controls()}["Next"].click()
-    assert sheet.page() == 1 and "Feature discovery" in sheet.texts()
-    assert "Next" not in {c.text() for c in sheet.stage.copy.controls()}
-    {c.text(): c for c in sheet.stage.copy.controls()}["Got it"].click()
-    _settle(sheet)
-    assert not sheet.is_open() and closed == ["whats_new"]
+    standin.sheet.show_whats_new(notes, "")
+    texts = standin.sheet.texts()
+    assert "Light theme" not in texts
+    assert "Logs console" in texts and "Feature discovery" in texts
+    keys = [k.text() for k in standin.sheet.whats_new_frame.actions.keys()]
+    assert keys == ["Got it"]                              # no link without a URL
 
 
 # ── In the real window ─────────────────────────────────────────────────────
