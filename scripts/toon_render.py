@@ -797,10 +797,11 @@ class Stage:
     def open_sheet(self, name: str):
         self.win.open_sheet(name)
         self.pump(0.1)
-        # A sheet in the toon look opens in its own host.
+        # A sheet in the toon look opens in its own host; before the toon
+        # look (an older tree), the slide-over held it.
         toon = getattr(self.win, "toon_sheet_host", None)
         content = toon.current() if toon is not None and toon.is_open() else None
-        if content is None:
+        if content is None and hasattr(self.win, "sheet_host"):
             content = self.win.sheet_host.current_content()
         if content is None:
             raise Skip(f"the {name} sheet did not open")
