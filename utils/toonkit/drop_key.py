@@ -189,7 +189,7 @@ class KeyMenu(ToonWidget):
             self._hot = {Qt.Key_Down: min(last, self._hot + 1), Qt.Key_Up: max(0, self._hot - 1),
                          Qt.Key_Home: 0, Qt.Key_End: last}[key]
             self._scroll_to_hot()
-            a11y.value_changed(self, self.a11y_value())
+            a11y.refresh(self)
             self.update()
         else:
             super().keyPressEvent(e)
@@ -248,7 +248,7 @@ class DropKey(SoftKey):
             return
         self._index = index
         self.setText(self._items[index][0])
-        a11y.value_changed(self, self.currentText())
+        a11y.refresh(self)
         self.currentIndexChanged.emit(index)
 
     def setText(self, text: str) -> None:              # noqa: N802

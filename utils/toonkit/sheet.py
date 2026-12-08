@@ -86,7 +86,7 @@ class _TabKey(ToonWidget):
         if on == self._on:
             return
         self._on = on
-        a11y.state_changed(self, selected=True)
+        a11y.refresh(self)
         motion.stop(self, "w")
         if on and animate:
             # The active tab grows out to the page; its dot pops.

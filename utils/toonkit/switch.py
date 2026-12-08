@@ -70,16 +70,12 @@ class Switch(ToonWidget):
             self._knob = dict(x=float(KNOB_TRAVEL) if on else 0.0, sx=1.0)
             self._track = 1.0 if on else 0.0
             self.update()
-        a11y.state_changed(self, checked=True)
+        a11y.refresh(self)
         self.toggled.emit(on)
 
     def a11y_state(self, state) -> None:
         state.checkable = True
         state.checked = self._on
-
-    def a11y_toggle(self) -> None:
-        """A screen reader's Toggle: the player's own, guard and all."""
-        self.toggle()
 
     def set_guard(self, guard) -> None:
         """Ask before the player's click or key press changes the switch:
@@ -233,7 +229,7 @@ class Slider(ToonWidget):
             return False
         self._value = value
         self.update()
-        a11y.value_changed(self, value)
+        a11y.refresh(self)
         self.value_changed.emit(value)
         return True
 

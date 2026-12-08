@@ -27,7 +27,7 @@ from PySide6.QtGui import QImage, QPainter, QTransform
 from PySide6.QtWidgets import QApplication, QWidget
 
 from utils.theme_manager import is_dark_palette
-from utils.toonkit import paint
+from utils.toonkit import a11y, paint
 from utils.toonkit import tokens as T
 
 FOCUS_HOST = "toonFocusHost"        # dynamic property: rings are parented here
@@ -48,6 +48,12 @@ class ToonWidget(QWidget):
         self._fade = 1.0        # their product: what is painted
         self._bleed = 0
         self._bled: QRect | None = None
+
+    def event(self, e) -> bool:
+        # What a screen reader hears is pushed onto the widget (see a11y.py),
+        # again on every paint, so it follows what is drawn.
+        a11y.on_event(self, e)
+        return super().event(e)
 
     # ── theme ───────────────────────────────────────────────────────────
     @property

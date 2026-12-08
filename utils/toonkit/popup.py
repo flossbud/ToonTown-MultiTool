@@ -380,6 +380,10 @@ class PopupHost(QWidget):
         card = self.current()
         return card.title() if card is not None else ""
 
+    def event(self, e) -> bool:
+        a11y.on_event(self, e)      # not a ToonWidget: the same refresh, by hand
+        return super().event(e)
+
     def __init__(self, parent: QWidget, is_dark: bool | None = None, inset: int = 0,
                  radius: int = 0):
         super().__init__(parent)

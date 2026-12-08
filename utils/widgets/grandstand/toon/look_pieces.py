@@ -231,7 +231,7 @@ class LookSwatch(_Pressable):
     def set_on(self, on: bool) -> None:
         if bool(on) != self._on:
             self._on = bool(on)
-            tk.a11y.state_changed(self, checked=True)
+            tk.a11y.refresh(self)
         self.update()
 
     def is_on(self) -> bool:
@@ -444,7 +444,7 @@ class _Swatch(_Pressable):
     def set_on(self, on: bool) -> None:
         if bool(on) != self._on:
             self._on = bool(on)
-            tk.a11y.state_changed(self, checked=True)
+            tk.a11y.refresh(self)
         self.update()
 
     def halo_rect(self) -> QRectF:
@@ -599,7 +599,7 @@ class PoseTile(_Pressable):
     def set_on(self, on: bool) -> None:
         if bool(on) != self._on:
             self._on = bool(on)
-            tk.a11y.state_changed(self, checked=True)
+            tk.a11y.refresh(self)
         self.update()
 
     def is_on(self) -> bool:

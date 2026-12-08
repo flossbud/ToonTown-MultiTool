@@ -92,7 +92,7 @@ class ToonGameKey(tk.ToonWidget):
     def set_active(self, value: bool) -> None:
         if bool(value) != self._active:
             self._active = bool(value)
-            tk.a11y.state_changed(self, selected=True)
+            tk.a11y.refresh(self)
         self.update()
 
     # ── input ────────────────────────────────────────────────────────────

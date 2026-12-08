@@ -137,7 +137,7 @@ class SoftKey(ToonWidget):
         busy = bool(busy)
         if busy != self._busy:
             self._busy = busy
-            a11y.state_changed(self, busy=True)
+            a11y.refresh(self)
         self.update()
 
     def setCheckable(self, checkable: bool) -> None:   # noqa: N802
@@ -229,10 +229,7 @@ class SoftKey(ToonWidget):
         self.clicked.emit()
 
     def _a11y_on_changed(self) -> None:
-        if self._a11y_checks():
-            a11y.state_changed(self, checked=True)
-        else:
-            a11y.state_changed(self, pressed=True)
+        a11y.refresh(self)
 
     # ── geometry ────────────────────────────────────────────────────────
     def _content_width(self) -> float:

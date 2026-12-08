@@ -192,7 +192,7 @@ class BindKey(ToonWidget):
         if on == self._listening:
             return
         self._listening = on
-        a11y.state_changed(self, busy=True)
+        a11y.refresh(self)
         motion.stop(self, "listen")
         self._pulse = 0.0
         if on:

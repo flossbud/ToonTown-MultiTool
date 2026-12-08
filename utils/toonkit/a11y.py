@@ -1,112 +1,145 @@
-"""What a hand-painted widget tells a screen reader.
+"""What a hand-painted widget tells a screen reader, and why it is so little.
 
-Every kit control paints itself on a plain QWidget, so Qt's own account of it
-is a nameless "client" with no state. A class, or one widget, says better with
-these attributes, read each time a screen reader asks:
+Every kit control paints itself on a plain QWidget. Qt describes such a widget
+to a screen reader with its own C++ QAccessibleWidget, which reads two things
+off the widget: accessibleName() and accessibleDescription() (the tooltip when
+the description is empty). That is all the kit can safely say, so it says it
+there: refresh() works out a control's name and description and pushes them
+onto the widget. ToonWidget runs it again whenever the widget is polished,
+shown, painted or given a new tooltip, so what a reader hears follows what is
+drawn. Code that changes a control's state calls refresh() too, so the words
+are right at once and not only at the next paint.
 
-    a11y_role                   a QAccessible.Role (class or instance attribute)
-    a11y_state(state)           sets .checkable / .checked / .selected / .busy ...
-                                on the QAccessible.State it is handed
-    a11y_value() -> str         the Value text: a slider's "120 %", a key's binding
-    a11y_name() -> str          the name when accessibleName() is empty
-    a11y_description() -> str   the description when accessibleDescription() is
+A widget opts in with a11y_role and may add:
 
-The name falls back to the tooltip (an icon-only key), the description to the
-tooltip when it says more than the name. A widget with a click() method offers
-the Press action, one with a11y_toggle() the Toggle action, so a screen reader
-can work a key without moving the keyboard focus.
+    a11y_name() -> str          the name, when no caller named the widget
+    a11y_description() -> str   the description, when no caller described it
+    a11y_state(state)           sets .checkable / .checked / .selected /
+                                .pressed / .busy on a QAccessible.State;
+                                refresh() turns them into words at the head of
+                                the description: "On", "Off", "Selected",
+                                "Pressed", "Busy"
+    a11y_value() -> str         a value ("120 %", a key's binding), also said
+                                in the description
 
-install() puts the one factory in place; utils.toonkit runs it at import.
-Every widget without an a11y_role is left to Qt.
+The name falls back to the tooltip (an icon-only key). A name or description
+that a caller set with setAccessibleName / setAccessibleDescription is kept;
+the kit only ever replaces what it wrote itself (own_name, own_description).
+a11y_role is the kit's own note of what a control is, used to pick the state
+words. Qt never sees it.
 
-Two limits of PySide6, both tried: a Python class cannot add Qt's value
-interface (the two-base form crashes on the first query), so a slider gives
-its number as Value text; and the factory must stay referenced from Python
-for the life of the process (this module holds it).
+WHAT IS LOST, on purpose (2026-12-08). Every control reads as a plain
+"client": no roles. Checked, selected and busy arrive only as words, not as
+states. There are no Press or Toggle actions and no value text. D3 gave all of
+these through a Python QAccessible factory (QAccessible.installFactory) and a
+QAccessibleWidget subclass, and that crashed the app. Qt calls every installed
+factory for every object it wants an interface for, and PySide wraps that
+object in Python before the factory runs. QtWebEngine's view item is a
+QQuickItem that PySide cannot wrap. It asks for an interface when it takes the
+focus, and the wrap dereferences null: a segfault on a click into a site page,
+seen on macOS and reproduced on Linux. Registering a Python interface per
+widget fails as well: Python keeps ownership of an object that Qt's cache also
+deletes. So shipped code has no Python factory, no registered interface and no
+Python QAccessibleInterface subclass anywhere;
+tests/test_no_python_accessibility.py reads the source for them. The way back
+to roles and states is to base the kit's controls on Qt classes that bring
+their own C++ interface (QAbstractButton, QAbstractSlider, ...). That is a
+redesign of the kit's base class, left for later.
 """
 from __future__ import annotations
 
-from PySide6.QtGui import (QAccessible, QAccessibleActionInterface, QAccessibleEvent,
-                           QAccessibleStateChangeEvent, QAccessibleValueChangeEvent)
-from PySide6.QtWidgets import QAccessibleWidget, QWidget
+import sys
+
+from PySide6.QtCore import QEvent
+from PySide6.QtGui import QAccessible, QAccessibleEvent
+from PySide6.QtWidgets import QWidget
 
 Role = QAccessible.Role
 
-_installed = None          # the factory, kept alive here
+# When the pushed words are worked out again (ToonWidget.event).
+_REFRESH_ON = frozenset({QEvent.Polish, QEvent.Show, QEvent.Paint, QEvent.ToolTipChange})
+_reported: set = set()      # (class, error) already printed: a hook bug, said once
 
 
-def role_of(widget: QWidget):
-    role = getattr(widget, "a11y_role", None)
-    return role if role is not None else Role.Client
+def on_event(widget: QWidget, event) -> None:
+    """Called from a widget's event(): refresh on the events that can change
+    what it says."""
+    if event.type() in _REFRESH_ON:
+        refresh(widget)
 
 
-class ToonAccessible(QAccessibleWidget):
-    """Qt's description of a widget, with the hooks above layered on."""
+def refresh(widget: QWidget) -> None:
+    """Push the name and description the hooks work out onto the widget.
+    Never raises: it runs inside paint events."""
+    if getattr(widget, "a11y_role", None) is None:
+        return
+    try:
+        _push(widget)
+    except Exception as exc:                            # noqa: BLE001 (inside a paint)
+        key = (type(widget), type(exc))
+        if key not in _reported:
+            _reported.add(key)
+            sys.stderr.write(f"[a11y] {type(widget).__name__}: "
+                             f"{type(exc).__name__}: {exc}\n")
 
-    def __init__(self, widget: QWidget):
-        super().__init__(widget, role_of(widget))
 
-    def role(self):
-        return role_of(self.widget())
+def own_name(widget: QWidget) -> str:
+    """The name a caller gave the widget ('' when it has none, or the kit
+    wrote the one it shows)."""
+    name = widget.accessibleName()
+    return "" if name == getattr(widget, "_a11y_name_pushed", None) else name
 
-    def state(self):
-        state = super().state()
-        hook = getattr(self.widget(), "a11y_state", None)
-        if hook is not None:
-            hook(state)
-        return state
 
-    def text(self, kind):
-        widget = self.widget()
-        if kind == QAccessible.Name:
-            return name_of(widget)
-        if kind == QAccessible.Value:
-            hook = getattr(widget, "a11y_value", None)
-            return hook() if hook is not None else ""
-        if kind == QAccessible.Description:
-            told = widget.accessibleDescription()
-            if told:
-                return told
-            hook = getattr(widget, "a11y_description", None)
-            if hook is not None:
-                told = hook()
-                if told:
-                    return told
-            tip = widget.toolTip()
-            return tip if tip and tip != name_of(widget) else ""
-        return super().text(kind)
-
-    def actionNames(self):                             # noqa: N802 (Qt naming)
-        names = list(super().actionNames())
-        widget = self.widget()
-        if not widget.isEnabled():
-            return names
-        if hasattr(widget, "a11y_toggle"):
-            names.insert(0, QAccessibleActionInterface.toggleAction())
-        elif callable(getattr(widget, "click", None)):
-            names.insert(0, QAccessibleActionInterface.pressAction())
-        return names
-
-    def doAction(self, name):                          # noqa: N802 (Qt naming)
-        widget = self.widget()
-        if name == QAccessibleActionInterface.toggleAction() and hasattr(widget, "a11y_toggle"):
-            if widget.isEnabled():
-                widget.a11y_toggle()
-            return
-        if name == QAccessibleActionInterface.pressAction() \
-                and callable(getattr(widget, "click", None)):
-            if widget.isEnabled():
-                widget.click()
-            return
-        super().doAction(name)
+def own_description(widget: QWidget) -> str:
+    """The description a caller gave the widget, without the words the kit
+    put in front of it."""
+    told = widget.accessibleDescription()
+    if told == getattr(widget, "_a11y_desc_pushed", None):
+        return getattr(widget, "_a11y_desc_base", "")
+    return told
 
 
 def name_of(widget: QWidget) -> str:
-    """The name a screen reader says: the accessible name, the widget's own
+    """The name a screen reader says: the caller's, the widget's own
     a11y_name(), or its tooltip."""
-    name = widget.accessibleName()
-    if name:
-        return name
+    return own_name(widget) or _worked_out_name(widget)
+
+
+def state_words(widget: QWidget) -> list[str]:
+    """The widget's state as the words its description starts with."""
+    hook = getattr(widget, "a11y_state", None)
+    if hook is None:
+        return []
+    state = QAccessible.State()          # a plain value; Qt keeps nothing of it
+    hook(state)
+    role = getattr(widget, "a11y_role", None)
+    words = []
+    if state.checkable or state.checked:
+        if role in (Role.RadioButton, Role.PageTab):
+            if state.checked:
+                words.append("Selected")
+        else:
+            words.append("On" if state.checked else "Off")
+    elif state.pressed:
+        words.append("Pressed")
+    if state.selected and "Selected" not in words:
+        words.append("Selected")
+    if state.busy:
+        words.append("Busy")
+    return words
+
+
+def alert(widget: QWidget) -> None:
+    """A notice that appeared by itself (a toast): read it out. Qt's own
+    event, about Qt's own description of the widget."""
+    if not QAccessible.isActive():
+        return
+    QAccessible.updateAccessibility(QAccessibleEvent(widget, QAccessible.Alert))
+
+
+# ── inside ─────────────────────────────────────────────────────────────────
+
+def _worked_out_name(widget: QWidget) -> str:
     hook = getattr(widget, "a11y_name", None)
     if hook is not None:
         name = hook()
@@ -115,45 +148,34 @@ def name_of(widget: QWidget) -> str:
     return widget.toolTip()
 
 
-def _factory(_class_name, obj):
-    try:
-        if isinstance(obj, QWidget) and getattr(obj, "a11y_role", None) is not None:
-            return ToonAccessible(obj)
-    except Exception:                                   # noqa: BLE001 (never into Qt)
-        return None
-    return None
+def _sentence(parts: list[str]) -> str:
+    parts = [p.strip() for p in parts if p and p.strip()]
+    out = []
+    for i, part in enumerate(parts):
+        if i < len(parts) - 1 and part[-1] not in ".!?:…":
+            part += "."
+        out.append(part)
+    return " ".join(out)
 
 
-def install() -> None:
-    """Once per process; later calls do nothing."""
-    global _installed
-    if _installed is None:
-        _installed = _factory
-        QAccessible.installFactory(_installed)
-
-
-# ── telling a screen reader that something changed ─────────────────────────
-# Qt says it for focus and names by itself; state and value changes of a
-# painted widget are ours to say. Nothing is built unless a reader listens.
-
-def state_changed(widget: QWidget, **flags) -> None:
-    """state_changed(key, checked=True): the named flags changed."""
-    if not QAccessible.isActive():
-        return
-    changed = QAccessible.State()
-    for flag, on in flags.items():
-        setattr(changed, flag, bool(on))
-    QAccessible.updateAccessibility(QAccessibleStateChangeEvent(widget, changed))
-
-
-def value_changed(widget: QWidget, value) -> None:
-    if not QAccessible.isActive():
-        return
-    QAccessible.updateAccessibility(QAccessibleValueChangeEvent(widget, value))
-
-
-def alert(widget: QWidget) -> None:
-    """A notice that appeared by itself (a toast): read it out."""
-    if not QAccessible.isActive():
-        return
-    QAccessible.updateAccessibility(QAccessibleEvent(widget, QAccessible.Alert))
+def _push(widget: QWidget) -> None:
+    if not own_name(widget):
+        name = _worked_out_name(widget)
+        widget._a11y_name_pushed = name
+        if widget.accessibleName() != name:
+            widget.setAccessibleName(name)
+    told = widget.accessibleDescription()
+    if told != getattr(widget, "_a11y_desc_pushed", None):
+        widget._a11y_desc_base = told          # a caller's own (maybe '')
+    base = getattr(widget, "_a11y_desc_base", "")
+    if not base:
+        hook = getattr(widget, "a11y_description", None)
+        base = hook() if hook is not None else ""
+    if not base:
+        tip = widget.toolTip()
+        base = tip if tip and tip != name_of(widget) else ""
+    value = getattr(widget, "a11y_value", None)
+    description = _sentence(state_words(widget) + [value() if value else "", base])
+    widget._a11y_desc_pushed = description
+    if told != description:
+        widget.setAccessibleDescription(description)
