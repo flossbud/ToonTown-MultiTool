@@ -261,7 +261,7 @@ def test_the_crew_respects_the_hero_corners(hero, render_cache, qapp,
     outline; the crew clips itself to HERO_RADIUS instead. The ±3° tilt keeps
     the real slot 4 px shy of the exact corner pixel, so this stage is
     untilted: the box must actually cover the pixel for the clip to matter."""
-    monkeypatch.setattr(crew_module, "ROT", [0, 0, 0, 0])
+    monkeypatch.setattr(crew_module.CrewLineup, "ROT", [0, 0, 0, 0])
     _facade, store, _pf = render_cache
     for aid in "abcd":
         complete_set(store, "ttr", aid.title(), "7400", "#ff0000")

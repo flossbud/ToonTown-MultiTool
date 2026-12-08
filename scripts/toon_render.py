@@ -100,7 +100,8 @@ NO_PASSWORD = "ad6c821b"        # the account the failed sign-in state uses
 # column says whether a state is already all in the new look ("new"), partly
 # ("part") or not at all ("old"), so a milestone's pairs can be picked out.
 STATE_SURFACES = {
-    **{k: ("shell", "launcher") for k in ("01", "02", "03", "04", "04b", "05", "05b")},
+    **{k: ("shell", "launcher")
+       for k in ("01", "02", "03", "04", "04b", "04c", "04d", "05", "05b")},
     "06": ("shell", "accounts"), "07": ("shell", "accounts"),
     "08": ("shell", "appearance"),
     "09": ("shell", "keysets"), "10": ("shell", "keysets"),
@@ -131,6 +132,8 @@ STATES = [
     ("03", "03-launcher-launching", None),
     ("04", "04-launcher-running", None),
     ("04b", "04b-launcher-failed", None),
+    ("04c", "04c-launcher-card-states", None),
+    ("04d", "04d-launcher-session-states", None),
     ("05", "05-launcher-cc-empty", None),
     ("05b", "05b-launcher-cc-two", None),
     ("06", "06-accounts", "25-dark-accounts"),
@@ -598,6 +601,8 @@ class Stage:
             view.close_sheet()
         for aid in list(self._added):
             self.remove_account(aid)
+        for aid, *_rest in TTR_ACCOUNTS:
+            self.tab.cred_manager.set_login_failed(aid, False)
         self.show_game("ttr")
         for game in ("ttr", "cc"):
             for aid, slot in self.tab._slots[game].items():
@@ -839,6 +844,42 @@ class Stage:
         self.set_state(self.HECTOR, LoginState.RUNNING, "Game running", running=True)
         self.set_state(self.FLOSSBUD, LoginState.RUNNING, "Game running", running=True)
         self.set_state(self.HIRO, LoginState.FAILED, "No password is saved for hirofloss.")
+        return self.grab()
+
+    def state_04c(self):
+        """The card states the handoff's screenshots do not show: the
+        pointer on Hector (pencil, gear, Launch), keyboard focus on
+        Flossbud, Hiro's rejected sign-in (Fix login), and a new account
+        with no toon data yet."""
+        from PySide6.QtCore import QPointF, Qt
+        from PySide6.QtGui import QEnterEvent
+        from utils import toonkit as tk
+        creds = self.tab.cred_manager
+        creds.set_login_failed(self.HIRO, True, "Incorrect username or password.")
+        before = {a.id for a in creds.get_accounts_metadata("ttr")}
+        creds.add_account(label="", username="newfloss", password=PASSWORD, game="ttr")
+        new = next(a.id for a in creds.get_accounts_metadata("ttr") if a.id not in before)
+        self._added = self._added + [new]
+        self.tab._reconcile_slots()
+        self.tab._render_current_view("ttr")
+        self.pump(0.05)
+        shelf = self.view.shelf
+        hector = shelf.card_for(self.HECTOR)
+        hector.enterEvent(QEnterEvent(QPointF(40, 40), QPointF(40, 40), QPointF(40, 40)))
+        tk.FocusRing.keyboard_used()
+        shelf.card_for(self.FLOSSBUD).setFocus(Qt.TabFocusReason)
+        self.pump(0.05)
+        return self.grab()
+
+    def state_04d(self):
+        """Sign-in on its way: Hector launching, Flossbud in the queue, Hiro
+        waiting for a ToonGuard code, Chinese Buffet signing in."""
+        from services.ttr_login_service import LoginState
+        self.pick(self.BUFFET)
+        self.set_state(self.HECTOR, LoginState.LAUNCHING, "Launching…")
+        self.set_state(self.FLOSSBUD, LoginState.QUEUED, "#3 (~20s)")
+        self.set_state(self.HIRO, LoginState.NEED_2FA, "Enter your ToonGuard code")
+        self.set_state(self.BUFFET, LoginState.LOGGING_IN, "Logging in…")
         return self.grab()
 
     def state_05(self):
