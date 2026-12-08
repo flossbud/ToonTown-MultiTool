@@ -42,7 +42,7 @@ from utils.toonkit.emblem import Emblem  # noqa: F401
 from utils.toonkit.field import Field, FieldKey  # noqa: F401
 from utils.toonkit.key_cap import BindKey, Grip, KeyCap  # noqa: F401
 from utils.toonkit.num_key import NumKey  # noqa: F401
-from utils.toonkit.page import Page, ScrollThumb  # noqa: F401
+from utils.toonkit.page import Page, ScrollBox, ScrollThumb  # noqa: F401
 from utils.toonkit.plate import Plate, Sticker  # noqa: F401
 from utils.toonkit.popup import PopupCard, PopupHost, PopupKey, ask, confirm  # noqa: F401
 from utils.toonkit.row import Note, Row, RowStack, SectionHead, SubRows  # noqa: F401
