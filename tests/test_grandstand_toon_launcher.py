@@ -810,3 +810,47 @@ def test_the_keyring_advisory_is_the_kits_warn_strip(qapp, render_cache):
     view.set_credential_state("blocked", "No keyring")
     assert not view.advisory.isVisibleTo(view)
     view.close()
+
+
+def test_the_card_its_star_and_its_key_carry_the_references_hints(hosted):
+    """Hover hints in the reference's words. A tooltip never names a piece:
+    each keeps the accessible name it had."""
+    card = hosted
+    assert card.toolTip() == "Add Flossbud to this launch"
+    assert card.star.toolTip() == "Make main toon" and card.star.isEnabled()
+    assert card.action.text() == "Launch"
+    assert card.action.toolTip() == "Launch only Flossbud"
+    card.set_selected(True)
+    card.set_position(2)
+    assert card.toolTip() == "In this launch, position 2"
+    card.set_starred(True)
+    assert card.star.toolTip() == "Current main toon"
+    card.set_state("running")
+    assert card.toolTip() == "Flossbud is playing"
+    assert card.action.text() == "Stop" and card.action.toolTip() == "Close this toon’s game"
+    card.set_state("need_2fa")
+    assert card.action.toolTip() == ""                  # no words of the reference's
+    assert card.star.accessibleName() == "Main toon"
+    assert card.ribbon.accessibleName() == "Number 2 in the launch"
+    assert card.a11y_name() == "Flossbud"
+
+
+def test_with_no_toon_yet_the_star_waits_and_says_why(hosted, qapp):
+    card = hosted
+    picks, stars = [], []
+    card.clicked.connect(lambda *a: picks.append(a))
+    card.star_clicked.connect(lambda *a: stars.append(a))
+    card.set_entry(_entry(toon=None))
+    assert not card.star.isEnabled()
+    assert card.star.toolTip() == "Play once to discover a toon"
+    assert card.star.accessibleName() == "Make main toon"
+    top = card.window()                                 # routed as a pointer's click is
+    at = card.star.mapTo(top, card.star.rect().center())
+    QTest.mouseClick(top.windowHandle(), Qt.LeftButton, Qt.NoModifier, at)
+    qapp.processEvents()
+    assert stars == [] and picks == []                  # a disabled star is no click at all
+    card.set_starred(True)                              # a main one can still be let go
+    assert card.star.isEnabled() and card.star.toolTip() == "Current main toon"
+    QTest.mouseClick(top.windowHandle(), Qt.LeftButton, Qt.NoModifier, at)
+    qapp.processEvents()
+    assert stars == [("a",)] and picks == []
