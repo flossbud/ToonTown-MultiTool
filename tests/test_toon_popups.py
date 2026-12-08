@@ -157,24 +157,158 @@ def test_clear_credentials_says_what_clearing_does_here(qapp, win):
     assert popups.confirm_clear_credentials(win) is True
 
 
-def test_login_failed_names_the_game_the_account_and_the_reason(qapp, win):
-    seen = []
-    _answering(win, "edit", seen)
-    assert popups.login_failed(win, "ttr", 1, "No password is saved for flossbud27.") == "edit"
-    card = seen[0]
+def test_login_failed_names_the_game_the_account_and_the_reason(qapp):
+    card = popups.login_failed_card("ttr", 1, "No password is saved for flossbud27.")
     assert card.title() == "Toontown Rewritten login failed"
     assert card.blocks() == [("text", "Account 1 couldn’t sign in."),
                              ("message", "No password is saved for flossbud27.")]
     assert _keys(card) == [("Edit sign-in", "plain"), ("OK", "primary")]
     assert card.default_key().text() == "OK"
-    _answering(win, "ok", seen)
-    assert popups.login_failed(win, "cc", 3, "x", more=2) == "ok"
-    assert seen[1].title() == "Corporate Clash login failed"
-    assert seen[1].blocks()[-1] == ("fine", "2 more accounts failed the same way.")
-    _answering(win, None, seen)
-    assert popups.login_failed(win, "cc", 3, "x", more=1, can_edit=False) == ""
-    assert seen[2].blocks()[-1] == ("fine", "1 more account failed the same way.")
-    assert _keys(seen[2]) == [("OK", "primary")]
+    card = popups.login_failed_card("cc", 3, "x", more=2)
+    assert card.title() == "Corporate Clash login failed"
+    assert card.blocks()[-1] == ("fine", "2 more accounts failed the same way.")
+    card = popups.login_failed_card("cc", 3, "x", more=1, can_edit=False)
+    assert card.blocks()[-1] == ("fine", "1 more account failed the same way.")
+    assert _keys(card) == [("OK", "primary")]
+
+
+def _fails(win, edits=None):
+    return popups.LoginFailedCards(win, edits.append if edits is not None else None)
+
+
+def _answer_now(win, value):
+    host = win.toon_popup_host
+    card = host.current()
+    assert card is not None, "no popup is up"
+    if value is None:
+        host.event(QKeyEvent(QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier))
+    else:
+        card.key(value).click()
+
+
+def _settle(qapp):
+    for _ in range(3):
+        qapp.processEvents()
+
+
+def test_failures_with_one_message_share_one_card_that_counts_them(qapp, win):
+    host = win.toon_popup_host
+    cards = _fails(win)
+    cards.add("ttr", "a1", 1, "Server is down.")
+    card = host.current()
+    assert card is not None and card.blocks()[-1] == ("message", "Server is down.")
+    height = host.card_rect().height()
+    for n, aid in enumerate(("a2", "a3", "a4"), start=1):
+        cards.add("ttr", aid, n + 1, "Server is down.")
+        assert host.current() is card                    # the same card, counted live
+        word = "account" if n == 1 else "accounts"
+        assert card.blocks()[-1] == ("fine", f"{n} more {word} failed the same way.")
+    assert card.blocks()[0] == ("text", "Account 1 couldn’t sign in.")
+    assert host.card_rect().height() > height            # the line made room for itself
+    assert card.geometry() == host.card_rect()
+    assert cards.waiting() == [("ttr", "Server is down.", 3)]
+    _answer_now(win, "ok")
+    _settle(qapp)
+    assert host.current() is None and cards.waiting() == []
+
+
+def test_a_different_message_gets_its_own_card_after_the_first(qapp, win):
+    host = win.toon_popup_host
+    cards = _fails(win)
+    cards.add("ttr", "a1", 1, "Wrong password.")
+    cards.add("ttr", "a2", 2, "Server is down.")
+    cards.add("ttr", "a3", 3, "Server is down.")
+    first = host.current()
+    assert first.blocks() == [("text", "Account 1 couldn’t sign in."),
+                              ("message", "Wrong password.")]
+    _answer_now(win, "ok")
+    _settle(qapp)
+    second = host.current()
+    assert second is not None and second is not first
+    assert second.blocks() == [("text", "Account 2 couldn’t sign in."),
+                               ("message", "Server is down."),
+                               ("fine", "1 more account failed the same way.")]
+    _answer_now(win, None)                               # Esc answers it too
+    _settle(qapp)
+    assert host.current() is None and cards.waiting() == []
+
+
+def test_the_same_message_in_another_game_is_another_card(qapp, win):
+    cards = _fails(win)
+    cards.add("ttr", "a1", 1, "Server is down.")
+    cards.add("cc", "c1", 1, "Server is down.")
+    assert cards.waiting() == [("ttr", "Server is down.", 0), ("cc", "Server is down.", 0)]
+
+
+def test_a_failure_after_the_card_was_answered_opens_a_new_one(qapp, win):
+    host = win.toon_popup_host
+    cards = _fails(win)
+    cards.add("ttr", "a1", 1, "Server is down.")
+    first = host.current()
+    _answer_now(win, "ok")
+    cards.add("ttr", "a2", 2, "Server is down.")         # the batch ended with the answer
+    assert first.blocks()[-1] == ("message", "Server is down.")
+    _settle(qapp)
+    second = host.current()
+    assert second is not None and second is not first
+    assert second.blocks() == [("text", "Account 2 couldn’t sign in."),
+                               ("message", "Server is down.")]
+    _answer_now(win, "ok")
+    _settle(qapp)
+
+
+def test_failures_wait_behind_another_popup_and_are_counted_there(qapp, win):
+    host = win.toon_popup_host
+    other = tk.PopupCard("Something else", "x", [tk.PopupKey("OK", "ok", default=True)])
+    assert host.open(other)
+    cards = _fails(win)
+    cards.add("ttr", "a1", 1, "Server is down.")
+    cards.add("ttr", "a2", 2, "Server is down.")
+    assert host.current() is other
+    assert cards.waiting() == [("ttr", "Server is down.", 1)]
+    _answer_now(win, "ok")
+    _settle(qapp)
+    card = host.current()
+    assert card is not None and card is not other
+    assert card.blocks()[-1] == ("fine", "1 more account failed the same way.")
+    _answer_now(win, "ok")
+    _settle(qapp)
+
+
+def test_edit_sign_in_is_for_the_first_account_of_the_batch(qapp, win):
+    host = win.toon_popup_host
+    edits = []
+    cards = _fails(win, edits)
+    cards.add("ttr", "a1", 1, "Wrong password.")
+    cards.add("ttr", "a2", 2, "Wrong password.")
+    assert _keys(host.current()) == [("Edit sign-in", "plain"), ("OK", "primary")]
+    _answer_now(win, "edit")
+    _settle(qapp)
+    assert edits == ["a1"]
+    no_edit = _fails(win)
+    no_edit.add("ttr", "a3", 3, "Wrong password.")
+    assert _keys(host.current()) == [("OK", "primary")]
+    _answer_now(win, "ok")
+    _settle(qapp)
+
+
+def test_a_card_body_can_change_while_it_flies_in(qapp, win, monkeypatch):
+    """With motion on, the card flies in as a picture; a count landing then
+    is in the card that lands."""
+    monkeypatch.setattr(app_motion, "is_reduced", lambda: False)
+    monkeypatch.setattr(app_motion, "_TEST_DURATION_SCALE", 1.0, raising=False)
+    host = win.toon_popup_host
+    cards = _fails(win)
+    cards.add("ttr", "a1", 1, "Server is down.")
+    card = host.current()
+    assert card.isHidden() and host.picture.isVisible()  # still flying
+    cards.add("ttr", "a2", 2, "Server is down.")
+    assert card.geometry() == host.card_rect()
+    assert host.picture._rest.toRect() == host.card_rect()
+    pm = host.picture._pm                                # a picture of the grown card
+    assert round(pm.height() / pm.devicePixelRatio()) == host.card_rect().height()
+    host.answer("ok")
+    host.abort()
 
 
 def test_cc_update_failed_offers_the_official_launcher(qapp, win):

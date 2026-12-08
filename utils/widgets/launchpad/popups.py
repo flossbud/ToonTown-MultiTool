@@ -134,16 +134,101 @@ def notice(parent: QWidget | None, title: str, body, *, art_index: int = ART_STR
 
 
 # ── Launching ───────────────────────────────────────────────────────────
-def login_failed(parent: QWidget | None, game: str, position: int, message: str,
-                 more: int = 0, can_edit: bool = True) -> str:
-    """A sign-in that failed. Returns "edit" (open the account's sign-in),
-    "ok" or "" (Esc)."""
+def login_failed_body(position: int, message: str, more: int = 0) -> list:
+    """Account N, the server's words, and how many more failed the same way."""
     body = [P.text(f"Account {position} couldn’t sign in."), P.message(message)]
     if more > 0:
         body.append(P.fine(f"{more} more account{'' if more == 1 else 's'} failed the same way."))
+    return body
+
+
+def login_failed_card(game: str, position: int, message: str, more: int = 0,
+                      can_edit: bool = True) -> tk.PopupCard:
+    """The card for a sign-in that failed. Its keys answer "edit" (open the
+    account's sign-in) and "ok"; Esc answers ""."""
     keys = [tk.PopupKey("Edit sign-in", "edit")] if can_edit else []
     keys.append(tk.PopupKey("OK", "ok", "primary", default=True))
-    return tk.ask(parent, f"{GAME_NAMES.get(game, game)} login failed", body, keys)
+    return tk.PopupCard(f"{GAME_NAMES.get(game, game)} login failed",
+                        login_failed_body(position, message, more), keys)
+
+
+class _FailedBatch:
+    """The accounts of one game that failed with one message, under one card."""
+
+    def __init__(self, game: str, account_id: str, position: int, message: str):
+        self.game, self.account_id = game, account_id
+        self.position, self.message = position, message
+        self.more = 0
+        self.card: tk.PopupCard | None = None
+
+
+class LoginFailedCards:
+    """The toon window's login-failed cards: one per reason, not one per
+    account.
+
+    While a card is up, or waiting for another popup to be answered, a
+    further failure of the same game with the same message joins it, and
+    the card's fine print counts the others as they land. A failure with
+    another message gets its own card once the one before it is answered.
+    A batch ends when its card is answered: nothing is gathered across
+    that. "Edit sign-in" is for the first account of the batch.
+
+    `on_edit(account_id)` opens that account's sign-in; None leaves the
+    key out."""
+
+    def __init__(self, window: QWidget, on_edit=None):
+        self._window = window
+        self._on_edit = on_edit
+        self._batches: list[_FailedBatch] = []
+        self._waiting = False
+
+    def add(self, game: str, account_id: str, position: int, message: str) -> None:
+        host = popup.host_for(self._window)
+        for batch in self._batches:
+            answered = batch.card is not None and (host is None or host.current() is not batch.card)
+            if answered or batch.game != game or batch.message != message:
+                continue
+            batch.more += 1
+            if batch.card is not None:
+                batch.card.set_body(login_failed_body(batch.position, message, batch.more))
+            return
+        self._batches.append(_FailedBatch(game, account_id, position, message))
+        self._show_next()
+
+    def waiting(self) -> list[tuple[str, str, int]]:
+        """(game, message, more) of every batch not yet answered, the one up first."""
+        return [(b.game, b.message, b.more) for b in self._batches]
+
+    def _show_next(self) -> None:
+        if not self._batches or self._batches[0].card is not None:
+            return
+        host = popup.host_for(self._window)
+        if host is None:
+            self._batches.clear()
+            return
+        if host.is_open():
+            if not self._waiting:
+                self._waiting = True
+
+                def later(_answer: str) -> None:
+                    host.finished.disconnect(later)
+                    self._waiting = False
+                    QTimer.singleShot(0, self._show_next)
+
+                host.finished.connect(later)
+            return
+        batch = self._batches[0]
+        batch.card = login_failed_card(batch.game, batch.position, batch.message,
+                                       batch.more, can_edit=self._on_edit is not None)
+        host.open(batch.card, lambda answer, b=batch: self._answered(b, answer),
+                  art_index=ART_STRIPS)
+
+    def _answered(self, batch: _FailedBatch, answer: str) -> None:
+        if batch in self._batches:
+            self._batches.remove(batch)
+        if answer == "edit" and self._on_edit is not None:
+            self._on_edit(batch.account_id)
+        QTimer.singleShot(0, self._show_next)
 
 
 def cc_update_failed(parent: QWidget | None, message: str) -> bool:

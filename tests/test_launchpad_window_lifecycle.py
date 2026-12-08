@@ -387,11 +387,22 @@ def _capture_popup(monkeypatch, win, seen, name, answer):
     monkeypatch.setattr(popups, name, fake)
 
 
+def _capture_login_failed(monkeypatch, win, seen):
+    """The login-failed card goes through the window's batch of cards."""
+    from utils.widgets.launchpad import popups
+
+    def fake(cards, game, account_id, position, message):
+        seen.append({"visible": win.isVisible(), "parent": cards._window,
+                     "args": (game, position, message),
+                     "host": popups.can_ask(cards._window)})
+    monkeypatch.setattr(popups.LoginFailedCards, "add", fake)
+
+
 def test_login_failed_box_brings_the_window_up(lw, monkeypatch, qapp, raised):
     win, L = lw
     _hide_behind_toons(win, monkeypatch)
     seen = []
-    _capture_popup(monkeypatch, win, seen, "login_failed", "ok")
+    _capture_login_failed(monkeypatch, win, seen)
     win.launch_tab._show_failure_dialog("ttr", "a", "Wrong password")
     qapp.processEvents()
     assert seen and seen[0]["visible"] is True
@@ -441,7 +452,7 @@ def test_dialogs_go_through_the_lifecycle_and_keep_the_open_sheet(lw, monkeypatc
     win, L = lw
     win.open_sheet(SHEET_KEYSETS)
     _hide_behind_toons(win, monkeypatch)
-    _capture_popup(monkeypatch, win, [], "login_failed", "ok")
+    _capture_login_failed(monkeypatch, win, [])
     win.launch_tab._show_failure_dialog("ttr", "a", "x")
     assert win.lifecycle.window == "visible"
     assert win.open_sheet_name() == SHEET_KEYSETS

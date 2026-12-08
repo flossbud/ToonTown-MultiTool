@@ -127,6 +127,7 @@ class PopupCard(ToonWidget):
     "page" (blue) or "danger" (red, the Keep-Alive warning)."""
 
     answered = Signal(str)
+    body_changed = Signal()          # set_body: the card's height may have changed
     lip = T.LIP_SHEET
     # A dialog (an alert in the danger tone), named by its title, the body
     # its description.
@@ -142,17 +143,7 @@ class PopupCard(ToonWidget):
         self.plate = Plate(title, T.POPUP_PLATE_PX, tone, parent=self, is_dark=self._dark)
         if tone == "danger":
             self.a11y_role = a11y.Role.AlertMessage
-        self._items: list = []
-        for item in ([body] if isinstance(body, (str, Block)) else list(body or [])):
-            if isinstance(item, str):
-                item = text(item)
-            if isinstance(item, Block):
-                self._items.append(_Para(item))
-            else:
-                item.setParent(self)
-                if hasattr(item, "apply_theme"):
-                    item.apply_theme(self._dark)
-                self._items.append(item)
+        self._items: list = self._make_items(body)
         self._specs = list(keys)
         self._keys: list[SoftKey] = []
         for spec in self._specs:
@@ -167,6 +158,38 @@ class PopupCard(ToonWidget):
         self.setFocusPolicy(Qt.NoFocus)
         self.setAccessibleName(title)
         self.setAccessibleDescription(self.body_text())
+
+    def _make_items(self, body) -> list:
+        items: list = []
+        for item in ([body] if isinstance(body, (str, Block)) else list(body or [])):
+            if isinstance(item, str):
+                item = text(item)
+            if isinstance(item, Block):
+                items.append(_Para(item))
+            else:
+                item.setParent(self)
+                if hasattr(item, "apply_theme"):
+                    item.apply_theme(self._dark)
+                items.append(item)
+        return items
+
+    def set_body(self, body) -> None:
+        """Put `body` in place of the card's body while it is up (a count
+        that grows as more of something lands). The widgets of the old body
+        go; the host re-places the card at its new height."""
+        old, self._items = self._items, self._make_items(body)
+        for item in old:
+            if not isinstance(item, _Para) and item not in self._items:
+                item.hide()
+                item.setParent(None)
+                item.deleteLater()
+        for item in self._items:
+            if not isinstance(item, _Para):
+                item.show()
+        self.setAccessibleDescription(self.body_text())
+        self._place()
+        self.update()
+        self.body_changed.emit()
 
     # ── what it holds ───────────────────────────────────────────────────
     def title(self) -> str:
@@ -425,6 +448,7 @@ class PopupHost(QWidget):
         card.setParent(self)
         card.apply_theme(self._dark)
         card.answered.connect(self._answered)
+        card.body_changed.connect(self._body_changed)
         self._set_sticker(sticker, art_index)
         self._sync_geometry()
         self.show()
@@ -582,13 +606,25 @@ class PopupHost(QWidget):
         motion.ease(self, "scrim", T.MS_POPUP_OUT, self.scrim.set_opacity,
                     start=self.scrim.opacity(), end=0.0)
 
+    def _body_changed(self) -> None:
+        """The open card's body changed: place it at its new height, and
+        while it is still flying in, fly the new picture of it."""
+        card = self._card
+        if card is None or not self._open:
+            return
+        self._place_card()
+        if self.picture.isVisible() and card.isHidden():
+            self.picture.set_picture(card.grab(), self.card_rect())
+
     def _drop_card(self) -> None:
         card, self._card = self._card, None
         if card is not None:
-            try:
-                card.answered.disconnect(self._answered)
-            except (RuntimeError, TypeError):
-                pass
+            for signal, slot in ((card.answered, self._answered),
+                                 (card.body_changed, self._body_changed)):
+                try:
+                    signal.disconnect(slot)
+                except (RuntimeError, TypeError):
+                    pass
             try:
                 card.hide()
                 card.setParent(None)
