@@ -85,7 +85,8 @@ def _silhouette_effects(art: QPixmap, scaled: QPixmap, entry: dict) -> tuple:
 
 
 def _paint_backdrop(painter: QPainter, rect: QRectF, clip: QPainterPath,
-                    entry: dict, fill_fallback: QColor, tile_basis: float) -> None:
+                    entry: dict, fill_fallback: QColor, tile_basis: float,
+                    pattern_opacity: float = 1.0) -> None:
     """The look's brush over `clip`, then its pattern tiled from the
     rectangle's top-left corner, clipped to it. Leaves the clip set."""
     painter.setPen(Qt.NoPen)
@@ -98,16 +99,20 @@ def _paint_backdrop(painter: QPainter, rect: QRectF, clip: QPainterPath,
         tile = pattern_tile_for(tile_basis)
         pm = tinted_pattern_pixmap(name, color, tile_size=tile)
         if not pm.isNull():
+            painter.save()
+            painter.setOpacity(painter.opacity() * pattern_opacity)
             top, left = int(rect.top()), int(rect.left())
             for y in range(top, int(rect.bottom()) + 1, tile):
                 for x in range(left, int(rect.right()) + 1, tile):
                     painter.drawPixmap(x, y, pm)
+            painter.restore()
 
 
 def paint_look_panel(painter: QPainter, rect: QRectF, radius: float,
                      entry: dict, *, fill_fallback: QColor,
                      art: Optional[QPixmap] = None,
-                     art_rect: Optional[QRectF] = None) -> None:
+                     art_rect: Optional[QRectF] = None,
+                     pattern_opacity: float = 1.0) -> None:
     """Paint one look into a rounded rectangle: the tall shelf card's art
     area (tall cards, 2026-12-06).
 
@@ -117,7 +122,8 @@ def paint_look_panel(painter: QPainter, rect: QRectF, radius: float,
     `art_rect`, which the caller frames (it may reach past `rect`: the art is
     clipped to the rounded rectangle, so a bust is cut by its bottom edge).
     The stored framing transform is not applied: it places a toon in a
-    circle, and the card frames its toon per pose instead."""
+    circle, and the card frames its toon per pose instead. The toon card
+    lays its pattern at `pattern_opacity` (0.4, the handoff's .art .pat)."""
     rect = QRectF(rect)
     if rect.width() <= 0 or rect.height() <= 0:
         return
@@ -127,7 +133,8 @@ def paint_look_panel(painter: QPainter, rect: QRectF, radius: float,
     painter.save()
     painter.setRenderHint(QPainter.Antialiasing, True)
     painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
-    _paint_backdrop(painter, rect, clip, entry, fill_fallback, rect.width())
+    _paint_backdrop(painter, rect, clip, entry, fill_fallback, rect.width(),
+                    pattern_opacity)
     if art is not None and not art.isNull() and art_rect is not None:
         target = QRectF(art_rect)
         size = QSize(max(1, round(target.width())), max(1, round(target.height())))

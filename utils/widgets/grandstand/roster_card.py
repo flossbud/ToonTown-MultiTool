@@ -293,6 +293,13 @@ class RosterCard(QFrame):
     retry_clicked = Signal(str)
     fix_login_clicked = Signal(str)
 
+    # Footer metrics a subclass may change (the classic values).
+    FOOTER_PX = FOOTER_PX
+    FIX_PILL_H = FIX_PILL_H
+    COUNT_GAP = COUNT_GAP
+    DOT_LEAD = 14              # the running dot's room before the status
+    DOT_SHIFT = -4             # PulsingDot's halo reaches left of its core
+
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setFixedSize(CARD_W, CARD_H)
@@ -322,22 +329,22 @@ class RosterCard(QFrame):
         self._renders.set_promoted.connect(self._on_set_promoted)
         self._tier: Optional[str] = None
 
-        self.ribbon = _Chip(CHIP, self, on_focus=self._refresh_controls)
+        self.ribbon = self._make_chip("ribbon", CHIP, on_focus=self._refresh_controls)
         self.ribbon.setObjectName("card_ribbon")
         self.ribbon.clicked.connect(self._emit_click)
 
-        self.star = _Chip(STAR, self, on_focus=self._refresh_controls)
+        self.star = self._make_chip("star", STAR, on_focus=self._refresh_controls)
         self.star.setObjectName("card_star")
         self.star.clicked.connect(lambda: self._emit(self.star_clicked))
 
-        self.pencil = _Chip(CHIP, self, on_hover=self._restyle,
-                            on_focus=self._refresh_controls)
+        self.pencil = self._make_chip("pencil", CHIP, on_hover=self._restyle,
+                                      on_focus=self._refresh_controls)
         self.pencil.setObjectName("card_pencil")
         self.pencil.setText("✏")
         self.pencil.clicked.connect(lambda: self._emit(self.edit_clicked))
 
-        self.gear = _Chip(CHIP, self, on_hover=self._restyle,
-                          on_focus=self._refresh_controls)
+        self.gear = self._make_chip("gear", CHIP, on_hover=self._restyle,
+                                    on_focus=self._refresh_controls)
         self.gear.setObjectName("card_gear")
         self.gear.setText("⚙")
         self.gear.setToolTip(GEAR_TOOLTIP)
@@ -356,10 +363,10 @@ class RosterCard(QFrame):
         self.count.setObjectName("card_count")
         self.count.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         # Takes the status line's place on a card whose sign-in was rejected.
-        self.fix_pill = QPushButton(FIX_LOGIN_TEXT, self)
+        self.fix_pill = self._make_fix_pill()
         self.fix_pill.setObjectName("card_fix_login")
         self.fix_pill.setCursor(Qt.PointingHandCursor)
-        self.fix_pill.setFixedHeight(FIX_PILL_H)
+        self.fix_pill.setFixedHeight(self.FIX_PILL_H)
         self.fix_pill.adjustSize()
         self.fix_pill.hide()
         self.fix_pill.clicked.connect(lambda: self._emit(self.fix_login_clicked))
@@ -369,11 +376,11 @@ class RosterCard(QFrame):
         # carries the same 11px so the elision in _set_footer_text measures
         # the glyphs that are drawn rather than the 12pt it would inherit.
         footer_font = self.footer.font()
-        footer_font.setPixelSize(FOOTER_PX)
+        footer_font.setPixelSize(self.FOOTER_PX)
         self.footer.setFont(footer_font)
         self.count.setFont(footer_font)
 
-        self.action = _ActionButton(self, on_focus=self._refresh_controls)
+        self.action = self._make_action(on_focus=self._refresh_controls)
         self.action.setObjectName("card_action")
         # The action owns the lane between pencil and gear at the art's
         # bottom edge (card_layout), whether or not the two are showing.
@@ -387,7 +394,7 @@ class RosterCard(QFrame):
         self.dot = PulsingDot(6, self)
         self.dot.setObjectName("card_running_dot")
         self.dot.setVisible(False)
-        self._layout = card_layout(CARD_W, CARD_H)
+        self._layout = self._card_layout(CARD_W, CARD_H)
         self._place()
 
         # Seed both stateful chips so a card reads correctly before the shelf
@@ -397,6 +404,21 @@ class RosterCard(QFrame):
 
         self._set_controls_visible(False)
         self.apply_theme(True)
+
+    # ── pieces (a subclass's own look: grandstand/toon/card.py) ─────────────
+
+    def _make_chip(self, role: str, size: int, on_hover=None, on_focus=None):
+        """One of the art's chips: "ribbon", "star", "pencil" or "gear"."""
+        return _Chip(size, self, on_hover=on_hover, on_focus=on_focus)
+
+    def _make_action(self, on_focus=None):
+        return _ActionButton(self, on_focus=on_focus)
+
+    def _make_fix_pill(self):
+        return QPushButton(FIX_LOGIN_TEXT, self)
+
+    def _card_layout(self, w: int, h: int) -> "CardLayout":
+        return card_layout(w, h)
 
     # ── size ───────────────────────────────────────────────────────────────
 
@@ -415,7 +437,7 @@ class RosterCard(QFrame):
         self._place()
 
     def _place(self) -> None:
-        lay = card_layout(self.width(), self.height())
+        lay = self._card_layout(self.width(), self.height())
         self._layout = lay
         self.star.move(lay.star)
         self.ribbon.move(lay.ribbon)
@@ -740,7 +762,7 @@ class RosterCard(QFrame):
         status as a tooltip. A narrow card cannot hold an arbitrary error
         summary, and QLabel would otherwise cut it mid-glyph."""
         font = self.footer.font()
-        font.setPixelSize(FOOTER_PX)
+        font.setPixelSize(self.FOOTER_PX)
         metrics = QFontMetrics(font)
         self.footer.setText(metrics.elidedText(
             text, Qt.ElideRight, self.footer.width() if width is None else width))
@@ -753,26 +775,26 @@ class RosterCard(QFrame):
         both fit; a status that needs the whole line takes it."""
         row = self._layout.footer
         font = self.footer.font()
-        font.setPixelSize(FOOTER_PX)
+        font.setPixelSize(self.FOOTER_PX)
         metrics = QFontMetrics(font)
         count = self._count_for_state()
         count_w = metrics.horizontalAdvance(count) if count else 0
         left = row.x()
         if self._state == "running":
             # PulsingDot pads the 6px core to a 14x14 halo; it leads the line.
-            self.dot.move(left - 4, row.y())
-            left += 14
+            self.dot.move(left + self.DOT_SHIFT, row.y())
+            left += self.DOT_LEAD
         if fix:
-            self.fix_pill.move(row.x(), row.y() - (FIX_PILL_H - FOOTER_H) // 2)
+            self.fix_pill.move(row.x(), row.y() - (self.FIX_PILL_H - row.height()) // 2)
             status_w = self.fix_pill.width()
         else:
             status_w = metrics.horizontalAdvance(text)
         room = row.x() + row.width() - left
-        show_count = bool(count) and status_w + COUNT_GAP + count_w <= room
-        status_room = room - (count_w + COUNT_GAP if show_count else 0)
-        self.footer.setGeometry(left, row.y(), max(0, status_room), FOOTER_H)
+        show_count = bool(count) and status_w + self.COUNT_GAP + count_w <= room
+        status_room = room - (count_w + self.COUNT_GAP if show_count else 0)
+        self.footer.setGeometry(left, row.y(), max(0, status_room), row.height())
         self.count.setGeometry(row.x() + row.width() - count_w, row.y(),
-                               count_w, FOOTER_H)
+                               count_w, row.height())
         self.count.setText(count)
         self.count.setVisible(show_count)
         self._set_footer_text(text, full_text)
