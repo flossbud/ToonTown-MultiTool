@@ -36,6 +36,10 @@ class EditPanel(ToonWidget):
         super().__init__(parent, is_dark)
         self._accent = QColor(accent)
         self._content = QWidget(self)           # body and foot widgets, hidden as one
+        # The app's stylesheet gives every plain QWidget its window colour;
+        # this one lies over the whole panel. A page's viewport already says
+        # this for what is in it; said here, the panel is right anywhere.
+        self._content.setStyleSheet("background: transparent;")
         self._body: QWidget | None = None
         self._foot_text = paint.Wrapped("", fonts.ui(11.5, 400), 1.4)
         self._foot_widgets: list[QWidget] = []
