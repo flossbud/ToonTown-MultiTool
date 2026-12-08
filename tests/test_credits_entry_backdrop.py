@@ -5,6 +5,11 @@ import pytest
 from PySide6.QtWidgets import QApplication, QStackedWidget, QWidget
 
 
+
+# Credits is the last of the window's five pages since 20342584 dropped
+# the top-level Keysets tab (it was index 5 of six before).
+CREDITS = 4
+
 @pytest.fixture(scope="module")
 def qapp():
     return QApplication.instance() or QApplication([])
@@ -24,7 +29,7 @@ def _app(qapp, monkeypatch):
     inst = MultiToonTool.__new__(MultiToonTool)
     inst.settings_manager = _Stub()
     inst.stack = QStackedWidget()
-    for _ in range(6):
+    for _ in range(CREDITS + 1):
         inst.stack.addWidget(QWidget())
     inst.stack.setCurrentIndex(0)
     inst.credits_tab = type("C", (), {
@@ -42,7 +47,7 @@ def test_entry_sets_backdrop_before_switch(qapp, monkeypatch):
     inst._initialized_nav = True
     inst.nav_select_credits()
     assert inst.credits_tab._calls, "backdrop source must be set on entry"
-    assert inst.stack.currentIndex() == 5
+    assert inst.stack.currentIndex() == CREDITS
     assert inst._pre_credits_index == 0
     assert inst._credits_open is True
     assert inst._credits_transitioning is False   # reduced motion clears immediately
@@ -51,7 +56,7 @@ def test_entry_sets_backdrop_before_switch(qapp, monkeypatch):
 def test_entry_noop_when_already_on_credits(qapp, monkeypatch):
     inst = _app(qapp, monkeypatch)
     inst._initialized_nav = True
-    inst.stack.setCurrentIndex(5)
+    inst.stack.setCurrentIndex(CREDITS)
     inst.credits_tab._calls.clear()
     inst.nav_select_credits()
     assert inst.credits_tab._calls == []           # no capture, no-op

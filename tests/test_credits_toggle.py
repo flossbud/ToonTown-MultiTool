@@ -5,6 +5,11 @@ import pytest
 from PySide6.QtWidgets import QApplication, QStackedWidget, QWidget
 
 
+
+# Credits is the last of the window's five pages since 20342584 dropped
+# the top-level Keysets tab (it was index 5 of six before).
+CREDITS = 4
+
 @pytest.fixture(scope="module")
 def qapp():
     return QApplication.instance() or QApplication([])
@@ -24,7 +29,7 @@ def _app(qapp, monkeypatch):
     inst = MultiToonTool.__new__(MultiToonTool)
     inst.settings_manager = _Stub()
     inst.stack = QStackedWidget()
-    for _ in range(6):
+    for _ in range(CREDITS + 1):
         inst.stack.addWidget(QWidget())
     inst.stack.setCurrentIndex(0)
     inst.credits_tab = type("C", (), {
@@ -41,7 +46,7 @@ def _app(qapp, monkeypatch):
 def test_icon_enters_then_returns(qapp, monkeypatch):
     inst = _app(qapp, monkeypatch)
     inst._on_app_icon_clicked()                 # from tab 0 -> credits
-    assert inst.stack.currentIndex() == 5
+    assert inst.stack.currentIndex() == CREDITS
     assert inst._credits_open is True
     assert inst._credits_transitioning is False   # reduced motion cleared the guard
     inst._on_app_icon_clicked()                 # toggle back -> tab 0
@@ -63,7 +68,7 @@ def test_pre_credits_index_fallback_multitoon(qapp, monkeypatch):
     inst._credits_open = True
     inst._credits_transitioning = False
     inst._pre_credits_index = 99                # invalid
-    inst.stack.setCurrentIndex(5)
+    inst.stack.setCurrentIndex(CREDITS)
     inst._nav_return_from_credits()
     assert inst.stack.currentIndex() == 0       # fell back to Multitoon
 
@@ -90,7 +95,7 @@ def test_return_uses_reverse_vertical_and_reselects_dock_tab(qapp, monkeypatch):
     inst._credits_open = True
     inst._credits_transitioning = False
     inst._pre_credits_index = 2
-    inst.stack.setCurrentIndex(5)
+    inst.stack.setCurrentIndex(CREDITS)
     inst._nav_return_from_credits()
     assert called["axis"] == "v" and called["reverse"] is True and called["to"] == 2
     assert selected == [2]
