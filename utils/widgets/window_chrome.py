@@ -7,6 +7,8 @@ startSystemResize(), which is the only reliable cross-platform path
 (X11, Wayland, Windows) and preserves native snap/tiling. We never hand-roll
 move()/resize() — that breaks on Wayland."""
 
+from __future__ import annotations
+
 from PySide6.QtCore import (
     Qt, QObject, QEvent, QPointF, QRectF, Property, QPropertyAnimation, QEasingCurve,
     SignalInstance,
