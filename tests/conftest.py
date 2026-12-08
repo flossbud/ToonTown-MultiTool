@@ -174,6 +174,22 @@ def _previous_launcher_unless_asked(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _app_environment_put_back():
+    """The app's own TTMT_* switches as they were before the test. One
+    written straight into os.environ (by a test, or by the code under test)
+    otherwise changes what every later test runs: the launchpad window's
+    TTMT_GRANDSTAND=1 once turned 18 classic launcher tests into Grandstand
+    ones whenever they ran after a window test."""
+    before = {k: v for k, v in os.environ.items() if k.startswith("TTMT_")}
+    yield
+    for key in [k for k in os.environ if k.startswith("TTMT_") and k not in before]:
+        del os.environ[key]
+    for key, value in before.items():
+        if os.environ.get(key) != value:
+            os.environ[key] = value
+
+
+@pytest.fixture(autouse=True)
 def _no_web_engine_unless_asked(monkeypatch):
     """The app starts QtWebEngine for its web panels when the bindings are
     installed. No test should build a Chromium engine by accident (every

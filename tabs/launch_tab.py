@@ -1212,7 +1212,8 @@ class LaunchTab(QWidget):
         self._keyring_banner = None
 
         demo = get_demo_fixtures()
-        if grandstand_enabled():
+        # The toon look (the launchpad window) has no other launcher.
+        if self._toon_look or grandstand_enabled():
             self._build_grandstand(demo)
             return
 
