@@ -111,6 +111,28 @@ def test_hide_disabled_on_the_last_shown_set_and_the_hidden_look(qapp, km):
     assert not km.is_hidden("ttr", sid)
 
 
+def test_hiding_or_showing_a_set_pops_its_number_and_bops_the_sticker(qapp, km, monkeypatch):
+    """As add, delete and bind do: the row's number pops (on the row the
+    rebuild made) and the sticker bops. A refused hide is no change."""
+    sid = km.add_set("ttr")
+    win, host, s = _mounted(qapp, km)
+    pops, bops = [], []
+    monkeypatch.setattr(tk.NumKey, "pop", lambda self, delay=0: pops.append(self))
+    monkeypatch.setattr(s, "bop", lambda: bops.append(1))
+    s.rows()[1].hide_key.click()
+    assert km.is_hidden("ttr", sid)
+    assert pops == [s.rows()[1].num] and bops == [1]
+    s.rows()[1].hide_key.click()                        # shown again
+    assert not km.is_hidden("ttr", sid)
+    assert pops[-1] is s.rows()[1].num and len(pops) == 2 and bops == [1, 1]
+    s.rows()[1].hide_key.click()                        # hidden: the first is the last shown
+    s._on_hide(km.id_at("ttr", 0))                      # refused by the keymap
+    assert km.is_hidden("ttr", sid) and not km.is_hidden("ttr", km.id_at("ttr", 0))
+    assert len(pops) == 3 and bops == [1, 1, 1]
+    host.close()
+    win.close()
+
+
 def test_add_opens_the_new_set_and_stops_at_the_limit(qapp, km):
     s = _sheet(km)
     s.game_page().add_key.click()

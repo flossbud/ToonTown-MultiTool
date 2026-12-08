@@ -382,6 +382,7 @@ class ToonKeysetsSheet(tk.SheetFrame):
         self._default_locked = default_locked
         self._open: dict[str, str | None] = {g: None for g in GAMES}    # game -> set id
         self._leaving: dict[str, Callable[[], None]] = {}   # set id -> finish its delete
+        self._pop_after: str | None = None      # a set whose number pops in the next rebuild
         self._own_heads: list = []
         self._built = {g: False for g in GAMES}
 
@@ -542,7 +543,7 @@ class ToonKeysetsSheet(tk.SheetFrame):
                 stack.drop_in(row)
                 continue
             tops[row] = old[0]
-            if old[1] != row.number:
+            if old[1] != row.number or row.set_id == self._pop_after:
                 row.num.pop()
         stack.slide_from({w: y for w, y in tops.items() if y is not None})
         if page.panel is not None:
@@ -595,7 +596,19 @@ class ToonKeysetsSheet(tk.SheetFrame):
         self._rebuild(game, opened=set_id)
 
     def _on_hide(self, set_id: str) -> None:
-        self._km.set_hidden(self._game, set_id, not self._km.is_hidden(self._game, set_id))
+        """Hide or show a set on the strips: its row dims or wakes, its
+        number pops and the sticker bops, as any change here does. The
+        keymap rebuilds the rows before set_hidden returns (a click is on
+        the GUI thread), so the number popped is the new row's."""
+        hidden = not self._km.is_hidden(self._game, set_id)
+        self._pop_after = set_id
+        try:
+            changed = self._km.set_hidden(self._game, set_id, hidden) \
+                and self._km.is_hidden(self._game, set_id) == hidden
+        finally:
+            self._pop_after = None
+        if changed:
+            self.bop()
 
     def _on_delete(self, set_id: str) -> None:
         game = self._game
