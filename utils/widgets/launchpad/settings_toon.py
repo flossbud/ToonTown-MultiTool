@@ -32,10 +32,8 @@ from utils.toonkit import look
 from utils.toonkit import tokens as T
 from utils.widgets.launchpad import game_windows as gw
 from utils.widgets.launchpad import integrations as sites_ui
-from utils.widgets.launchpad.settings_sheet import (
-    DROPPED_CONTROLS, PRIVACY_URL, BUG_URL, REPO_URL, SheetSettingsRows, _CardSink, _PageStub,
-)
 from utils.widgets.launchpad.strip_settings import StripSettingsLogic
+from utils.widgets.settings_rows import SettingsRows
 
 look.register("settings")
 
@@ -107,6 +105,10 @@ GAME_WINDOWS_TITLE = "Game windows"
 SITES_NOTE = "The switch on each site shows or hides its button on every strip."
 PRELOAD_HELP = ("Sites load in the background, so sign-in and in-game prompts happen "
                 "once, up front.")
+REPO_URL = "https://github.com/flossbud/ToonTown-MultiTool"
+BUG_URL = "https://github.com/flossbud/ToonTown-MultiTool/issues/new"
+PRIVACY_URL = "https://github.com/flossbud/ToonTown-MultiTool/blob/main/PRIVACY.md"
+DROPPED_CONTROLS = ("start_in_float_ui_switch",)     # shared rows the sheet leaves out
 ABOUT_TEXT = ("A multitoon controller for Toontown Rewritten and Corporate Clash. "
               "Made by Flossbud.")
 ABOUT_LINKS = (("github.com/flossbud/ToonTown-MultiTool", REPO_URL),
@@ -255,8 +257,78 @@ class _KeyLine(tk.ToonWidget):
         return super().event(e)
 
 
-class ToonSettingsRows(SheetSettingsRows):
-    """The shared Settings rows, built from toon-kit widgets."""
+class _CardSink:
+    """Stands in for a CardSurface while the shared builders run: keeps the
+    card's rows, and passes header buttons and the sub line to the sheet."""
+
+    def __init__(self, sheet: "ToonSettingsSheet", card_id: str, title: str,
+                 sub: str | None):
+        self.card_id = card_id
+        self.title = title
+        self.sub = sub if sub and sub.strip() else None
+        self.rows: list = []
+        self._sheet = sheet
+
+    def add_row(self, widget, stretch: int = 0) -> None:
+        self.rows.append(widget)
+
+    def add_header_button(self, button) -> None:
+        self._sheet._card_header_button(self.card_id, button)
+
+    def set_sub(self, text: str, *, color_override: str | None = None,
+                rich_text: bool = False, mono: bool = False) -> None:
+        self._sheet._card_sub(self.card_id, text, color_override, rich_text, mono)
+
+    def set_sub_widget(self, widget) -> None:
+        self.rows.insert(0, widget)
+
+    def apply_theme(self, is_dark: bool, animate: bool = False) -> None:
+        pass
+
+    def pulse_highlight(self) -> None:
+        pass
+
+
+class _PageStub:
+    """What the builders take as `page`: they insert each card before the
+    last layout item. The sheet lays out the cards itself, so this is inert."""
+
+    class _Layout:
+        def count(self) -> int:
+            return 1
+
+        def insertWidget(self, *_a, **_k) -> None:   # noqa: N802 (Qt name)
+            pass
+
+    def __init__(self):
+        self._panel_layout = self._Layout()
+
+
+class ToonSettingsRows(SettingsRows):
+    """The shared Settings rows, built from toon-kit widgets and handed to
+    the sheet card by card."""
+
+    def __init__(self, sheet: "ToonSettingsSheet", *args, is_dark: bool = True, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._sheet = sheet
+        self._is_dark = is_dark
+        self._card_id = None
+
+    # Cards -> sinks. A builder makes a card, then its rows, so the rows that
+    # follow belong to that card.
+    def _new_card(self, card_id, *args, **kwargs):
+        self._card_id = card_id
+        return self._sheet._new_sink(card_id, kwargs.get("title", ""), kwargs.get("sub"))
+
+    def _hotkey_actions(self):
+        # The launchpad's list: no cluster scaling, the cards toggle is the
+        # strips' hide / show (utils/widgets/launchpad/hotkeys.py).
+        from utils.widgets.launchpad import hotkeys
+        return hotkeys.actions()
+
+    def _apply_rows_theme(self, is_dark):
+        self._is_dark = is_dark
+        super()._apply_rows_theme(is_dark)
 
     def _v2_row(self, label, helper=None):
         dark = self._is_dark

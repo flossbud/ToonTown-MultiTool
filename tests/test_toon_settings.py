@@ -11,9 +11,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QWidget
 
 import utils.motion as app_motion
-from tests import test_launchpad_game_windows as windows_test
-from tests import test_launchpad_integrations as sites_test
-from tests import test_launchpad_settings_sheet as legacy
+from tests import settings_fakes as fakes
 from utils import settings_keys as sk
 from utils import toonkit as tk
 from utils.widgets.launchpad import settings_toon as st
@@ -21,11 +19,11 @@ from utils.widgets.launchpad.settings_toon import ChordKey, ToonSettingsSheet
 from utils.widgets.logs_console.model import LogLineModel
 from utils.widgets.logs_console.records import make_line
 
-_Settings = legacy._Settings
-quiet = legacy.quiet                 # the fixture: no game installs, reduced motion
-panels = sites_test.panels           # the fixture: a FakeWebPanels maker
-_Arranger = windows_test._Arranger
-DP4, DP5 = windows_test.DP4, windows_test.DP5
+_Settings = fakes.FakeSettings
+quiet = fakes.quiet                  # the fixture: no game installs, reduced motion
+panels = fakes.panels                # the fixture: a FakeWebPanels maker
+_Arranger = fakes.Arranger
+DP4, DP5 = fakes.DP4, fakes.DP5
 
 
 class _LogsCard:
@@ -367,6 +365,43 @@ def test_hotkeys_list_the_launchpad_actions_folded(qapp, quiet):
     assert all(isinstance(c, tk.DropKey) for c in r._hotkey_slot_combos.values())
 
 
+def test_hotkeys_leave_out_scaling_and_name_the_strips_toggle(qapp, quiet):
+    s = _sheet()
+    assert "overlay.scale_up" not in s.rows._hotkey_rows
+    titles = [r.title() for r in s.features_page.findChildren(tk.Row)]     # folded too
+    assert "Float strips - Hide / show strips" in titles
+    assert not any("Scale cluster" in t for t in titles)
+    assert not any(t.startswith("Float UI") for t in titles)
+
+
+def test_a_chord_a_hidden_action_holds_is_free(qapp, quiet, monkeypatch):
+    """A chord a hidden scale action still holds is free on the launchpad:
+    no prompt, no lookup of a row that is not there."""
+    from PySide6.QtWidgets import QMessageBox
+    import utils.widgets.settings_rows as sr
+    sm = _Settings({sk.HOTKEY_BINDINGS: {"overlay.scale_up": "ctrl+alt+u"}})
+    s = _sheet(sm)
+    asked = []
+    monkeypatch.setattr(sr.QMessageBox, "question",
+                        staticmethod(lambda *a, **k: asked.append(a) or QMessageBox.Yes))
+    s.rows._on_hotkey_chord("service.toggle", "ctrl+alt+u")
+    assert asked == []
+    assert sm.data[sk.HOTKEY_BINDINGS]["service.toggle"] == "ctrl+alt+u"
+
+
+def test_a_chord_conflict_names_the_launchpads_label(qapp, quiet, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    import utils.widgets.settings_rows as sr
+    sm = _Settings({sk.HOTKEY_BINDINGS: {"overlay.toggle_cards": "ctrl+alt+h"}})
+    s = _sheet(sm)
+    texts = []
+    monkeypatch.setattr(sr.QMessageBox, "question",
+                        staticmethod(lambda p, t, text, *a, **k:
+                                     texts.append(text) or QMessageBox.No))
+    s.rows._on_hotkey_chord("service.toggle", "ctrl+alt+h")
+    assert texts and "Hide / show strips" in texts[0]
+
+
 def test_hotkey_slot_pickers_fill_from_the_accounts(qapp, quiet):
     sm = _Settings({sk.HOTKEY_LAUNCH_SLOTS: {"2": "acct-b"}})
     s = _opened(qapp, sm)
@@ -563,6 +598,67 @@ def test_sites_options_write_and_follow_the_controller(qapp, quiet, panels):
     assert s._click_away_toggle.isChecked() is p.close_on_click_away()
 
 
+class _Strips:
+    """Strips as (window id, game, session slot, toon name): a Corporate
+    Clash toon in slot 0, Toontown Rewritten toons after it."""
+
+    def order(self):
+        return [("5", "cc", 0, "Moe"), ("6", "ttr", 1, "Hector"), ("7", "ttr", 2, "")]
+
+    def anchor_rect(self, site_id, strip):
+        return None
+
+    def surface(self, strip):
+        return None
+
+
+def test_connect_opens_toon_1s_window_and_the_row_follows_the_site(qapp, quiet, panels):
+    from utils.webpanels import state as S
+    p = panels(toonhq="ready", ttrtracker="not_connected")
+    p.set_strip_host(_Strips())
+    s = _opened(qapp, web_panels=p)
+    s.set_tab("sites")
+    qapp.processEvents()
+    key = s._site_parts["ttrtracker"][2]
+    QTest.mouseClick(key, Qt.LeftButton)
+    # Toon 1 for TTR Tracker: the lowest strip that draws it (not a CC one).
+    assert p.state("ttrtracker@1").presentation == S.WINDOW
+    assert p.state("ttrtracker@0").presentation == S.BACKGROUND
+    assert p.state("ttrtracker@2").presentation == S.BACKGROUND
+    p.disconnect_site("ttrtracker")                # elsewhere: the row follows
+    qapp.processEvents()
+    assert key.text() == "Connect"
+
+
+def test_a_sites_strip_switch_is_stored_and_follows_the_controller(qapp, quiet, panels):
+    sm = _Settings()
+    p = panels(sm)
+    s = _opened(qapp, web_panels=p)
+    s.set_tab("sites")
+    qapp.processEvents()
+    switch = s._site_parts["toonhq"][3]
+    assert switch.isChecked()
+    QTest.mouseClick(switch, Qt.LeftButton)
+    assert p.strip_sites("ttr") == ("ttrtracker",) and p.strip_sites("cc") == ()
+    assert sm.data[sk.WEB_PANELS_SITES]["toonhq"]["show_on_strips"] is False
+    p.set_show_on_strips("toonhq", True)                 # changed elsewhere: follows
+    qapp.processEvents()
+    assert switch.isChecked()
+
+
+def test_a_sites_status_words():
+    from utils.webpanels import state as S
+    from utils.webpanels.sites import site
+    from utils.widgets.launchpad import integrations as sites_ui
+    hq, tracker = site("toonhq"), site("ttrtracker")
+    on = S.SiteState(connected=True, account="flossbud")
+    assert sites_ui.status_text(hq, on) == "Connected as flossbud \u00b7 toonhq.org"
+    assert sites_ui.status_text(hq, on.with_(account=None)) == "Connected \u00b7 toonhq.org"
+    assert sites_ui.status_text(hq, S.SiteState()) == "Not connected \u00b7 toonhq.org"
+    assert sites_ui.status_text(tracker, S.SiteState()) == (
+        "Not connected \u00b7 ttrtracker.com \u00b7 Toontown Rewritten only")
+
+
 # ── Games ───────────────────────────────────────────────────────────────
 def test_games_page_has_each_game_under_its_head(qapp, quiet):
     s = _opened(qapp)
@@ -644,6 +740,73 @@ def test_game_windows_section_only_with_an_arranging_backend(qapp, quiet):
     arr._screens = [DP4]
     arr.screens_changed.emit([DP4])                          # one screen: no picker row
     assert s.main_row.isHidden()
+
+
+def _games(qapp, sm=None, arranger=None):
+    s = _opened(qapp, sm, arranger=arranger or _Arranger([DP4, DP5]))
+    s.set_tab("games")
+    qapp.processEvents()
+    return s
+
+
+def test_main_screen_starts_on_the_chosen_screen_else_the_primary(qapp, quiet):
+    assert _games(qapp).main_picker.currentIndex() == 0
+    chosen = _games(qapp, _Settings({sk.ARRANGE_MAIN_SCREEN: "DP-5"}))
+    assert chosen.main_picker.currentIndex() == 1
+    gone = _games(qapp, _Settings({sk.ARRANGE_MAIN_SCREEN: "HDMI-1"}))    # unplugged
+    assert gone.main_picker.currentIndex() == 0
+
+
+def test_picking_the_primary_screen_stores_nothing(qapp, quiet):
+    """The primary is stored as "", so it follows the primary from then on."""
+    sm = _Settings()
+    s = _games(qapp, sm)
+    QTest.mouseClick(s.main_picker.keys()[1], Qt.LeftButton)
+    assert sm.data[sk.ARRANGE_MAIN_SCREEN] == "DP-5"
+    QTest.mouseClick(s.main_picker.keys()[0], Qt.LeftButton)
+    assert sm.data[sk.ARRANGE_MAIN_SCREEN] == ""
+
+
+def test_a_second_screen_brings_the_main_screen_row(qapp, quiet):
+    arr = _Arranger([DP4])
+    s = _games(qapp, arranger=arr)
+    assert s.main_row.isHidden()
+    arr._screens = [DP4, DP5]
+    arr.screens_changed.emit([DP4, DP5])
+    assert not s.main_row.isHidden() and s.screen_names() == ["DP-4", "DP-5"]
+
+
+def test_screens_from_the_worker_thread_reach_the_sheet(qapp, quiet):
+    import threading
+    arr = _Arranger([DP4])
+    s = _games(qapp, arranger=arr)
+    t = threading.Thread(target=lambda: arr.screens_changed.emit([DP4, DP5]))
+    t.start()
+    t.join()
+    qapp.processEvents()
+    assert s.screen_names() == ["DP-4", "DP-5"]
+
+
+def test_the_screen_picker_shows_the_monitors_names_and_stores_the_device(qapp, quiet):
+    from utils.arrange.layout import Screen
+    d1 = Screen("\\\\.\\DISPLAY1", (0, 0, 1920, 1128), True)
+    d2 = Screen("\\\\.\\DISPLAY2", (1920, 0, 1920, 1040), False)
+    sm = _Settings()
+    s = _games(qapp, sm, fakes.NamedArranger([d1, d2], {d1.id: "Built-in", d2.id: "DELL"}))
+    assert s.main_picker.options() == ["Built-in", "DELL"]
+    QTest.mouseClick(s.main_picker.keys()[1], Qt.LeftButton)
+    assert sm.data[sk.ARRANGE_MAIN_SCREEN] == d2.id
+
+
+def test_a_setting_changed_elsewhere_moves_the_switch_and_the_picker(qapp, quiet):
+    sm = _Settings()
+    s = _games(qapp, sm)
+    sm.set(sk.ARRANGE_WINDOWS, False)
+    assert not s.arrange_toggle.isChecked() and s.main_row.is_row_disabled()
+    sm.set(sk.ARRANGE_WINDOWS, True)
+    assert s.arrange_toggle.isChecked() and not s.now_row.is_row_disabled()
+    sm.set(sk.ARRANGE_MAIN_SCREEN, "DP-5")
+    assert s.main_picker.currentIndex() == 1
 
 
 # ── App, Advanced ───────────────────────────────────────────────────────

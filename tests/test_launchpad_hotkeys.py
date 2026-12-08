@@ -139,46 +139,8 @@ def quiet(monkeypatch):
     monkeypatch.setattr("services.cc_login_service.discover_cc_installs", lambda: [])
 
 
-def test_settings_sheet_lists_the_shell_actions(qapp, quiet):
-    from utils.widgets.launchpad.settings_sheet import SettingsSheet
-    s = SettingsSheet(_Settings(), is_dark=True)
-    ids = set(s.rows._hotkey_rows)
-    assert ids == {a.id for a in hotkeys.actions()}
-    assert "overlay.scale_up" not in ids
-    row_titles = [r.label_widget.text() for r in s._cards["features"].rows()
-                  if getattr(r, "label_widget", None) is not None]
-    assert "Float strips - Hide / show strips" in row_titles
-    assert not any("Scale cluster" in t for t in row_titles)
-    assert not any(t.startswith("Float UI") for t in row_titles)
-
-
-def test_sheet_conflict_with_a_hidden_action_does_not_crash(qapp, quiet, monkeypatch):
-    """A chord a hidden scale action still holds is free in this shell: no
-    prompt, no lookup of a row that is not there."""
-    from PySide6.QtWidgets import QMessageBox
-    import utils.widgets.settings_rows as sr
-    from utils.widgets.launchpad.settings_sheet import SettingsSheet
-    sm = _Settings({HOTKEY_BINDINGS: {"overlay.scale_up": "ctrl+alt+u"}})
-    s = SettingsSheet(sm, is_dark=True)
-    asked = []
-    monkeypatch.setattr(sr.QMessageBox, "question",
-                        staticmethod(lambda *a, **k: asked.append(a) or QMessageBox.Yes))
-    s.rows._on_hotkey_chord("service.toggle", "ctrl+alt+u")
-    assert asked == []
-    assert sm.data[HOTKEY_BINDINGS]["service.toggle"] == "ctrl+alt+u"
-
-
-def test_sheet_conflict_prompt_names_the_shell_label(qapp, quiet, monkeypatch):
-    from PySide6.QtWidgets import QMessageBox
-    import utils.widgets.settings_rows as sr
-    from utils.widgets.launchpad.settings_sheet import SettingsSheet
-    sm = _Settings({HOTKEY_BINDINGS: {"overlay.toggle_cards": "ctrl+alt+h"}})
-    s = SettingsSheet(sm, is_dark=True)
-    texts = []
-    monkeypatch.setattr(sr.QMessageBox, "question",
-                        staticmethod(lambda p, t, text, *a, **k: texts.append(text) or QMessageBox.No))
-    s.rows._on_hotkey_chord("service.toggle", "ctrl+alt+h")
-    assert texts and "Hide / show strips" in texts[0]
+# The Settings sheet's hotkey rows (the launchpad's list, the conflict
+# prompt) are tested on the toon sheet: tests/test_toon_settings.py.
 
 
 def test_old_settings_page_still_lists_every_action(qapp, quiet):
