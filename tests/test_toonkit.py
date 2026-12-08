@@ -1781,3 +1781,39 @@ def test_a_guarded_segment_asks_before_it_moves(qapp):
     seg.setCurrentIndex(0)                          # set from code: not asked
     assert len(seen) == 2
     host.close()
+
+
+def test_the_scroll_thumb_outlives_a_row_deleted_after_a_focus_walk(qapp):
+    """A sheet's focus trap walks nextInFocusChain(), and PySide then ties
+    each widget's Python handle to the one before it in the walk. When a
+    widget in that chain is deleted, every handle after it that Qt made (the
+    page's scroll bar) goes stale though the bar lives. The thumb must not
+    depend on a handle it took earlier."""
+    win = QWidget()
+    win.resize(700, 300)
+    host = tk.SheetHost(win, is_dark=False)
+    frame = tk.SheetFrame("Sheet", is_dark=False)
+    page = tk.Page("Page", "Words", is_dark=False)
+    keys = [tk.SoftKey(f"Key {i}", is_dark=False) for i in range(12)]
+    for key in keys:
+        page.add(key)
+    frame.set_tabs([tk.Tab("one", "One", accent="#0070f0")], current="one")
+    frame.add_page("one", page)
+    win.show()
+    host.open(frame)
+    qapp.processEvents()
+    assert page._thumb.isVisible()                      # the rows overflow
+    keys[2].setFocus(Qt.TabFocusReason)
+    for _ in range(40):                                 # round the whole chain
+        host.focusNextPrevChild(True)
+    victim = keys[1]
+    page.rows.remove(victim)
+    victim.deleteLater()
+    del victim, keys[1]
+    qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+    qapp.processEvents()
+    assert page._thumb._overflows()                     # asks the bar: no stale handle
+    page._thumb.grab()
+    page._thumb._bar.setValue(page._thumb._bar.maximum())
+    assert page.scroll_area().verticalScrollBar().value() > 0
+    win.close()
