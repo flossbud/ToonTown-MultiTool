@@ -1,6 +1,7 @@
-"""Pin: the Service idle label uses the theme's status_idle_text color
-(not text_muted or status_idle_bg). The audit flagged it as washed-out;
-this test forces the contract."""
+"""Pin: the service bar's idle label is drawn in the theme's text_secondary
+colour, not italic. (The audit flagged the old idle label as washed-out;
+since 21e7ee63 / c7577f95 the ServiceStatusBar draws idle text in
+text_secondary and white on its coloured states.)"""
 
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -19,7 +20,7 @@ def test_service_idle_label_uses_status_idle_text(qapp, tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     from tabs.multitoon._tab import MultitoonTab
     from utils.settings_manager import SettingsManager
-    from utils.theme_manager import get_theme_colors
+    from utils.theme_manager import get_theme_colors, resolve_theme
 
     from PySide6.QtCore import QObject, Signal
 
@@ -38,14 +39,14 @@ def test_service_idle_label_uses_status_idle_text(qapp, tmp_path, monkeypatch):
         settings_manager=SettingsManager(),
         window_manager=_FakeWindowManager(),
     )
-    # The idle text color is applied to the inner QLabel via set_text_color().
-    # Check the label's stylesheet (not the QFrame's) for the token.
-    dark = get_theme_colors(is_dark=True)
+    # The idle colour is set on the inner QLabel's own stylesheet (not the
+    # QFrame's), from the theme the tab resolved.
+    assert tab.status_bar.state == "idle"
+    c = get_theme_colors(resolve_theme(tab.settings_manager) == "dark")
     label_ss = tab.status_bar.label.styleSheet()
-    assert dark["status_idle_text"].lower() in label_ss.lower() or \
-           dark["status_idle_text"].upper() in label_ss, (
-        f"status_bar label stylesheet should reference status_idle_text "
-        f"({dark['status_idle_text']}); got: {label_ss!r}"
+    assert f"color: {c['text_secondary'].lower()};" in label_ss.lower(), (
+        f"idle label should use text_secondary ({c['text_secondary']}); "
+        f"got: {label_ss!r}"
     )
     # Italic font-style should not appear in the status bar label's QSS.
     assert "font-style: italic" not in label_ss.lower(), (
