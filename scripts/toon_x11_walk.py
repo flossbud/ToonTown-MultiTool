@@ -413,7 +413,7 @@ class Walk:
                      self.sheets_and_focus,
                      self.tab_stays_in_a_sheet, self.accounts, self.pencils, self.keysets,
                      self.settings, self.theme_with_a_sheet_open, self.reduced_motion,
-                     self.keyboard_reach)
+                     self.keyboard_reach, self.web_page_focus)
             for step in steps:
                 try:
                     step()
@@ -899,6 +899,58 @@ class Walk:
                    f"ring {ring}")
         self.click(lambda: win.appearance_sheet.undo_key, settle=0.6)
         self.close_sheets()
+
+    # 13 ─ a press into a web page (the crash D3's accessibility factory caused)
+    def web_page_focus(self):
+        """A real press into a QtWebEngine page inside the window, with the
+        kit loaded and every surface built. Not a docked site page: the walk
+        runs the fake web engine, because the real one loads the sites from
+        the network, and nothing in the app points a site at a local page.
+        So the page is a QWebEngineView with a local page, laid over the
+        launcher: the same focus path a docked page takes (the view's
+        delegate item asks for its accessibility interface as it takes the
+        focus). With a Python accessibility factory the app segfaulted here."""
+        from PySide6.QtWidgets import QApplication
+        win = self.win
+        self.close_sheets()
+        box = {}
+
+        def make():
+            try:
+                from PySide6.QtWebEngineWidgets import QWebEngineView
+            except ImportError as exc:
+                return str(exc)
+            view = QWebEngineView(win.container)
+            view.setGeometry(win.container.rect().adjusted(60, 140, -60, -220))
+            view.loadFinished.connect(lambda ok: box.setdefault("loaded", ok))
+            view.setHtml("<body style='background:#fff;font:20px sans-serif'>"
+                         "<p>A local page</p><input value='hello'></body>")
+            view.show()
+            view.raise_()
+            box["view"] = view
+            return ""
+
+        missing = self.on_qt(make)
+        if missing or not self.wait(lambda: "loaded" in box, 25):
+            print(f"SKIP a press into a web page: QtWebEngine "
+                  f"{'is not here: ' + missing if missing else 'loaded no page here'}",
+                  flush=True)
+            if "view" in box:
+                self.on_qt(lambda: box["view"].deleteLater())
+            return
+        view = box["view"]
+        self.click(lambda: view, 0.3, 0.3, settle=1.5)
+
+        def in_page():
+            w = QApplication.focusWidget()
+            return w is not None and (w is view or view.isAncestorOf(w))
+        took = self.on_qt(in_page)
+        self.key("Tab", settle=0.6)
+        self.check("a press into a web page in the window takes the focus, and the app lives",
+                   took and self.on_qt(lambda: view.isVisible()),
+                   f"focus in page {took}, then Tab: still running")
+        self.on_qt(view.deleteLater)
+        time.sleep(0.3)
 
 
 if __name__ == "__main__":
