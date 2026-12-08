@@ -839,6 +839,9 @@ class LaunchpadWindow(QMainWindow):
             pass
 
     def _on_clear_credentials(self) -> None:
+        # Accounts still waiting to be asked for a password were launches
+        # under way: clearing cancels them with the rest.
+        self._login_requests.clear()
         self.launch_tab.clear_all_credentials()
         self.log("[Credentials] All stored credentials have been cleared from "
                  "Keyring and session memory.")

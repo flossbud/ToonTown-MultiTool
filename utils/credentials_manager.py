@@ -139,7 +139,7 @@ class CredentialsManager:
         self._legacy_fallback_deleted = False
         self._deferred_v1_migration = False
         self._primary_backend_name = None
-        self._change_callbacks: list[Callable[[], None]] = []  # subscribers fired on add/delete/clear_all
+        self._change_callbacks: list[Callable[[], None]] = []  # subscribers fired on add/delete/clear_passwords
 
         # macOS credential vault (darwin only). On Linux/Windows both handles
         # stay None and the vault module is never imported, so every accessor
@@ -168,7 +168,8 @@ class CredentialsManager:
 
     def on_change(self, callback: Callable[[], None]) -> None:
         """Register a callback fired after add_account / delete_account /
-        clear_all. Callbacks take no arguments. Exceptions inside callbacks
+        reorder_game / clear_passwords (every saved login went). Callbacks
+        take no arguments. Exceptions inside callbacks
         are caught and logged, never propagated.
 
         Mirrors SettingsManager.on_change so KeymapTab and other consumers
@@ -1496,26 +1497,36 @@ class CredentialsManager:
             self._accounts.insert(new_index, item)
             self._save()
 
-    def clear_all(self) -> list[str]:
-        """Delete all stored credentials.
+    def clear_passwords(self) -> list[str]:
+        """Delete every saved login and keep the accounts.
 
-        Returns the list of CC launcher tokens that were stored, so the
-        caller can fire best-effort ``/revoke_self`` against the CC API
-        for each. Returns an empty list if no CC accounts had tokens
-        (or if all accounts were TTR).
+        Each account's password goes from the keyring (the vault on macOS),
+        with any password held for this session, and each Corporate Clash
+        launcher token goes too. The accounts stay as they are: order,
+        labels, usernames and games. Each then reads as having no password
+        (login_status() is LOGIN_NONE) and is asked for one at its next
+        launch. A rejected sign-in's mark goes with the login it was about.
+
+        Returns the launcher tokens that were stored, so the caller can fire
+        a best-effort ``/revoke_self`` against the CC API for each; empty if
+        no Clash account had one.
         """
         tokens: list[str] = []
         for a in self._accounts:
             account_id = a.get("id")
-            game = a.get("game", "ttr")
-            if game == "cc" and account_id:
+            if not account_id:
+                continue
+            if a.get("game", "ttr") == "cc":
                 stored = self.get_launcher_token(account_id)
                 if stored:
                     tokens.append(stored)
                     self.clear_launcher_token(account_id)
-            if account_id:
-                self._delete_password(account_id)
-        self._accounts = []
+            self.drop_session_password(account_id)
+            self._delete_password(account_id)
+            # Known to have none: no backend walk can bring an old copy back.
+            a[NO_SAVED_PASSWORD_KEY] = True
+            a.pop(LOGIN_FAILED_KEY, None)
+            a.pop(LOGIN_FAILED_REASON_KEY, None)
         self._save()
         self._emit_change()
         return tokens

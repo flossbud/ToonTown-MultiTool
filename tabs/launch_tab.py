@@ -82,6 +82,8 @@ PARTY_STAGGER_MS = 650
 # States that mean a launch is already under way for this account.
 _IN_FLIGHT_STATES = frozenset({"logging_in", "launching", "loading", "queued",
                                "need_2fa"})
+# Before the server accepted the login: what clearing the logins cancels.
+_SIGNING_IN_STATES = frozenset({"logging_in", "queued", "need_2fa"})
 LINUX_KEYRING_HELP_URL = "https://wiki.archlinux.org/title/Secret_Service"
 
 
@@ -2092,31 +2094,49 @@ class LaunchTab(QWidget):
         editor.exec()
 
     def clear_all_credentials(self):
+        """Settings' "Clear stored credentials": every saved password and
+        Corporate Clash launcher token is deleted; the accounts stay where
+        they are, each reads as having no password and is asked for one at
+        its next launch.
+
+        A sign-in still under way, and party accounts still waiting for
+        their turn, are cancelled: they would go on with the login just
+        cleared. Once a sign-in has succeeded the game is starting with the
+        server's own token; it is left alone, like every running game."""
+        for timer in self._party_timers:
+            timer.stop()
+            timer.deleteLater()
+        self._party_timers.clear()
+        self._party_pending.clear()
+        self._party_gate_ok.clear()
         for game in ("ttr", "cc"):
-            for slot in self._slots[game].values():
-                if slot.worker:
-                    self._disconnect_worker_signals(slot.worker)
-                    slot.worker.cancel()
-                    slot.worker = None
-                if slot.launcher:
-                    self._disconnect_launcher_signals(slot.launcher)
-                    slot.launcher.kill()
-                    slot.launcher = None
-                if slot.loading_timer is not None:
-                    slot.loading_timer.stop()
-                    slot.loading_timer.deleteLater()
-                    slot.loading_timer = None
-            # Drop the loading queue too, so no orphaned id survives the rebuild.
-            self._loading[game] = []
-        tokens = self.cred_manager.clear_all()
+            for account_id, slot in list(self._slots[game].items()):
+                if slot.launcher is not None and slot.launcher.is_running():
+                    continue
+                if str(slot.state) in _SIGNING_IN_STATES:
+                    self._one_time_logins.discard(account_id)
+                    if slot.worker is not None:
+                        self._disconnect_worker_signals(slot.worker)
+                        slot.worker.cancel()
+                        slot.worker = None
+                    if slot.launcher is not None:
+                        self._disconnect_launcher_signals(slot.launcher)
+                        slot.launcher = None
+                    self._update_status(game, account_id, LoginState.IDLE, "")
+                elif slot.state == LoginState.FAILED:
+                    # The failure was this login's; the next try asks afresh.
+                    self._update_status(game, account_id, LoginState.IDLE, "")
+        tokens = self.cred_manager.clear_passwords()
         for token in tokens:
             threading.Thread(
                 target=revoke_launcher_token,
                 args=(token,),
                 daemon=True,
             ).start()
-        self._build_ui()
+        for game in ("ttr", "cc"):
+            self._render_current_view(game)
         self.refresh_theme()
+        self.launch_states_changed.emit()
 
     def _on_delete(self, game: str, account_id: str):
         global_idx = self._global_index_of(account_id)

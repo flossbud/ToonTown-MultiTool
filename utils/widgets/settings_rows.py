@@ -1316,6 +1316,7 @@ class SettingsRowsMixin:
             "Are you sure you want to clear all stored TTR and Corporate Clash "
             "account credentials? This will delete them from your system keyring permanently."
         )
+        dlg.setInformativeText(popups.CLEAR_KEEPS)
         dlg.setStandardButtons(QMessageBox.Yes | QMessageBox.Cancel)
         dlg.setDefaultButton(QMessageBox.Cancel)
         if dlg.exec() == QMessageBox.Yes:

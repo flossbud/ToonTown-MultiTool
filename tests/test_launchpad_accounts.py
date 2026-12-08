@@ -36,8 +36,10 @@ class FakeWorker:
     def register_and_login(self, username, password, label=""):
         self._log.append(("register", self._account_id, username, password))
 
+    cancelled = False
+
     def cancel(self):
-        pass
+        self.cancelled = True
 
     class _Signal:
         def connect(self, _slot):
@@ -47,11 +49,13 @@ class FakeWorker:
 
 
 class FakeLauncher:
+    running = killed = False
+
     def is_running(self):
-        return False
+        return self.running
 
     def kill(self):
-        pass
+        self.killed = True
 
 
 @pytest.fixture
@@ -642,6 +646,78 @@ def test_corporate_clash_without_token_or_password_asks_too(stage):
     assert stage.launches == [] and stage.failures == []
     sheet = stage.accounts_sheet
     assert (sheet.open_mode(), sheet.current()) == (sheet.LAUNCH, "cc")
+
+
+def test_clearing_stored_credentials_keeps_the_accounts_and_asks_at_the_next_launch(
+        stage, qapp, monkeypatch):
+    """Settings > Advanced > Clear stored credentials, answered Clear: every
+    password leaves the keyring, the accounts stay in their order, each reads
+    "No password", and launching one asks for its password."""
+    import tabs.launch_tab as launch_tab_module
+    from utils.widgets.launchpad import popups
+    tab, creds = stage.launch_tab, stage.launch_tab.cred_manager
+    first = add(stage, "ttr", "flossbud27", label="Main")
+    second = add(stage, "ttr", "hirofloss")
+    clash = add(stage, "cc", "cc1@e.com")
+    creds.set_launcher_token(clash, "tok-cc1")
+    assert creds.reorder_game("ttr", [second, first])
+    tab._render_current_view("ttr")
+    revoked = []
+    monkeypatch.setattr(launch_tab_module, "revoke_launcher_token", revoked.append)
+    monkeypatch.setattr(popups, "confirm_clear_credentials", lambda parent: True)
+    assert any(stage.keyring.store.values())
+
+    stage.open_sheet(SHEET_SETTINGS)
+    stage.settings_sheet.rows._on_clear_credentials_clicked()
+    qapp.processEvents()
+
+    assert not any(stage.keyring.store.values())
+    assert [a.id for a in creds.get_accounts_metadata("ttr")] == [second, first]
+    assert [a.id for a in creds.get_accounts_metadata("cc")] == [clash]
+    assert [a.label for a in creds.get_accounts_metadata("ttr")] == ["", "Main"]
+    assert tab.grandstand.shelf.order() == [second, first]
+    for _ in range(50):                     # the revoke runs on its own thread
+        if revoked:
+            break
+        QTest.qWait(10)
+    assert revoked == ["tok-cc1"]
+
+    stage.open_sheet(SHEET_ACCOUNTS)
+    qapp.processEvents()
+    sheet = stage.accounts_sheet
+    assert [r.account_id() for r in rows(stage)] == [second, first]
+    assert [r.status() for r in rows(stage)] == [("No password", "quiet")] * 2
+    assert sheet.row(clash).status() == ("No password", "quiet")
+
+    stage.open_sheet(None)
+    tab.launch_account("ttr", first)
+    assert stage.launches == [] and stage.failures == []
+    assert stage.open_sheet_name() == SHEET_ACCOUNTS
+    assert sheet.open_mode() == sheet.LAUNCH and sheet.launch_login_account() == first
+
+
+def test_clearing_stored_credentials_stops_a_sign_in_but_not_a_game(stage, qapp, monkeypatch):
+    from services.ttr_login_service import LoginState
+    from utils.widgets.launchpad import popups
+    tab = stage.launch_tab
+    playing = add(stage, "ttr", "flossbud27")
+    signing = add(stage, "ttr", "hirofloss")
+    tab.launch_account("ttr", playing)
+    tab.launch_account("ttr", signing)
+    game = tab._slots["ttr"][playing]
+    game.launcher.running = True
+    tab._update_status("ttr", playing, LoginState.RUNNING, "Game running")
+    sign_in = tab._slots["ttr"][signing].worker
+    assert sign_in is not None and stage.launches[-1][:2] == ("login", signing)
+    tab._update_status("ttr", signing, LoginState.LOGGING_IN, "")   # the worker would say so
+    monkeypatch.setattr(popups, "confirm_clear_credentials", lambda parent: True)
+
+    stage.open_sheet(SHEET_SETTINGS)
+    stage.settings_sheet.rows._on_clear_credentials_clicked()
+
+    assert sign_in.cancelled and tab._slots["ttr"][signing].state == LoginState.IDLE
+    assert game.state == LoginState.RUNNING and not game.launcher.killed
+    assert game.launcher.is_running()
 
 
 def test_a_clash_launch_for_this_launch_only_does_not_keep_its_token(stage):

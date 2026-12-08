@@ -44,12 +44,12 @@ def test_delete_account_fires_on_change(cred_manager):
     assert fired == ["hit"]
 
 
-def test_clear_all_fires_on_change(cred_manager):
+def test_clear_passwords_fires_on_change(cred_manager):
     cred_manager.add_account(label="A", username="a", password="p", game="ttr")
     cred_manager.add_account(label="B", username="b", password="p", game="cc")
     fired = []
     cred_manager.on_change(lambda: fired.append("hit"))
-    cred_manager.clear_all()
+    cred_manager.clear_passwords()
     assert fired == ["hit"]
 
 
@@ -80,7 +80,7 @@ def test_callback_exception_does_not_propagate(cred_manager):
 
 def test_update_account_does_not_fire(cred_manager):
     """update_account doesn't change the game tag, so game-active state
-    can't change. Per the spec we emit only on add/delete/clear_all."""
+    can't change. Per the spec we emit only on add/delete/reorder/clear_passwords."""
     cred_manager.add_account(label="A", username="a", password="p", game="ttr")
     fired = []
     cred_manager.on_change(lambda: fired.append("hit"))

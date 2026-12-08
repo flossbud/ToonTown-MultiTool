@@ -146,25 +146,15 @@ def test_clear_credentials_says_what_clearing_does_here(qapp, win):
     assert popups.confirm_clear_credentials(win) is False
     card = seen[0]
     assert card.title() == "Clear stored credentials?"
-    assert _texts(card)[0] == (
+    assert _texts(card) == [
         "This deletes every saved Toontown Rewritten and Corporate Clash password from "
-        "your system keyring. It can’t be undone.")
-    # Clearing removes the accounts too (CredentialsManager.clear_all), so
-    # the design's "Your accounts stay in the list" would not be true.
-    assert "stay in the list" not in _texts(card)[1]
-    assert "leave the list" in _texts(card)[1]
+        "your system keyring. It can’t be undone.",
+        "Your accounts stay in the list. You will need to enter each password again "
+        "before launching."]                    # the design's words, true again
     assert _keys(card) == [("Cancel", "plain"), ("Clear credentials", "danger")]
     assert card.default_key().text() == "Cancel"
     _answering(win, "ok")
     assert popups.confirm_clear_credentials(win) is True
-
-
-def test_clearing_really_takes_the_accounts(tmp_path, monkeypatch):
-    """The fact the popup's fine print rests on."""
-    import inspect
-    from utils.credentials_manager import CredentialsManager
-    source = inspect.getsource(CredentialsManager.clear_all)
-    assert "self._accounts = []" in source
 
 
 def test_login_failed_names_the_game_the_account_and_the_reason(qapp, win):
