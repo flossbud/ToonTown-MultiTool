@@ -21,17 +21,27 @@ def _clear_packaging_env(monkeypatch):
 
 
 def test_is_packaged_install_false_for_dev_clone_under_home(monkeypatch):
-    """A dev clone under $HOME with no packaging env vars is NOT packaged."""
+    """A dev clone under $HOME with no packaging env vars is NOT packaged.
+    conftest points HOME at a temp folder for every test (4b295c1d), and the
+    suite may run from a copy anywhere, so HOME is set to the folder holding
+    this clone rather than assumed."""
     import main
     _clear_packaging_env(monkeypatch)
-    # main.__file__ lives under $HOME in the dev repo. Just sanity-check.
-    home = os.path.expanduser("~")
     script_dir = os.path.dirname(os.path.abspath(main.__file__))
-    assert script_dir.startswith(home + os.sep), (
-        f"test precondition: main.py should be under $HOME for this test "
-        f"({script_dir} vs {home})"
-    )
+    monkeypatch.setenv("HOME", os.path.dirname(script_dir))
+    assert (script_dir + os.sep).startswith(os.path.expanduser("~") + os.sep)
     assert main._is_packaged_install() is False
+
+
+def test_is_packaged_install_true_for_a_system_install(monkeypatch, tmp_path):
+    """An OS package (AUR / .deb / RPM) runs from a system path outside
+    $HOME: that copy's XDG registrations are its own."""
+    import main
+    _clear_packaging_env(monkeypatch)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    script_dir = os.path.dirname(os.path.abspath(main.__file__))
+    assert not (script_dir + os.sep).startswith(os.path.expanduser("~") + os.sep)
+    assert main._is_packaged_install() is True
 
 
 def test_is_packaged_install_true_when_frozen(monkeypatch):
