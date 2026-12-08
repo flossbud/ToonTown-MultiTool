@@ -1,6 +1,6 @@
 """The Accounts sheet on the real launcher: the backend over LaunchTab and
-CredentialsManager, the routes into the sheet, and asking for a password at
-launch. The keyring is an in-process one, so "nothing was written to the
+CredentialsManager, the routes into the sheet (the toon sheet, its editor
+under a row), and asking for a password at launch. The keyring is an in-process one, so "nothing was written to the
 keyring" is something a test can look at.
 
 Construction checks: real window, real launcher, offscreen; no game is
@@ -122,6 +122,9 @@ def stage(isolated, monkeypatch, qapp, tmp_path):
                         lambda game, account_id, msg: win.failures.append((account_id, msg)))
 
     win.keyring = backend
+    # The account editor lands at once (its pop-in is not under test here).
+    import utils.motion as app_motion
+    monkeypatch.setattr(app_motion, "is_reduced", lambda: True)
     qapp.processEvents()
     # Most tests read the backend directly, as the open sheet would.
     win.accounts_backend.set_active(True)
@@ -147,26 +150,34 @@ def click(widget):
     QTest.mouseClick(widget, Qt.LeftButton)
 
 
+def editor(win):
+    """The open account editor, once it has landed."""
+    from PySide6.QtWidgets import QApplication
+    QApplication.processEvents()
+    return win.accounts_sheet.editor()
+
+
+def rows(win, game="ttr"):
+    return win.accounts_sheet.lists[game].rows
+
+
 # ── Mounted ────────────────────────────────────────────────────────────────
 
 def test_the_accounts_button_opens_the_real_sheet_on_its_list(stage):
-    from utils.widgets.launchpad.accounts_sheet import AccountsSheet
+    from utils.widgets.launchpad.accounts_toon import ToonAccountsSheet
     add(stage, "ttr", "flossbud")
     stage.header.buttons.buttons[SHEET_ACCOUNTS].click()
-    sheet = stage.sheet_host.current_content()
-    assert isinstance(sheet, AccountsSheet) and sheet is stage.accounts_sheet
-    head = stage.sheet_host.panel.header
-    assert head.title_label.text() == "Accounts"
-    assert head.sub_label.text() == "1 account · logins are kept in your system keyring"
-    assert head.back_button.isHidden()
-    assert [r.title_text() for r in sheet.rows.values()] == ["flossbud"]
+    sheet = stage.toon_sheet_host.current()
+    assert isinstance(sheet, ToonAccountsSheet) and sheet is stage.accounts_sheet
+    assert sheet.current() == "ttr" and sheet.counts["ttr"].text() == "1 account"
+    assert [r.title() for r in rows(stage)] == ["flossbud"]
+    assert sheet.open_mode() is None
 
 
-def test_the_button_always_opens_the_list_even_after_an_account_page(stage):
+def test_the_button_always_opens_the_list_even_after_an_account_editor(stage):
     account_id = add(stage, "ttr", "flossbud")
     stage.open_account(account_id)
     assert stage.accounts_sheet.account_id() == account_id
-    assert not stage.sheet_host.panel.header.back_button.isHidden()
     stage.open_sheet(None)
     stage.header.buttons.buttons[SHEET_ACCOUNTS].click()
     assert stage.accounts_sheet.account_id() is None
@@ -180,18 +191,20 @@ def test_another_sheet_does_not_inherit_the_back_button(stage):
     assert stage.sheet_host.panel.header.title_label.text() == "Keysets"
 
 
-def test_settings_over_an_open_account_closes_the_slide_over(stage):
-    """Settings opens in its own host: the account editor does not stay
-    open under it, and the Accounts button comes back at the list."""
+def test_settings_over_an_open_account_closes_its_editor(stage, qapp):
+    """Settings takes the sheet's place: the account editor is written and
+    closed, and the Accounts button comes back at the list."""
     account_id = add(stage, "ttr", "flossbud")
     stage.open_account(account_id)
+    editor(stage).label.setText("Gag grind alt")
     stage.open_sheet(SHEET_SETTINGS)
+    qapp.processEvents()
     assert stage.open_sheet_name() == SHEET_SETTINGS
-    assert not stage.sheet_host.is_open() and stage.toon_sheet_host.is_open()
+    assert stage.accounts_sheet.account_id() is None
+    assert stage.accounts_backend.account(account_id).label == "Gag grind alt"
     stage.header.buttons.buttons[SHEET_ACCOUNTS].click()
-    assert not stage.toon_sheet_host.is_open()
     assert stage.open_sheet_name() == SHEET_ACCOUNTS
-    assert stage.sheet_host.panel.header.back_button.isHidden()
+    assert stage.accounts_sheet.account_id() is None
 
 
 # ── The backend reads ──────────────────────────────────────────────────────
@@ -264,7 +277,7 @@ def test_the_sheet_follows_the_launcher(stage):
     seen = []
     stage.accounts_backend.changed.connect(lambda: seen.append(1))
     account_id = add(stage, "cc", "clashmain")
-    assert seen and account_id in stage.accounts_sheet.rows
+    assert seen and stage.accounts_sheet.row(account_id) is not None
     count = len(seen)
     stage.launch_tab._render_current_view("cc")      # a re-render, nothing new
     assert len(seen) == count
@@ -285,9 +298,9 @@ def test_nothing_is_read_from_the_keyring_while_the_sheet_is_closed(stage, monke
     assert reads == [] and seen == []               # launcher changes, sheet closed
     stage.open_list()                               # now someone is looking
     assert sorted(reads) == sorted([first, second])
-    assert set(stage.accounts_sheet.rows) == {first, second}
+    assert {r.account_id() for r in rows(stage)} == {first, second}
     stage.open_sheet(None)
-    stage.sheet_host.hide()                          # as the close animation ends
+    stage.accounts_sheet.hide()                      # as the close animation ends
     reads.clear()
     add(stage, "ttr", "three")
     assert reads == []
@@ -297,30 +310,33 @@ def test_nothing_is_read_from_the_keyring_while_the_sheet_is_closed(stage, monke
 
 def test_adding_an_account_from_the_sheet(stage):
     stage.open_add("ttr")
-    form = stage.accounts_sheet.add_form()
-    assert form is not None and form.game() == "ttr"
+    sheet = stage.accounts_sheet
+    assert (sheet.open_mode(), sheet.current()) == (sheet.ADD, "ttr")
+    form = editor(stage)
     form.username.setText("newbie")
     form.password.setText("s3cret")
-    click(form.submit_button)
+    click(sheet.done_key)
     accounts = stage.launch_tab.cred_manager.get_accounts("ttr")
     assert [(a.username, a.password) for a in accounts] == [("newbie", "s3cret")]
     assert stored_passwords(stage) == ["s3cret"]
     assert [a.label for a in stage.launcher_port.accounts()] == ["newbie"]
-    row = next(iter(stage.accounts_sheet.rows.values()))
-    assert row.status_text() == "Login saved"
+    assert sheet.open_mode() is None
+    assert [r.title() for r in rows(stage)] == ["newbie"]
+    assert rows(stage)[0].status() == ("", "")       # a saved login says nothing
 
 
 def test_adding_an_account_without_keeping_its_login_stores_nothing(stage):
     stage.open_add("ttr")
-    form = stage.accounts_sheet.add_form()
+    sheet = stage.accounts_sheet
+    form = editor(stage)
     form.username.setText("newbie")
     form.password.setText("s3cret")
-    form.keep_toggle.setChecked(False)
-    click(form.submit_button)
+    sheet.save_switch.setChecked(False)
+    click(sheet.done_key)
     assert stored_passwords(stage) == []
     account = stage.accounts_backend.accounts("ttr")[0]
     assert (account.username, account.login) == ("newbie", m.LOGIN_NONE)
-    assert next(iter(stage.accounts_sheet.rows.values())).status_text() == "Asks at launch"
+    assert rows(stage)[0].status()[0] == "No password"
 
 
 def test_saving_a_login_and_keeping_the_stored_one_on_a_blank_password(stage):
@@ -427,24 +443,27 @@ def test_the_link_survives_the_launcher_rebuilding_itself(stage):
 def test_a_cards_gear_opens_that_account(stage):
     account_id = add(stage, "ttr", "flossbud")
     stage.launch_tab.grandstand.edit_requested.emit("ttr", account_id, "account")
+    sheet = stage.accounts_sheet
     assert stage.open_sheet_name() == SHEET_ACCOUNTS
-    assert stage.accounts_sheet.account_id() == account_id
-    assert stage.accounts_sheet.login_form() is None
+    assert sheet.account_id() == account_id and sheet.open_mode() == sheet.EDIT
+    assert sheet.row(account_id).is_open()
     assert not stage.launch_tab.grandstand.in_focus_mode()     # not the old page
 
 
 def test_the_gear_on_a_rejected_login_opens_fix_login(stage):
     account_id = add(stage, "ttr", "flossbud")
-    stage.launch_tab.cred_manager.set_login_failed(account_id, True)
+    stage.launch_tab.cred_manager.set_login_failed(account_id, True, "Incorrect password.")
     stage.open_account(account_id)
-    assert stage.accounts_sheet.login_form().mode() == m.FORM_FIX
+    assert stage.accounts_sheet.open_mode() == stage.accounts_sheet.FIX
+    assert editor(stage).failed == "The last sign-in was rejected. Incorrect password."
 
 
 def test_add_account_opens_the_add_form_for_the_active_game(stage):
     stage.launch_tab.grandstand._party.set_active_game("cc")
     stage.launch_tab.grandstand.add_account_requested.emit("cc")
+    sheet = stage.accounts_sheet
     assert stage.open_sheet_name() == SHEET_ACCOUNTS
-    assert stage.accounts_sheet.add_form().game() == "cc"
+    assert (sheet.open_mode(), sheet.current()) == (sheet.ADD, "cc")
     assert not stage.launch_tab.grandstand.in_focus_mode()
 
 
@@ -479,20 +498,22 @@ def test_launching_without_a_login_asks_instead_of_failing(stage):
     assert stage.launches == [] and stage.failures == []
     assert stage.isVisible()
     assert stage.open_sheet_name() == SHEET_ACCOUNTS
-    form = stage.accounts_sheet.login_form()
-    assert form.mode() == m.FORM_LAUNCH
-    assert form.title_label.text() == "Enter password to launch"
+    sheet = stage.accounts_sheet
+    assert sheet.open_mode() == sheet.LAUNCH and sheet.launch_login_account() == account_id
+    form = editor(stage)
+    assert form.failed == "Enter the password to launch flossbud."
     assert form.username.text() == "flossbud" and form.username.isReadOnly()
-    assert form.keep_toggle.isChecked()
+    assert sheet.save_switch.isChecked()
+    assert sheet.launch_key.isVisibleTo(sheet.panel()) and not sheet.done_key.isVisibleTo(
+        sheet.panel())
     assert stage.launch_tab._slots["ttr"][account_id].state != LoginState.FAILED
 
 
 def test_launch_and_keep_saves_the_login_then_launches(stage, qapp):
     account_id = add(stage, "ttr", "flossbud", password="")
     stage.launch_tab.launch_account("ttr", account_id)
-    form = stage.accounts_sheet.login_form()
-    form.password.setText("typed")
-    click(form.submit_button)
+    editor(stage).password.setText("typed")
+    click(stage.accounts_sheet.launch_key)
     assert stage.launches == [("login", account_id, "flossbud", "typed")]
     assert stored_passwords(stage) == ["typed"]
     assert stage.accounts_backend.account(account_id).login == m.LOGIN_SAVED
@@ -505,10 +526,11 @@ def test_launch_for_this_launch_only_writes_nothing(stage, qapp):
     creds = stage.launch_tab.cred_manager
     before = dict(stage.keyring.store)
     stage.launch_tab.launch_account("ttr", account_id)
-    form = stage.accounts_sheet.login_form()
-    form.password.setText("typed")
-    form.keep_toggle.setChecked(False)
-    click(form.submit_button)
+    editor(stage).password.setText("typed")
+    stage.accounts_sheet.save_switch.setChecked(False)
+    assert stage.accounts_sheet.panel().foot_text() == \
+        "The password is used for this launch and not saved."
+    click(stage.accounts_sheet.launch_key)
     assert stage.launches == [("login", account_id, "flossbud", "typed")]
     assert stage.keyring.store == before             # nothing written to the keyring
     assert not creds.has_session_password(account_id)     # and not kept in memory
@@ -521,7 +543,8 @@ def test_cancel_leaves_the_account_idle(stage):
     from services.ttr_login_service import LoginState
     account_id = add(stage, "ttr", "flossbud", password="")
     stage.launch_tab.launch_account("ttr", account_id)
-    click(stage.accounts_sheet.login_form().cancel_button)
+    editor(stage)
+    click(stage.accounts_sheet.cancel_key)
     assert stage.launches == [] and stage.failures == []
     assert stage._login_requests == []
     assert stage.launch_tab._slots["ttr"][account_id].state == LoginState.IDLE
@@ -531,9 +554,50 @@ def test_cancel_leaves_the_account_idle(stage):
 def test_closing_the_sheet_on_the_question_is_a_cancel(stage):
     account_id = add(stage, "ttr", "flossbud", password="")
     stage.launch_tab.launch_account("ttr", account_id)
-    stage.sheet_host.close()
+    stage.toon_sheet_host.close()
     assert stage.accounts_sheet.launch_login_account() is None
     assert stage._login_requests == [] and stage.launches == []
+
+
+def test_esc_on_the_question_skips_that_account_only(stage, qapp):
+    """Esc is this account's Cancel: the next one waiting is asked, the
+    sheet stays up for it, and nothing is dropped without a word."""
+    first = add(stage, "ttr", "no-login-1", password="")
+    second = add(stage, "ttr", "no-login-2", password="")
+    for account_id in (first, second):
+        stage.launch_tab.launch_account("ttr", account_id)
+    QTest.keyClick(editor(stage).password, Qt.Key_Escape)
+    qapp.processEvents()
+    assert stage._login_requests == [second]
+    assert stage.accounts_sheet.launch_login_account() == second
+    assert stage.open_sheet_name() == SHEET_ACCOUNTS
+    assert editor(stage).username.text() == "no-login-2"
+    assert stage.launches == []
+
+
+def test_closing_the_sheet_on_a_party_question_asks_the_next(stage, qapp):
+    first = add(stage, "ttr", "no-login-1", password="")
+    second = add(stage, "ttr", "no-login-2", password="")
+    for account_id in (first, second):
+        stage.launch_tab.launch_account("ttr", account_id)
+    stage.toon_sheet_host.close()
+    qapp.processEvents()
+    assert stage._login_requests == [second]
+    assert stage.open_sheet_name() == SHEET_ACCOUNTS
+    assert stage.accounts_sheet.launch_login_account() == second
+
+
+def test_another_sheet_over_the_question_is_a_cancel_too(stage, qapp):
+    account_id = add(stage, "ttr", "flossbud", password="")
+    stage.launch_tab.launch_account("ttr", account_id)
+    editor(stage)
+    stage.open_sheet(SHEET_SETTINGS)
+    qapp.processEvents()
+    assert stage.open_sheet_name() == SHEET_SETTINGS
+    assert stage.accounts_sheet.launch_login_account() is None
+    assert stage._login_requests == [] and stage.launches == []
+    stage.launch_tab.launch_account("ttr", account_id)       # asked again, not stuck
+    assert stage.accounts_sheet.launch_login_account() == account_id
 
 
 def test_a_party_asks_one_after_another_and_launches_the_rest_meanwhile(stage, qapp):
@@ -544,17 +608,17 @@ def test_a_party_asks_one_after_another_and_launches_the_rest_meanwhile(stage, q
         stage.launch_tab.launch_account("ttr", account_id)
     assert stage.launches == [("login", saved, "has-login", "pw")]
     assert stage._login_requests == [first, second]
-    assert stage.accounts_sheet.launch_login_account() == first
+    sheet = stage.accounts_sheet
+    assert sheet.launch_login_account() == first
 
-    form = stage.accounts_sheet.login_form()
-    form.password.setText("one")
-    click(form.submit_button)
+    editor(stage).password.setText("one")
+    click(sheet.launch_key)
     qapp.processEvents()
-    assert stage.accounts_sheet.launch_login_account() == second
+    assert sheet.launch_login_account() == second
     assert stage.open_sheet_name() == SHEET_ACCOUNTS
-    assert stage.accounts_sheet.login_form().username.text() == "no-login-2"
+    assert editor(stage).username.text() == "no-login-2"
 
-    click(stage.accounts_sheet.login_form().cancel_button)       # skip this one
+    click(sheet.cancel_key)                          # skip this one
     qapp.processEvents()
     assert stage._login_requests == []
     assert [entry[1] for entry in stage.launches] == [saved, first]
@@ -571,7 +635,8 @@ def test_corporate_clash_without_token_or_password_asks_too(stage):
     account_id = add(stage, "cc", "clashmain", password="")
     stage.launch_tab.launch_account("cc", account_id)
     assert stage.launches == [] and stage.failures == []
-    assert stage.accounts_sheet.login_form().mode() == m.FORM_LAUNCH
+    sheet = stage.accounts_sheet
+    assert (sheet.open_mode(), sheet.current()) == (sheet.LAUNCH, "cc")
 
 
 def test_a_clash_launch_for_this_launch_only_does_not_keep_its_token(stage):
@@ -606,15 +671,15 @@ def test_without_a_router_a_missing_login_fails_as_it_always_did(stage):
 
 # ── Looks from an account page ─────────────────────────────────────────────
 
-def test_a_slots_pencil_opens_that_toon_and_closing_returns_to_the_account(stage, qapp):
+def test_a_rows_pencil_opens_its_shown_toon_and_closing_returns_to_the_list(stage, qapp):
     tab = stage.launch_tab
     account_id = add(stage, "ttr", "flossbud")
     tab._recent_toons.record(account_id, "Hector", "ttr", dna="aa")
     tab._recent_toons.record(account_id, "Flossbud", "ttr", dna="bb")
     tab._render_current_view("ttr")
-    stage.open_account(account_id)
-    slot = next(s for s in stage.accounts_sheet.slots if s.name_text() == "Hector")
-    click(slot.pencil)
+    stage.accounts_backend.set_primary(account_id, "Hector")
+    stage.open_list()
+    click(stage.accounts_sheet.row(account_id).pencil)
     assert stage.open_sheet_name() is None           # the editor is in the launcher
     assert tab.grandstand.in_focus_mode()
     draft = tab.grandstand.appearance_sheet.draft() \
@@ -624,7 +689,8 @@ def test_a_slots_pencil_opens_that_toon_and_closing_returns_to_the_account(stage
     tab.grandstand.close_sheet()
     qapp.processEvents()
     assert stage.open_sheet_name() == SHEET_ACCOUNTS
-    assert stage.accounts_sheet.account_id() == account_id
+    assert stage.accounts_sheet.account_id() is None     # the list, not the sign-in
+    assert stage.accounts_sheet.focusWidget() is stage.accounts_sheet.row(account_id)
 
 
 def test_closing_an_editor_opened_from_a_card_goes_nowhere(stage, qapp):
@@ -683,10 +749,10 @@ def test_the_fix_login_pill_opens_the_account_on_its_login_form(stage):
     account_id = add(stage, "ttr", "flossbud")
     _reject(stage, "ttr", account_id)
     click(_card(stage, account_id).fix_pill)
+    sheet = stage.accounts_sheet
     assert stage.open_sheet_name() == SHEET_ACCOUNTS
-    assert stage.accounts_sheet.account_id() == account_id
-    assert stage.accounts_sheet.login_form().mode() == m.FORM_FIX
-    assert stage.accounts_sheet.reason_label is not None
+    assert sheet.account_id() == account_id and sheet.open_mode() == sheet.FIX
+    assert editor(stage).failed == "The last sign-in was rejected. Incorrect password."
 
 
 def test_pressing_a_failed_card_opens_fix_login_and_does_not_stage_it(stage):
@@ -695,7 +761,7 @@ def test_pressing_a_failed_card_opens_fix_login_and_does_not_stage_it(stage):
     party = stage.launch_tab._party
     stage.launch_tab.grandstand._on_card_clicked(account_id)
     assert not party.is_selected("ttr", account_id)
-    assert stage.accounts_sheet.login_form().mode() == m.FORM_FIX
+    assert stage.accounts_sheet.open_mode() == stage.accounts_sheet.FIX
 
 
 def test_a_failed_account_is_not_left_selected_for_launch(stage):

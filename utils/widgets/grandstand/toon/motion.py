@@ -208,11 +208,12 @@ def can_move(widget: QWidget) -> bool:
 
 def play(widget: QWidget, key: str, ms: int, frames, curve, on_frame, *, delay: int = 0,
          before: Optional[QPixmap] = None, before_dy: float = 0.0,
-         live_dy: float = 0.0) -> bool:
+         live_dy: float = 0.0, on_done=None) -> bool:
     """Run a keyframe track (or a plain 0 .. 1 when frames is None) under
     the widget's layer. on_frame(layer, values, t) sets the layer's values
-    for each frame. Returns whether a move started: reduced motion and a
-    hidden widget decline."""
+    for each frame; on_done runs when it has finished. Returns whether a
+    move started: reduced motion and a hidden widget decline (and on_done
+    is not called)."""
     if not can_move(widget):
         return False
     layer = hold(widget, key)
@@ -235,6 +236,8 @@ def play(widget: QWidget, key: str, ms: int, frames, curve, on_frame, *, delay: 
             lay.before = None
             lay.mix = 1.0
         release(widget, key)
+        if on_done is not None:
+            on_done()
 
     frame(0.0)
     tk.motion.run(widget, "fx:" + key, ms, None, frame, delay=delay, on_done=done)
