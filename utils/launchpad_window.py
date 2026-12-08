@@ -989,8 +989,15 @@ class LaunchpadWindow(QMainWindow):
                 content.apply_theme(is_dark)
 
     def on_theme_changed(self) -> None:
-        apply_theme(QApplication.instance(), resolve_theme(self.settings_manager))
-        self._apply_full_theme()
+        """The whole window cross-fades into the new theme (an open sheet
+        or popup with it); at once under reduced motion."""
+        from utils import toonkit as tk
+
+        def change() -> None:
+            apply_theme(QApplication.instance(), resolve_theme(self.settings_manager))
+            self._apply_full_theme()
+
+        tk.fx.cross_fade(self.container, tk.T.MS_THEME, change)
 
     @Slot(str)
     def _on_system_color_scheme_changed(self, _value: str) -> None:

@@ -24,6 +24,7 @@ from PySide6.QtGui import QPainter, QPixmap, QRegion
 from PySide6.QtWidgets import QGraphicsOpacityEffect, QWidget
 
 from utils.toonkit import motion
+from utils.toonkit import tokens as T
 
 _LAYER = "_toon_fx_layer"
 MARGIN = 24                # room round the widget for a spring past its edge
@@ -229,4 +230,87 @@ def play(widget: QWidget, key: str, ms: int, frames, curve, on_frame, *, delay: 
 
     frame(0.0)
     motion.run(widget, "fx:" + key, ms, None, frame, delay=delay, on_done=done)
+    return True
+
+
+# ── a whole surface cross-fading into a change (the theme) ──────────────
+_FADE = "_toon_fade_layer"
+
+
+class _FadeLayer(QWidget):
+    """A picture of the target from before a change, laid over it and
+    fading out. It takes no input and never the focus: everything under it
+    (a popup's keys included) works through it."""
+
+    def __init__(self, target: QWidget, picture: QPixmap):
+        super().__init__(target)
+        self._picture = picture
+        self._opacity = 1.0
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setGeometry(target.rect())
+        self.show()
+        self.raise_()
+
+    def picture(self) -> QPixmap:
+        return self._picture
+
+    def opacity(self) -> float:
+        return self._opacity
+
+    def set_opacity(self, value: float) -> None:
+        self._opacity = max(0.0, min(1.0, float(value)))
+        self.update()
+
+    def paintEvent(self, _e) -> None:
+        p = QPainter(self)
+        p.setOpacity(self._opacity)
+        p.drawPixmap(0, 0, self._picture)
+        p.end()
+
+
+def fade_layer(widget: QWidget) -> Optional[QWidget]:
+    """The picture fading out over `widget`, while a cross-fade runs."""
+    layer = getattr(widget, _FADE, None)
+    try:
+        return layer if layer is not None and layer.isVisible() else None
+    except RuntimeError:
+        return None
+
+
+def cross_fade(widget: QWidget, ms: int, change) -> bool:
+    """Show `change()` as a cross-fade over `ms`: a picture of `widget`,
+    its children included and at its device pixel ratio, is taken first,
+    then change() runs, then the picture fades out over the result. A
+    fade already running is in the picture, so a second change goes on
+    from what is on screen. Reduced motion, or a widget not on screen:
+    change() alone, nothing made. Returns whether it fades."""
+    if motion.reduced() or not widget.isVisible() or widget.width() <= 0 \
+            or widget.height() <= 0 or ms * motion._scale() <= 0:
+        change()
+        return False
+    before = widget.grab()
+    old = getattr(widget, _FADE, None)
+    if old is not None:
+        motion.stop(widget, "fx:fade")
+        try:
+            old.hide()
+            old.deleteLater()
+        except RuntimeError:
+            pass
+    change()
+    layer = _FadeLayer(widget, before)
+    setattr(widget, _FADE, layer)
+
+    def done() -> None:
+        if getattr(widget, _FADE, None) is layer:
+            setattr(widget, _FADE, None)
+        try:
+            layer.hide()
+            layer.deleteLater()
+        except RuntimeError:
+            pass
+
+    motion.run(widget, "fx:fade", ms, T.ease_css(), lambda t: layer.set_opacity(1.0 - t),
+               on_done=done)
     return True
