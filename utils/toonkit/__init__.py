@@ -49,6 +49,6 @@ from utils.toonkit.row import Note, Row, RowStack, SectionHead, SubRows  # noqa:
 from utils.toonkit.segmented import OptionPicker, Segmented  # noqa: F401
 from utils.toonkit.sheet import SheetFrame, SheetHost, Tab, TabColumn  # noqa: F401
 from utils.toonkit.soft_key import AddKey, IconKey, SoftKey, TagKey  # noqa: F401
-from utils.toonkit.switch import Slider, Switch  # noqa: F401
+from utils.toonkit.switch import Meter, Slider, Switch  # noqa: F401
 from utils.toonkit.toast import Toast  # noqa: F401
 from utils.toonkit.tokens import Tokens  # noqa: F401

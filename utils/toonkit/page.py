@@ -267,12 +267,19 @@ class Page(ToonWidget):
     def _desc_top(self) -> int:
         return HEAD_PAD[1] + round(self.plate.box_size().height()) + 11
 
-    def _head_height(self) -> int:
-        w = max(1, self.width() - HEAD_PAD[0] - self._head_right())
+    def _head_height(self, width: int | None = None) -> int:
+        full = self.width() if width is None else width
+        w = max(1, full - HEAD_PAD[0] - self._head_right())
         h = self._desc_top() + self._desc.layout(w)
         if self._extra is not None:
             h += 3 + self._extra.sizeHint().height()
         return max(HEAD_MIN_H, h + HEAD_PAD[3])
+
+    def wanted_height(self, width: int) -> int:
+        """The height at which nothing scrolls: header, every row, the lip.
+        For a sheet that is only as tall as what it holds."""
+        self.plate.set_max_width(max(40, width - HEAD_PAD[0] - self._head_right()))
+        return self._head_height(width) + self.rows.height_for(width) + self.lip
 
     def _place(self) -> None:
         w, h = self.width(), self.height() - self.lip

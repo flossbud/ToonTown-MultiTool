@@ -256,6 +256,7 @@ class SheetFrame(ToonWidget):
         self._current = ""
         self._side: QWidget | None = None
         self._side_w = 0
+        self._fit = False
         self._rise = 0.0
         self.tabs: TabColumn | None = None
         self.close_key = IconKey("x", tone="paper", width=32, height=30, icon_px=14,
@@ -347,6 +348,26 @@ class SheetFrame(ToonWidget):
             self.sticker.bop()
 
     # ── layout ──────────────────────────────────────────────────────────
+    def set_fit(self, fit: bool) -> None:
+        """A sheet that is only as tall as its page needs (a single short
+        page), instead of the window's height. The host asks wanted_height;
+        call the host's refit() when the page's content changes."""
+        self._fit = bool(fit)
+
+    def fits(self) -> bool:
+        return self._fit
+
+    def wanted_height(self, width: int) -> int:
+        """The card's height (without its lip) at which the page shows all
+        it holds."""
+        page = self.page()
+        if page is None:
+            return T.SHEET_FIT_MIN
+        left = T.TABS_W if self.tabs is not None else self._side_w
+        inner = page.wanted_height(max(1, width - 2 * T.SHEET_PAD - left))
+        return max(T.SHEET_FIT_MIN,
+                   T.SHEET_TOP_H + inner - T.LIP_PAGE + PAGE_BOTTOM + T.SHEET_PAD)
+
     def body_rect(self) -> QRect:
         """Tabs and page: below the title row, inside the card's padding."""
         w, h = self.width(), self.height() - self.lip
@@ -579,7 +600,14 @@ class SheetHost(QWidget):
         82 (its lip hangs below that)."""
         w = min(T.SHEET_W, max(0, self.width() - 2 * T.SHEET_PAD))
         h = max(200, self.height() - T.SHEET_MARGIN_V)
+        if self._frame is not None and self._frame.fits():
+            h = min(h, self._frame.wanted_height(w))    # past that, its page scrolls
         return QRect((self.width() - w) // 2, (self.height() - h) // 2, w, h + T.LIP_SHEET)
+
+    def refit(self) -> None:
+        """The open sheet's content changed: a sheet that fits its page
+        takes its new height."""
+        self._place_frame()
 
     # ── internals ───────────────────────────────────────────────────────
     def _sync_geometry(self) -> None:
