@@ -2247,6 +2247,20 @@ class LaunchTab(QWidget):
         game_label = "TTR" if game == "ttr" else "CC"
         self.log(f"[Launch] Terminating {game_label} game {self._position_of(game, account_id)}…")
         launcher.kill()
+        if popups.can_ask(self.window()):
+            # The player pressed Stop on this card: say so. A game that
+            # exits by itself, or a "Stop all", is no toast.
+            popups.toast(self.window(), f"{self._card_name(game, account_id)} has left the game.")
+
+    def _card_name(self, game: str, account_id: str) -> str:
+        """The name the account's card shows (its toon, else its label)."""
+        grandstand = getattr(self, "grandstand", None)
+        entry = grandstand.entry_for(game, account_id) if grandstand is not None else None
+        if entry is not None and entry.display_name:
+            return entry.display_name
+        index = self._global_index_of(account_id)
+        acct = self.cred_manager.get_account_metadata(index) if index is not None else None
+        return (acct.label or acct.username) if acct else f"Account {self._position_of(game, account_id)}"
 
     def _on_tile_cancel(self, game: str, account_id: str):
         slot = self._slots[game].get(account_id)
