@@ -7,7 +7,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 import shiboken6
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QFocusEvent, QFontInfo, QImage, QKeyEvent, QPainter
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QWidget
@@ -1464,6 +1464,32 @@ def test_edit_panel_lays_out_body_rule_and_foot(qapp, dark):
     panel._foot_widgets.clear()
     assert panel.height_for(476) == wide - 12 - 2 - 10 - foot_h              # no foot, no rule
     host.close()
+
+
+def test_a_row_lays_out_a_control_that_grew_while_it_was_hidden(qapp):
+    """Qt's updateGeometry() tells only a visible parent; a row shown later
+    must still make room for a control that appeared in the meantime."""
+    host = QWidget()
+    host.resize(500, 200)
+    row = tk.Row("Accent", parent=host)
+    row.setGeometry(0, 0, 500, 60)
+    box = QWidget()
+    first, second = QWidget(box), QWidget(box)
+    first.setFixedSize(60, 30)
+    second.setFixedSize(44, 30)
+    second.hide()
+    box.sizeHint = lambda: QSize(60 + (50 if not second.isHidden() else 0), 30)
+    row.add_control(box)
+    host.show()
+    qapp.processEvents()
+    assert box.width() == 60
+    host.hide()
+    second.show()
+    box.updateGeometry()                       # the parent is hidden: nothing is posted
+    host.show()
+    qapp.processEvents()
+    assert box.width() == 110
+    host.deleteLater()
 
 
 def test_an_edit_panels_squeezed_foot_text_takes_its_own_line(qapp):
