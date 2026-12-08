@@ -1714,3 +1714,27 @@ def test_popup_recolours_with_the_theme(qapp):
     assert host.scrim._color == tk.tokens(True).scrim
     host.abort()
     win.close()
+
+
+def test_a_field_keeps_its_own_face_under_the_app_stylesheet(qapp):
+    """The window's stylesheet names a font for every QWidget; a field has a
+    stylesheet of its own, so its face has to be said there."""
+    before = qapp.styleSheet()
+    qapp.setStyleSheet("QWidget { font-family: DejaVu Sans; font-size: 12pt; }")
+    try:
+        host = _host(qapp)
+        for size, px, weight in (("sheet", 12.5, 500), ("editor", 13, 600)):
+            field = tk.Field("Username", size=size, parent=host)
+            field.show()
+            field.set_bad(True)                     # restyled: still its own face
+            qapp.processEvents()
+            want = tk.fonts.ui(px, weight)
+            assert field.font().family() == want.family()
+            assert field.font().pixelSize() == want.pixelSize()
+        mono = tk.Field("Path", mono=True, parent=host)
+        mono.show()
+        qapp.processEvents()
+        assert mono.font().family() == tk.fonts.mono(12, 400).family()
+        host.close()
+    finally:
+        qapp.setStyleSheet(before)
