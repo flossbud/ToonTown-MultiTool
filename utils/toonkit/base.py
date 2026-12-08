@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import math
 
+import shiboken6
 from PySide6.QtCore import QEvent, QObject, QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import QImage, QPainter, QTransform
 from PySide6.QtWidgets import QApplication, QWidget
@@ -336,6 +337,28 @@ def mark_focus_host(widget: QWidget) -> None:
     """Rings of the kit widgets inside `widget` are drawn as its children:
     inside its clip, moving when it scrolls."""
     widget.setProperty(FOCUS_HOST, True)
+
+
+def focus_chain_step(widget: QWidget, forward: bool = True) -> QWidget:
+    """The widget after (or before) `widget` in its window's focus chain.
+
+    Use this, never nextInFocusChain() / previousInFocusChain() themselves.
+    PySide makes the Python handle of the widget they return a child of the
+    widget they were asked of, so one walk leaves the handles of the whole
+    chain hanging off one another in walk order, the window's own included
+    (it stops being Python's). When any widget of that chain is deleted
+    afterwards, every handle below it that Qt itself made (a scroll bar, a
+    viewport) is dropped though the object lives. So each handle goes home
+    at once: under its real parent, where it is dropped only when that
+    parent really goes. Qt's setParent() returns at once for the parent a
+    widget already has, so nothing moves on screen."""
+    nxt = widget.nextInFocusChain() if forward else widget.previousInFocusChain()
+    parent = nxt.parentWidget()
+    if parent is not None:
+        nxt.setParent(parent)
+    elif shiboken6.createdByPython(nxt):
+        nxt.setParent(None)                     # a window of ours: its own again
+    return nxt
 
 
 def focus_host(widget: QWidget) -> QWidget:

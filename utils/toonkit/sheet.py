@@ -26,7 +26,7 @@ from PySide6.QtWidgets import QApplication, QSizePolicy, QWidget
 
 from utils.toonkit import fonts, motion, paint
 from utils.toonkit import tokens as T
-from utils.toonkit.base import FocusRing, ToonWidget, mark_focus_host
+from utils.toonkit.base import FocusRing, ToonWidget, focus_chain_step, mark_focus_host
 from utils.toonkit.page import Page
 from utils.toonkit.plate import Sticker
 from utils.toonkit.soft_key import IconKey
@@ -692,7 +692,7 @@ class SheetHost(QWidget):
             start = frame.close_key
         w = start
         for _ in range(2000):
-            w = w.nextInFocusChain() if forward else w.previousInFocusChain()
+            w = focus_chain_step(w, forward)
             if w is start:
                 break
             if (frame.isAncestorOf(w) and w.isVisibleTo(frame) and w.isEnabled()
