@@ -110,10 +110,15 @@ STATE_SURFACES = {
     "17": ("shell", "settings", "logs"),
     **{k: ("shell", "launcher", "popups") for k in ("19", "20", "21", "22", "23", "40", "41")},
     **{k: ("shell", "update") for k in ("42", "43", "44", "45")},
+    # No kit surface: the extras setup step and the web panels' windows keep
+    # their own look ("own" in the index).
+    **{k: () for k in ("46", "47", "48")},
 }
 
 
 def look_of(key: str, converted) -> str:
+    if key in STATE_SURFACES and not STATE_SURFACES[key]:
+        return "own"
     wanted = STATE_SURFACES.get(key, ())
     have = [s for s in wanted if s in converted]
     if wanted and len(have) == len(wanted):
@@ -171,6 +176,10 @@ STATES = [
     ("43", "43-update-downloading", None),
     ("44", "44-update-paused", None),
     ("45", "45-whats-new", None),
+    # Site pages keep their own look (not kit surfaces): Back on each, lit.
+    ("46", "46-extras-setup-back", None),
+    ("47", "47-docked-site-back", None),
+    ("48", "48-popped-site-back", None),
 ]
 
 
@@ -691,6 +700,118 @@ class Stage:
         self.win.update_sheet.show_whats_new(notes, "https://example.invalid/notes")
         self.pump(0.2)
         return self.grab()
+
+    # ── site pages: Back (their own look; the fake engine's page) ──────────
+
+    @staticmethod
+    def _loose_settings():
+        """Settings for a surface drawn on its own: nothing of the run's
+        config is read or written."""
+        class _Settings(dict):
+            loaded_keys = frozenset()
+
+            def set(self, key, value):
+                self[key] = value
+        return _Settings()
+
+    def _site_panels(self, pins):
+        from utils.webpanels.panels import FakeWebPanels
+        return FakeWebPanels(self._loose_settings(), pins=pins, load_ms=5)
+
+    def state_46(self):
+        """The extras setup step for ToonHQ, its page moved off the start:
+        Back is lit at the left of the address row."""
+        from utils.extras.flow import ENV, ExtrasFlow
+
+        class _Arranger:
+            def available(self):
+                return True
+        panels = self._site_panels({"toonhq": "not_connected"})
+        flow = ExtrasFlow(self._loose_settings(), panels, _Arranger(),
+                          is_dark=self.theme == "dark", environ={ENV: "1"})
+        screen = None
+        try:
+            flow.start()
+            screen = flow.screen
+            screen.resize(880, 776)
+            screen.show()
+            flow.widget.tile("toonhq").click()
+            flow.widget.press_continue()
+            self.pump(0.3)
+            page = panels.page_widget(flow._step_key) if flow._step_key else None
+            if page is None:
+                raise Skip("the setup step got no page")
+            page.set_path("/invasions/")
+            self.pump(0.2)
+            if not flow.step.back_button.isEnabled():
+                raise RuntimeError("Back is not lit after the page moved")
+            return self.grab(screen)
+        finally:
+            flow.shutdown()
+            if screen is not None:
+                screen.close()
+                screen.deleteLater()
+            panels.shutdown()
+
+    def state_47(self):
+        """A docked ToonHQ window over a game, its page moved off the start:
+        Back first in the header's buttons, lit."""
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QWidget
+        from utils.webpanels import state as S
+        from utils.webpanels.sites import site
+        from utils.webpanels.window import DockedCard, address_line
+        panels = self._site_panels({"toonhq": "ready"})
+        key = "toonhq@0"
+        backdrop = QWidget()
+        backdrop.setAttribute(Qt.WA_StyledBackground, True)
+        backdrop.setStyleSheet("background: #4a5363;")        # the game behind it
+        card = DockedCard(site("toonhq"), parent=backdrop)
+        try:
+            page = panels.page_widget(key)
+            page.set_path("/invasions/")
+            card.host.set_view(S.V_LIVE)
+            card.host.set_page(page)
+            card.set_address(address_line(panels.page_url(key)))
+            card.set_back(panels.can_go_back(key))
+            card.set_caret_x(card.sizeHint().width() / 2)
+            card.move(24, 12)
+            backdrop.resize(card.sizeHint().width() + 48, card.sizeHint().height() + 36)
+            backdrop.show()
+            self.pump(0.2)
+            return self.grab(backdrop)
+        finally:
+            card.host.release_page()
+            backdrop.close()
+            backdrop.deleteLater()
+            panels.shutdown()
+
+    def state_48(self):
+        """A popped-out ToonHQ window on a sign-in page that replaced its
+        history: Back lit, and it says "Back to ToonHQ"."""
+        from utils.webpanels import state as S
+        from utils.webpanels.sites import site
+        from utils.webpanels.window import PoppedWindow, address_line
+        panels = self._site_panels({"toonhq": "ready"})
+        key = "toonhq@0"
+        win = PoppedWindow(site("toonhq"))
+        try:
+            page = panels.page_widget(key)
+            page.navigate("https://toonhq.org/accounts/login/", replace=True)
+            win.host.set_view(S.V_LIVE)
+            win.host.set_page(page)
+            win.set_address(address_line(panels.page_url(key)))
+            win.set_back(panels.can_go_back(key))
+            if win.title.back.toolTip() != "Back to ToonHQ":
+                raise RuntimeError(f"Back says {win.title.back.toolTip()!r}")
+            win.resize(win.page_size_for(420, 420))
+            win.show()
+            self.pump(0.2)
+            return self.grab(win)
+        finally:
+            win.host.release_page()
+            win.dispose()
+            panels.shutdown()
 
     def reset(self) -> None:
         """Back to the idle launcher on TTR, nothing picked, nothing
