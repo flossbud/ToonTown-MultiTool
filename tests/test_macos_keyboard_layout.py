@@ -37,6 +37,10 @@ def _install_with_tracked_real_ctx(monkeypatch):
     """Replace the REAL pynput keycode_context (and the keyboard-module alias)
     with a tracker that records the calling thread and yields a sentinel layout,
     then install the shim. Returns (calls, sentinel)."""
+    # pynput is a macOS-only requirement and its darwin backend needs PyObjC,
+    # so these tests run where that backend imports (the macOS CI job).
+    pytest.importorskip("pynput._util.darwin",
+                        reason="pynput's macOS backend is only installed on macOS")
     monkeypatch.setattr(sys, "platform", "darwin")
     import pynput._util.darwin as pyd
     import pynput.keyboard._darwin as kbd
