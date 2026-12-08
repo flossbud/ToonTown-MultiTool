@@ -12,7 +12,7 @@ value_changed), and both set silently: only a pick by the player emits.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QRect, QRectF, QSize, Signal
+from PySide6.QtCore import QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtWidgets import QSizePolicy
 
 from utils.toonkit import fonts, paint
@@ -153,6 +153,7 @@ class _OptionKey(SoftKey):
     """A tall key: a 13 px title over a wrapped 11.5 px description."""
 
     PAD_X, PAD_Y = 14, 11            # the 2 px edge included
+    double_clicked = Signal()
 
     def __init__(self, title: str, description: str, parent=None, is_dark=None):
         super().__init__(title, parent=parent, is_dark=is_dark)
@@ -177,6 +178,13 @@ class _OptionKey(SoftKey):
 
     minimumSizeHint = sizeHint                         # noqa: N815
 
+    def mouseDoubleClickEvent(self, e) -> None:        # noqa: N802
+        if e.button() == Qt.LeftButton and self.isEnabled():
+            self.double_clicked.emit()
+            e.accept()
+            return
+        super().mouseDoubleClickEvent(e)
+
     def _paint_content(self, p, inner: QRectF, c: dict) -> None:
         x = inner.x() + self.PAD_X - T.BORDER
         w = inner.width() - 2 * (self.PAD_X - T.BORDER)
@@ -189,20 +197,29 @@ class _OptionKey(SoftKey):
 
 
 class OptionPicker(ToonWidget):
+    """Tall keys, one of them on: a title over a line of description each.
+    Two columns on a settings row; one column for a list of choices in a
+    popup (columns=1)."""
+
     value_changed = Signal(str)
+    activated = Signal(str)          # an option was double-clicked: take it and go
 
     COLUMNS = 2
     GAP_X, GAP_Y = 8, 9
 
     def __init__(self, items: list[tuple[str, str, str]], value: str | None = None,
-                 parent=None, is_dark: bool | None = None):
-        """`items`: (value, title, description) per option."""
+                 parent=None, is_dark: bool | None = None, columns: int | None = None):
+        """`items`: (value, title, description) per option. `value` "" (with
+        no option of that value) starts with nothing picked."""
         super().__init__(parent, is_dark)
+        if columns is not None:
+            self.COLUMNS = max(1, int(columns))
         self._values = [v for v, _t, _d in items]
         self._keys = [_OptionKey(title, desc, parent=self, is_dark=self._dark)
                       for _v, title, desc in items]
         for i, key in enumerate(self._keys):
             key.clicked.connect(lambda i=i: self._pick(i))
+            key.double_clicked.connect(lambda i=i: self._activate(i))
         self._index = -1
         policy = QSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         policy.setHeightForWidth(True)
@@ -223,11 +240,21 @@ class OptionPicker(ToonWidget):
         for i, key in enumerate(self._keys):
             key.set_on(i == self._index, animate=animate and i in (old, self._index))
 
+    def set_option_enabled(self, value: str, enabled: bool) -> None:
+        """An option that cannot be picked: greyed, skipped by Tab."""
+        if value in self._values:
+            self._keys[self._values.index(value)].setEnabled(bool(enabled))
+
     def _pick(self, index: int) -> None:
-        if index == self._index:
+        if index == self._index or not self._keys[index].isEnabled():
             return
         self.set_value(self._values[index], animate=True)
         self.value_changed.emit(self._values[index])
+
+    def _activate(self, index: int) -> None:
+        if self._keys[index].isEnabled():
+            self._pick(index)
+            self.activated.emit(self._values[index])
 
     def _column_width(self, width: int) -> int:
         return max(1, (width - self.GAP_X * (self.COLUMNS - 1)) // self.COLUMNS)

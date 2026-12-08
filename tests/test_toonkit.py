@@ -2095,3 +2095,64 @@ def test_add_key_clicks_from_code(qapp):
     key.setEnabled(False)
     key.click()
     assert seen == [1]
+
+
+def test_option_picker_as_a_one_column_list(qapp):
+    host = _host(qapp, 460, 500)
+    items = [("a", "First", "The first choice"), ("b", "Second", "Not to be had"),
+             ("c", "Third", "The third choice")]
+    pick = tk.OptionPicker(items, "", columns=1, parent=host, is_dark=False)
+    pick.setGeometry(0, 0, 400, pick.heightForWidth(400))
+    pick.show()
+    assert pick.value() == ""                               # nothing picked to start with
+    keys = pick.keys()
+    assert [k.width() for k in keys] == [400, 400, 400]
+    assert keys[0].y() < keys[1].y() < keys[2].y() and keys[0].x() == keys[1].x() == 0
+    changed, taken = [], []
+    pick.value_changed.connect(changed.append)
+    pick.activated.connect(taken.append)
+    pick.set_option_enabled("b", False)
+    assert not keys[1].isEnabled()
+    QTest.mouseClick(keys[1], Qt.LeftButton)
+    keys[1].double_clicked.emit()
+    assert changed == [] and taken == [] and pick.value() == ""
+    QTest.mouseClick(keys[2], Qt.LeftButton)
+    assert changed == ["c"] and pick.value() == "c" and keys[2].is_on()
+    QTest.mouseDClick(keys[0], Qt.LeftButton)
+    assert pick.value() == "a" and taken == ["a"] and changed[-1] == "a"
+    two = tk.OptionPicker(items, "a", parent=host, is_dark=False)   # a settings row's two columns
+    two.setGeometry(0, 250, 400, two.heightForWidth(400))
+    two.show()
+    qapp.processEvents()
+    assert two.keys()[0].y() == two.keys()[1].y() and two.keys()[1].x() > 0
+    host.close()
+
+
+def test_scroll_box_grows_to_its_limit_then_scrolls(qapp):
+    host = _host(qapp, 460, 600)
+    items = [(str(i), f"Choice {i}", "A line about it") for i in range(3)]
+    small = tk.OptionPicker(items, "0", columns=1, is_dark=False)
+    box = tk.ScrollBox(small, 400, parent=host, is_dark=False)
+    box.setGeometry(0, 0, 400, box.heightForWidth(400))
+    box.show()
+    qapp.processEvents()
+    assert box.height() == small.heightForWidth(400) < 400
+    assert not box.overflows() and not box._thumb.isVisible()
+    assert small.width() == 400                             # no room kept for a thumb
+    assert box.scroll_area().verticalScrollBar().maximum() == 0
+
+    many = tk.OptionPicker([(str(i), f"Choice {i}", "A line about it") for i in range(12)],
+                           "11", columns=1, is_dark=False)
+    tall = tk.ScrollBox(many, 240, parent=host, is_dark=False)
+    tall.setGeometry(0, 0, 400, tall.heightForWidth(400))
+    tall.show()
+    qapp.processEvents()
+    assert tall.height() == 240 and tall.overflows() and tall._thumb.isVisible()
+    assert many.width() == 400 - 8 - tall.GAP
+    bar = tall.scroll_area().verticalScrollBar()
+    assert bar.maximum() == many.height() - 240 > 0 and bar.value() == 0
+    tall.ensure_visible(many.keys()[11])
+    assert bar.value() == bar.maximum()
+    tall.set_max_height(200)
+    assert tall.heightForWidth(400) == 200
+    host.close()

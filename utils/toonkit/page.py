@@ -100,6 +100,81 @@ class ScrollThumb(ToonWidget):
         self._drag = None
 
 
+class ScrollBox(ToonWidget):
+    """A widget that grows to `max_height` and scrolls past it, with the
+    page's thumb: a long list of choices inside a popup card."""
+
+    GAP = 6                              # between the content and the thumb
+
+    def __init__(self, content: QWidget, max_height: int, parent=None,
+                 is_dark: bool | None = None):
+        super().__init__(parent, is_dark)
+        self._content = content
+        self._max = int(max_height)
+        self._scroll = QScrollArea(self)
+        self._scroll.setFrameShape(QFrame.NoFrame)
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self._scroll.setFocusPolicy(Qt.NoFocus)
+        self._scroll.viewport().setAutoFillBackground(False)
+        self._scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        content.setAutoFillBackground(False)
+        mark_focus_host(content)
+        self._scroll.setWidget(content)
+        self._scroll.viewport().setStyleSheet("background: transparent;")
+        self._thumb = ScrollThumb(self._scroll, parent=self, is_dark=self._dark)
+        policy = QSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
+
+    def content(self) -> QWidget:
+        return self._content
+
+    def scroll_area(self) -> QScrollArea:
+        return self._scroll
+
+    def set_max_height(self, max_height: int) -> None:
+        self._max = int(max_height)
+        self.updateGeometry()
+
+    def ensure_visible(self, widget: QWidget, margin: int = 12) -> None:
+        self._scroll.ensureWidgetVisible(widget, 0, margin)
+
+    def _content_height(self, width: int) -> int:
+        c = self._content
+        if c.hasHeightForWidth():
+            return c.heightForWidth(max(1, width))
+        return max(c.sizeHint().height(), c.minimumHeight())
+
+    def overflows(self, width: int | None = None) -> bool:
+        return self._content_height(self.width() if width is None else width) > self._max
+
+    def hasHeightForWidth(self) -> bool:               # noqa: N802
+        return True
+
+    def heightForWidth(self, width: int) -> int:       # noqa: N802
+        full = self._content_height(width)
+        if full <= self._max:
+            return full
+        return self._max
+
+    def sizeHint(self) -> QSize:                       # noqa: N802
+        w = self.width() if self.width() > 0 else 400
+        return QSize(w, self.heightForWidth(w))
+
+    def resizeEvent(self, e) -> None:
+        super().resizeEvent(e)
+        w, h = self.width(), self.height()
+        room = THUMB_W + self.GAP if self.overflows(w) else 0
+        # Its height at this width, said outright: a scroll area otherwise
+        # goes by the content's smallest size hint, taken at a narrower width.
+        self._content.setFixedHeight(self._content_height(w - room))
+        self._scroll.setGeometry(QRect(0, 0, w - room, h))
+        self._thumb.setGeometry(QRect(w - THUMB_W, 2, THUMB_W, max(0, h - 4)))
+        self._thumb.raise_()
+
+
 class Page(ToonWidget):
     lip = T.LIP_PAGE
 
