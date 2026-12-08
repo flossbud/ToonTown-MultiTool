@@ -151,9 +151,12 @@ def test_request_fetches_when_cache_miss(qapp, isolated_cache, monkeypatch):
             return self._payload
 
     captured_urls = []
+    captured_contexts = []
 
-    def _fake_urlopen(request, timeout=10):
+    def _fake_urlopen(request, timeout=10, context=None):
+        # context: the certifi TLS context the fetcher passes since ded7ec30.
         captured_urls.append(request.full_url if hasattr(request, "full_url") else str(request))
+        captured_contexts.append(context)
         return _FakeResponse(png_bytes)
 
     monkeypatch.setattr("urllib.request.urlopen", _fake_urlopen)
@@ -177,6 +180,8 @@ def test_request_fetches_when_cache_miss(qapp, isolated_cache, monkeypatch):
     assert payload[2] is not None and not payload[2].isNull()
     # urlopen captured a URL containing the requested pose name.
     assert any("portrait-grin" in u for u in captured_urls)
+    # ...over TLS verified against a real CA bundle (ded7ec30).
+    assert captured_contexts and captured_contexts[0] is not None
     # Bytes landed on disk.
     expected_path = fetcher._path_for("dnaXYZ", "portrait-grin")
     assert os.path.isfile(expected_path)
