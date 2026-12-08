@@ -533,16 +533,21 @@ def run_mode(mode, env, out, n, trace=False):
         game.expect("GAME mapped")
         info = ""
         if mode in ("legacy", "new", "hold"):
-            # Strict routing arms on a focus change, and the window manager
-            # announces focus before it lists a new window: a game window that
-            # took the focus as it appeared is armed only once the focus moves
-            # away and back. Wait for the listing, then do that.
+            # The window manager announces a focus before it lists a new
+            # window. Routing must arm when the focused game is listed; before
+            # that was fixed it armed only once the focus moved away and back.
+            # Say which happened, and move the focus if it did not arm.
             listed = helper.expect("APP LISTED")
             print(f"[{mode}] {listed}", flush=True)
-            time.sleep(1.0)
-            game.send("REFOCUS")
-            game.expect("GAME refocused")
-            info = helper.expect("APP READY", also=("APP NOT-READY",))
+            try:
+                info = helper.expect("APP READY", limit=5.0, also=("APP NOT-READY",))
+                print(f"[{mode}] armed when listed, no focus change", flush=True)
+            except RuntimeError:
+                print(f"[{mode}] NOT armed 5 s after listing: moving the focus away and back",
+                      flush=True)
+                game.send("REFOCUS")
+                game.expect("GAME refocused")
+                info = helper.expect("APP READY", also=("APP NOT-READY",))
             fwd = info.split("fwd=")[1].split()[0]
             left = info.split("left=")[1].split()[0]
         elif mode == "grabber":
