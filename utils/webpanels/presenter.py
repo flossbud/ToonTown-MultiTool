@@ -43,7 +43,7 @@ from utils.webpanels.focus import FocusPolicy, pick_focus_policy
 from utils.webpanels.panels import is_instance, key_of
 from utils.webpanels.sites import site, site_of, slot_of
 from utils.webpanels.window import (BORDER, PAGE_PAD, POP_INSET, POP_TITLE_H,
-                                    DockedCard, PoppedWindow, address_line)
+                                    DockedCard, PoppedWindow, address_line, is_back_key)
 
 _stamped = False
 _HOOKED = "ttmt_web_panels_hooked"     # a page whose urlChanged we follow
@@ -134,6 +134,7 @@ class WebPanelsPresenter(QObject):
         panels.raise_requested.connect(self._raise)
         panels.options_changed.connect(self._sync_watch)
         panels.strips_updated.connect(self._strips_updated)
+        panels.nav_changed.connect(self._address_changed)
         self._stamp(popped_mode)
         for key in panels.keys():
             self._sync(key)
@@ -212,15 +213,18 @@ class WebPanelsPresenter(QObject):
         view = self._panels.page_view(key)
         page = self._page(key)
         address = address_line(self._panels.page_url(key))
+        back = self._panels.can_go_back(key)
         hosts = []
         for d in self._docked.values():
             if d.key == key:
                 hosts.append(d.card.host)
                 d.card.set_address(address)
+                d.card.set_back(back)
         win = self._popped.get(key)
         if win is not None:
             hosts.append(win.host)
             win.set_address(address)
+            win.set_back(back)
             win.set_can_dock(self._panels.can_dock(key))
         for host in hosts:
             host.set_view(view)
@@ -253,15 +257,19 @@ class WebPanelsPresenter(QObject):
         return page
 
     def _address_changed(self, key: str) -> None:
+        """The page moved: its address, and where Back would take it."""
         if self._closed:
             return
         address = address_line(self._panels.page_url(key))
+        back = self._panels.can_go_back(key)
         for d in self._docked.values():
             if d.key == key:
                 d.card.set_address(address)
+                d.card.set_back(back)
         win = self._popped.get(key)
         if win is not None:
             win.set_address(address)
+            win.set_back(back)
 
     def _park_page(self, page) -> None:
         """A page no window shows waits, hidden, in a holder that is never
@@ -295,6 +303,7 @@ class WebPanelsPresenter(QObject):
         self._docked[strip] = d
         panels = self._panels
         card.pop_out_clicked.connect(lambda k=key: panels.pop_out(k))
+        card.back_clicked.connect(lambda k=key: panels.go_back(k))
         card.browser_clicked.connect(lambda k=key: panels.open_in_browser(k))
         card.close_clicked.connect(lambda k=key: panels.close_window(k))
         card.resize_dragged.connect(lambda w, h, s=strip: self._resize_docked(s, w, h))
@@ -535,7 +544,10 @@ class WebPanelsPresenter(QObject):
 
     def eventFilter(self, obj, event) -> bool:
         """A docked window's native window: a press inside takes the
-        keyboard; Esc closes it, before the page sees the key."""
+        keyboard; Esc closes it and Back's key (Alt+Left, Cmd+[) goes back,
+        before the page sees the key. Keys are taken here, not by a
+        shortcut: a docked window may hold the keyboard without being Qt's
+        active window (utils/webpanels/focus.py)."""
         kind = event.type()
         if kind not in (QEvent.MouseButtonPress, QEvent.KeyPress):
             return False
@@ -547,6 +559,9 @@ class WebPanelsPresenter(QObject):
             self._focus.take(d.surface)
         elif event.key() == Qt.Key_Escape and not event.isAutoRepeat():
             self._panels.close_window(d.key)
+            return True
+        elif is_back_key(event):
+            self._panels.go_back(d.key)
             return True
         return False
 
@@ -565,6 +580,7 @@ class WebPanelsPresenter(QObject):
         win.setGeometry(self._popped_geometry(key, st, win))
         panels = self._panels
         win.dock_clicked.connect(lambda k=key: panels.dock(k))
+        win.back_clicked.connect(lambda k=key: panels.go_back(k))
         win.browser_clicked.connect(lambda k=key: panels.open_in_browser(k))
         win.close_requested.connect(lambda k=key: panels.close_window(k))
         win.geometry_settled.connect(lambda k=key: self._save_geometry(k))

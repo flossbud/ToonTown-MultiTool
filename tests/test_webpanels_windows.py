@@ -3,6 +3,7 @@ and its page-area cards, the popped-out window, the focus rules per
 platform, and the presenter that keeps them in step with the controller,
 on real strips."""
 import os
+import sys
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -30,7 +31,7 @@ from utils.webpanels.panels import FakeWebPanels, WebPanels
 from utils.webpanels.presenter import WebPanelsPresenter, create_presenter
 from utils.webpanels.sites import site
 from utils.webpanels.window import (CardView, DockedCard, ElidedLabel, LoadingBar,
-                                    PoppedWindow, address_line)
+                                    PoppedWindow, address_line, back_key_for)
 
 WIDS = ["101", "102", "103", "104"]      # 103 is Moe, the Corporate Clash toon
 MAGENTA = QColor(255, 0, 255)
@@ -141,16 +142,21 @@ def test_the_docked_card_is_the_panel_size_plus_its_header_and_padding(qapp):
     assert card.page_size() == (720, 320)
 
 
-def test_the_header_runs_emblem_name_address_then_three_buttons(qapp):
+def test_the_header_runs_emblem_name_address_then_back_and_three_buttons(qapp):
     card = DockedCard(site("ttrtracker"))
     c = card.card_rect()
-    xs = [w.geometry().x() for w in (card.emblem, card.name, card.address,
-                                     card.pop_button, card.browser_button, card.close_button)]
+    buttons = (card.back_button, card.pop_button, card.browser_button, card.close_button)
+    xs = [w.geometry().x() for w in (card.emblem, card.name, card.address) + buttons]
     assert xs == sorted(xs)
+    assert {b.geometry().size().toTuple() for b in buttons} == {(24, 24)}
+    assert {b.geometry().y() for b in buttons} == {card.pop_button.geometry().y()}
+    assert card.pop_button.geometry().x() - card.back_button.geometry().right() - 1 == 7
+    assert card.address.geometry().right() < card.back_button.geometry().x()
     assert card.close_button.geometry().right() + 1 == int(c.right() - 2 - 5)
     assert card.address.full_text() == "ttrtracker.com"
-    assert [b.toolTip() for b in (card.pop_button, card.browser_button, card.close_button)] == [
-        "Pop out to its own window", "Open in browser", "Close (Esc)"]
+    assert [b.toolTip() for b in buttons] == [
+        "Back", "Pop out to its own window", "Open in browser", "Close (Esc)"]
+    assert not card.back_button.isEnabled()                 # nowhere to go yet
     assert card.grip.geometry().bottomRight() == QPoint(int(c.right() - 2 - 1) - 1,
                                                         int(c.bottom() - 2 - 1) - 1)
 
@@ -233,6 +239,10 @@ def test_the_popped_window_title_bar_and_its_controls(qapp):
     assert win.windowFlags() & Qt.FramelessWindowHint
     assert t.dock.toolTip() == "Dock back under the strip" and t.dock.text() == "Dock"
     assert t.address.full_text() == "toonhq.org/groups"
+    # Back: first in the button group, the size of Open in browser, off.
+    order = [t.layout().indexOf(x) for x in (t.address, t.back, t.dock, t.browser)]
+    assert order == sorted(order) and order[1] == order[0] + 1
+    assert t.back.size() == t.browser.size() and not t.back.isEnabled()
     win.set_can_dock(False)
     assert not t.dock.isEnabled()
     assert win.page_size_for(368, 500) == QSize(368 + 10, 500 + 38 + 10)
@@ -705,6 +715,100 @@ def test_the_header_buttons(world, monkeypatch):
     settle()
     assert w.web.state(HQ1).presentation == S.WINDOW and w.pres.docked("102") is None
     assert w.pres.popped(HQ1).title.address.full_text() == "toonhq.org/invasions"
+
+
+GROUPS = "https://toonhq.org/groups/"
+GOOGLE = "https://accounts.google.com/o/oauth2/v2/auth?client_id=toonhq"
+BACK_KEY, BACK_MODS = back_key_for(sys.platform)
+
+
+def test_back_in_a_docked_window_follows_its_page(world):
+    w = world()
+    d = open_docked(w)
+    back, page = d.card.back_button, w.web.page_widget(HQ1)
+    assert not back.isEnabled()
+    page.set_path("/invasions/")
+    assert back.isEnabled() and back.toolTip() == "Back"
+    QTest.mouseClick(back, Qt.LeftButton)
+    settle()
+    assert page.url().toString() == GROUPS and d.card.address.full_text() == "toonhq.org/groups"
+    assert not back.isEnabled()
+    # A sign-in page that replaced the history: Back still reaches ToonHQ.
+    page.navigate(GOOGLE, replace=True)
+    assert back.isEnabled() and back.toolTip() == back.accessibleName() == "Back to ToonHQ"
+    QTest.mouseClick(back, Qt.LeftButton)
+    settle()
+    assert page.url().toString() == GROUPS
+    assert w.web.docked_all() == [(HQ1, "102")]              # and it stays open
+
+
+def test_the_windows_follow_the_engines_word_that_the_page_moved(world, monkeypatch):
+    """The real engine says so a turn after the page's address changes (its
+    history has the new entry by then) and when a load ends: nav_changed,
+    not only the page's own urlChanged."""
+    w = world()
+    d = open_docked(w)
+    w.web.pop_out("toonhq@0")
+    settle()
+    win = w.pres.popped("toonhq@0")
+    assert not d.card.back_button.isEnabled() and not win.title.back.isEnabled()
+    monkeypatch.setattr(w.web, "_history_can_go_back", lambda key: True)
+    w.web.nav_changed.emit(HQ1)
+    assert d.card.back_button.isEnabled() and not win.title.back.isEnabled()
+    w.web.nav_changed.emit("toonhq@0")
+    assert win.title.back.isEnabled()
+
+
+def test_the_mouses_back_button_and_backs_key_in_a_docked_window(world):
+    w = world()
+    d = open_docked(w)
+    handle, page = d.surface.windowHandle(), w.web.page_widget(HQ1)
+
+    def press(button, spot):
+        QTest.mousePress(handle, button, Qt.NoModifier, spot)
+        QTest.mouseRelease(handle, button, Qt.NoModifier, spot)
+        settle()
+
+    page.set_path("/invasions/")
+    press(Qt.BackButton, d.card.name.mapTo(d.surface, QPoint(3, 3)))   # the header
+    assert page.url().toString().endswith("/invasions/")
+    press(Qt.BackButton, page.mapTo(d.surface, QPoint(40, 40)))        # the page
+    assert page.url().toString() == GROUPS
+    page.set_path("/invasions/")
+    page.field.setFocus()
+    QTest.keyClick(handle, BACK_KEY, BACK_MODS)
+    settle()
+    assert page.url().toString() == GROUPS
+    assert w.web.docked_all() == [(HQ1, "102")]
+
+
+def test_back_in_a_popped_window_by_its_button_the_mouse_and_the_key(world):
+    w = world()
+    key = "toonhq@0"
+    w.web.pop_out(key)
+    settle()
+    win = w.pres.popped(key)
+    back, page = win.title.back, w.web.page_widget(key)
+    assert win.host.page() is page and not back.isEnabled()
+    page.set_path("/invasions/")
+    assert back.isEnabled() and back.focusPolicy() == Qt.NoFocus   # the page keeps Tab
+    QTest.mouseClick(back, Qt.LeftButton)
+    settle()
+    assert page.url().toString() == GROUPS and not back.isEnabled()
+    page.navigate(GOOGLE, replace=True)
+    assert back.toolTip() == "Back to ToonHQ"
+    spot = page.mapTo(win, QPoint(40, 40))
+    QTest.mousePress(win.windowHandle(), Qt.BackButton, Qt.NoModifier, spot)
+    QTest.mouseRelease(win.windowHandle(), Qt.BackButton, Qt.NoModifier, spot)
+    settle()
+    assert page.url().toString() == GROUPS
+    page.set_path("/invasions/")
+    win.activateWindow()
+    assert QTest.qWaitForWindowActive(win)
+    page.field.setFocus()                    # in the page, as a press there leaves it
+    QTest.keyClick(win.windowHandle(), BACK_KEY, BACK_MODS)
+    settle()
+    assert page.url().toString() == GROUPS
 
 
 def test_escape_in_the_window_closes_it_and_gives_the_keyboard_back(world):

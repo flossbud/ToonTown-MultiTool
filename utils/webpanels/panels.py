@@ -32,6 +32,12 @@ reports available(), and supplies exactly this (key = an instance key):
   page_widget(key)         the page's widget, or None
   page_url(key)            the address the page is on
   _game_port_changed(key)  optional: game_port(key) has a new answer
+  _history_can_go_back(key), _history_back(key), _load_start(key)
+                           for Back (can_go_back / go_back): the page's own
+                           history, and loading the site's start page in it;
+                           an engine reports a move with _nav(key) and where
+                           a load of the start page ended with
+                           _landed_at_start(key, url)
 
 and may ask game_port(key): the Companion App port of the game on that
 instance's strip (None while unknown), so a page that reads the game sees
@@ -58,6 +64,11 @@ from utils.webpanels.sites import (SITES, SITE_IDS, TTRTRACKER, instance_key,
 ENGINE_ENV = "TTMT_WEB_PANELS"          # 0: no web panels at all
 FAKE_ENV = "TTMT_WEB_PANELS_FAKE"
 PORT_POLL_MS = 2000
+
+# Where Back takes a page (WebPanels.can_go_back): one step back in its own
+# history, or the site's start page when it has no history but is off it.
+BACK_HISTORY = "history"
+BACK_START = "start"
 
 
 class Strip(NamedTuple):
@@ -94,6 +105,16 @@ def is_instance(key) -> bool:
     return isinstance(key, str) and is_site(site_of(key))
 
 
+def same_page(a: str, b: str) -> bool:
+    """Two addresses name the same page: the same host (any case) and path,
+    whatever the query, the fragment or a trailing slash."""
+    if not a or not b:
+        return False
+    ua, ub = QUrl(a), QUrl(b)
+    return (ua.host().lower() == ub.host().lower()
+            and ua.path().rstrip("/") == ub.path().rstrip("/"))
+
+
 def _ttr_port_map() -> dict[str, int]:
     """Window id -> Companion App port, from utils/ttr_api.py's map. It is
     built from the system's listening sockets and the games' process ids,
@@ -122,6 +143,7 @@ class WebPanels(QObject):
     options_changed = Signal()     # preload or close-on-click-away was switched
     raise_requested = Signal(str)  # instance key: bring its popped-out window forward
     strips_updated = Signal()      # strips came or went (where Dock can go, toon names)
+    nav_changed = Signal(str)      # instance key: its page moved (address, can_go_back)
 
     ENGINE = "none"
     # The site fields this controller writes to settings.json, and whether it
@@ -151,6 +173,9 @@ class WebPanels(QObject):
         self._port_timer: QTimer | None = None
         self._started = False
         self._closed = False
+        # Where each instance's last load of its site's start page ended (a
+        # site may redirect it): that page counts as the start for Back.
+        self._start_landing: dict[str, str] = {}
 
     # -- what it is ---------------------------------------------------------
 
@@ -253,6 +278,66 @@ class WebPanels(QObject):
         """The address the page is on (the address line, Open in browser)."""
         sid = site_of(key)
         return site(sid).start_url if is_site(sid) else ""
+
+    # -- Back ------------------------------------------------------------------
+
+    def can_go_back(self, key: str) -> str:
+        """Where the page's Back control takes it: BACK_HISTORY (one step
+        back in the page's own history), BACK_START (no history to go back
+        through, but the page is off the site's start page, so Back loads
+        it: a sign-in page that replaced the history is never a dead end),
+        or "" when neither applies (the control is disabled)."""
+        if self._closed or not self.available() or not is_instance(key):
+            return ""
+        key = key_of(key)
+        st = self.state(key)
+        if not st.connected or st.load == S.UNLOADED:
+            return ""
+        try:
+            if self._history_can_go_back(key):
+                return BACK_HISTORY
+            url = self.page_url(key)
+        except Exception as exc:  # noqa: BLE001 - a page going away
+            print(f"[WebPanels] back {key}: cannot read the page: {exc!r}")
+            return ""
+        return "" if self.at_start(key, url) else BACK_START
+
+    def go_back(self, key: str) -> str:
+        """Do what can_go_back says; returns what it did ("" for nothing)."""
+        kind = self.can_go_back(key)
+        if kind == BACK_HISTORY:
+            self._history_back(key_of(key))
+        elif kind == BACK_START:
+            self._load_start(key_of(key))
+        if kind:
+            print(f"[WebPanels] back {key_of(key)}: {kind}", flush=True)
+        return kind
+
+    def at_start(self, key: str, url: str) -> bool:
+        """`url` is the site's start page (or where its last load of the
+        start page ended). An empty address is a page not loaded yet."""
+        if not url:
+            return True
+        start = site(site_of(key)).start_url
+        return same_page(url, start) or same_page(url, self._start_landing.get(key_of(key), ""))
+
+    def _nav(self, key: str) -> None:
+        """An engine's page moved (or finished loading)."""
+        if not self._closed:
+            self.nav_changed.emit(key_of(key))
+
+    def _landed_at_start(self, key: str, url: str) -> None:
+        if url:
+            self._start_landing[key_of(key)] = url
+
+    def _history_can_go_back(self, key: str) -> bool:
+        return False
+
+    def _history_back(self, key: str) -> None:
+        pass
+
+    def _load_start(self, key: str) -> None:
+        pass
 
     # -- what the base tells an engine ---------------------------------------
 
@@ -882,6 +967,7 @@ class FakeWebPanels(WebPanels):
                 return None
             from utils.webpanels.fake_page import FakePage
             page = FakePage(site(site_of(key)), instance=self.toon_label(key))
+            page.urlChanged.connect(lambda _url, k=key: self._nav(k))
             self._pages[key] = page
         return page
 
@@ -890,6 +976,21 @@ class FakeWebPanels(WebPanels):
         if page is not None:
             return page.url().toString()
         return super().page_url(key)
+
+    def _history_can_go_back(self, key: str) -> bool:
+        page = self._pages.get(key_of(key))
+        return bool(page is not None and page.can_go_back())
+
+    def _history_back(self, key: str) -> None:
+        page = self._pages.get(key_of(key))
+        if page is not None:
+            page.back()
+
+    def _load_start(self, key: str) -> None:
+        page = self._pages.get(key_of(key))
+        if page is not None:
+            page.load_start()
+            self._landed_at_start(key, page.url().toString())
 
     def _delete_page(self, key: str) -> None:
         page = self._pages.pop(key, None)

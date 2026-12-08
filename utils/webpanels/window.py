@@ -2,21 +2,29 @@
 
 DockedCard is what the docked window shows: the strip card recipe in brand
 blue (as the home panel), with a caret at the emblem, a header (emblem,
-name, address, Pop out / Open in browser / Close), the page area and a
-resize grip. PoppedWindow is the popped-out window on the app's frameless
+name, address, Back / Pop out / Open in browser / Close), the page area and
+a resize grip. PoppedWindow is the popped-out window on the app's frameless
 shell. Both hold a PageHost: the site's page (the engine's widget) or one
 of MultiTool's cards in its place (Connect, Loading, Can't load, Allow in
 game).
+
+Back is on every surface that shows a site's page (these two and the extras
+setup step): BackButton in the header, the mouse's Back button over the page
+area (PageHost.back_requested) and BACK_KEYS. What it does is the
+controller's (WebPanels.can_go_back / go_back).
 
 Nothing here decides anything: utils/webpanels/presenter.py places these,
 feeds them state and forwards their buttons to the controller.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import (QAbstractAnimation, QPoint, QPointF, QRect, QRectF,
-                            QSize, Qt, QTimer, QUrl, QVariantAnimation, Signal)
-from PySide6.QtGui import (QBrush, QColor, QFontMetrics, QIcon, QPainter,
-                           QPainterPath, QPen, QPixmap, QPolygonF)
+import sys
+
+from PySide6.QtCore import (QAbstractAnimation, QEvent, QKeyCombination, QPoint, QPointF,
+                            QRect, QRectF, QSize, Qt, QTimer, QUrl, QVariantAnimation,
+                            Signal)
+from PySide6.QtGui import (QBrush, QColor, QFontMetrics, QIcon, QKeySequence, QPainter,
+                           QPainterPath, QPen, QPixmap, QPolygonF, QShortcut)
 from PySide6.QtWidgets import (QAbstractButton, QHBoxLayout, QLabel,
                                QSizePolicy, QStackedLayout, QVBoxLayout, QWidget)
 
@@ -26,6 +34,7 @@ from utils.strips import paint, tokens
 from utils.strips.tokens import dk, lt, tr
 from utils.webpanels import glyphs as G
 from utils.webpanels import state as S
+from utils.widgets.native_window_filter import filter_native_window
 from utils.widgets.window_chrome import WindowChromeController
 
 BLUE = tokens.BRAND_BLUE
@@ -182,6 +191,115 @@ class IconButton(QAbstractButton):
             p.drawRoundedRect(QRectF(self.rect()), 6.0, 6.0)
         colour = "#ffffff" if (self._hover or self.isDown()) else self._colour
         G.paint(p, QRectF(5.5, 5.5, 13.0, 13.0), self._paths, colour)
+        p.end()
+
+
+def back_key_for(platform: str):
+    """Back's key and modifiers: Alt+Left, Cmd+[ on macOS (where Qt's
+    Control is the Command key)."""
+    if platform == "darwin":
+        return Qt.Key_BracketLeft, Qt.ControlModifier
+    return Qt.Key_Left, Qt.AltModifier
+
+
+_BACK_KEY, _BACK_MODS = back_key_for(sys.platform)
+BACK_KEYS = QKeySequence(QKeyCombination(_BACK_MODS, _BACK_KEY))
+
+
+def is_back_key(event) -> bool:
+    """A press of Back's key (not a held key repeating)."""
+    if event.type() != QEvent.KeyPress or event.isAutoRepeat():
+        return False
+    mods = event.modifiers() & ~Qt.KeypadModifier
+    return event.key() == _BACK_KEY and mods == _BACK_MODS
+
+
+def is_back_button(event) -> bool:
+    """A press, release or double-click of the mouse's Back button."""
+    return (event.type() in (QEvent.MouseButtonPress, QEvent.MouseButtonRelease,
+                             QEvent.MouseButtonDblClick)
+            and event.button() == Qt.BackButton)
+
+
+def back_tip(kind: str, site_name: str) -> str:
+    """What Back says: "Back" for a step back in the page's history, "Back
+    to ToonHQ" when it loads the site's start page."""
+    return f"Back to {site_name}" if kind == "start" else "Back"
+
+
+class BackButton(IconButton):
+    """Back, a left arrow: 24 px among a window header's icon buttons, 28 px
+    in the extras setup step's address row. `kind` is the controller's
+    can_go_back: "" disables it (dimmed, no hover, out of the Tab chain).
+    With `tab_stop`, Tab reaches it while enabled (a click still leaves the
+    keyboard where it was) and Space or Enter presses it. The windows' headers
+    pass tab_stop=False, as their other buttons are: a window that comes up
+    hands its keyboard to its first Tab stop, which would then be Back and
+    not the page (Space would go back instead of scrolling); BACK_KEYS is
+    the keyboard's way there."""
+
+    def __init__(self, site_name: str, size: int = 24, colour: str = ADDRESS,
+                 tab_stop: bool = True, parent=None) -> None:
+        super().__init__(G.BACK, "Back", colour, parent)
+        self._site_name = site_name
+        self._tab_stop = bool(tab_stop)
+        self._kind = ""
+        self.setFixedSize(size, size)
+        self._apply()
+
+    def kind(self) -> str:
+        return self._kind
+
+    def set_kind(self, kind: str) -> None:
+        kind = kind or ""
+        if kind != self._kind:
+            self._kind = kind
+            self._apply()
+
+    def _apply(self) -> None:
+        on = bool(self._kind)
+        self.setEnabled(on)
+        self.setFocusPolicy(Qt.TabFocus if on and self._tab_stop else Qt.NoFocus)
+        self.setCursor(Qt.PointingHandCursor if on else Qt.ArrowCursor)
+        tip = back_tip(self._kind, self._site_name)
+        self.setToolTip(tip)
+        self.setAccessibleName(tip)
+        self.update()
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter) and self.isEnabled():
+            self.click()
+            return
+        super().keyPressEvent(event)
+
+    def focusInEvent(self, event) -> None:
+        super().focusInEvent(event)
+        self.update()
+
+    def focusOutEvent(self, event) -> None:
+        super().focusOutEvent(event)
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        on = self.isEnabled()
+        lit = on and (self._hover or self.isDown())
+        size = float(self.width())
+        if not on:
+            p.setOpacity(0.45)
+        if lit:
+            p.setPen(Qt.NoPen)
+            p.setBrush(tokens.rgba(255, 255, 255, 0.12))
+            p.drawRoundedRect(QRectF(self.rect()), 6.0, 6.0)
+        if on and self.hasFocus():
+            p.setPen(QPen(QColor(RING), 1.5))
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(QRectF(self.rect()).adjusted(0.75, 0.75, -0.75, -0.75), 6.0, 6.0)
+        glyph = round(size * 13.0 / 24.0)
+        inset = (size - glyph) / 2.0
+        G.paint(p, QRectF(inset, inset, glyph, glyph), self._paths,
+                "#ffffff" if lit else self._colour)
         p.end()
 
 
@@ -413,11 +531,13 @@ class PageHost(QWidget):
     not_now_clicked = Signal()
     retry_clicked = Signal()
     browser_clicked = Signal()
+    back_requested = Signal()       # the mouse's Back button over the page area
 
     def __init__(self, site, neon: bool = True, parent=None) -> None:
         super().__init__(parent)
         self.site = site
         self._neon = bool(neon)
+        self._watched = None            # the top-level whose native window we watch
         self._stack = QStackedLayout(self)
         self._stack.setContentsMargins(0, 0, 0, 0)
         self._cards: dict[str, CardView] = {}
@@ -486,6 +606,34 @@ class PageHost(QWidget):
             self._stack.removeWidget(page)
         self._show_current()
         return page
+
+    # -- the mouse's Back button ---------------------------------------------
+    # QtWebEngine takes every press inside its view and does nothing with
+    # this button, so no widget of ours sees it there. Its window's native
+    # window does, first (utils/widgets/native_window_filter.py): never an
+    # application filter, nothing on the view's own widgets.
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        top = self.window()
+        if top is not self._watched and top is not self:
+            self._watched = top
+            filter_native_window(top, self, owner=self)
+
+    def eventFilter(self, obj, event) -> bool:
+        if not is_back_button(event) or not self.isVisible():
+            return False
+        try:
+            if obj is not self.window().windowHandle():
+                return False
+            inside = self.rect().contains(self.mapFromGlobal(event.globalPosition().toPoint()))
+        except RuntimeError:
+            return False
+        if not inside:
+            return False
+        if event.type() == QEvent.MouseButtonPress:
+            self.back_requested.emit()
+        return True
 
     def _show_current(self) -> None:
         if self._view == S.V_LIVE or not self._view:
@@ -568,6 +716,7 @@ class DockedCard(QWidget):
     pop_out_clicked = Signal()
     browser_clicked = Signal()
     close_clicked = Signal()
+    back_clicked = Signal()             # its Back button, or the mouse's over the page
     resize_dragged = Signal(int, int)   # the size asked for: width, page height
     resize_released = Signal()
 
@@ -591,13 +740,16 @@ class DockedCard(QWidget):
         self.name = _label(site.name, 12.5, 700, "#ffffff", self)
         self.address = ElidedLabel(10, ADDRESS, self)
         self.address.set_full_text(address_line(site.start_url))
+        self.back_button = BackButton(site.name, tab_stop=False, parent=self)
         self.pop_button = IconButton(G.POP, "Pop out to its own window", parent=self)
         self.browser_button = IconButton(G.GLOBE, "Open in browser", parent=self)
         self.close_button = IconButton(G.X, "Close (Esc)", parent=self)
+        self.back_button.clicked.connect(self.back_clicked)
         self.pop_button.clicked.connect(self.pop_out_clicked)
         self.browser_button.clicked.connect(self.browser_clicked)
         self.close_button.clicked.connect(self.close_clicked)
         self.host = PageHost(site, self._style.is_neon, self)
+        self.host.back_requested.connect(self.back_clicked)
         self.grip = Grip(self)
         self.grip.dragged.connect(self._grip_dragged)
         self.grip.released.connect(self._grip_released)
@@ -662,6 +814,10 @@ class DockedCard(QWidget):
     def set_address(self, text: str) -> None:
         self.address.set_full_text(text)
 
+    def set_back(self, kind: str) -> None:
+        """Where Back would take the page (WebPanels.can_go_back)."""
+        self.back_button.set_kind(kind)
+
     # -- geometry ------------------------------------------------------------
 
     def _radius(self) -> float:
@@ -692,7 +848,7 @@ class DockedCard(QWidget):
         self.name.setGeometry(int(x), int(round(cy - 9)), name_w, 18)
         x += name_w + 7
         right = c.right() - BORDER - 5.0
-        buttons = (self.close_button, self.browser_button, self.pop_button)
+        buttons = (self.close_button, self.browser_button, self.pop_button, self.back_button)
         for button in buttons:
             right -= 24
             button.move(int(round(right)), int(round(cy - 12)))
@@ -806,7 +962,7 @@ class DockPill(QAbstractButton):
 
 class PopTitleBar(QWidget):
     """Height 38, padding 0 12 0 10, 1 px #363636 under it, gap 7: emblem,
-    name, address, Dock, Open in browser, then the window controls."""
+    name, address, Back, Dock, Open in browser, then the window controls."""
 
     CONTROLS_W = 3 * 22 + 2 * 8        # the app's traffic-light cluster
 
@@ -821,11 +977,13 @@ class PopTitleBar(QWidget):
         self.name = _label(site.name, 12.5, 700, "#ffffff", self)
         self.address = ElidedLabel(10, "#888888", self)
         self.address.set_full_text(address_line(site.start_url))
+        self.back = BackButton(site.name, tab_stop=False, parent=self)
         self.dock = DockPill(self)
         self.browser = IconButton(G.GLOBE, "Open in browser", parent=self)
         lay.addWidget(self.emblem)
         lay.addWidget(self.name)
         lay.addWidget(self.address, 1)
+        lay.addWidget(self.back)
         lay.addWidget(self.dock)
         lay.addWidget(self.browser)
         if controls:
@@ -844,6 +1002,7 @@ class PoppedWindow(QWidget):
 
     dock_clicked = Signal()
     browser_clicked = Signal()
+    back_clicked = Signal()         # Back: its button, the mouse's, or BACK_KEYS
     close_requested = Signal()
     geometry_settled = Signal()     # moved or resized, then still for a moment
 
@@ -876,6 +1035,13 @@ class PoppedWindow(QWidget):
         self.setMinimumSize(S.PANEL_SIZE_MIN[0], S.PANEL_SIZE_MIN[1] // 2 + POP_TITLE_H)
         self.title.dock.clicked.connect(self.dock_clicked)
         self.title.browser.clicked.connect(self.browser_clicked)
+        self.title.back.clicked.connect(self.back_clicked)
+        self.host.back_requested.connect(self.back_clicked)
+        # Anywhere in this window, the page included (QtWebEngine leaves
+        # Alt+Left and Cmd+[ to the shortcut).
+        self.back_keys = QShortcut(BACK_KEYS, self)
+        self.back_keys.setContext(Qt.WindowShortcut)
+        self.back_keys.activated.connect(self.back_clicked)
         self._settle = QTimer(self)
         self._settle.setSingleShot(True)
         self._settle.setInterval(self.SETTLE_MS)
@@ -901,6 +1067,10 @@ class PoppedWindow(QWidget):
 
     def set_address(self, text: str) -> None:
         self.title.address.set_full_text(text)
+
+    def set_back(self, kind: str) -> None:
+        """Where Back would take the page (WebPanels.can_go_back)."""
+        self.title.back.set_kind(kind)
 
     def set_can_dock(self, can: bool) -> None:
         self.title.dock.setEnabled(bool(can))
