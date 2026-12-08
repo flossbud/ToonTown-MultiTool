@@ -12,16 +12,40 @@ def test_card_dim_overlay_module_gone():
         importlib.import_module("tabs.multitoon._card_dim_overlay")
 
 
-def test_no_references_remain():
-    # git grep only searches tracked files. Exclude THIS test file so its own
-    # search-term argument below does not self-match after it is committed.
+def _source_files(root):
+    """The repo's tracked files: git ls-files in a checkout; in a copy made by
+    git archive (no .git, which is how the suite runs from a clean copy)
+    every file there is a tracked one, so walk it."""
     import subprocess
-    result = subprocess.run(
-        ["git", "grep", "-nI", "CardDimOverlay", "--",
-         ":(exclude)tests/test_no_card_dim_overlay.py"],
-        capture_output=True, text=True,
-    )
-    # git grep: 0 = matches found, 1 = none. Anything else (e.g. not a repo)
-    # would otherwise give a false green, so fail loudly on it.
-    assert result.returncode in (0, 1), f"git grep failed: {result.stderr}"
-    assert result.stdout.strip() == "", f"stray overlay refs:\n{result.stdout}"
+    probe = subprocess.run(["git", "-C", root, "ls-files", "-z"],
+                           capture_output=True, text=True)
+    if probe.returncode == 0:
+        return [os.path.join(root, f) for f in probe.stdout.split("\0") if f]
+    files = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames
+                       if d not in (".git", "__pycache__", ".pytest_cache")]
+        files.extend(os.path.join(dirpath, f) for f in filenames)
+    return files
+
+
+def test_no_references_remain():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    this = os.path.abspath(__file__)
+    files = _source_files(root)
+    assert any(f.endswith(os.path.join("tabs", "multitoon", "_tab.py")) for f in files), \
+        "the search must see the source tree"
+    hits = []
+    for path in files:
+        if os.path.abspath(path) == this or not os.path.isfile(path):
+            continue
+        try:
+            with open(path, "rb") as f:
+                data = f.read()
+        except OSError:
+            continue
+        if b"\0" in data[:4096]:
+            continue    # binary, as git grep -I skips it
+        if b"CardDimOverlay" in data:
+            hits.append(os.path.relpath(path, root))
+    assert hits == [], f"stray overlay refs: {hits}"
