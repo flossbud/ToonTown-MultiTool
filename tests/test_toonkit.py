@@ -2547,3 +2547,66 @@ def test_kit_pieces_keep_their_own_paint_under_the_apps_stylesheet(qapp):
         host.close()
     finally:
         qapp.setStyleSheet(before)
+
+
+# ── cross-fade (the window changing theme) ───────────────────────────────
+def _coloured(qapp, colour):
+    w = _host(qapp, 300, 200)
+    w.setStyleSheet(f"background: {colour};")
+    w.setAutoFillBackground(True)
+    qapp.processEvents()
+    return w
+
+
+def test_a_cross_fade_lays_the_old_picture_over_the_change_and_fades_it(qapp, monkeypatch):
+    monkeypatch.setattr(app_motion, "_TEST_DURATION_SCALE", 1.0)
+    w = _coloured(qapp, "#ff0000")
+    changed = []
+    assert tk.fx.cross_fade(w, T.MS_THEME, lambda: (changed.append(1),
+                                                    w.setStyleSheet("background: #0000ff;")))
+    assert changed == [1]
+    layer = tk.fx.fade_layer(w)
+    assert layer is not None and layer.geometry() == w.rect()
+    pm = layer.picture()
+    assert pm.devicePixelRatio() == w.devicePixelRatioF()       # sharp at any scale
+    assert QColor(pm.toImage().pixel(10, 10)) == QColor("#ff0000")   # from before the change
+    assert layer.testAttribute(Qt.WA_TransparentForMouseEvents)
+    assert layer.focusPolicy() == Qt.NoFocus
+    assert layer.opacity() == 1.0
+    QTest.qWait(T.MS_THEME // 2)
+    assert 0.0 < layer.opacity() < 1.0
+    QTest.qWait(T.MS_THEME)
+    assert tk.fx.fade_layer(w) is None
+    w.close()
+
+
+def test_a_second_cross_fade_goes_on_from_what_is_on_screen(qapp, monkeypatch):
+    monkeypatch.setattr(app_motion, "_TEST_DURATION_SCALE", 1.0)
+    w = _coloured(qapp, "#ff0000")
+    tk.fx.cross_fade(w, T.MS_THEME, lambda: w.setStyleSheet("background: #0000ff;"))
+    first = tk.fx.fade_layer(w)
+    QTest.qWait(T.MS_THEME // 2)
+    tk.fx.cross_fade(w, T.MS_THEME, lambda: w.setStyleSheet("background: #00ff00;"))
+    second = tk.fx.fade_layer(w)
+    assert second is not None and second is not first
+    blend = QColor(second.picture().toImage().pixel(10, 10))
+    assert blend.red() > 0 and blend.blue() > 0                 # the half-done fade, as seen
+    QTest.qWait(T.MS_THEME + 80)
+    assert tk.fx.fade_layer(w) is None
+    assert sum(1 for c in w.children() if type(c).__name__ == "_FadeLayer"
+               and shiboken6.isValid(c) and c.isVisible()) == 0
+    w.close()
+
+
+def test_no_cross_fade_under_reduced_motion_or_off_screen(qapp, monkeypatch):
+    monkeypatch.setattr(app_motion, "_TEST_DURATION_SCALE", 1.0)
+    monkeypatch.setattr(app_motion, "is_reduced", lambda: True)
+    w = _coloured(qapp, "#ff0000")
+    changed = []
+    assert not tk.fx.cross_fade(w, T.MS_THEME, lambda: changed.append(1))
+    assert changed == [1] and tk.fx.fade_layer(w) is None
+    monkeypatch.setattr(app_motion, "is_reduced", lambda: False)
+    w.hide()
+    assert not tk.fx.cross_fade(w, T.MS_THEME, lambda: changed.append(2))
+    assert changed == [1, 2] and tk.fx.fade_layer(w) is None
+    w.close()

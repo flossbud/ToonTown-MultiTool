@@ -895,3 +895,52 @@ def test_closing_the_window_quits_the_app(isolated, qapp):
     assert isolated == [1]                      # the recorded quit requests
     assert win._shutdown_complete is True
     _dispose(win, qapp)
+
+
+def test_a_theme_change_cross_fades_the_whole_window(window, qapp, monkeypatch):
+    """Settings > App > Appearance, with a popup up: the window's picture
+    from before the change (the open sheet and the popup in it) fades out
+    over the new theme. The popup keeps the focus and its keys stay under
+    the pointer; under reduced motion the change is at once."""
+    import utils.motion as app_motion
+    from PySide6.QtTest import QTest
+    from utils import toonkit as tk
+    monkeypatch.setattr(app_motion, "_TEST_DURATION_SCALE", 1.0)
+    monkeypatch.setattr(app_motion, "is_reduced", lambda: True)  # the sheet lands at once
+    window.open_sheet(SHEET_SETTINGS)
+    qapp.processEvents()
+    host = window.toon_popup_host
+    card = tk.PopupCard("Something", "x", [tk.PopupKey("OK", "ok", default=True)])
+    answers = []
+    assert host.open(card, answers.append)
+    qapp.processEvents()
+    focused = qapp.focusWidget()
+    sheet_mid = window.toon_sheet_host.geometry().center()
+    before = window.container.grab().toImage()
+
+    monkeypatch.setattr(app_motion, "is_reduced", lambda: False)
+    dark = not window._is_dark()
+    window.settings_manager.set("theme", "dark" if dark else "light")
+    assert window._is_dark() is dark
+    layer = tk.fx.fade_layer(window.container)
+    assert layer is not None and layer.geometry() == window.container.rect()
+    picture = layer.picture().toImage()
+    assert picture.size() == before.size()
+    ratio = layer.picture().devicePixelRatio()
+    assert ratio == window.container.devicePixelRatioF()
+    at = lambda img, p: img.pixelColor(int(p.x() * ratio), int(p.y() * ratio))  # noqa: E731
+    assert at(picture, sheet_mid) == at(before, sheet_mid)        # the sheet, as it was
+    assert qapp.focusWidget() is focused                          # nothing took the focus
+    key = card.key("ok")
+    hit = window.container.childAt(key.mapTo(window.container, key.rect().center()))
+    assert hit is key or key.isAncestorOf(hit)                    # the fade is not in the way
+    QTest.qWait(tk.T.MS_THEME + 80)
+    assert tk.fx.fade_layer(window.container) is None
+    key.click()
+    QTest.qWait(tk.T.MS_POPUP_OUT + 80)                           # the card leaving
+    assert answers == ["ok"]
+
+    monkeypatch.setattr(app_motion, "is_reduced", lambda: True)
+    window.settings_manager.set("theme", "light" if dark else "dark")
+    assert window._is_dark() is not dark
+    assert tk.fx.fade_layer(window.container) is None
