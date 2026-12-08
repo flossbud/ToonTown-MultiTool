@@ -215,7 +215,7 @@ def test_without_a_keyring_the_switch_is_off_and_says_why(qapp, still):
         s.editor()
         assert not s.sheet.save_switch.isEnabled() and not s.sheet.save_switch.isChecked()
         assert s.sheet.panel().foot_text() == m.KEYRING_UNAVAILABLE
-        assert not s.sheet.forget_key.isVisibleTo(s.sheet.editor())
+        assert not s.sheet.forget_key.isVisibleTo(s.sheet.panel())
     finally:
         _dispose(s, qapp)
 
@@ -312,9 +312,12 @@ def test_forget_password_asks_in_the_foot_first(stage):
     sheet = stage.sheet
     sheet.open_account("t1")
     editor = stage.editor()
-    assert sheet.forget_key.isVisibleTo(editor)
+    panel = sheet.panel()
+    assert sheet.forget_key in panel.foot_widgets()
+    assert sheet.forget_key.isVisibleTo(panel)
     QTest.mouseClick(sheet.forget_key, Qt.LeftButton)
-    assert sheet.panel().foot_text() == at.FORGET_ASK
+    assert panel.foot_text() == at.FORGET_ASK
+    assert not sheet.forget_key.isVisibleTo(panel)          # its confirm in its place
     assert sheet.keep_key.isVisibleTo(sheet.panel()) and sheet.forget_yes.isVisibleTo(
         sheet.panel())
     QTest.mouseClick(sheet.keep_key, Qt.LeftButton)
@@ -322,7 +325,21 @@ def test_forget_password_asks_in_the_foot_first(stage):
     QTest.mouseClick(sheet.forget_key, Qt.LeftButton)
     QTest.mouseClick(sheet.forget_yes, Qt.LeftButton)
     assert stage.calls("forget_login") == [("forget_login", "t1")]
-    assert not sheet.forget_key.isVisibleTo(editor)
+    assert not sheet.forget_key.isVisibleTo(panel)
+
+
+def test_a_saved_password_does_not_move_the_password_field(stage):
+    """Forget password is in the foot: the field sits where it does with
+    or without a saved password (the Designer's 07 note)."""
+    sheet = stage.sheet
+    sheet.open_account("t1")                                  # saved
+    editor = stage.editor()
+    saved_y = editor.password.geometry().y()
+    assert sheet.forget_key.isVisibleTo(sheet.panel())
+    QTest.mouseClick(sheet.forget_key, Qt.LeftButton)
+    QTest.mouseClick(sheet.forget_yes, Qt.LeftButton)
+    assert not sheet.forget_key.isVisibleTo(sheet.panel())
+    assert editor.password.geometry().y() == saved_y
 
 
 def test_remove_asks_then_removes(stage, monkeypatch):

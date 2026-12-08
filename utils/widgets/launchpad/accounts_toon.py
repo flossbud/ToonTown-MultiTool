@@ -93,7 +93,6 @@ CAPTION_PX = 10.5
 CAPTION_H = 13
 CAPTION_GAP = 5
 ERROR_PX = 11.5
-FORGET_ROW_H = 31                   # the password's caption line, with Forget on its right
 TOON_PICK = 44
 TOON_PICK_GAP = 8
 # .k-new, .s-note, .a-empty
@@ -493,8 +492,6 @@ class AccountEditor(tk.ToonWidget):
         self.eye = self.password.set_trailing("eye", "Show password")
         self.eye.setAccessibleName("Show password")
         self.eye.clicked.connect(self.toggle_eye)
-        self.forget_key = tk.SoftKey(FORGET, size="jump", parent=self)
-        self.forget_key.hide()
         self.picks: list[_ToonPick] = []
         self._toons_note = ""
 
@@ -508,13 +505,8 @@ class AccountEditor(tk.ToonWidget):
         self.eye.set_tooltip(word)
         self.eye.setAccessibleName(word)
 
-    def set_forget_visible(self, visible: bool) -> None:
-        if visible != self.forget_key.isVisibleTo(self):
-            self.forget_key.setVisible(bool(visible))
-            self._changed()
-
     def _pw_caption_h(self) -> int:
-        return FORGET_ROW_H if not self.forget_key.isHidden() else CAPTION_H
+        return CAPTION_H
 
     def password_shown(self) -> bool:
         return self.password.echoMode() == self.password.EchoMode.Normal
@@ -605,8 +597,6 @@ class AccountEditor(tk.ToonWidget):
         self.label.setGeometry(0, top, col, FIELD_H)
         self.username.setGeometry(w - col, top, col, FIELD_H)
         y = top + FIELD_H + (4 + 15 if self.username_error else 0)
-        hint = self.forget_key.sizeHint()
-        self.forget_key.setGeometry(w - hint.width(), y + FIELD_GAP_Y, hint.width(), hint.height())
         top = y + FIELD_GAP_Y + self._pw_caption_h() + CAPTION_GAP
         self.password.setGeometry(0, top, w, FIELD_H)
         y = top + FIELD_H + (4 + 15 if self.password_error else 0)
@@ -1157,7 +1147,9 @@ class ToonAccountsSheet(tk.SheetFrame):
         self.save_switch.setAccessibleName(SAVE_PASSWORD)
         self.save_switch.toggled.connect(lambda _on: self._refresh_foot())
         self.save_box = _SwitchBox(SAVE_PASSWORD, self.save_switch, is_dark=self._dark)
-        self.forget_key = editor.forget_key
+        # Forget password lives in the foot with its confirm, so the
+        # password field sits where it does whether one is saved or not.
+        self.forget_key = tk.SoftKey(FORGET, size="sheet", is_dark=self._dark)
         self.forget_key.clicked.connect(self._ask_forget)
         self.keep_key = tk.SoftKey("Keep it", size="sheet", is_dark=self._dark)
         self.keep_key.clicked.connect(lambda: self._set_confirm_forget(False))
@@ -1169,7 +1161,7 @@ class ToonAccountsSheet(tk.SheetFrame):
         self.done_key.clicked.connect(lambda: self.close_editor())
         self.launch_key = tk.SoftKey("Launch", tone="play", size="sheet", is_dark=self._dark)
         self.launch_key.clicked.connect(self._launch)
-        for widget in (self.save_box, self.keep_key,
+        for widget in (self.save_box, self.forget_key, self.keep_key,
                        self.forget_yes, self.cancel_key, self.done_key, self.launch_key):
             panel.add_foot_widget(widget)
         editor.label.textEdited.connect(lambda _t: self._typed())
@@ -1267,8 +1259,7 @@ class ToonAccountsSheet(tk.SheetFrame):
         if launching and keyring and not asking and self.save_switch.isChecked():
             text = FOOT_SAVED_LAUNCH
         self.save_box.setVisible(not asking)
-        editor.set_forget_visible(saved and not launching and keyring)
-        self.forget_key.setEnabled(not asking)
+        self.forget_key.setVisible(saved and not launching and keyring and not asking)
         self.keep_key.setVisible(asking)
         self.forget_yes.setVisible(asking)
         self.cancel_key.setVisible(launching and not asking)

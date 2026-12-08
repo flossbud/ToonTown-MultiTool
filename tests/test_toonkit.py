@@ -1466,6 +1466,32 @@ def test_edit_panel_lays_out_body_rule_and_foot(qapp, dark):
     host.close()
 
 
+def test_an_edit_panels_squeezed_foot_text_takes_its_own_line(qapp):
+    """Widgets that leave the text less than FOOT_TEXT_MIN beside them put
+    it on a full-width line of its own, the widgets under it on the right."""
+    from utils.toonkit import edit_panel as ep
+    host = _host(qapp)
+    panel, form, first, cancel, done = _panel(qapp, host, False)
+    host.show()
+    qapp.processEvents()
+    assert not panel.foot_stacked()
+    wide = [tk.SoftKey(f"A rather wide key {i}", size="sheet") for i in range(2)]
+    for key in wide:
+        panel.add_foot_widget(key)
+    panel.resize(476, panel.height_for(476))
+    qapp.processEvents()
+    assert panel.foot_stacked()
+    inner = 476 - 32
+    text = panel._foot_rect
+    assert (text.x(), text.width()) == (16, inner)
+    keys = [cancel, done, *wide]
+    assert all(k.y() >= text.bottom() + 1 + ep.FOOT_STACK_GAP for k in keys)
+    assert keys[-1].geometry().right() == 476 - 16 - 1
+    text_h = panel._foot_text.layout(inner)
+    foot_h = text_h + ep.FOOT_STACK_GAP + max(k.sizeHint().height() for k in keys)
+    assert panel.height_for(476) == 10 + 2 + 12 + 88 + 12 + 2 + 10 + foot_h + 12 + 2 + 3
+
+
 def test_edit_panel_pops_in_then_focuses_and_shrinks_away(qapp, monkeypatch):
     monkeypatch.setattr(app_motion, "_TEST_DURATION_SCALE", 1.0)
     host = _host(qapp)
