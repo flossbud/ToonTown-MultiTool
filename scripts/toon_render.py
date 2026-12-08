@@ -108,6 +108,7 @@ STATE_SURFACES = {
     **{k: ("shell", "settings") for k in ("11", "12", "13", "14", "15", "16", "18")},
     "17": ("shell", "settings", "logs"),
     **{k: ("shell", "launcher", "popups") for k in ("19", "20", "21", "22", "23", "40", "41")},
+    **{k: ("shell", "update") for k in ("42", "43", "44", "45")},
 }
 
 
@@ -158,6 +159,10 @@ STATES = [
     # Not in the handoff: surfaces that had no mock, drawn in its language.
     ("40", "40-popup-cc-install-picker", None),
     ("41", "41-popup-cc-compat-picker", None),
+    ("42", "42-update-offer", None),
+    ("43", "43-update-downloading", None),
+    ("44", "44-update-paused", None),
+    ("45", "45-whats-new", None),
 ]
 
 
@@ -625,6 +630,59 @@ class Stage:
                  for i, (n, src) in enumerate(names)]
         return self.capture_popup(
             lambda: popups.pick_cc_compat(self.win, tools, "/steam/2", "Proton 9.0"))
+
+    def _update_state(self, view):
+        flow = self.win.update_flow
+        flow.view = lambda: view                     # this run's flow only
+        try:
+            self.win.update_sheet.show_update()
+            self.pump(0.2)
+            return self.grab()
+        finally:
+            del flow.view
+
+    def state_42(self):
+        from utils.update_flow import SheetView
+        return self._update_state(SheetView(
+            key="offer", micro="Update \u00b7 v2.3.0 \u2192 v2.4.0",
+            headline="A new build is ready.",
+            highlights=("The whole app in the toon look", "Keysets you can drag to renumber",
+                        "ToonHQ and TTR Tracker on the strips"),
+            primary=("Update now", "update_now"), secondary=("Later", "later"),
+            link=("Skip this version", "skip"),
+            floor_label="48 MB \u00b7 installs after a restart"))
+
+    def state_43(self):
+        from utils.update_flow import SheetView
+        return self._update_state(SheetView(
+            key="dl", micro="Downloading v2.4.0", headline="Getting it ready.",
+            body="Keep playing. Nothing changes until you restart.",
+            secondary=("Hide", "later"),
+            floor_label="Downloading \u00b7 31 of 48 MB", floor_tail="64%", fraction=0.64))
+
+    def state_44(self):
+        from utils.update_flow import SheetView
+        return self._update_state(SheetView(
+            key="fail", micro="Download paused", micro_bad=True,
+            headline="Lost the connection.",
+            body="What\u2019s downloaded is kept, so it picks up where it stopped.",
+            primary=("Try again", "try_again"), secondary=("Later", "later"),
+            floor_label="Paused \u00b7 31 of 48 MB", fraction=0.64, floor_bad=True))
+
+    def state_45(self):
+        from utils import release_highlights
+        notes = release_highlights._parse({
+            "highlights": [
+                {"title": "The whole app in the toon look",
+                 "text": "Paper pages, soft keys and your own toons on every sheet."},
+                {"title": "Keysets you can drag to renumber",
+                 "text": "Grab a set by its grip. All ten actions are in the editor."},
+                {"title": "ToonHQ and TTR Tracker on the strips",
+                 "text": "Dock them beside a toon or pop them out."}],
+            "fixes": ["a"] * 7}, version="v2.4.0")
+        self.win.update_sheet.show_whats_new(notes, "https://example.invalid/notes")
+        self.pump(0.2)
+        return self.grab()
 
     def reset(self) -> None:
         """Back to the idle launcher on TTR, nothing picked, nothing

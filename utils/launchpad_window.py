@@ -298,9 +298,10 @@ class LaunchpadWindow(QMainWindow):
         self.toon_popup_host = PopupHost(self.container, is_dark=self._is_dark())
         self.toon_popup_host.set_heads(lambda: art.own_heads(self.settings_manager))
 
-        # The update sheet and What's new drop in under the header.
-        from utils.widgets.launchpad.update_sheet import UpdateSheetHost
-        self.update_sheet = UpdateSheetHost(self.container, top=HEADER_H)
+        # The update sheet and What's new: toon sheets in the centred host.
+        from utils.widgets.launchpad.update_toon import ToonUpdateSheets
+        self.update_sheet = ToonUpdateSheets(
+            self.toon_sheet_host, heads=lambda: art.own_heads(self.settings_manager))
         self.update_sheet.closed.connect(self._on_update_sheet_closed)
         self.update_sheet.open_url.connect(self._open_external_url)
 
@@ -1296,7 +1297,7 @@ class LaunchpadWindow(QMainWindow):
 
     def _on_update_chip_clicked(self) -> None:
         """An update chip toggles the sheet."""
-        from utils.widgets.launchpad.update_sheet import UPDATE
+        from utils.widgets.launchpad.update_toon import UPDATE
         if self.update_sheet.mode() == UPDATE:
             self.update_sheet.hide_sheet()
         else:
@@ -1304,12 +1305,13 @@ class LaunchpadWindow(QMainWindow):
 
     def _on_update_sheet_requested(self, show: bool) -> None:
         if show:
+            self.sheet_host.close()             # one sheet at a time
             self.update_sheet.show_update()
         else:
             self.update_sheet.hide_sheet()
 
     def _on_update_sheet_closed(self, mode: str) -> None:
-        from utils.widgets.launchpad.update_sheet import WHATS_NEW
+        from utils.widgets.launchpad.update_toon import WHATS_NEW
         if mode == WHATS_NEW and self._whats_new_notes is not None:
             # Seen: the chip keeps it one click away for the session.
             self.update_flow.mark_whats_new_seen(self._whats_new_notes)
@@ -1346,6 +1348,7 @@ class LaunchpadWindow(QMainWindow):
         if notes is None:
             return
         self._whats_new_notes = notes
+        self.sheet_host.close()                 # one sheet at a time
         self.update_sheet.show_whats_new(
             notes, f"{_RELEASES_URL}/tag/{self.update_flow.local_tag}")
 

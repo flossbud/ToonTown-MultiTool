@@ -2,7 +2,6 @@
 in the real launchpad window."""
 import json
 import os
-import time
 
 import pytest
 from PySide6.QtCore import QObject, QPoint, Qt, Signal
@@ -354,12 +353,13 @@ def test_whats_new_shows_once_for_an_updated_install(launchpad, monkeypatch):
     monkeypatch.setattr("utils.update_flow.is_first_run", lambda _sm: False)
     window._maybe_show_whats_new()
     assert window.update_sheet.mode() == "whats_new"
-    assert f"New in {tag} \u00b7 1 of 3" in window.update_sheet.texts()
-    window.update_sheet.hide_sheet()
-    deadline = time.monotonic() + 3
-    while window.update_sheet.isVisible() and time.monotonic() < deadline:
-        motion.advance(200)
-        window.update_sheet._on_tick()
+    texts = window.update_sheet.texts()
+    assert f"New in {tag}" in texts and "3 new things" in texts
+    assert all(h["title"] in texts and h["text"] in texts for h in NOTES["highlights"])
+    assert window.toon_sheet_host.current() is window.update_sheet.whats_new_frame
+    assert window.header.open_sheet() is None           # no header button is lit for it
+    window.update_sheet.whats_new_frame.primary.click()  # "Got it"
+    assert not window.update_sheet.is_open()
     assert window.settings_manager.get(WHATS_NEW_SEEN_VERSION) == tag
     assert window.header.update_chip.chip().kind == update_flow.CHIP_WHATS_NEW
     window.header.update_chip_clicked.emit()             # the chip reopens it at page 1
@@ -375,3 +375,101 @@ def test_a_first_run_is_not_shown_whats_new(launchpad, monkeypatch):
     window._maybe_show_whats_new()
     assert not window.update_sheet.is_open()
     assert window.settings_manager.get(WHATS_NEW_SEEN_VERSION) == tag
+
+
+# ── The toon sheets in the window's centred host ───────────────────────────
+
+
+def test_the_update_sheet_is_a_toon_sheet_that_follows_the_flow(launchpad, qapp):
+    from utils import toonkit as tk
+    from utils.widgets.launchpad.header import SHEET_ACCOUNTS, SHEET_SETTINGS
+    window = launchpad
+    sheets = window.update_sheet
+    window.update_checker.update_available.emit(_info_newer(window))
+    frame = sheets.update_frame
+    assert window.toon_sheet_host.current() is frame and isinstance(frame, tk.SheetFrame)
+    assert frame.title() == "Update" and frame.body.title() == "A new build is ready."
+    assert frame.view_key() == "offer" and not frame.status.is_bad()
+    view = window.update_flow.view()
+    assert frame.status.text() == view.micro and frame.meter is None    # an offer: no meter
+    assert view.floor_label in sheets.texts()
+    assert [k.text() for k in frame.actions.keys()] == ["Skip this version", "Later", "Update now"]
+    assert frame.primary.text() == "Update now"
+    seen = []
+    sheets.closed.connect(seen.append)
+    window.open_sheet(SHEET_SETTINGS)                   # another sheet takes its place
+    assert seen == ["update"] and not sheets.is_open()
+    assert window.open_sheet_name() == SHEET_SETTINGS
+    sheets.show_update()                                # and it takes Settings' place
+    assert sheets.mode() == "update" and window.open_sheet_name() is None
+    assert window.header.open_sheet() is None
+    window.open_sheet(SHEET_ACCOUNTS)                   # the slide-over closes it too
+    assert not sheets.is_open() and seen == ["update", "update"]
+    window.update_flow.sheet_requested.emit(True)
+    assert sheets.is_open() and not window.sheet_host.is_open()     # one sheet at a time
+    frame.actions.keys()[1].click()                     # Later
+    assert not sheets.is_open()
+
+
+def test_a_key_of_the_update_sheet_calls_the_flow_and_the_meter_moves(qapp):
+    from utils import toonkit as tk
+    from utils.widgets.launchpad.update_toon import ToonUpdateSheets
+    win = QWidget()
+    win.resize(852, 830)
+    host = tk.SheetHost(win, is_dark=False)
+    sheets = ToonUpdateSheets(host)
+    calls = []
+
+    class Flow(QObject):
+        changed = Signal()
+        view_now = None
+
+        def view(self):
+            return self.view_now
+
+        def update_now(self):
+            calls.append("update_now")
+
+        def later(self):
+            calls.append("later")
+
+    flow = Flow()
+    sheets.set_flow(flow)
+    sheets.show_update()                                # nothing to show: stays shut
+    assert not sheets.is_open()
+    flow.view_now = update_flow.SheetView(
+        key="offer", micro="Update \u00b7 v1 \u2192 v2", headline="A new build is ready.",
+        highlights=("One", "Two"), primary=("Update now", "update_now"),
+        secondary=("Later", "later"), floor_label="48 MB")
+    win.show()
+    sheets.show_update()
+    frame = sheets.update_frame
+    assert sheets.mode() == "update" and "One" in sheets.texts() and "In this version" in sheets.texts()
+    frame.primary.click()
+    frame.actions.keys()[0].click()
+    assert calls == ["update_now", "later"]
+    flow.view_now = update_flow.SheetView(
+        key="dl", micro="Downloading v2", headline="Getting it ready.",
+        body="Keep playing.", secondary=("Hide", "later"),
+        floor_label="Downloading \u00b7 10 of 48 MB", floor_tail="21%", fraction=0.21)
+    flow.changed.emit()
+    assert frame.view_key() == "dl" and frame.body.title() == "Getting it ready."
+    assert frame.primary is None and [k.text() for k in frame.actions.keys()] == ["Hide"]
+    meter = frame.meter
+    assert isinstance(meter, tk.Meter) and meter.fraction() == 0.21
+    flow.view_now = update_flow.SheetView(
+        key="dl", micro="Downloading v2", headline="Getting it ready.",
+        body="Keep playing.", secondary=("Hide", "later"),
+        floor_label="Downloading \u00b7 24 of 48 MB", floor_tail="50%", fraction=0.5)
+    flow.changed.emit()
+    assert frame.meter is meter and meter.fraction() == 0.5 and meter.tail() == "50%"
+    flow.view_now = update_flow.SheetView(
+        key="fail", micro="Download paused", micro_bad=True, headline="Lost the connection.",
+        primary=("Try again", "update_now"), floor_label="Paused", fraction=0.5,
+        floor_bad=True)
+    flow.changed.emit()
+    assert frame.status.is_bad() and frame.meter.is_bad() and frame.meter is not meter
+    flow.view_now = None                                # the flow has nothing left: it shuts
+    flow.changed.emit()
+    assert not sheets.is_open()
+    win.close()
