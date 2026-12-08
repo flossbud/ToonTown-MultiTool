@@ -30,7 +30,12 @@ look.register(name) / look.stamp(is_dark) is the start-up proof line.
 """
 from utils.toonkit import art, fonts, icons, look, motion, paint, popup, tokens  # noqa: F401
 from utils.toonkit import tokens as T  # noqa: F401
-from utils.toonkit.base import FocusRing, ToonWidget, mark_focus_host  # noqa: F401
+from utils.toonkit.base import (  # noqa: F401
+    FocusRing,
+    ToonWidget,
+    focus_chain_step,
+    mark_focus_host,
+)
 from utils.toonkit.drop_key import DropKey, KeyMenu  # noqa: F401
 from utils.toonkit.edit_panel import EditPanel  # noqa: F401
 from utils.toonkit.emblem import Emblem  # noqa: F401

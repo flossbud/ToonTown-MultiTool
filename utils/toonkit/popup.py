@@ -26,7 +26,7 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 from utils.toonkit import art, fonts, motion, paint
 from utils.toonkit import tokens as T
-from utils.toonkit.base import FocusRing, ToonWidget
+from utils.toonkit.base import FocusRing, ToonWidget, focus_chain_step
 from utils.toonkit.plate import Plate, Sticker
 from utils.toonkit.sheet import _Scrim
 from utils.toonkit.soft_key import SoftKey
@@ -631,7 +631,7 @@ class PopupHost(QWidget):
                 return True
         w = start
         for _ in range(2000):
-            w = w.nextInFocusChain() if forward else w.previousInFocusChain()
+            w = focus_chain_step(w, forward)
             if w is start:
                 break
             if (card.isAncestorOf(w) and w.isVisibleTo(card) and w.isEnabled()

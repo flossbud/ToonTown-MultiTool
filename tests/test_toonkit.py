@@ -6,6 +6,7 @@ import re
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
+import shiboken6
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFontInfo, QImage, QKeyEvent, QPainter
 from PySide6.QtTest import QTest
@@ -1803,6 +1804,8 @@ def test_the_scroll_thumb_outlives_a_row_deleted_after_a_focus_walk(qapp):
     host.open(frame)
     qapp.processEvents()
     assert page._thumb.isVisible()                      # the rows overflow
+    kept_bar = page.scroll_area().verticalScrollBar()   # as careless code would keep it
+    kept_view = page.scroll_area().viewport()
     keys[2].setFocus(Qt.TabFocusReason)
     for _ in range(40):                                 # round the whole chain
         host.focusNextPrevChild(True)
@@ -1813,7 +1816,28 @@ def test_the_scroll_thumb_outlives_a_row_deleted_after_a_focus_walk(qapp):
     qapp.sendPostedEvents(None, QEvent.DeferredDelete)
     qapp.processEvents()
     assert page._thumb._overflows()                     # asks the bar: no stale handle
+    # ... and the walk itself left no false ties: handles kept from before
+    # are still good, and the window is still Python's.
+    assert shiboken6.isValid(kept_bar) and shiboken6.isValid(kept_view)
+    assert shiboken6.ownedByPython(win)
     page._thumb.grab()
     page._thumb._bar.setValue(page._thumb._bar.maximum())
     assert page.scroll_area().verticalScrollBar().value() > 0
     win.close()
+
+
+def test_no_kit_code_walks_the_focus_chain_by_hand():
+    """nextInFocusChain() ties Python handles together (see
+    base.focus_chain_step, the one place allowed to call it)."""
+    import pathlib
+    root = pathlib.Path(tk.__file__).parent
+    offenders = []
+    for path in sorted(root.glob("*.py")) + sorted(
+            (root.parent / "widgets" / "launchpad").glob("*.py")):
+        text = path.read_text()
+        for word in ("nextInFocusChain(", "previousInFocusChain("):
+            n = text.count("." + word)
+            allowed = 1 if path.name == "base.py" and path.parent == root else 0
+            if n > allowed:
+                offenders.append(f"{path.name}: {word}")
+    assert not offenders, offenders
