@@ -25,6 +25,8 @@ from utils.toonkit.base import ToonWidget
 FOOT_GAP = 12                       # body to the rule; the foot's text to its widgets
 FOOT_PAD = 10                       # the rule to the foot
 FOOT_KEY_GAP = 8
+FOOT_TEXT_MIN = 200                 # narrower than this, the text takes its own line
+FOOT_STACK_GAP = 10                 # that line to the widgets under it
 
 
 class EditPanel(ToonWidget):
@@ -124,12 +126,29 @@ class EditPanel(ToonWidget):
 
     def _foot_metrics(self, inner: int) -> tuple[int, int, int]:
         """(widgets' width, text width, foot height)."""
+        keys_w, text_w, foot_h, _stacked, _text_h = self._foot_shape(inner)
+        return keys_w, text_w, foot_h
+
+    def foot_stacked(self) -> bool:
+        """True when the foot's text is on its own line over the widgets
+        (they leave it less than FOOT_TEXT_MIN beside them)."""
+        return self._foot_shape(self._inner(max(1, self.width())))[3]
+
+    def _foot_shape(self, inner: int) -> tuple[int, int, int, bool, int]:
+        """(widgets' width, text width, foot height, stacked, text height).
+        The text sits left of the widgets; when they leave it less than
+        FOOT_TEXT_MIN it takes the full width on a line of its own and the
+        widgets go under it, still on the right."""
         shown = [w for w in self._foot_widgets if not w.isHidden()]
         keys_w = sum(w.sizeHint().width() for w in shown) + FOOT_KEY_GAP * max(0, len(shown) - 1)
-        text_w = max(1, inner - keys_w - (FOOT_GAP if shown else 0))
-        text_h = self._foot_text.layout(text_w) if self._foot_text.text else 0
         keys_h = max((w.sizeHint().height() for w in shown), default=0)
-        return keys_w, text_w, max(text_h, keys_h)
+        has_text = bool(self._foot_text.text)
+        text_w = max(1, inner - keys_w - (FOOT_GAP if shown else 0))
+        if has_text and shown and text_w < FOOT_TEXT_MIN:
+            text_h = self._foot_text.layout(inner)
+            return keys_w, inner, text_h + FOOT_STACK_GAP + keys_h, True, text_h
+        text_h = self._foot_text.layout(text_w) if has_text else 0
+        return keys_w, text_w, max(text_h, keys_h), False, text_h
 
     def height_for(self, width: int) -> int:
         inner = self._inner(width)
@@ -177,13 +196,18 @@ class EditPanel(ToonWidget):
                 y += FOOT_GAP
             self._rule_y = y
             y += T.BORDER + FOOT_PAD
-            _keys_w, text_w, foot_h = self._foot_metrics(inner)
-            self._foot_rect = QRect(x, y, text_w, foot_h)
+            _keys_w, text_w, foot_h, stacked, text_h = self._foot_shape(inner)
+            if stacked:
+                self._foot_rect = QRect(x, y, text_w, text_h)
+                keys_top, keys_h = y + text_h + FOOT_STACK_GAP, foot_h - text_h - FOOT_STACK_GAP
+            else:
+                self._foot_rect = QRect(x, y, text_w, foot_h)
+                keys_top, keys_h = y, foot_h
             right = x + inner
             for widget in reversed([f for f in self._foot_widgets if not f.isHidden()]):
                 hint = widget.sizeHint()
                 right -= hint.width()
-                widget.setGeometry(QRect(right, y + (foot_h - hint.height()) // 2,
+                widget.setGeometry(QRect(right, keys_top + (keys_h - hint.height()) // 2,
                                          hint.width(), hint.height()))
                 right -= FOOT_KEY_GAP
 
