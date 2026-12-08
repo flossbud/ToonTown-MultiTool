@@ -439,6 +439,9 @@ class LaunchTab(QWidget):
         # blue sheet; the classic window keeps the look it had. Kept on the
         # tab so the view's rebuilds keep it too.
         self._toon_look = bool(toon_look)
+        # A window with its own Appearance sheet opens looks there
+        # (set_appearance_host); without one the launcher's editor does.
+        self._appearance_host = None
         self.setObjectName("launch_tab")
         self.settings_manager = settings_manager
         self.logger = logger
@@ -1612,31 +1615,58 @@ class LaunchTab(QWidget):
             account_id=account_id,
             account_name=acct.label or acct.username or "",
             game=game, rec=rec, entry=entry)
+        if self._appearance_host is not None:
+            self._appearance_host(game, draft)
+            return
         self.grandstand.open_appearance_sheet(
             game, draft, records, primary, identity_changed=identity_changed)
 
+    def set_appearance_host(self, host) -> None:
+        """`host(game, draft)` opens a look in the window's own Appearance
+        sheet (the toon window); None goes back to the launcher's editor."""
+        self._appearance_host = host
+
     def _on_appearance_save(self, game: str, draft) -> None:
-        """Appearance Save (sub-project B): the one place a look edited in
-        the launcher is written. The draft's changes are merged onto the
-        entry in the store *now*, so keys the editor does not expose, and a
-        look saved from the Multitoon tab while the sheet was open, survive.
-        Then both readers follow: this tab's cards, and through look_saved
-        the window's Multitoon slots playing that toon."""
+        """The launcher editor's Save: write, then close the editor."""
         if not self._grandstand_mounted():
             return
+        self.write_look(game, draft)
+        self.grandstand.close_sheet()
+
+    def write_look(self, game: str, draft):
+        """The one place a look edited in the launcher is written (the
+        editor's Save, and each change in the window's Appearance sheet).
+        The draft's changes are merged onto the entry in the store *now*, so
+        keys the editor does not expose, and a look saved from the Multitoon
+        tab while the sheet was open, survive. Then both readers follow:
+        this tab's cards, and through look_saved the window's Multitoon slots
+        playing that toon. Returns the entry now stored, None when there is
+        nowhere to store it."""
         if self._customizations is None or not draft.has_toon:
-            self.grandstand.close_sheet()
-            return
+            return None
         current = self._customizations.get(game, draft.toon_name)
         entry = draft.apply_to(current)
         if entry != current:
             self._customizations.set(game, draft.toon_name, entry)
-            saved_line = f"[Grandstand] appearance saved: {draft.store_key}"
-            self.log(saved_line)
-            print(saved_line, flush=True)
-            self.on_customization_changed(game)
-            self.look_saved.emit(game, draft.toon_name)
-        self.grandstand.close_sheet()
+            self._look_written(game, draft.toon_name, f"saved: {draft.store_key}")
+        return self._customizations.get(game, draft.toon_name)
+
+    def restore_look(self, game: str, toon_name: str, entry: dict) -> None:
+        """Put a toon's stored look back whole (the Appearance sheet's Undo
+        changes); an empty entry removes it."""
+        if self._customizations is None or not toon_name:
+            return
+        if self._customizations.get(game, toon_name) == (entry or {}):
+            return
+        self._customizations.set(game, toon_name, entry or {})
+        self._look_written(game, toon_name, f"restored: {game}::{toon_name}")
+
+    def _look_written(self, game: str, toon_name: str, what: str) -> None:
+        line = f"[Grandstand] appearance {what}"
+        self.log(line)
+        print(line, flush=True)
+        self.on_customization_changed(game)
+        self.look_saved.emit(game, toon_name)
 
     def _on_subject_toon_chosen(self, game: str, account_id: str,
                                 toon_name: str) -> None:

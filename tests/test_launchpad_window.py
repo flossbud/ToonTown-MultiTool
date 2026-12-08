@@ -631,7 +631,27 @@ def test_a_strips_change_colour_opens_that_toons_look(window, monkeypatch):
     window.strips.appearance_requested.emit("ttr", "Flossbud")
     assert opened == [("ttr", "Flossbud")]
     assert window.isVisible()
-    assert window.open_sheet_name() is None         # the editor is in the launcher
+    assert window.open_sheet_name() is None         # Settings gave way
+
+
+def test_a_strips_change_colour_brings_up_the_appearance_sheet(window, qapp):
+    tab = window.launch_tab
+    account = _add_account(window, "ttr", "one")
+    tab._recent_toons.record(account, "Flossbud", "ttr", dna="aa")
+    tab._render_current_view("ttr")
+    window.hide()
+    window.strips.appearance_requested.emit("ttr", "Flossbud")
+    assert window.isVisible()
+    assert window.toon_sheet_host.current() is window.appearance_sheet
+    assert window.appearance_sheet.draft().toon_name == "Flossbud"
+    window.appearance_sheet.close_key.click()
+    qapp.processEvents()
+    assert not window.toon_sheet_host.is_open() and window.open_sheet_name() is None
+
+
+def test_the_look_line_lists_appearance(window):
+    from utils.toonkit import look
+    assert "appearance" in look.surfaces()
 
 
 def test_a_look_saved_reaches_the_strips_as_well(window, monkeypatch):
@@ -720,11 +740,10 @@ def test_appearance_opens_on_the_named_toon_of_the_account_that_has_it(window):
     tab._recent_toons.record(second, "Linux", "ttr", dna="cc")     # shown: Linux
     tab._render_current_view("ttr")
     assert tab.open_appearance_for_toon("ttr", "Hector") is True
-    sheet = tab.grandstand.appearance_sheet
-    assert tab.grandstand.sheet.body() is sheet
-    draft = sheet.draft() if callable(getattr(sheet, "draft", None)) else None
-    if draft is not None:
-        assert (draft.account_id, draft.toon_name) == (second, "Hector")
+    sheet = window.appearance_sheet
+    assert window.toon_sheet_host.current() is sheet
+    draft = sheet.draft()
+    assert (draft.account_id, draft.toon_name) == (second, "Hector")
     assert tab.open_appearance_for_toon("ttr", "Nobody") is False
     assert tab.open_appearance_for_toon("ttr", "") is False
 

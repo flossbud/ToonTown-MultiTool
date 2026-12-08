@@ -320,6 +320,7 @@ class LaunchpadWindow(QMainWindow):
         self._wire_hotkeys()
         self._build_settings_sheet()
         self._build_accounts_sheet()
+        self._build_appearance_sheet()
         # Which look is running: the toon kit's faces, and every surface
         # drawn with it. A live check starts by reading this line.
         from utils.toonkit import look
@@ -828,12 +829,45 @@ class LaunchpadWindow(QMainWindow):
             self.open_sheet(None)               # back to the launcher, logging in
 
     def _open_look_from_account(self, account_id: str, game: str, toon_name: str) -> None:
-        """A toon slot's pencil: the launcher's Appearance editor on that
-        toon. Closing the editor comes back to the account's page."""
+        """A toon slot's pencil: the Appearance sheet on that toon, in the
+        Accounts sheet's place. Closing it comes back to the account's row."""
         self._return_to_account = account_id
-        self.open_sheet(None)
         if not self.launch_tab.open_appearance_for_toon(game, toon_name, account_id):
             self._return_to_account = None
+
+    # ── Appearance ─────────────────────────────────────────────────────────
+
+    def _build_appearance_sheet(self) -> None:
+        """One toon's look, in the toon host. Every route into a look opens
+        it: a card's pencil, a toon's pencil in Accounts, a strip's "Change
+        color"; the launcher's own editor stays for the classic window."""
+        from utils.widgets.launchpad.appearance_toon import (
+            LaunchTabLooks, ToonAppearanceSheet,
+        )
+        self.appearance_sheet = ToonAppearanceSheet(
+            LaunchTabLooks(self.launch_tab, self.settings_manager), is_dark=self._is_dark())
+        self.appearance_sheet.setParent(self.toon_sheet_host)
+        self.appearance_sheet.hide()
+        self.launch_tab.set_appearance_host(self._open_appearance)
+
+    def _open_appearance(self, game: str, draft) -> None:
+        """The launcher asks for a look: load it (a new visit) and show the
+        sheet, in place of whatever sheet is open."""
+        if self.extras.active():
+            print("[Extras] appearance not opened: the chooser is up")
+            self._return_to_account = None
+            return
+        self.sheet_host.close()                 # one sheet at a time
+        self.appearance_sheet.load(draft)
+        self.toon_sheet_host.open(self.appearance_sheet)
+
+    def _on_appearance_closed(self) -> None:
+        """Closed from the Accounts pencil: back to the list, that account's
+        row in view. From anywhere else: the launcher."""
+        pending, self._return_to_account = self._return_to_account, None
+        if pending is not None and self.accounts_backend.account(pending) is not None:
+            self.open_sheet(SHEET_ACCOUNTS)
+            self.accounts_sheet.reveal_account(pending)
 
     def _on_launcher_sheet_closed(self, game: str, account_id: str,
                                   toon: str, saved: bool) -> None:
@@ -972,10 +1006,17 @@ class LaunchpadWindow(QMainWindow):
 
     def _on_toon_sheet_opened(self, frame) -> None:
         self.header.set_open_sheet(self._sheet_names.get(id(frame)))
+        if frame is not getattr(self, "appearance_sheet", None):
+            # Another sheet took the look's place: closing that one does
+            # not lead back to Accounts.
+            self._return_to_account = None
 
     def _on_toon_sheet_closed(self, frame) -> None:
         if not self.sheet_host.is_open():
             self.header.set_open_sheet(None)
+        if frame is getattr(self, "appearance_sheet", None):
+            self._on_appearance_closed()
+            return
         sheet = getattr(self, "accounts_sheet", None)
         if frame is sheet and sheet is not None and sheet.launch_login_account() is not None:
             # Closing the sheet on a launch question is that account's
