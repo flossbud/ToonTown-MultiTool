@@ -6,8 +6,11 @@ focused toon, movement late and releases later still). Two rules:
 
 - the loop rests ON the queue, so a key ends the rest (it used to sleep a
   tick and only then look);
-- a release is held for X11's auto-repeat pairs only where auto-repeat
-  arrives as pairs; on macOS it is sent in the pass that reads it.
+- a release is held for auto-repeat pairs only where they can arrive: macOS
+  and Windows repeat a held key as key-downs only, so there a release is sent
+  in the pass that reads it; on X11 the key is read when its release is
+  drained: up = a real release, sent at once; down = held and cancelled by
+  its press; unknown = the 15 ms hold.
 """
 from __future__ import annotations
 
@@ -93,7 +96,9 @@ def test_legacy_timing_sleeps_the_tick_whatever_arrives(svc, monkeypatch):  # no
 @pytest.mark.parametrize("platform, hold", [
     ("darwin", 0.0),
     ("linux", InputService.AUTO_REPEAT_DEDUP_WINDOW),
-    ("win32", InputService.AUTO_REPEAT_DEDUP_WINDOW),   # unchanged until measured there
+    # Microsoft: a held key gives "a number of WM_KEYDOWN ... messages in a
+    # row", then a single WM_KEYUP; pynput's hook maps them one to one.
+    ("win32", 0.0),
 ])
 def test_a_release_is_held_only_where_auto_repeat_comes_in_pairs(svc, monkeypatch,  # noqa: F811
                                                                 platform, hold):
@@ -110,10 +115,22 @@ def test_legacy_timing_holds_a_release_on_macos_too(svc, monkeypatch):  # noqa: 
     assert "timing=legacy" in s._timing_stamp() and "release_hold=15ms" in s._timing_stamp()
 
 
-def test_the_stamp_names_the_timing_that_runs(svc, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("platform", ["darwin", "win32"])
+def test_the_stamp_names_the_timing_that_runs(svc, monkeypatch, platform):  # noqa: F811
     s, _eq, _sent = svc
-    monkeypatch.setattr(mod, "sys", types.SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(mod, "sys", types.SimpleNamespace(platform=platform))
     assert s._timing_stamp() == "[Input] timing=wake-on-key tick=5ms release_hold=0ms"
+
+
+def test_on_x11_the_stamp_says_whether_a_release_can_skip_the_hold(svc, monkeypatch):  # noqa: F811
+    s, _eq, _sent = svc
+    monkeypatch.setattr(mod, "sys", types.SimpleNamespace(platform="linux"))
+    assert s._timing_stamp() == "[Input] timing=wake-on-key tick=5ms release_hold=15ms"
+    s._xlib = _Keymap(False)
+    assert s._timing_stamp() == ("[Input] timing=wake-on-key tick=5ms "
+                                 "release_hold=15ms unless the key reads up")
+    monkeypatch.setenv("TTMT_INPUT_LEGACY_TIMING", "1")
+    assert s._timing_stamp() == "[Input] timing=legacy poll=5ms release_hold=15ms"
 
 
 def test_with_no_hold_a_release_goes_out_in_the_pass_that_reads_it(svc, monkeypatch):  # noqa: F811
@@ -147,5 +164,134 @@ def test_with_the_hold_a_release_still_waits_for_its_pair(svc, monkeypatch):  # 
         eq.put(("keydown", "w"))
         time.sleep(0.08)
         assert [c for c in sent if c[1] == "200"] == [("keydown", "200", "w")]
+    finally:
+        s.stop(wait=True)
+
+
+# ── X11: the key is read when its release is drained ────────────────────
+class _Keymap:
+    """The Xlib backend's key check, answering what the test says."""
+
+    def __init__(self, reads):
+        self.reads = reads
+        self.asked = []
+
+    def key_physically_down(self, keysym):
+        self.asked.append(keysym)
+        return self.reads
+
+    def disconnect(self):
+        pass
+
+
+@pytest.fixture
+def x11(svc, monkeypatch):  # noqa: F811
+    """The loop on X11 with a keymap to ask (the fixture's own settings pick
+    no Xlib backend, which would drop it at start)."""
+    s, eq, sent = svc
+    monkeypatch.setattr(mod, "sys", types.SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(InputService, "_apply_backend_setting", lambda self: None)
+    s._xlib = _Keymap(False)
+    return s, eq, sent, s._xlib
+
+
+def _pressed(s, eq, sent):
+    eq.put(("keydown", "w"))
+    s.start()
+    assert _wait_until(lambda: ("keydown", "200", "w") in sent)
+
+
+def test_a_release_whose_key_reads_up_goes_out_in_the_pass_that_reads_it(x11, monkeypatch):
+    """With a 5 s hold and a 0.4 s tick, the release can only be out within
+    0.2 s if it was sent in the pass that read it."""
+    s, eq, sent, keymap = x11
+    monkeypatch.setattr(InputService, "AUTO_REPEAT_DEDUP_WINDOW", 5.0)
+    monkeypatch.setattr(InputService, "LOOP_TICK", 0.4)
+    _pressed(s, eq, sent)
+    try:
+        time.sleep(0.1)
+        put_at = time.monotonic()
+        eq.put(("keyup", "w"))
+        assert _wait_until(lambda: ("keyup", "200", "w") in sent)
+        assert time.monotonic() - put_at < 0.2
+        assert keymap.asked == ["w"]
+    finally:
+        s.stop(wait=True)
+
+
+def test_a_release_whose_key_reads_down_is_held_and_its_press_cancels_it(x11):
+    """A release followed at once by a press of the same key, with the key
+    down when the release is read: an auto-repeat's two halves, and neither
+    goes out. The real release later reads up and goes out once."""
+    s, eq, sent, keymap = x11
+    _pressed(s, eq, sent)
+    try:
+        keymap.reads = True
+        eq.put(("keyup", "w"))
+        eq.put(("keydown", "w"))
+        time.sleep(0.08)
+        assert [c for c in sent if c[1] == "200"] == [("keydown", "200", "w")]
+        keymap.reads = False
+        eq.put(("keyup", "w"))
+        assert _wait_until(lambda: ("keyup", "200", "w") in sent)
+        time.sleep(0.05)
+        assert [c for c in sent if c[1] == "200"] == [
+            ("keydown", "200", "w"), ("keyup", "200", "w")]
+    finally:
+        s.stop(wait=True)
+
+
+def test_a_release_whose_key_cannot_be_read_waits_the_whole_hold(x11, monkeypatch):
+    s, eq, sent, keymap = x11
+    monkeypatch.setattr(InputService, "AUTO_REPEAT_DEDUP_WINDOW", 0.3)
+    keymap.reads = None
+    _pressed(s, eq, sent)
+    try:
+        put_at = time.monotonic()
+        eq.put(("keyup", "w"))
+        time.sleep(0.1)
+        assert ("keyup", "200", "w") not in sent
+        assert _wait_until(lambda: ("keyup", "200", "w") in sent)
+        assert time.monotonic() - put_at >= 0.28
+        assert keymap.asked == ["w"]
+    finally:
+        s.stop(wait=True)
+
+
+def test_the_key_is_read_once_per_release_not_once_per_pass(x11, monkeypatch):
+    """A release read down whose press never comes waits out the hold through
+    dozens of passes and is read once. It is then dropped as before (the key
+    was down: its real release comes as a release of its own)."""
+    s, eq, sent, keymap = x11
+    monkeypatch.setattr(InputService, "AUTO_REPEAT_DEDUP_WINDOW", 0.25)
+    keymap.reads = True
+    _pressed(s, eq, sent)
+    try:
+        eq.put(("keyup", "w"))
+        for _ in range(50):                   # wake the loop: a pass each
+            eq.put(("keydown", "x"))
+            time.sleep(0.008)
+        time.sleep(0.1)
+        assert keymap.asked == ["w"]
+        assert ("keyup", "200", "w") not in sent
+    finally:
+        s.stop(wait=True)
+
+
+def test_legacy_timing_holds_a_release_whose_key_reads_up(x11, monkeypatch):
+    """TTMT_INPUT_LEGACY_TIMING=1: the old rule, the key read only after the
+    hold."""
+    s, eq, sent, keymap = x11
+    monkeypatch.setenv("TTMT_INPUT_LEGACY_TIMING", "1")
+    monkeypatch.setattr(InputService, "AUTO_REPEAT_DEDUP_WINDOW", 0.3)
+    _pressed(s, eq, sent)
+    try:
+        put_at = time.monotonic()
+        eq.put(("keyup", "w"))
+        time.sleep(0.1)
+        assert ("keyup", "200", "w") not in sent
+        assert _wait_until(lambda: ("keyup", "200", "w") in sent)
+        assert time.monotonic() - put_at >= 0.28
+        assert keymap.asked == ["w"]
     finally:
         s.stop(wait=True)

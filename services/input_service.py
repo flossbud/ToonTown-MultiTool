@@ -87,6 +87,10 @@ def _resolve_keysym(key):
 
 
 
+# A key-up held without its key's state read when it was drained.
+_NOT_READ = object()
+
+
 class _Routing:
     """One routing decision for the focused window: the grabber command
     (("install", canonical, passthrough, route_all, route_keys), ("uninstall",)
@@ -1954,11 +1958,20 @@ class InputService(QObject):
     # 1. The loop used to sleep LOOP_TICK between passes and only then look
     #    at the queue: a press waited up to one tick (a "5 ms" sleep takes
     #    7.5 ms on macOS). It now waits ON the queue: a key ends the wait.
-    # 2. A release is held AUTO_REPEAT_DEDUP_WINDOW because X11 auto-repeat
-    #    arrives as release + press pairs. macOS repeats a held key as
-    #    key-downs only, so there the hold was 15 ms (plus a tick) added to
-    #    every release for nothing; there a release is sent in the pass
-    #    that reads it.
+    # 2. A release used to be held AUTO_REPEAT_DEDUP_WINDOW everywhere, for
+    #    X11 auto-repeat arriving as release + press pairs.
+    #    - macOS and Windows repeat a held key as key-downs only (Windows:
+    #      "a number of WM_KEYDOWN ... messages in a row", then a single
+    #      WM_KEYUP; pynput's hook maps them one to one and our filter keeps
+    #      that), so there a release goes out in the pass that reads it.
+    #    - X11: an ordinary X client gets the pairs, the XRecord stream
+    #      pynput reads carried none (measured, scripts/input_latency_x11.py).
+    #      Either way the server can answer: a key-up reaches us after the
+    #      server processed it, so XQueryKeymap reading the key UP means a
+    #      real release, sent at once; DOWN means it was pressed again (a
+    #      repeat's half), held and cancelled by its press as before. The
+    #      state is read once per key-up, when it is drained. Unknown (no
+    #      Xlib backend, a failed query) keeps the 15 ms hold.
     #
     # TTMT_INPUT_LEGACY_TIMING=1 puts both back, to measure one against the
     # other on the same build.
@@ -1969,9 +1982,17 @@ class InputService(QObject):
     def _release_hold(self) -> float:
         """How long a key-up waits for a key-down that would make it an
         auto-repeat pair. Zero where auto-repeat never arrives as pairs."""
-        if sys.platform == "darwin" and not self._legacy_timing():
+        if self._legacy_timing():
+            return self.AUTO_REPEAT_DEDUP_WINDOW
+        if sys.platform in ("darwin", "win32"):
             return 0.0
         return self.AUTO_REPEAT_DEDUP_WINDOW
+
+    def _reads_release_state(self) -> bool:
+        """Whether a key-up's key is read when the key-up is drained, so one
+        that reads up goes out at once (X11 with a keymap to ask)."""
+        return (self._release_hold() > 0 and not self._legacy_timing()
+                and getattr(self._xlib, "key_physically_down", None) is not None)
 
     def _wait_for_key(self, event_queue, timeout: float) -> None:
         """Rest until the next pass is due, or until a key arrives."""
@@ -1987,19 +2008,26 @@ class InputService(QObject):
         if self._legacy_timing():
             return (f"[Input] timing=legacy poll={self.LOOP_TICK * 1000:g}ms "
                     f"release_hold={self.AUTO_REPEAT_DEDUP_WINDOW * 1000:g}ms")
-        return (f"[Input] timing=wake-on-key tick={self.LOOP_TICK * 1000:g}ms "
-                f"release_hold={self._release_hold() * 1000:g}ms")
+        hold = f"release_hold={self._release_hold() * 1000:g}ms"
+        if self._reads_release_state():
+            hold += " unless the key reads up"
+        return f"[Input] timing=wake-on-key tick={self.LOOP_TICK * 1000:g}ms {hold}"
 
     def run(self):
         self._apply_backend_setting()
         event_queue    = self.get_event_queue()
         release_hold   = self._release_hold()
+        # Read each key-up's key when it is drained (X11): see "timing" above.
+        # Without a backend the read is None, which keeps the hold.
+        read_release   = release_hold > 0 and not self._legacy_timing()
         stamp = self._timing_stamp()
         print(stamp, flush=True)
         self.input_log.emit(stamp)
         bs_press_time  = None
         bs_last_repeat = 0.0
-        pending_keyups: dict[str, float] = {}
+        # key -> (when the key-up was drained, what its key read then, or
+        # _NOT_READ where it is read at the flush instead)
+        pending_keyups: dict[str, tuple] = {}
         cleanup_was_active = False  # edge-trigger for cleanup-branch trace
 
         if self._fsm_enabled:
@@ -2113,14 +2141,31 @@ class InputService(QObject):
                     # arrives in time, flush the keyup as a real release in the
                     # post-drain block below. The grabber does this for grabbed
                     # keys at the X level; this is the equivalent for keys that
-                    # reach InputService via pynput.
+                    # reach InputService via pynput. Where the key's state can
+                    # be read (X11), a key-up whose key already reads up is a
+                    # real release and goes out at once, never held.
                     if action == "keydown" and key in pending_keyups:
                         del pending_keyups[key]
                         if _ITRACE and key in ("Return", "Escape"):
                             _itrace("chat", f"keydown {key} DEDUPED (treated as autorepeat)")
                         continue
                     if action == "keyup":
-                        pending_keyups[key] = now
+                        if not read_release:
+                            pending_keyups[key] = (now, _NOT_READ)
+                            continue
+                        phys = self._key_phys_state(key)
+                        if _ITRACE:
+                            _itrace("flush", f"keyup key={key} phys_on_drain={phys} "
+                                             f"-> {'dispatch' if phys is False else 'hold'}")
+                        if phys is False:
+                            # The key is up: a real release. Send it now.
+                            pending_keyups.pop(key, None)
+                            if self._release_key(key, now, enabled, assignments,
+                                                 movement_keys):
+                                bs_press_time  = None
+                                bs_last_repeat = 0.0
+                            continue
+                        pending_keyups[key] = (now, phys)
                         continue
 
                     if action == "keydown":
@@ -2306,25 +2351,22 @@ class InputService(QObject):
                 # up. If it is still held (positive XQueryKeymap), it's an
                 # auto-repeat artifact — drop it; the genuine release will buffer
                 # and flush later. Unknown/non-X paths fall back to time-based.
-                for stale_key, buffered_at in list(pending_keyups.items()):
+                # A key-up whose key was read when it was drained is judged on
+                # that reading (once per key-up): it reached us after the
+                # server processed it, so "down" meant pressed again, and that
+                # press's own release comes as a key-up of its own.
+                for stale_key, (buffered_at, read) in list(pending_keyups.items()):
                     if now - buffered_at >= release_hold:
                         del pending_keyups[stale_key]
-                        _phys = self._key_phys_state(stale_key)
+                        _phys = (self._key_phys_state(stale_key) if read is _NOT_READ
+                                 else read)
                         if _ITRACE:
                             _itrace("flush", f"keyup key={stale_key} phys={_phys} "
                                              f"-> {'DROP(held)' if _phys is True else 'dispatch'}")
                         if _phys is True:
                             continue
-                        if self._fsm_enabled:
-                            # Evidence bookkeeping. buffered_at is the event
-                            # time (avoids the flush skew on tap
-                            # measurements); routing stays with the dispatch
-                            # below.
-                            self._fsm_handle_keyup(stale_key, buffered_at,
-                                                   enabled, assignments,
-                                                   movement_keys)
-                        self._release_focused_passthrough(stale_key)
-                        if self._dispatch_keyup(stale_key, enabled, assignments):
+                        if self._release_key(stale_key, buffered_at, enabled,
+                                             assignments, movement_keys):
                             bs_press_time  = None
                             bs_last_repeat = 0.0
 
@@ -2342,6 +2384,16 @@ class InputService(QObject):
                 self._wait_for_key(event_queue, self.LOOP_TICK)
         finally:
             self.release_all_keys()
+
+    def _release_key(self, key, at, enabled, assignments, movement_keys) -> bool:
+        """Send a real release on. True when it ended a routed hold (the
+        BackSpace repeat stops)."""
+        if self._fsm_enabled:
+            # Evidence bookkeeping. `at` is the event time (avoids the flush
+            # skew on tap measurements); routing stays with the dispatch below.
+            self._fsm_handle_keyup(key, at, enabled, assignments, movement_keys)
+        self._release_focused_passthrough(key)
+        return bool(self._dispatch_keyup(key, enabled, assignments))
 
     def should_send_input(self):
         active = self.window_manager.get_active_window()
