@@ -3,7 +3,10 @@ import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+import time
+
 import pytest
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QScrollBar
 
 
@@ -11,6 +14,16 @@ from PySide6.QtWidgets import QApplication, QScrollBar
 def qapp():
     app = QApplication.instance() or QApplication([])
     yield app
+
+
+def _wait_until(predicate, timeout_ms):
+    """Spin the event loop until predicate() holds. (These tests were
+    written for pytest-qt's waitUntil; pytest-qt is not a dependency of
+    this repo, so they never ran.)"""
+    deadline = time.monotonic() + timeout_ms / 1000
+    while not predicate():
+        assert time.monotonic() < deadline, f"not true within {timeout_ms} ms"
+        QTest.qWait(5)
 
 
 def test_construction_returns_qscrollbar_subclass(qapp):
@@ -84,7 +97,7 @@ def test_bar_starts_with_opacity_effect_at_zero(qapp):
     bar.deleteLater()
 
 
-def test_wake_animates_opacity_to_one(qapp, qtbot, monkeypatch):
+def test_wake_animates_opacity_to_one(qapp, monkeypatch):
     """When wake() is called, opacity should land at 1.0 within the fade-in
     duration. Use class-constant override to make the animation instant."""
     from utils.widgets.auto_hide_scrollbar import AutoHideScrollBar
@@ -97,7 +110,7 @@ def test_wake_animates_opacity_to_one(qapp, qtbot, monkeypatch):
     bar.setRange(0, 100)  # ensure scrollable
     bar.wake()
 
-    qtbot.waitUntil(lambda: bar._opacity_effect.opacity() == 1.0, timeout=200)
+    _wait_until(lambda: bar._opacity_effect.opacity() == 1.0, 200)
     bar.deleteLater()
 
 
@@ -118,7 +131,7 @@ def test_wake_is_idempotent_at_full_opacity(qapp, monkeypatch):
     bar.deleteLater()
 
 
-def test_idle_timer_fades_back_to_zero(qapp, qtbot, monkeypatch):
+def test_idle_timer_fades_back_to_zero(qapp, monkeypatch):
     from utils.widgets.auto_hide_scrollbar import AutoHideScrollBar
     import utils.motion as motion
 
@@ -130,14 +143,14 @@ def test_idle_timer_fades_back_to_zero(qapp, qtbot, monkeypatch):
     bar = AutoHideScrollBar()
     bar.setRange(0, 100)
     bar.wake()
-    qtbot.waitUntil(lambda: bar._opacity_effect.opacity() == 1.0, timeout=200)
+    _wait_until(lambda: bar._opacity_effect.opacity() == 1.0, 200)
 
     # After idle timeout fires + fade-out, opacity returns to 0.
-    qtbot.waitUntil(lambda: bar._opacity_effect.opacity() == 0.0, timeout=500)
+    _wait_until(lambda: bar._opacity_effect.opacity() == 0.0, 500)
     bar.deleteLater()
 
 
-def test_wake_restarts_idle_timer(qapp, qtbot, monkeypatch):
+def test_wake_restarts_idle_timer(qapp, monkeypatch):
     """A second wake() while we're waiting to fade-out should reset the timer
     so the bar stays visible."""
     from utils.widgets.auto_hide_scrollbar import AutoHideScrollBar
@@ -145,24 +158,25 @@ def test_wake_restarts_idle_timer(qapp, qtbot, monkeypatch):
 
     monkeypatch.setattr(AutoHideScrollBar, "_FADE_IN_MS", 1)
     monkeypatch.setattr(AutoHideScrollBar, "_FADE_OUT_MS", 1)
-    monkeypatch.setattr(AutoHideScrollBar, "_IDLE_TIMEOUT_MS", 100)
+    monkeypatch.setattr(AutoHideScrollBar, "_IDLE_TIMEOUT_MS", 400)
     monkeypatch.setattr(motion, "is_reduced", lambda: False)
 
     bar = AutoHideScrollBar()
     bar.setRange(0, 100)
     bar.wake()
-    qtbot.waitUntil(lambda: bar._opacity_effect.opacity() == 1.0, timeout=200)
+    _wait_until(lambda: bar._opacity_effect.opacity() == 1.0, 200)
 
-    # Re-wake right before the timer would have fired.
-    qtbot.wait(60)
+    # Re-wake before the timer would have fired.
+    QTest.qWait(250)
     bar.wake()
-    # The timer must have been restarted — total ~110ms wait shouldn't have
-    # triggered fade-out yet.
-    qtbot.wait(60)
+    # The timer must have been restarted: 500 ms since the first wake is
+    # past the 400 ms idle time, yet no fade-out (150 ms of slack each way
+    # for a loaded machine).
+    QTest.qWait(250)
     assert bar._opacity_effect.opacity() == 1.0
 
     # Eventually idle does fire.
-    qtbot.waitUntil(lambda: bar._opacity_effect.opacity() == 0.0, timeout=500)
+    _wait_until(lambda: bar._opacity_effect.opacity() == 0.0, 1000)
     bar.deleteLater()
 
 
@@ -201,7 +215,7 @@ def test_reduce_motion_idle_callback_is_noop(qapp, monkeypatch):
     bar.deleteLater()
 
 
-def test_value_changed_signal_wakes_the_bar(qapp, qtbot, monkeypatch):
+def test_value_changed_signal_wakes_the_bar(qapp, monkeypatch):
     from utils.widgets.auto_hide_scrollbar import AutoHideScrollBar
     import utils.motion as motion
 
@@ -215,11 +229,11 @@ def test_value_changed_signal_wakes_the_bar(qapp, qtbot, monkeypatch):
     # Programmatic scroll position change emits valueChanged.
     bar.setValue(50)
 
-    qtbot.waitUntil(lambda: bar._opacity_effect.opacity() == 1.0, timeout=200)
+    _wait_until(lambda: bar._opacity_effect.opacity() == 1.0, 200)
     bar.deleteLater()
 
 
-def test_enter_event_wakes_the_bar(qapp, qtbot, monkeypatch):
+def test_enter_event_wakes_the_bar(qapp, monkeypatch):
     from PySide6.QtCore import QEvent
     from utils.widgets.auto_hide_scrollbar import AutoHideScrollBar
     import utils.motion as motion
@@ -234,11 +248,11 @@ def test_enter_event_wakes_the_bar(qapp, qtbot, monkeypatch):
     # Synthesize an Enter event — Qt's enterEvent is the canonical hover hook.
     bar.event(QEvent(QEvent.Enter))
 
-    qtbot.waitUntil(lambda: bar._opacity_effect.opacity() == 1.0, timeout=200)
+    _wait_until(lambda: bar._opacity_effect.opacity() == 1.0, 200)
     bar.deleteLater()
 
 
-def test_attach_to_viewport_wakes_on_wheel_event(qapp, qtbot, monkeypatch):
+def test_attach_to_viewport_wakes_on_wheel_event(qapp, monkeypatch):
     from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, QCoreApplication
     from PySide6.QtGui import QWheelEvent
     from PySide6.QtWidgets import QWidget
@@ -264,12 +278,12 @@ def test_attach_to_viewport_wakes_on_wheel_event(qapp, qtbot, monkeypatch):
     )
     QCoreApplication.sendEvent(viewport, wheel)
 
-    qtbot.waitUntil(lambda: bar._opacity_effect.opacity() == 1.0, timeout=200)
+    _wait_until(lambda: bar._opacity_effect.opacity() == 1.0, 200)
     bar.deleteLater()
     viewport.deleteLater()
 
 
-def test_attach_to_viewport_wakes_on_enter(qapp, qtbot, monkeypatch):
+def test_attach_to_viewport_wakes_on_enter(qapp, monkeypatch):
     from PySide6.QtCore import QEvent, QCoreApplication
     from PySide6.QtWidgets import QWidget
     from utils.widgets.auto_hide_scrollbar import AutoHideScrollBar
@@ -285,7 +299,7 @@ def test_attach_to_viewport_wakes_on_enter(qapp, qtbot, monkeypatch):
 
     QCoreApplication.sendEvent(viewport, QEvent(QEvent.Enter))
 
-    qtbot.waitUntil(lambda: bar._opacity_effect.opacity() == 1.0, timeout=200)
+    _wait_until(lambda: bar._opacity_effect.opacity() == 1.0, 200)
     bar.deleteLater()
     viewport.deleteLater()
 
@@ -311,7 +325,7 @@ def test_install_modern_scrollbar_wires_up_scroll_area(qapp):
     area.deleteLater()
 
 
-def test_install_modern_scrollbar_wakes_on_viewport_wheel(qapp, qtbot, monkeypatch):
+def test_install_modern_scrollbar_wakes_on_viewport_wheel(qapp, monkeypatch):
     """Smoke: after install, wheeling on the viewport should wake the bar."""
     from PySide6.QtCore import QCoreApplication, QPoint, QPointF, Qt
     from PySide6.QtGui import QWheelEvent
@@ -343,7 +357,7 @@ def test_install_modern_scrollbar_wakes_on_viewport_wheel(qapp, qtbot, monkeypat
     )
     QCoreApplication.sendEvent(area.viewport(), wheel)
 
-    qtbot.waitUntil(lambda: bar._opacity_effect.opacity() == 1.0, timeout=200)
+    _wait_until(lambda: bar._opacity_effect.opacity() == 1.0, 200)
     area.deleteLater()
 
 
