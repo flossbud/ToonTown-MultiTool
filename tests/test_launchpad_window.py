@@ -62,7 +62,16 @@ def isolated(qapp, monkeypatch, tmp_path):
     # Closing the window must not quit the test run's QApplication.
     quits = []
     monkeypatch.setattr("utils.launchpad_window._quit_app", lambda: quits.append(1))
-    return quits
+    # A theme picked in the window applies to the whole app (its stylesheet,
+    # its palette): put them back, or every later test paints over #1a1a1a.
+    from utils import theme_manager
+    sheet, palette = qapp.styleSheet(), qapp.palette()
+    applied = getattr(theme_manager, "_APPLIED_THEME", None)
+    yield quits
+    if qapp.styleSheet() != sheet:
+        qapp.setStyleSheet(sheet)
+    qapp.setPalette(palette)
+    theme_manager._APPLIED_THEME = applied
 
 
 @pytest.fixture
