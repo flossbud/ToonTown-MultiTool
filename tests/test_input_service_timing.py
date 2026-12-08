@@ -253,15 +253,16 @@ def test_a_release_whose_key_cannot_be_read_waits_the_whole_hold(x11, monkeypatc
         assert ("keyup", "200", "w") not in sent
         assert _wait_until(lambda: ("keyup", "200", "w") in sent)
         assert time.monotonic() - put_at >= 0.28
-        assert keymap.asked == ["w"]
+        assert keymap.asked == ["w", "w"]      # drained, then the flush
     finally:
         s.stop(wait=True)
 
 
-def test_the_key_is_read_once_per_release_not_once_per_pass(x11, monkeypatch):
+def test_a_held_release_is_read_when_drained_and_when_the_hold_ends_only(x11, monkeypatch):
     """A release read down whose press never comes waits out the hold through
-    dozens of passes and is read once. It is then dropped as before (the key
-    was down: its real release comes as a release of its own)."""
+    dozens of passes: read when drained and once more when the hold ends,
+    never per pass. Still down then: dropped, as before (its real release
+    comes as a release of its own)."""
     s, eq, sent, keymap = x11
     monkeypatch.setattr(InputService, "AUTO_REPEAT_DEDUP_WINDOW", 0.25)
     keymap.reads = True
@@ -272,8 +273,30 @@ def test_the_key_is_read_once_per_release_not_once_per_pass(x11, monkeypatch):
             eq.put(("keydown", "x"))
             time.sleep(0.008)
         time.sleep(0.1)
-        assert keymap.asked == ["w"]
+        assert keymap.asked == ["w", "w"]
         assert ("keyup", "200", "w") not in sent
+    finally:
+        s.stop(wait=True)
+
+
+def test_a_first_reading_that_was_wrong_delays_a_release_and_never_drops_it(x11, monkeypatch):
+    """The key reads down when its release is drained (a keymap a moment
+    behind) and up when the hold ends, and no press comes: the release goes
+    out after the hold. A dropped release is a toon that keeps walking."""
+    s, eq, sent, keymap = x11
+    monkeypatch.setattr(InputService, "AUTO_REPEAT_DEDUP_WINDOW", 0.2)
+    _pressed(s, eq, sent)
+    try:
+        keymap.reads = True
+        put_at = time.monotonic()
+        eq.put(("keyup", "w"))
+        assert _wait_until(lambda: keymap.asked == ["w"])
+        keymap.reads = False
+        assert _wait_until(lambda: ("keyup", "200", "w") in sent)
+        assert time.monotonic() - put_at >= 0.18
+        assert keymap.asked == ["w", "w"]
+        assert [c for c in sent if c[1] == "200"] == [
+            ("keydown", "200", "w"), ("keyup", "200", "w")]
     finally:
         s.stop(wait=True)
 

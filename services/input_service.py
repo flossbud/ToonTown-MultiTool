@@ -87,10 +87,6 @@ def _resolve_keysym(key):
 
 
 
-# A key-up held without its key's state read when it was drained.
-_NOT_READ = object()
-
-
 class _Routing:
     """One routing decision for the focused window: the grabber command
     (("install", canonical, passthrough, route_all, route_keys), ("uninstall",)
@@ -1969,8 +1965,8 @@ class InputService(QObject):
     #      Either way the server can answer: a key-up reaches us after the
     #      server processed it, so XQueryKeymap reading the key UP means a
     #      real release, sent at once; DOWN means it was pressed again (a
-    #      repeat's half), held and cancelled by its press as before. The
-    #      state is read once per key-up, when it is drained. Unknown (no
+    #      repeat's half), held and cancelled by its press as before, and
+    #      read once more when the hold ends (never per pass). Unknown (no
     #      Xlib backend, a failed query) keeps the 15 ms hold.
     #
     # TTMT_INPUT_LEGACY_TIMING=1 puts both back, to measure one against the
@@ -2025,9 +2021,8 @@ class InputService(QObject):
         self.input_log.emit(stamp)
         bs_press_time  = None
         bs_last_repeat = 0.0
-        # key -> (when the key-up was drained, what its key read then, or
-        # _NOT_READ where it is read at the flush instead)
-        pending_keyups: dict[str, tuple] = {}
+        # key -> when its key-up was drained (held: not sent yet)
+        pending_keyups: dict[str, float] = {}
         cleanup_was_active = False  # edge-trigger for cleanup-branch trace
 
         if self._fsm_enabled:
@@ -2151,7 +2146,7 @@ class InputService(QObject):
                         continue
                     if action == "keyup":
                         if not read_release:
-                            pending_keyups[key] = (now, _NOT_READ)
+                            pending_keyups[key] = now
                             continue
                         phys = self._key_phys_state(key)
                         if _ITRACE:
@@ -2165,7 +2160,7 @@ class InputService(QObject):
                                 bs_press_time  = None
                                 bs_last_repeat = 0.0
                             continue
-                        pending_keyups[key] = (now, phys)
+                        pending_keyups[key] = now
                         continue
 
                     if action == "keydown":
@@ -2351,15 +2346,15 @@ class InputService(QObject):
                 # up. If it is still held (positive XQueryKeymap), it's an
                 # auto-repeat artifact — drop it; the genuine release will buffer
                 # and flush later. Unknown/non-X paths fall back to time-based.
-                # A key-up whose key was read when it was drained is judged on
-                # that reading (once per key-up): it reached us after the
-                # server processed it, so "down" meant pressed again, and that
-                # press's own release comes as a key-up of its own.
-                for stale_key, (buffered_at, read) in list(pending_keyups.items()):
+                # A key-up that read "down" when it was drained is read AGAIN
+                # here, as every held key-up always was: a first reading that
+                # was wrong for a moment can delay a release by the hold, it
+                # can never drop one. Dropping needs the key down at both
+                # readings, which is the rule from before the early read.
+                for stale_key, buffered_at in list(pending_keyups.items()):
                     if now - buffered_at >= release_hold:
                         del pending_keyups[stale_key]
-                        _phys = (self._key_phys_state(stale_key) if read is _NOT_READ
-                                 else read)
+                        _phys = self._key_phys_state(stale_key)
                         if _ITRACE:
                             _itrace("flush", f"keyup key={stale_key} phys={_phys} "
                                              f"-> {'DROP(held)' if _phys is True else 'dispatch'}")
