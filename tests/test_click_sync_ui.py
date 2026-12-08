@@ -110,14 +110,29 @@ def test_master_switch_reveals_buttons(multitoon_tab):
     assert all(b.isVisibleTo(b.parentWidget()) for b in tab.click_sync_buttons)
 
 
+def _styles(tab):
+    """What each click sync state looks like on the pinwheel card (c3304373
+    moved the button onto the card's toggle chips): active fills pink, armed
+    and error are the recessed chip with a pink / red ring, off is the plain
+    off chip, which a windowless slot shows disabled."""
+    from tabs.multitoon._tab import _pin_cs_chip_qss, _pin_toggle_qss
+    c, chip = tab._c(), tab._chip_colors()
+    return {
+        "active": _pin_toggle_qss(c["accent_pink"], True),
+        "armed": _pin_cs_chip_qss(c["accent_pink_border"], chip=chip),
+        "error": _pin_cs_chip_qss(c["accent_red_border"], chip=chip),
+        "off": _pin_toggle_qss(c["accent_pink"], False, chip=chip),
+    }
+
+
 def test_windowless_slot_is_disabled_not_hidden(multitoon_tab):
     tab = multitoon_tab
     tab.settings_manager.set("click_sync_enabled", True)
-    c = tab._c()
     btn = tab.click_sync_buttons[0]  # no windows in the fake WM
     assert btn.isVisibleTo(btn.parentWidget())
     assert not btn.isEnabled()
-    assert c["btn_disabled"] in btn.styleSheet()
+    assert btn.styleSheet() == _styles(tab)["off"]
+    assert "QPushButton:disabled" in btn.styleSheet()
     assert "no toon detected" in btn.toolTip()
     # A TTR window appearing re-enables the slot.
     _fill_ttr_slots(tab)
@@ -134,10 +149,9 @@ def test_geometry_paused_member_stays_clickable(multitoon_tab):
     tab.settings_manager.set("click_sync_enabled", True)
     tab.click_sync_service.slot_states_changed.emit(
         {0: "error", 1: "armed", 2: "off", 3: "off"})
-    c = tab._c()
     btn = tab.click_sync_buttons[0]
     assert btn.isEnabled()
-    assert c["accent_red"] in btn.styleSheet()
+    assert btn.styleSheet() == _styles(tab)["error"]
     assert btn.isChecked()
 
 
@@ -174,14 +188,14 @@ def test_state_styles_follow_palette(multitoon_tab):
     _fill_ttr_slots(tab)  # windowless slots render disabled, not off
     svc = tab.click_sync_service
     svc.slot_states_changed.emit({0: "armed", 1: "active", 2: "error", 3: "off"})
+    styles = _styles(tab)
+    assert len(set(styles.values())) == 4, "every state must look different"
+    for i, state in enumerate(("armed", "active", "error", "off")):
+        assert tab.click_sync_buttons[i].styleSheet() == styles[state], state
     c = tab._c()
-    s0 = tab.click_sync_buttons[0].styleSheet()
-    assert c["accent_pink_border"] in s0 and c["toon_btn_inactive_bg"] in s0
-    assert c["accent_pink"] in tab.click_sync_buttons[1].styleSheet()
-    assert c["accent_red"] in tab.click_sync_buttons[2].styleSheet()
-    s3 = tab.click_sync_buttons[3].styleSheet()
-    assert c["toon_btn_inactive_border"] in s3
-    assert c["accent_pink"] not in s3
+    assert c["accent_pink_border"] in styles["armed"]
+    assert c["accent_red_border"] in styles["error"]
+    assert c["accent_pink"] not in styles["off"]
 
 
 def test_unknown_state_resolves_off(multitoon_tab):
@@ -189,8 +203,7 @@ def test_unknown_state_resolves_off(multitoon_tab):
     _fill_ttr_slots(tab)  # windowless slots render disabled, not off
     tab.click_sync_service.slot_states_changed.emit(
         {0: "garbage", 1: "off", 2: "off", 3: "off"})
-    c = tab._c()
-    assert c["toon_btn_inactive_bg"] in tab.click_sync_buttons[0].styleSheet()
+    assert tab.click_sync_buttons[0].styleSheet() == _styles(tab)["off"]
 
 
 def test_error_icon_swaps_and_recovers(multitoon_tab):
@@ -212,16 +225,15 @@ def test_master_toggle_restores_state_styling(multitoon_tab):
     tab = multitoon_tab
     _fill_ttr_slots(tab)  # windowless slots render disabled, not off
     svc = tab.click_sync_service
-    c = tab._c()
+    styles = _styles(tab)
     svc.set_enabled(True)
     svc.toggle_slot(0)
     svc.toggle_slot(1)
-    assert c["accent_red"] in tab.click_sync_buttons[0].styleSheet()
+    assert tab.click_sync_buttons[0].styleSheet() == styles["error"]
     svc.set_enabled(False)  # emits a real all-off snapshot
-    assert c["toon_btn_inactive_bg"] in tab.click_sync_buttons[0].styleSheet()
-    assert c["accent_red"] not in tab.click_sync_buttons[0].styleSheet()
+    assert tab.click_sync_buttons[0].styleSheet() == styles["off"]
     svc.set_enabled(True)   # membership retained: states re-emit
-    assert c["accent_red"] in tab.click_sync_buttons[0].styleSheet()
+    assert tab.click_sync_buttons[0].styleSheet() == styles["error"]
 
 
 def test_theme_refresh_rebuilds_icon_cache(multitoon_tab):
