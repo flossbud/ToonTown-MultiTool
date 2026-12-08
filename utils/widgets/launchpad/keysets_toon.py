@@ -8,9 +8,11 @@ the dashed "New keyset" key and a note.
 The pencil opens the editor under its row: the Movement cross and the grid
 of the game's other actions, as tall caps. Click one (or press Enter on it)
 and press the key it should become; Esc cancels. One editor is open at a
-time. Rows are dragged by their grip to renumber; whatever changes the list
-(a drag, a new set, a delete, an editor opening) slides the rows that stay
-from where they were to where they are.
+time. A row is dragged to renumber (the kit's RowStack drag, as Accounts:
+anywhere but its keys, or at once by its grip; it follows the pointer and
+the others make room), or moved with Alt + Up / Down; whatever changes the
+list (a drag, a new set, a delete, an editor opening) slides the rows that
+stay from where they were to where they are.
 
 The rules (keyset 1 stays first and cannot be deleted, one set stays on the
 strips, conflicts, the lock while the game's own file drives keyset 1) are
@@ -23,7 +25,7 @@ from typing import Callable
 
 from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QPixmap
-from PySide6.QtWidgets import QSizePolicy, QWidget
+from PySide6.QtWidgets import QApplication, QSizePolicy, QWidget
 
 from utils import logical_actions
 from utils import toonkit as tk
@@ -55,7 +57,6 @@ EDIT_HINT = "Click a key, then press the new one. Esc cancels."
 MOVE_HEAD = "Move"
 ACTIONS_HEAD = "Jump and shortcuts"
 SHORT_LABEL = {"action": "Action"}  # under a cap; the full name is its tooltip
-DROP_LINE = 3
 
 
 def _short_label(action: str) -> str:
@@ -106,6 +107,7 @@ class KeysetRow(tk.ToonWidget):
     edit_clicked = Signal(str)
     hide_clicked = Signal(str)
     delete_clicked = Signal(str)
+    move_requested = Signal(str, int)            # Alt + Up / Down
 
     def __init__(self, view: model.SetView, is_open: bool = False, parent=None,
                  is_dark: bool | None = None):
@@ -158,6 +160,13 @@ class KeysetRow(tk.ToonWidget):
 
     def is_open(self) -> bool:
         return self.edit_key.is_on()
+
+    def keyPressEvent(self, e) -> None:
+        if e.modifiers() & Qt.AltModifier and e.key() in (Qt.Key_Up, Qt.Key_Down):
+            self.move_requested.emit(self.set_id, -1 if e.key() == Qt.Key_Up else 1)
+            e.accept()
+            return
+        super().keyPressEvent(e)
 
     def height_for(self, _width: int) -> int:
         return T.BORDER + ROW_PAD + T.H_KEY + ROW_PAD
@@ -326,15 +335,6 @@ class BindBoard(tk.ToonWidget):
         p.end()
 
 
-class _DropLine(tk.ToonWidget):
-    """Where a dragged row will land."""
-
-    def paintEvent(self, _e) -> None:
-        p = self.painter()
-        paint.fill(p, self.box(), DROP_LINE / 2.0, self.t.sel)
-        p.end()
-
-
 class GamePage(tk.Page):
     """One game's keysets."""
 
@@ -352,8 +352,6 @@ class GamePage(tk.Page):
         self.note = tk.Note(FOOTER, is_dark=self._dark)
         self._above_add = _Spacer(ADD_MARGIN[0])
         self._below_add = _Spacer(ADD_MARGIN[1])
-        self.drop_line = _DropLine(self.rows, is_dark=self._dark)
-        self.drop_line.hide()
 
     def row(self, set_id: str) -> KeysetRow | None:
         return next((r for r in self.keyset_rows if r.set_id == set_id), None)
@@ -378,7 +376,6 @@ class ToonKeysetsSheet(tk.SheetFrame):
             default_locked = lambda g, sm=settings_manager: default_set_locked(g, sm)  # noqa: E731
         self._default_locked = default_locked
         self._open: dict[str, str | None] = {g: None for g in GAMES}    # game -> set id
-        self._drag: dict | None = None
         self._leaving: dict[str, Callable[[], None]] = {}   # set id -> finish its delete
         self._own_heads: list = []
         self._built = {g: False for g in GAMES}
@@ -390,6 +387,11 @@ class ToonKeysetsSheet(tk.SheetFrame):
         for g in GAMES:
             page = GamePage(g, is_dark=self._dark)
             page.add_key.clicked.connect(self._on_add)
+            page.rows.set_draggable(
+                lambda page=page: list(page.keyset_rows),
+                lambda row: row.view.can_drag,
+                lambda row, index, g=g: self._on_drop(g, row, index),
+                lambda g=g: self._before_drag(g))
             self._pages_by_game[g] = page
             self.add_page(g, page)
         self.show_page(self._game, animate=False)
@@ -513,9 +515,7 @@ class ToonKeysetsSheet(tk.SheetFrame):
             row.edit_clicked.connect(self._on_edit)
             row.hide_clicked.connect(self._on_hide)
             row.delete_clicked.connect(self._on_delete)
-            row.grip.pressed.connect(lambda pos, sid=view.id: self._drag_start(sid, pos))
-            row.grip.moved.connect(self._drag_move)
-            row.grip.released.connect(self._drag_end)
+            row.move_requested.connect(self._on_move_key)
             stack.add(row)
             page.keyset_rows.append(row)
             if view.id == open_id:
@@ -524,7 +524,6 @@ class ToonKeysetsSheet(tk.SheetFrame):
                 stack.add(_Spacer(PANEL_MARGIN[1]))
         for widget in (page._above_add, page.add_key, page._below_add, page.note):
             stack.add(widget)
-        page.drop_line.raise_()
         first = not self._built[game]
         self._built[game] = True
         page._fit_rows()
@@ -659,57 +658,51 @@ class ToonKeysetsSheet(tk.SheetFrame):
             board.keys[action].setFocus(Qt.OtherFocusReason)
         self.bop()
 
-    # ── drag to renumber (sets 2-8) ─────────────────────────────────────
-    def _drag_start(self, set_id: str, global_pos: QPoint) -> None:
-        i = self._index(set_id)
-        if i <= 0:
-            return
+    # ── renumber (sets 2-8) ─────────────────────────────────────────────
+    def _before_drag(self, game: str) -> bool:
+        """A drag starts from closed rows: an open editor goes at once,
+        without building the rows again, so the row pressed is the row
+        dragged."""
         self._stop_listening()
+        page = self._pages_by_game[game]
+        self._open[game] = None
+        panel = page.panel
+        if panel is None:
+            return True
+        stack = page.rows
+        items = stack.items()
+        i = items.index(panel) if panel in items else -1
+        going = [w for w in items[max(0, i - 1):i + 2] if w is panel or isinstance(w, _Spacer)] \
+            if i >= 0 else [panel]
+        opened = next((r for r in page.keyset_rows if r.is_open()), None)
+        focus = QApplication.focusWidget()
+        if focus is not None and panel.isAncestorOf(focus) and opened is not None:
+            opened.edit_key.setFocus(Qt.OtherFocusReason)      # never delete the focus
+        for row in page.keyset_rows:
+            row.edit_key.set_on(False)
+        for widget in going:
+            stack.remove(widget)
+            widget.hide()
+            widget.deleteLater()
+        page.panel, page.board = None, None
+        page.done_key = page.detect_key = None
+        return True
+
+    def _on_drop(self, game: str, row: KeysetRow, index: int) -> None:
+        self._km.move_set(game, row.set_id, index)            # the rows follow through refresh
+
+    def _on_move_key(self, set_id: str, step: int) -> None:
+        """Alt + Up / Down on a row: one place, never above keyset 1."""
+        game = self._game
+        i = self._index(set_id)
+        target = i + step
+        if i <= 0 or not 1 <= target < len(self._km.get_sets(game)):
+            return
         row = self.game_page().row(set_id)
-        if row is not None:
-            row.set_dim(T.DRAG_DIM)
-        self._drag = {"id": set_id, "from": i, "to": i}
-        self._drag_move(global_pos)
-
-    def drop_index_at(self, y: int) -> int:
-        """Target index for a drop at the rows' y, for the dragged set."""
-        if self._drag is None:
-            return -1
-        page = self.game_page()
-        others = [r for r in page.keyset_rows if r.set_id != self._drag["id"]]
-        return model.drop_index([r.geometry().center().y() for r in others], y,
-                                len(page.keyset_rows))
-
-    def _drag_move(self, global_pos: QPoint) -> None:
-        if self._drag is None:
-            return
-        page = self.game_page()
-        y = page.rows.mapFromGlobal(global_pos).y()
-        to = self.drop_index_at(y)
-        self._drag["to"] = to
-        rows = page.keyset_rows
-        others = [r for r in rows if r.set_id != self._drag["id"]]
-        if to < len(others):
-            line_y = others[to].geometry().top()
-        else:
-            last = rows[-1]
-            line_y = last.geometry().bottom() + 1
-            if page.panel is not None and rows[-1].is_open():
-                line_y = page.panel.geometry().bottom() + 1 + PANEL_MARGIN[1]
-        left = others[0].x() if others else 0
-        width = others[0].width() if others else page.rows.width()
-        page.drop_line.setGeometry(left, max(0, line_y - DROP_LINE // 2), width, DROP_LINE)
-        page.drop_line.setVisible(to != self._drag["from"])
-        page.drop_line.raise_()
-
-    def _drag_end(self, _global_pos: QPoint) -> None:
-        drag, self._drag = self._drag, None
-        page = self.game_page()
-        page.drop_line.hide()
-        if drag is None:
-            return
-        row = page.row(drag["id"])
-        if row is not None:
-            row.set_dim(1.0)
-        if drag["to"] != drag["from"]:
-            self._km.move_set(self._game, drag["id"], drag["to"])
+        focus = QApplication.focusWidget()
+        which = next((name for name in ("edit_key", "hide_key", "delete_key")
+                      if row is not None and getattr(row, name) is focus), "edit_key")
+        self._km.move_set(game, set_id, target)
+        moved = self.game_page().row(set_id)
+        if moved is not None:
+            getattr(moved, which).setFocus(Qt.OtherFocusReason)
