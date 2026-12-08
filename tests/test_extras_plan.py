@@ -159,10 +159,10 @@ def test_a_kept_extra_without_a_note_says_so():
 
 def test_the_footer_names_the_real_settings_cards():
     plan = _plan(first_run=True)
-    assert P.sections(plan) == ["Features", "Game windows", "Integrations"]
+    assert P.sections(plan) == ["Features", "Games", "Sites"]
     assert P.footer_html(plan, plan.starting_values()) == (
-        "Change these any time in <b>Settings › Features</b>, <b>Game windows</b> "
-        "and <b>Integrations</b>.")
+        "Change these any time in <b>Settings › Features</b>, <b>Games</b> "
+        "and <b>Sites</b>.")
 
 
 def test_the_footer_warns_of_sign_in_for_the_sites_switched_on():

@@ -197,7 +197,7 @@ def _join(names: Sequence[str]) -> str:
 
 
 def settings_path_html(plan: Plan) -> str:
-    """'<b>Settings › Features</b>, <b>Game windows</b> and <b>Integrations</b>'"""
+    """'<b>Settings › Features</b>, <b>Games</b> and <b>Sites</b>'"""
     parts = sections(plan)
     if not parts:
         return "<b>Settings</b>"

@@ -331,7 +331,7 @@ class ReminderTile(QWidget):
 
 def path_runs(plan: Plan, lead: str, tail: str = "") -> list[tuple[str, bool]]:
     """'lead' then the Settings path(s) in bold: Settings > Features,
-    Game windows and Integrations."""
+    Games and Sites."""
     parts = P.sections(plan)
     runs = [(lead, False)]
     if not parts:
