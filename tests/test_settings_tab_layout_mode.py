@@ -36,10 +36,13 @@ def settings_manager():
 
 
 def test_every_page_is_width_capped(qapp, settings_manager):
-    from tabs.settings_tab import SettingsTab, SETTINGS_CONTENT_MAX_W
+    """Keysets is wider on purpose (its picker sits beside the list)."""
+    from tabs.settings_tab import (KEYSETS_CONTENT_MAX_W, SETTINGS_CONTENT_MAX_W,
+                                   SettingsTab)
     tab = SettingsTab(settings_manager)
     for key, page in tab.pages.items():
-        assert page.maximumWidth() == SETTINGS_CONTENT_MAX_W, key
+        cap = KEYSETS_CONTENT_MAX_W if key == "keysets" else SETTINGS_CONTENT_MAX_W
+        assert page.maximumWidth() == cap, key
 
 
 def test_every_scroll_area_centers_its_page(qapp, settings_manager):

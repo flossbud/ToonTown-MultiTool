@@ -5,7 +5,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtCore import QObject, Signal
-from PySide6.QtWidgets import QApplication, QHBoxLayout
+from PySide6.QtWidgets import QApplication
 
 
 @pytest.fixture(scope="module")
@@ -51,141 +51,64 @@ class _FakeWindowManager(QObject):
         pass
 
 
-@pytest.fixture
-def tab(qapp):
-    from tabs.multitoon_tab import MultitoonTab
-    return MultitoonTab(
-        settings_manager=_FakeSettingsManager(),
-        window_manager=_FakeWindowManager(),
-    )
+# The pinwheel (tabs/multitoon/_compact_layout.py, the Multitoon tab's only
+# layout since c3304373) holds each toon's keep-alive button and bar in one
+# pill under the toggle row. Master OFF hides the pill, master ON shows it,
+# at once: the old compact card's width animation and its ctrl_row / middle
+# layout went with that card.
+
+def _pills(tab):
+    return [cell["ka_pill"] for cell in tab._compact._card_slots]
 
 
-def test_compact_ctrl_row_contains_nested_middle_layout(tab):
-    """After build_ui, each compact card's ctrl_row should be:
-    [enable_btn, middle (HBoxLayout containing ka_group + addStretch), selector]"""
-    slot_zero = tab._compact._card_slots[0]
-    ctrl_row = slot_zero["ctrl_row"]
-
-    # ctrl_row should have 3 items: enable_btn (widget), middle (sub-layout), selector (widget)
-    assert ctrl_row.count() == 3, (
-        f"ctrl_row should have 3 items (enable, middle, selector); got {ctrl_row.count()}"
-    )
-
-    # Item 1 (middle) must be a QHBoxLayout (not a widget)
-    middle_item = ctrl_row.itemAt(1)
-    middle_layout = middle_item.layout()
-    assert isinstance(middle_layout, QHBoxLayout), (
-        f"ctrl_row item 1 should be a QHBoxLayout (middle); got {type(middle_layout)}"
-    )
-
-    # middle should have 2 items: ka_group widget + a stretch spacer
-    assert middle_layout.count() == 2, (
-        f"middle should have 2 items (ka_group, addStretch); got {middle_layout.count()}"
-    )
-    # Item 0: ka_group widget
-    assert middle_layout.itemAt(0).widget() is slot_zero["ka_group"], (
-        "middle item 0 should be ka_group"
-    )
-    # Item 1: spacer (stretch). spacerItem() returns the QSpacerItem if it's a stretch.
-    assert middle_layout.itemAt(1).spacerItem() is not None, (
-        "middle item 1 should be a stretch spacer"
-    )
+def _ka_hidden(tab):
+    return ([b.isHidden() for b in tab.keep_alive_buttons[:4]],
+            [b.isHidden() for b in tab.ka_progress_bars[:4]],
+            [p.isHidden() for p in _pills(tab)])
 
 
 def test_init_visibility_master_off_hides_ka_widgets(qapp):
-    """A fresh MultitoonTab with master OFF should have KA button + bar
-    hidden after build_ui, and ka_group stretch in middle should be 0."""
+    """Master OFF: every toon's keep-alive button and bar are hidden after
+    build_ui, and so is the pill that holds them."""
     from tabs.multitoon_tab import MultitoonTab
     sm = _FakeSettingsManager({"keep_alive_enabled": False})
     tab = MultitoonTab(settings_manager=sm, window_manager=_FakeWindowManager())
-
-    for i in range(4):
-        assert tab.keep_alive_buttons[i].isHidden() is True, (
-            f"slot {i} ka_btn should be hidden when master OFF"
-        )
-        assert tab.ka_progress_bars[i].isHidden() is True, (
-            f"slot {i} ka_bar should be hidden when master OFF"
-        )
-
-    # Compact: ka_group stretch in middle should be 0
-    for i in range(4):
-        slot = tab._compact._card_slots[i]
-        middle = slot["middle"]
-        # ka_group is at index 0 of middle
-        assert middle.stretch(0) == 0, (
-            f"slot {i} ka_group stretch should be 0 when master OFF; got {middle.stretch(0)}"
-        )
+    assert len(_pills(tab)) == 4
+    assert _ka_hidden(tab) == ([True] * 4, [True] * 4, [True] * 4)
 
 
 def test_init_visibility_master_on_shows_ka_widgets(qapp):
-    """A fresh MultitoonTab with master ON should have KA widgets visible."""
     from tabs.multitoon_tab import MultitoonTab
     sm = _FakeSettingsManager({"keep_alive_enabled": True})
     tab = MultitoonTab(settings_manager=sm, window_manager=_FakeWindowManager())
-
-    for i in range(4):
-        assert tab.keep_alive_buttons[i].isHidden() is False, (
-            f"slot {i} ka_btn should be visible when master ON"
-        )
-        assert tab.ka_progress_bars[i].isHidden() is False, (
-            f"slot {i} ka_bar should be visible when master ON"
-        )
-
-    # Compact: ka_group stretch in middle should be 1
-    for i in range(4):
-        slot = tab._compact._card_slots[i]
-        middle = slot["middle"]
-        assert middle.stretch(0) == 1, (
-            f"slot {i} ka_group stretch should be 1 when master ON; got {middle.stretch(0)}"
-        )
+    assert _ka_hidden(tab) == ([False] * 4, [False] * 4, [False] * 4)
 
 
-def test_ka_group_margins_are_symmetric(qapp):
-    """ka_group's internal content margins should be horizontally symmetric so
-    that when only chat is visible (master OFF), the frame wraps chat neatly
-    with equal padding on left and right. Asymmetric margins (e.g., 4 left, 6
-    right) leave a visible 2px gap on one side."""
+def test_the_pinwheel_snaps_keep_alive_in_and_out_in_step(qapp):
+    """No animation (a QGraphicsOpacityEffect offscreen is a known crash
+    path): each change lands at once. Off -> on -> off -> on keeps buttons,
+    bars and pills in step; a live finding once lost the controls on the
+    second "on" when only the pill was written."""
     from tabs.multitoon_tab import MultitoonTab
     sm = _FakeSettingsManager({"keep_alive_enabled": False})
     tab = MultitoonTab(settings_manager=sm, window_manager=_FakeWindowManager())
-    for i in range(4):
-        ka_group = tab._compact._card_slots[i]["ka_group"]
-        margins = ka_group.layout().contentsMargins()
-        assert margins.left() == margins.right(), (
-            f"slot {i}: ka_group horizontal margins must be symmetric "
-            f"(L={margins.left()}, R={margins.right()}); otherwise the frame "
-            f"looks asymmetric around chat in the master-OFF state"
-        )
+    for shown in (True, False, True):
+        tab._animate_keep_alive_visibility(shown)
+        hidden = not shown
+        assert _ka_hidden(tab) == ([hidden] * 4, [hidden] * 4, [hidden] * 4), shown
+    assert not getattr(tab._compact, "_ka_anims", None)
 
 
-def test_middle_stretches_are_opposites(qapp):
-    """ka_group and addStretch must have OPPOSITE stretch factors so they don't
-    split the middle layout's leftover space. When ka_group is 1 (master ON),
-    addStretch must be 0 (and vice versa). Anything else makes ka_group share
-    the row width with the spacer, shrinking it from its pre-feature size."""
+def test_the_window_layout_switch_leaves_keep_alive_as_it_is(qapp):
+    """The window's compact / full switch does nothing to the Multitoon tab
+    (the pinwheel is its layout at every size), keep-alive included."""
     from tabs.multitoon_tab import MultitoonTab
-
-    # Master ON: ka_group=1, addStretch=0 (ka_group fills middle).
-    sm_on = _FakeSettingsManager({"keep_alive_enabled": True})
-    tab_on = MultitoonTab(settings_manager=sm_on, window_manager=_FakeWindowManager())
-    for i in range(4):
-        middle = tab_on._compact._card_slots[i]["middle"]
-        assert middle.stretch(0) == 1, f"slot {i}: ka_group stretch must be 1 when ON"
-        assert middle.stretch(1) == 0, (
-            f"slot {i}: addStretch must be 0 when ON (was {middle.stretch(1)}); "
-            f"otherwise it competes with ka_group and shrinks the frame"
-        )
-
-    # Master OFF: ka_group=0, addStretch=1 (addStretch fills, ka_group is chat-only).
-    sm_off = _FakeSettingsManager({"keep_alive_enabled": False})
-    tab_off = MultitoonTab(settings_manager=sm_off, window_manager=_FakeWindowManager())
-    for i in range(4):
-        middle = tab_off._compact._card_slots[i]["middle"]
-        assert middle.stretch(0) == 0, f"slot {i}: ka_group stretch must be 0 when OFF"
-        assert middle.stretch(1) == 1, (
-            f"slot {i}: addStretch must be 1 when OFF (was {middle.stretch(1)}); "
-            f"otherwise selector won't be pinned to the right edge"
-        )
+    sm = _FakeSettingsManager({"keep_alive_enabled": True})
+    tab = MultitoonTab(settings_manager=sm, window_manager=_FakeWindowManager())
+    tab.set_layout_mode("full")
+    qapp.processEvents()
+    assert tab._mode == "compact"
+    assert _ka_hidden(tab) == ([False] * 4, [False] * 4, [False] * 4)
 
 
 def test_setting_change_does_not_alter_visibility_when_tab_hidden(qapp, monkeypatch):
@@ -335,110 +258,6 @@ def test_full_ui_animation_fades_opacity(qapp):
     assert selector.x() == pos_before, (
         f"selector x should be unchanged in Full UI animation; was {pos_before}, now {selector.x()}"
     )
-
-
-def test_compact_animation_drives_ka_group_fixed_width(qapp):
-    """Compact's animation should drive ka_group.setFixedWidth via
-    QVariantAnimation. After expand animation completes, ka_group's
-    fixed-width is cleared (set to QWIDGETSIZE_MAX) so stretch takes over."""
-    from PySide6.QtCore import QVariantAnimation
-    from tabs.multitoon_tab import MultitoonTab
-
-    sm = _FakeSettingsManager({"keep_alive_enabled": False})
-    tab = MultitoonTab(settings_manager=sm, window_manager=_FakeWindowManager())
-
-    # Trigger expand via Compact's method directly.
-    tab._compact._animate_keep_alive_visibility(True)
-    qapp.processEvents()
-
-    # During animation, _ka_anims should contain at least one QVariantAnimation
-    # (the width animation) per slot.
-    assert hasattr(tab._compact, "_ka_anims")
-    width_anims = [a for a in tab._compact._ka_anims if isinstance(a, QVariantAnimation)]
-    assert len(width_anims) >= 4, (
-        f"expected at least 4 QVariantAnimation instances (one per slot); got {len(width_anims)}"
-    )
-
-
-def test_compact_collapse_animation_hides_widgets_at_end(qapp):
-    """After a collapse animation completes (driven via processEvents),
-    ka_btn and ka_bar should be hidden, and ka_group's stretch in middle
-    should be 0."""
-    from tabs.multitoon_tab import MultitoonTab
-    import time
-
-    sm = _FakeSettingsManager({"keep_alive_enabled": True})
-    tab = MultitoonTab(settings_manager=sm, window_manager=_FakeWindowManager())
-
-    # Master OFF→trigger collapse.
-    tab._compact._animate_keep_alive_visibility(False)
-
-    # Drive event loop until all collapse animations finish (max 500 ms wall clock).
-    # Both ka_btn hidden AND stretch==0 must be satisfied (width anim finishes ~80ms
-    # after widgets hide, so we keep processing events past the hide event).
-    middle = tab._compact._card_slots[0]["middle"]
-    deadline = time.monotonic() + 0.5
-    while time.monotonic() < deadline:
-        qapp.processEvents()
-        if tab.keep_alive_buttons[0].isHidden() and middle.stretch(0) == 0:
-            break
-
-    assert tab.keep_alive_buttons[0].isHidden() is True, (
-        "ka_btn should be hidden after collapse animation completes"
-    )
-    assert tab.ka_progress_bars[0].isHidden() is True, (
-        "ka_bar should be hidden after collapse animation completes"
-    )
-    # Stretch returned to 0
-    assert middle.stretch(0) == 0
-
-
-def test_compact_animation_reversal_stops_old_animations(qapp):
-    """Calling _animate_keep_alive_visibility a second time mid-flight
-    should stop the first animations and start new ones."""
-    from tabs.multitoon_tab import MultitoonTab
-    from PySide6.QtCore import QAbstractAnimation
-
-    sm = _FakeSettingsManager({"keep_alive_enabled": False})
-    tab = MultitoonTab(settings_manager=sm, window_manager=_FakeWindowManager())
-
-    # Start expand animation.
-    tab._compact._animate_keep_alive_visibility(True)
-    qapp.processEvents()
-    first_anims = list(tab._compact._ka_anims)
-    assert len(first_anims) > 0
-
-    # Mid-flight, request collapse — first animations should be stopped.
-    tab._compact._animate_keep_alive_visibility(False)
-    qapp.processEvents()
-
-    for a in first_anims:
-        # Stopped animations have state == Stopped (which is 0 in PySide6).
-        assert a.state() == QAbstractAnimation.State.Stopped, (
-            "previous animations should be stopped after reversal"
-        )
-
-
-def test_layout_swap_cancels_in_flight_animation(qapp):
-    """Switching layouts mid-animation should cancel in-flight animations
-    and apply the target state immediately."""
-    from tabs.multitoon_tab import MultitoonTab
-    from PySide6.QtCore import QAbstractAnimation
-
-    sm = _FakeSettingsManager({"keep_alive_enabled": False})
-    tab = MultitoonTab(settings_manager=sm, window_manager=_FakeWindowManager())
-
-    # Trigger expand animation in compact.
-    tab._compact._animate_keep_alive_visibility(True)
-    qapp.processEvents()
-
-    # Mid-animation, swap to full layout.
-    tab.set_layout_mode("full")
-    qapp.processEvents()
-
-    # All compact animations should be stopped.
-    for a in tab._compact._ka_anims:
-        assert a.state() == QAbstractAnimation.State.Stopped
 
 
 def test_prewarm_calls_cancel_animations_and_reconcile(qapp, monkeypatch):

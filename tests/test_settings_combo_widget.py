@@ -436,19 +436,37 @@ def test_chat_handling_tiles_change_persists_and_emits(app, settings_manager):
         tab.deleteLater()
 
 
-def test_chat_handling_tiles_fit_compact_width(app, settings_manager):
-    """The tile grid must never demand more horizontal room than the real
-    usable panel width (~349px), so the card cannot overflow at compact
-    window sizes. Promotes the smoke probe's tab-level assertion into the
-    committed suite."""
-    from tests._settings_rows_harness import RowsUnderTest
-    tab = RowsUnderTest(settings_manager)
+def test_chat_handling_tiles_fit_the_narrowest_settings_tab(app, settings_manager):
+    """The tile grid never demands more width than the Features page gives
+    it, so the card cannot overflow: measured in the Settings tab at the
+    narrowest it goes (the window's own minimum is wider), in the font the
+    app ships and sets for every OS (DejaVu Sans, main.py). The old fixed
+    ~349 px was the panel of the retired sidebar shell; the labels' real
+    need moved with the font (Inter -> DejaVu Sans, 2026-07-08)."""
+    import os
+    from PySide6.QtGui import QFont, QFontDatabase
+    from tabs.settings_tab import SettingsTab
+    fonts = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                         "assets", "fonts")
+    for name in ("DejaVuSans.ttf", "DejaVuSans-Bold.ttf"):
+        QFontDatabase.addApplicationFont(os.path.join(fonts, name))
+    previous = app.font()
+    app.setFont(QFont("DejaVu Sans"))
+    tab = SettingsTab(settings_manager)
     try:
-        tab.resize(420, 700)
-        app.processEvents()
-        assert tab._chat_handling_tiles.minimumSizeHint().width() <= 349
+        tab.resize(1, 700)                   # a window is never narrower than its minimum
+        tab.show()
+        tab._on_category_selected("features")
+        for _ in range(3):
+            app.processEvents()
+        tiles = tab._chat_handling_tiles
+        assert tiles.isVisible()
+        assert tiles.minimumSizeHint().width() <= tiles.width(), (
+            tiles.minimumSizeHint().width(), tiles.width(), tab.width())
     finally:
+        tab.close()
         tab.deleteLater()
+        app.setFont(previous)
 
 
 def test_chat_handling_theme_pass_reaches_tiles(app, settings_manager, monkeypatch):
