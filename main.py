@@ -2718,24 +2718,21 @@ if __name__ == "__main__":
     _lock_cc_prefs_silently()
     # macOS first-run permission onboarding. Fired POST-show (so --self-check,
     # which exits before this block and never shows the window, never triggers
-    # it). Non-blocking .show() keeps the app usable; shows on first run or any
-    # later run where a required grant is still missing (nags until granted).
+    # it). Shows on first run or any later run where a required grant is
+    # still missing (nags until granted): the toon window's card, once it is
+    # up and free; the classic window's non-blocking dialog.
     if sys.platform == "darwin":
         from utils import macos_permissions as _mp
+        from utils.widgets.launchpad import popups as _popups
         _pm = _mp.PermissionManager()
-        if not settings.get("macos_permissions_onboarding_shown", False) \
-                or not _pm.all_granted():
+        if _popups.macos_permissions_due(settings, _pm):
             try:
                 import AppKit
                 _bundle_path = AppKit.NSBundle.mainBundle().bundlePath()
             except Exception:
                 _bundle_path = sys.executable
-            from utils.widgets.macos_permissions_dialog import MacOSPermissionsDialog
-            _perm_dlg = MacOSPermissionsDialog(
-                _pm, location_ok=_mp.is_install_location_ok(_bundle_path),
-                parent=window)
-            _perm_dlg.show()
-            settings.set("macos_permissions_onboarding_shown", True)
+            _popups.offer_macos_permissions(
+                window, _pm, _mp.is_install_location_ok(_bundle_path), settings)
     # Fire the multi-install picker on a 0-delay timer so Qt has finished
     # processing the show event before any modal dialog steals focus.
     def _boot_cc_pick():
