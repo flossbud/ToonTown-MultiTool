@@ -944,3 +944,146 @@ def test_a_theme_change_cross_fades_the_whole_window(window, qapp, monkeypatch):
     window.settings_manager.set("theme", "light" if dark else "dark")
     assert window._is_dark() is not dark
     assert tk.fx.fade_layer(window.container) is None
+
+
+# ── macOS: the start-up permissions question ───────────────────────────────
+
+class _Permissions:
+    """A PermissionManager stand-in: nothing asks the system."""
+    PERMS = ("accessibility", "input_monitoring")
+
+    def __init__(self, granted=False):
+        self.granted = granted
+
+    def all_granted(self):
+        return self.granted
+
+    def next_action(self, perm):
+        return "granted" if self.granted else "request"
+
+
+class _Settings(dict):
+    def set(self, key, value):
+        self[key] = value
+
+
+@pytest.fixture
+def put(monkeypatch):
+    """What the start-up question put up: the card (popups.macos_permissions)
+    or the classic dialog, recorded instead of shown."""
+    from utils.widgets import macos_permissions_dialog as old
+    from utils.widgets.launchpad import popups
+    seen = []
+    monkeypatch.setattr(popups, "macos_permissions",
+                        lambda parent, manager, location_ok, **_kw:
+                        seen.append(("card", parent, location_ok)))
+
+    class Dialog:
+        def __init__(self, manager, location_ok, parent=None):
+            seen.append(("dialog", parent, location_ok))
+
+        def show(self):
+            pass
+    monkeypatch.setattr(old, "MacOSPermissionsDialog", Dialog)
+    return seen
+
+
+def _turns(qapp, n=3):
+    for _ in range(n):
+        qapp.processEvents()
+
+
+def test_macos_permissions_are_the_card_in_the_toon_window(window, qapp, put):
+    from PySide6.QtWidgets import QDialog
+    from utils.widgets.launchpad import popups
+    settings = _Settings()
+    assert popups.offer_macos_permissions(window, _Permissions(), True, settings) == "card"
+    assert put == []                          # a turn later, not inside main's start-up
+    _turns(qapp)
+    assert put == [("card", window, True)]
+    assert settings[popups.ONBOARDING_SHOWN] is True
+    assert window.findChildren(QDialog) == []
+
+
+def test_the_real_card_goes_up_on_the_windows_popup_host(window, qapp, monkeypatch):
+    """Not a stand-in: macos_permissions builds its card on the window's host."""
+    from utils import toonkit as tk
+    from utils.widgets import macos_permissions_dialog as old
+    from utils.widgets.launchpad import popups
+    shown = []
+
+    class Probe:
+        def present(self):
+            return False
+    monkeypatch.setattr(old, "CltProbe", Probe)
+    monkeypatch.setattr(tk.PopupHost, "exec",
+                        lambda host, card, *a, **k: shown.append((host, card)) or "ok")
+    popups.offer_macos_permissions(window, _Permissions(), True, _Settings())
+    _turns(qapp)
+    assert len(shown) == 1
+    host, card = shown[0]
+    assert host is tk.popup.host_for(window)
+    assert card.title() == "macOS Permissions"
+    assert "Accessibility" in card.findChildren(tk.Row)[0].title()
+
+
+def test_the_card_waits_for_the_extras_chooser_then_a_popup_being_answered(
+        window, qapp, put, monkeypatch):
+    from utils import toonkit as tk
+    from utils.widgets.launchpad import popups
+    settings = _Settings()
+    monkeypatch.setattr(window.extras, "active", lambda: True)
+    popups.offer_macos_permissions(window, _Permissions(), False, settings)
+    _turns(qapp)
+    assert put == [] and popups.ONBOARDING_SHOWN not in settings
+    host = tk.popup.host_for(window)
+    monkeypatch.setattr(host, "is_open", lambda: True)            # another question is up
+    monkeypatch.setattr(window.extras, "active", lambda: False)
+    window.extras.finished.emit()                                # Continue went through
+    _turns(qapp)
+    assert put == []
+    monkeypatch.setattr(host, "is_open", lambda: False)
+    host.finished.emit("ok")                                     # that one answered
+    _turns(qapp)
+    assert put == [("card", window, False)]
+    assert settings[popups.ONBOARDING_SHOWN] is True
+
+
+def test_a_hidden_window_is_asked_once_it_shows(window, qapp, put):
+    from utils.widgets.launchpad import popups
+    window.hide()
+    _turns(qapp)
+    popups.offer_macos_permissions(window, _Permissions(), True, _Settings())
+    _turns(qapp)
+    assert put == []
+    window.show()
+    _turns(qapp)
+    assert put == [("card", window, True)]
+
+
+def test_it_is_due_on_the_first_run_and_while_a_grant_is_missing(window, qapp, put):
+    from utils.widgets.launchpad import popups
+    seen = _Settings({popups.ONBOARDING_SHOWN: True})
+    assert popups.offer_macos_permissions(window, _Permissions(granted=True), True, seen) == ""
+    assert popups.macos_permissions_due(_Settings(), _Permissions(granted=True))
+    assert popups.macos_permissions_due(seen, _Permissions(granted=False))
+    _turns(qapp)
+    assert put == []
+
+
+def test_the_classic_window_keeps_its_dialog(isolated, monkeypatch, qapp, put):
+    import main
+    from utils.widgets.launchpad import popups
+    monkeypatch.setenv("TTMT_NEXT_UI", "0")
+    monkeypatch.delenv("TTMT_GRANDSTAND", raising=False)
+    monkeypatch.setattr(main, "_quit_app_after_main_window_close", lambda: None)
+    win = main._main_window_class()()
+    try:
+        settings = _Settings()
+        assert popups.offer_macos_permissions(win, _Permissions(), True, settings) == "dialog"
+        _turns(qapp)
+        assert put == [("dialog", win, True)]
+        assert settings[popups.ONBOARDING_SHOWN] is True
+    finally:
+        win.shutdown()
+        win.close()

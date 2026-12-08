@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QEvent, QObject, QTimer
 from PySide6.QtWidgets import QLineEdit, QWidget
 
 from utils import toonkit as tk
@@ -489,3 +489,83 @@ def macos_permissions(parent: QWidget | None, manager, location_ok: bool, *,
         raise RuntimeError("this window shows no toon popups: check popups.can_ask() first")
     host.exec(card)
     timer.stop()
+
+
+ONBOARDING_SHOWN = "macos_permissions_onboarding_shown"
+
+
+def macos_permissions_due(settings, manager) -> bool:
+    """The start-up permissions question is due on the first run, and on any
+    later run while a grant is still missing (it nags until granted)."""
+    return not settings.get(ONBOARDING_SHOWN, False) or not manager.all_granted()
+
+
+def offer_macos_permissions(window: QWidget, manager, location_ok: bool, settings) -> str:
+    """The start-up permissions question (macOS), when due; main calls it
+    after the window is shown. A window with toon popups asks it as the
+    card, a turn later and only while the window is up: after the extras
+    chooser and its setup steps, and behind any popup being answered
+    (when_free). The classic window shows its dialog, not blocking, as
+    before. ONBOARDING_SHOWN is set when the question is put. Returns
+    "card" (asked or waiting to be), "dialog", or "" (not due)."""
+    if not macos_permissions_due(settings, manager):
+        return ""
+    if not can_ask(window):
+        from utils.widgets.macos_permissions_dialog import MacOSPermissionsDialog
+        dialog = MacOSPermissionsDialog(manager, location_ok=location_ok, parent=window)
+        dialog.show()
+        settings.set(ONBOARDING_SHOWN, True)
+        print("[Permissions] start-up question: the dialog (classic window)", flush=True)
+        return "dialog"
+
+    def ask() -> None:
+        if not window.isVisible():          # hidden or closing meanwhile: wait
+            _once_shown(window, soon)
+            return
+        settings.set(ONBOARDING_SHOWN, True)
+        print("[Permissions] start-up question: the card", flush=True)
+        macos_permissions(window, manager, location_ok)
+
+    def when_up() -> None:
+        if not window.isVisible():
+            _once_shown(window, soon)
+            return
+        extras = getattr(window, "extras", None)
+        if extras is not None and extras.active():
+            def after() -> None:
+                extras.finished.disconnect(after)
+                soon()
+            extras.finished.connect(after)
+            return
+        when_free(window, ask)
+
+    def soon() -> None:
+        QTimer.singleShot(0, window, when_up)
+
+    _once_shown(window, soon)
+    return "card"
+
+
+class _ShownOnce(QObject):
+    """Runs `fn` the first time `widget` is shown, then goes (a filter on
+    that widget alone, never on the application)."""
+
+    def __init__(self, widget: QWidget, fn) -> None:
+        super().__init__(widget)
+        self._fn = fn
+        widget.installEventFilter(self)
+
+    def eventFilter(self, obj, event) -> bool:
+        if event.type() == QEvent.Show and self._fn is not None:
+            fn, self._fn = self._fn, None
+            obj.removeEventFilter(self)
+            self.deleteLater()
+            fn()
+        return False
+
+
+def _once_shown(widget: QWidget, fn) -> None:
+    if widget.isVisible():
+        fn()
+    else:
+        _ShownOnce(widget, fn)
