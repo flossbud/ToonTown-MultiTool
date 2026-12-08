@@ -1087,3 +1087,26 @@ def test_the_classic_window_keeps_its_dialog(isolated, monkeypatch, qapp, put):
     finally:
         win.shutdown()
         win.close()
+
+
+def test_the_startup_question_is_marked_through_the_windows_own_settings(
+        window, qapp, put, monkeypatch):
+    """main made a SettingsManager of its own for the theme, before the
+    window, and the question was marked shown through it. Each manager saves
+    its whole copy of the file, so the window's next save put the mark back
+    to False and the question came on every start (seen on the Mac)."""
+    import main
+    from utils import macos_permissions as mp
+    from utils.settings_manager import SettingsManager
+    from utils.widgets.launchpad import popups
+    monkeypatch.setattr(mp, "PermissionManager", _Permissions)
+    monkeypatch.setattr(mp, "is_install_location_ok", lambda _path: True)
+    mains = SettingsManager()                       # main's, on the same file
+    assert main._offer_macos_permissions_at_startup(window, mains) == "card"
+    _turns(qapp)
+    assert put == [("card", window, True)]
+    window.settings_manager.set("launch_section_cc_collapsed", True)   # its next save
+    assert SettingsManager().get(popups.ONBOARDING_SHOWN) is True
+    # Granted now: the next start reads the mark and asks nothing.
+    monkeypatch.setattr(mp, "PermissionManager", lambda: _Permissions(granted=True))
+    assert main._offer_macos_permissions_at_startup(window, mains) == ""
