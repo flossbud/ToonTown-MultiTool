@@ -23,7 +23,7 @@ from __future__ import annotations
 from typing import Callable
 
 from PySide6.QtCore import QObject, Signal
-from PySide6.QtGui import QColor, QIcon
+from PySide6.QtGui import QAction, QColor, QIcon
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from utils import settings_keys as sk
@@ -68,20 +68,20 @@ class LaunchpadTray(QObject):
         self.tray.setIcon(icon if icon is not None else _app_icon())
 
         self.menu = QMenu()
-        self.launch_action = self.menu.addAction(
-            make_nav_power(16, QColor(ROW_COLORS["launch"])), "Launch accounts")
+        self.launch_action = self._add_action(
+            "Launch accounts", make_nav_power(16, QColor(ROW_COLORS["launch"])))
         self.launch_action.triggered.connect(self.launch_accounts_requested.emit)
-        self.settings_action = self.menu.addAction(
-            make_nav_gear(16, QColor(ROW_COLORS["settings"])), "Settings")
+        self.settings_action = self._add_action(
+            "Settings", make_nav_gear(16, QColor(ROW_COLORS["settings"])))
         self.settings_action.triggered.connect(self.settings_requested.emit)
-        self.open_action = self.menu.addAction(
-            make_window_icon(16, QColor(ROW_COLORS["open"])), "Open MultiTool")
+        self.open_action = self._add_action(
+            "Open MultiTool", make_window_icon(16, QColor(ROW_COLORS["open"])))
         self.open_action.triggered.connect(self.open_requested.emit)
         self.menu.addSeparator()
-        self.toggle_action = self.menu.addAction("")
+        self.toggle_action = self._add_action("")
         self.toggle_action.triggered.connect(self._on_toggle)
-        self.quit_action = self.menu.addAction(
-            make_x_icon(16, QColor(ROW_COLORS["quit"])), "Quit MultiTool")
+        self.quit_action = self._add_action(
+            "Quit MultiTool", make_x_icon(16, QColor(ROW_COLORS["quit"])))
         self.quit_action.triggered.connect(self.quit_requested.emit)
         self.tray.setContextMenu(self.menu)
         self.tray.activated.connect(self._on_activated)
@@ -90,6 +90,14 @@ class LaunchpadTray(QObject):
         if hasattr(self._sm, "on_change"):
             self._sm.on_change(self._on_setting_changed)
         self.sync_visibility()
+
+    def _add_action(self, text: str, icon: QIcon | None = None) -> QAction:
+        """A menu row made here and kept: an action menu.addAction(text)
+        makes is Qt's, and a handle to it can go stale while the menu lives
+        on (the toon kit's rule: keep no handle to an object Qt made)."""
+        action = QAction(icon, text, self.menu) if icon is not None else QAction(text, self.menu)
+        self.menu.addAction(action)
+        return action
 
     # ── public API ──────────────────────────────────────────────────────
     def available(self) -> bool:
