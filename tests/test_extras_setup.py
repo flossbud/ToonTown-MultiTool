@@ -7,7 +7,7 @@ os.environ.setdefault("TTMT_NO_VENV_REEXEC", "1")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QWidget
@@ -15,6 +15,7 @@ from PySide6.QtWidgets import QWidget
 from utils.extras.flow import ENV, ExtrasFlow
 from utils.webpanels import state as S
 from utils.webpanels.panels import SETUP_SLOT
+from utils.widgets.extras import setup_step
 from utils.widgets.extras.setup_step import BOX_RADIUS, SetupStep
 
 
@@ -285,6 +286,84 @@ def test_open_in_browser_and_try_again_reach_the_panels(qapp, made, monkeypatch)
 
 
 # ── the step's look ─────────────────────────────────────────────────────────
+
+GROUPS = "https://toonhq.org/groups/"
+GOOGLE = "https://accounts.google.com/o/oauth2/v2/auth?client_id=toonhq"
+
+
+def _step_page(qapp, flow):
+    assert _wait(qapp, lambda: flow.step.host.page() is not None)
+    return flow.step.host.page()
+
+
+def test_back_is_first_in_the_address_row_and_follows_the_page(qapp, made):
+    flow, panels = _steps(made, sites=("toonhq",))
+    step = flow.step
+    page = _step_page(qapp, flow)
+    back = step.back_button
+    assert back.parent() is step.address
+    assert back.geometry() == QRect(4, 4, 28, 28)
+    assert back.geometry().right() < setup_step.LOCK_LEFT     # before the padlock
+    assert not back.isEnabled() and back.focusPolicy() == Qt.NoFocus
+    page.set_path("/invasions/")
+    assert step.address.address() == "https://toonhq.org/invasions/"
+    assert back.isEnabled() and back.toolTip() == back.accessibleName() == "Back"
+    assert back.focusPolicy() == Qt.TabFocus                  # Tab reaches it here
+    QTest.mouseClick(back, Qt.LeftButton)
+    assert page.url().toString() == GROUPS and not back.isEnabled()
+    # The player's slip: Google's sign-in, which leaves no history behind.
+    page.navigate(GOOGLE, replace=True)
+    assert back.toolTip() == "Back to ToonHQ"
+    QTest.mouseClick(back, Qt.LeftButton)
+    assert page.url().toString() == GROUPS
+    assert step.address.address() == GROUPS
+
+
+def test_the_mouses_back_button_and_backs_key_in_the_setup_step(qapp, made):
+    from utils.webpanels.window import back_key_for
+    import sys
+    flow, panels = _steps(made, sites=("toonhq",))
+    step = flow.step
+    page = _step_page(qapp, flow)
+    window = step.window()
+    handle = window.windowHandle()
+
+    def press(spot):
+        QTest.mousePress(handle, Qt.BackButton, Qt.NoModifier, spot)
+        QTest.mouseRelease(handle, Qt.BackButton, Qt.NoModifier, spot)
+
+    page.set_path("/invasions/")
+    press(step.footer.mapTo(window, QPoint(10, 10)))          # not over the page
+    assert page.url().toString().endswith("/invasions/")
+    press(page.mapTo(window, QPoint(40, 40)))
+    assert page.url().toString() == GROUPS
+    page.set_path("/invasions/")
+    window.activateWindow()
+    assert QTest.qWaitForWindowActive(window)
+    page.field.setFocus()
+    QTest.keyClick(handle, *back_key_for(sys.platform))
+    assert page.url().toString() == GROUPS
+
+
+def test_the_step_follows_the_engines_word_that_the_page_moved(qapp, made, monkeypatch):
+    flow, panels = _steps(made, sites=("toonhq",))
+    _step_page(qapp, flow)
+    assert not flow.step.back_button.isEnabled()
+    monkeypatch.setattr(panels, "_history_can_go_back", lambda key: True)
+    panels.nav_changed.emit("toonhq@0")                    # another instance: not ours
+    assert not flow.step.back_button.isEnabled()
+    panels.nav_changed.emit(flow._step_key)
+    assert flow.step.back_button.isEnabled()
+
+
+def test_a_dry_step_has_no_page_and_no_back(qapp, made):
+    flow, panels = _steps(made, sites=("toonhq",), force="dry")
+    assert flow.step.host.page() is None
+    assert not flow.step.back_button.isEnabled()
+    flow.step.back_button.click()
+    flow.step.back_requested.emit("toonhq")               # nothing to do, no harm
+    assert flow.active()
+
 
 def _step(qapp, sid="toonhq", dark=True):
     step = SetupStep(sid, 0, 2, "TTR Tracker", dark)
