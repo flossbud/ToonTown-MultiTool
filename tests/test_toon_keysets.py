@@ -432,13 +432,13 @@ def test_a_keymap_callback_after_the_sheet_is_gone_is_harmless(qapp, km):
     km.add_set("ttr")                                   # no error
 
 
-def test_the_model_is_the_old_sheets_too():
-    """One set of rules: the sheet this replaces reads the same module."""
-    from utils.widgets.launchpad import keysets_sheet as old
-    assert old.cap_text is model.cap_text and old.model is model
+def test_the_models_drop_and_cap_rules():
     assert model.drop_index([10, 60, 110], 0, 4) == 1   # never above keyset 1
     assert model.drop_index([10, 60, 110], 200, 4) == 3
-    assert model.cap_text("Control_R") == "R Ctrl" and model.cap_text(None) == "–"
+    assert model.cap_text("w") == "W"
+    assert model.cap_text("Up") == "\u2191"
+    assert model.cap_text("Control_R") == "R Ctrl"
+    assert model.cap_text("") == "\u2013" and model.cap_text(None) == "\u2013"
 
 
 def test_a_delete_finishes_though_the_list_is_rebuilt_under_it(qapp, km, monkeypatch):
