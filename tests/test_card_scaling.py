@@ -293,7 +293,9 @@ def test_layout_spacings_and_ka_pill_margins_scale(qapp, tmp_path, monkeypatch):
     # At 1.0: byte-for-byte equal to the original literals.
     assert outer_margins() == (8, 6, 8, 8)
     assert cell["content"].spacing() == 12
-    assert cell["toggle_row"].spacing() == 9
+    # The toggle row holds three toggles and the feature chip since 8ad809f,
+    # so its gap is 7, capped by the room four fixed-width keys leave.
+    assert cell["toggle_row"].spacing() == 7
     assert cell["ctrl_col"].spacing() == 10
     assert cell["body_row"].spacing() == 10
     assert cell["meta_col"].spacing() == 7
@@ -315,7 +317,8 @@ def test_layout_spacings_and_ka_pill_margins_scale(qapp, tmp_path, monkeypatch):
     )
     assert outer_margins() != (8, 6, 8, 8)
     assert cell["content"].spacing() == m.icon_px(12) != 12
-    assert cell["toggle_row"].spacing() == m.icon_px(9) != 9
+    toggle_gap = max(0, min(m.icon_px(7), (m.ctrl_w - 4 * m.toggle_w) // 3))
+    assert cell["toggle_row"].spacing() == toggle_gap != 7
     assert cell["ctrl_col"].spacing() == m.icon_px(10) != 10
     assert cell["body_row"].spacing() == m.icon_px(10) != 10
     assert cell["meta_col"].spacing() == m.icon_px(7) != 7
