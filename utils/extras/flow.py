@@ -220,6 +220,7 @@ class ExtrasFlow(QObject):
         step.done.connect(lambda _sid, i=index: self._leave_step(i, connect=True))
         step.browser_clicked.connect(self._open_in_browser)
         step.retry_requested.connect(self._retry)
+        step.back_requested.connect(self._go_back)
         before = self.screen.currentWidget()
         self.screen.addWidget(step)
         self.screen.setCurrentWidget(step)
@@ -240,6 +241,7 @@ class ExtrasFlow(QObject):
             panels.load(key)
         if not self._listening:
             panels.changed.connect(self._step_changed)
+            panels.nav_changed.connect(self._step_moved)
             self._listening = True
         self._refresh_step()
         step.next_button.setFocus()
@@ -250,6 +252,14 @@ class ExtrasFlow(QObject):
     def _step_changed(self, key: str) -> None:
         if key == self._step_key:
             self._refresh_step()
+
+    def _step_moved(self, key: str) -> None:
+        if key == self._step_key:
+            self._page_url_changed()
+
+    def _go_back(self, _sid: str = "") -> None:
+        if self._step_key is not None and self._web_panels is not None:
+            self._web_panels.go_back(self._step_key)
 
     def _refresh_step(self) -> None:
         """The step shows what its instance is doing: Loading, the page, or
@@ -286,6 +296,7 @@ class ExtrasFlow(QObject):
             keep.setFocus(Qt.OtherFocusReason)
         self._hook_page(page)
         step.set_address(panels.page_url(key))
+        step.set_back(panels.can_go_back(key))
 
     def _hook_page(self, page) -> None:
         """Follow the page's address while the step shows it."""
@@ -309,8 +320,10 @@ class ExtrasFlow(QObject):
                 pass
 
     def _page_url_changed(self, *_args) -> None:
+        """The page moved: its address, and where Back would take it."""
         if self.step is not None and self._step_key is not None:
             self.step.set_address(self._web_panels.page_url(self._step_key))
+            self.step.set_back(self._web_panels.can_go_back(self._step_key))
 
     def _release_step_page(self) -> None:
         """Take the page out of the step and hand it back (the presenter's
@@ -408,10 +421,12 @@ class ExtrasFlow(QObject):
     def _stop_listening(self) -> None:
         if self._listening:
             self._listening = False
-            try:
-                self._web_panels.changed.disconnect(self._step_changed)
-            except Exception:  # noqa: BLE001
-                pass
+            for signal, slot in ((self._web_panels.changed, self._step_changed),
+                                 (self._web_panels.nav_changed, self._step_moved)):
+                try:
+                    signal.disconnect(slot)
+                except Exception:  # noqa: BLE001
+                    pass
 
     def _finish(self) -> None:
         self._active = False

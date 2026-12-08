@@ -1,5 +1,7 @@
 """A site's setup step after Continue (README section 8): the head band,
-the web box with the real site in it, and Skip for now / Next.
+the web box with the real site in it, and Skip for now / Next. The box's
+address row starts with Back, as the web panels' windows have it
+(utils/webpanels/window.py): a step back in the page, or to the site's start.
 
 The page itself is the web panels' (utils/webpanels): the presenter lends
 it to this step's PageHost while the step shows, as it does to a docked or
@@ -24,6 +26,9 @@ EMBLEM = 48
 BOX_MARGIN = 14
 BOX_RADIUS = 12.0
 ADDRESS_H = 36
+BACK_SIZE = 28
+BACK_LEFT = 4                     # the key's left edge in the address row
+LOCK_LEFT = BACK_LEFT + BACK_SIZE + 6
 INNER_RADIUS = BOX_RADIUS - 1     # inside the 1 px border
 
 BODIES = {
@@ -48,19 +53,22 @@ def _rounded(rect: QRectF, radius: float, *, top: bool) -> QPainterPath:
 
 
 class AddressRow(QWidget):
-    """36 px, #1c1f26: a green padlock, the address in mono (read-only: the
-    player sees it is the real site before typing a password), and the
-    'Open in my browser instead' link on the right."""
+    """36 px, #1c1f26: Back (a 28 px key), a green padlock, the address in
+    mono (read-only: the player sees it is the real site before typing a
+    password), and the 'Open in my browser instead' link on the right."""
 
     browser_clicked = Signal()
 
-    def __init__(self, address: str, parent: QWidget | None = None):
+    def __init__(self, address: str, site_name: str = "", parent: QWidget | None = None):
         super().__init__(parent)
+        from utils.webpanels.window import BackButton
         self.setFixedHeight(ADDRESS_H)
         self.setMouseTracking(True)
         self._address = address
         self._hover = False
         self.setAccessibleName(address)
+        self.back = BackButton(site_name, size=BACK_SIZE, colour="#cfd3da", parent=self)
+        self.back.move(BACK_LEFT, (ADDRESS_H - BACK_SIZE) // 2)
 
     def address(self) -> str:
         return self._address
@@ -97,12 +105,14 @@ class AddressRow(QWidget):
         p.setRenderHint(QPainter.Antialiasing, True)
         p.fillPath(_rounded(QRectF(self.rect()), INNER_RADIUS, top=True),
                    X.rgba(28, 31, 38, 1))
-        X.paint_glyph(p, "lock", QRectF(12, (ADDRESS_H - 13) / 2, 13, 13), X.rgba(86, 214, 106, 1))
+        X.paint_glyph(p, "lock", QRectF(LOCK_LEFT, (ADDRESS_H - 13) / 2, 13, 13),
+                      X.rgba(86, 214, 106, 1))
         link = self.link_rect()
         font = X.mono(12)
         p.setFont(font)
         p.setPen(X.rgba(207, 211, 218, 1))
-        text_rect = QRectF(12 + 13 + 8, 0, max(10.0, link.x() - 12 - (12 + 13 + 8)), ADDRESS_H)
+        text_x = LOCK_LEFT + 13 + 8
+        text_rect = QRectF(text_x, 0, max(10.0, link.x() - 12 - text_x), ADDRESS_H)
         p.drawText(text_rect, int(Qt.AlignVCenter | Qt.AlignLeft),
                    elide(self._address, font, text_rect.width()))
         lf = X.ui(11.5, 600)
@@ -120,6 +130,7 @@ class SetupStep(QWidget):
     done = Signal(str)
     browser_clicked = Signal(str)
     retry_requested = Signal(str)
+    back_requested = Signal(str)    # Back: its key, the mouse's over the page, Alt+Left
 
     def __init__(self, site_id: str, index: int, count: int, next_name: str | None,
                  is_dark: bool, neon: bool = True, parent: QWidget | None = None):
@@ -131,11 +142,23 @@ class SetupStep(QWidget):
         self._dark = bool(is_dark)
         self._index, self._count = index, count
         self._title = f"Set up {C.SITE_NAMES[site_id]}"
-        self.address = AddressRow(ADDRESSES[site_id], self)
+        record = site_record(site_id)
+        self.address = AddressRow(ADDRESSES[site_id], record.name, self)
         self.address.browser_clicked.connect(lambda: self.browser_clicked.emit(self.site_id))
-        self.host = PageHost(site_record(site_id), neon=neon, parent=self)
+        self.back_button = self.address.back
+        self.back_button.clicked.connect(lambda: self.back_requested.emit(self.site_id))
+        self.host = PageHost(record, neon=neon, parent=self)
         self.host.retry_clicked.connect(lambda: self.retry_requested.emit(self.site_id))
         self.host.browser_clicked.connect(lambda: self.browser_clicked.emit(self.site_id))
+        self.host.back_requested.connect(lambda: self.back_requested.emit(self.site_id))
+        # Anywhere in the step, the page included (QtWebEngine leaves Alt+Left
+        # and Cmd+[ to the shortcut); never the whole window, whose launcher
+        # takes Alt+Left for moving a card.
+        from PySide6.QtGui import QShortcut
+        from utils.webpanels.window import BACK_KEYS
+        self.back_keys = QShortcut(BACK_KEYS, self)
+        self.back_keys.setContext(Qt.WidgetWithChildrenShortcut)
+        self.back_keys.activated.connect(lambda: self.back_requested.emit(self.site_id))
         self.footer = FooterBar(is_dark, self)
         self.footer.set_runs([("Skip it and connect later in ", False),
                               (f"Settings › {C.INTEGRATIONS}", True), (".", False)])
@@ -163,6 +186,10 @@ class SetupStep(QWidget):
 
     def set_address(self, address: str) -> None:
         self.address.set_address(address)
+
+    def set_back(self, kind: str) -> None:
+        """Where Back would take the page (WebPanels.can_go_back)."""
+        self.back_button.set_kind(kind)
 
     # -- layout --------------------------------------------------------------
 
