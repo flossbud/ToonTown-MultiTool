@@ -68,7 +68,19 @@ class Switch(ToonWidget):
             self.update()
         self.toggled.emit(on)
 
+    def set_guard(self, guard) -> None:
+        """Ask before the player's click or key press changes the switch:
+        guard(new_state) -> bool, False leaves it where it is. For a setting
+        that needs a question answered first; setChecked() is not asked."""
+        self._guard = guard
+
     def toggle(self) -> None:
+        """Flip it, as a click does."""
+        guard = getattr(self, "_guard", None)
+        if guard is not None:
+            wanted = not self._on
+            if not guard(wanted) or self._on == wanted:
+                return
         self.setChecked(not self._on, animate=True)
 
     def accent(self) -> QColor:

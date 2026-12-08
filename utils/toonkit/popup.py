@@ -47,11 +47,13 @@ WARNING_AT = (34, -62)              # the same box holding the warning triangle
 class PopupKey:
     """One key of a popup. `value` is what ask() returns when it is pressed;
     `tone` is a SoftKey tone (plain, primary, warn, danger); the `default`
-    key has the focus when the popup opens."""
+    key has the focus when the popup opens. A key with an `action` does not
+    answer: pressing it calls action(key) and the popup stays (Copy)."""
     text: str
     value: str = ""
     tone: str = "plain"
     default: bool = False
+    action: object = None
 
 
 @dataclass(frozen=True)
@@ -147,7 +149,10 @@ class PopupCard(ToonWidget):
         self._keys: list[SoftKey] = []
         for spec in self._specs:
             key = SoftKey(spec.text, spec.tone, "popup", parent=self, is_dark=self._dark)
-            key.clicked.connect(lambda v=spec.value: self.answer(v))
+            if spec.action is not None:
+                key.clicked.connect(lambda act=spec.action, k=key: act(k))
+            else:
+                key.clicked.connect(lambda v=spec.value: self.answer(v))
             self._keys.append(key)
         self._focus_first: QWidget | None = None
         self._rule_y = 0
