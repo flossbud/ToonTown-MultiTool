@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import queue
 import subprocess
+import sys
 import threading
 import time
 from functools import lru_cache
@@ -96,6 +97,7 @@ class InputService(QObject):
     BACKSPACE_REPEAT_DELAY    = 0.4
     BACKSPACE_REPEAT_INTERVAL = 0.05
     AUTO_REPEAT_DEDUP_WINDOW  = 0.015
+    LOOP_TICK                 = 0.005
 
     def __init__(self, window_manager, get_enabled_toons, get_movement_modes, get_event_queue_func,
                  get_chat_enabled=None, settings_manager=None,
@@ -1883,9 +1885,56 @@ class InputService(QObject):
 
     # ── Run loop ───────────────────────────────────────────────────────────
 
+    # ── timing ──────────────────────────────────────────────────────────
+    # A key the strict router withholds from the game is re-sent by this
+    # loop, so whatever the loop waits is delay the player feels.
+    #
+    # 1. The loop used to sleep LOOP_TICK between passes and only then look
+    #    at the queue: a press waited up to one tick (a "5 ms" sleep takes
+    #    7.5 ms on macOS). It now waits ON the queue: a key ends the wait.
+    # 2. A release is held AUTO_REPEAT_DEDUP_WINDOW because X11 auto-repeat
+    #    arrives as release + press pairs. macOS repeats a held key as
+    #    key-downs only, so there the hold was 15 ms (plus a tick) added to
+    #    every release for nothing; there a release is sent in the pass
+    #    that reads it.
+    #
+    # TTMT_INPUT_LEGACY_TIMING=1 puts both back, to measure one against the
+    # other on the same build.
+    @staticmethod
+    def _legacy_timing() -> bool:
+        return bool(os.environ.get("TTMT_INPUT_LEGACY_TIMING"))
+
+    def _release_hold(self) -> float:
+        """How long a key-up waits for a key-down that would make it an
+        auto-repeat pair. Zero where auto-repeat never arrives as pairs."""
+        if sys.platform == "darwin" and not self._legacy_timing():
+            return 0.0
+        return self.AUTO_REPEAT_DEDUP_WINDOW
+
+    def _wait_for_key(self, event_queue, timeout: float) -> None:
+        """Rest until the next pass is due, or until a key arrives."""
+        waiters = getattr(event_queue, "not_empty", None)
+        if waiters is None or self._legacy_timing():
+            time.sleep(timeout)
+            return
+        with waiters:                       # the queue's own condition
+            if not event_queue._qsize():
+                waiters.wait(timeout)
+
+    def _timing_stamp(self) -> str:
+        if self._legacy_timing():
+            return (f"[Input] timing=legacy poll={self.LOOP_TICK * 1000:g}ms "
+                    f"release_hold={self.AUTO_REPEAT_DEDUP_WINDOW * 1000:g}ms")
+        return (f"[Input] timing=wake-on-key tick={self.LOOP_TICK * 1000:g}ms "
+                f"release_hold={self._release_hold() * 1000:g}ms")
+
     def run(self):
         self._apply_backend_setting()
         event_queue    = self.get_event_queue()
+        release_hold   = self._release_hold()
+        stamp = self._timing_stamp()
+        print(stamp, flush=True)
+        self.input_log.emit(stamp)
         bs_press_time  = None
         bs_last_repeat = 0.0
         pending_keyups: dict[str, float] = {}
@@ -2196,7 +2245,7 @@ class InputService(QObject):
                 # auto-repeat artifact — drop it; the genuine release will buffer
                 # and flush later. Unknown/non-X paths fall back to time-based.
                 for stale_key, buffered_at in list(pending_keyups.items()):
-                    if now - buffered_at >= self.AUTO_REPEAT_DEDUP_WINDOW:
+                    if now - buffered_at >= release_hold:
                         del pending_keyups[stale_key]
                         _phys = self._key_phys_state(stale_key)
                         if _ITRACE:
@@ -2228,7 +2277,7 @@ class InputService(QObject):
                             self._send_backspace_to_background(enabled, assignments)
                             self._send_backspace_to_focused()
 
-                time.sleep(0.005)
+                self._wait_for_key(event_queue, self.LOOP_TICK)
         finally:
             self.release_all_keys()
 
