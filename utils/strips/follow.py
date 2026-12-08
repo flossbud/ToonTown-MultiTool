@@ -39,7 +39,8 @@ def _darwin_batch(wids: tuple) -> dict:
     for record in macos_discovery._enumerate_game_windows_uncached():
         wid = str(record.window_id)
         if wid in wanted and record.on_screen:
-            out[wid] = record.bounds
+            # The frame less its title bar: a strip sits on the picture.
+            out[wid] = macos_discovery.content_bounds(record)
     return out
 
 
@@ -105,6 +106,9 @@ class StripFollower(QObject):
             print(f"[Strips] attach={self._strategy.name} style={self._style}"
                   f" size={self.size_stamp()} move=grip reach=zone"
                   f" backdrop={self.backdrop_stamp()} resize=corner places=seat turn=edge open=beside"
+                  # client=content: on macOS a strip is placed on the picture
+                  # under the game's title bar (macos_discovery.content_bounds).
+                  + (" client=content" if sys.platform == "darwin" else "")
                   + (" compositor=none (shaped windows)" if self._strategy.shaped() else ""),
                   flush=True)
         self._tracker.start()
