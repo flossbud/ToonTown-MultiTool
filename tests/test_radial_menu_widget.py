@@ -100,7 +100,7 @@ def test_accounts_state_lays_out_n_circles_and_emits_account_id():
     from utils.overlay.radial_menu import RadialMenuWidget
     from utils.radial_menu_model import RingAccount
     w = RadialMenuWidget(emblem_diameter=160); w.resize(500, 500)
-    accts = [RingAccount(f"id{i}", "ttr", f"L{i}", f"T{i}", "", True, False) for i in range(8)]
+    accts = [RingAccount(f"id{i}", "ttr", f"L{i}", f"T{i}", "", False) for i in range(8)]
     w.set_accounts(accts)
     assert w.state == "accounts"
     clicked = []
@@ -116,7 +116,7 @@ def test_back_returns_to_main_state():
     from utils.overlay.radial_menu import RadialMenuWidget
     from utils.radial_menu_model import RingAccount
     w = RadialMenuWidget(emblem_diameter=160); w.resize(500, 500)
-    w.set_accounts([RingAccount("a", "ttr", "L", "T", "", True, False)])
+    w.set_accounts([RingAccount("a", "ttr", "L", "T", "", False)])
     back = []
     w.back_requested.connect(lambda: back.append(1))
     cx, cy, r = w.circle_geometry("accounts", "back")
@@ -134,8 +134,8 @@ def test_auto_close_only_after_last_account_launched():
     from utils.overlay.radial_menu import RadialMenuWidget
     from utils.radial_menu_model import RingAccount
     w = RadialMenuWidget(emblem_diameter=160); w.resize(500, 500)
-    w.set_accounts([RingAccount("a", "ttr", "L", "T", "", True, False),
-                    RingAccount("b", "ttr", "L", "T", "", True, False)])
+    w.set_accounts([RingAccount("a", "ttr", "L", "T", "", False),
+                    RingAccount("b", "ttr", "L", "T", "", False)])
     w._advance(10_000)
     closed = []
     w.close_requested.connect(lambda: closed.append(1))
@@ -152,8 +152,8 @@ def test_already_running_accounts_count_toward_all_launched():
     from utils.overlay.radial_menu import RadialMenuWidget
     from utils.radial_menu_model import RingAccount
     w = RadialMenuWidget(emblem_diameter=160); w.resize(500, 500)
-    w.set_accounts([RingAccount("a", "ttr", "L", "T", "", True, False),
-                    RingAccount("b", "ttr", "L", "T", "", True, True)])
+    w.set_accounts([RingAccount("a", "ttr", "L", "T", "", False),
+                    RingAccount("b", "ttr", "L", "T", "", True)])
     w._advance(10_000)
     closed = []
     w.close_requested.connect(lambda: closed.append(1))
@@ -171,8 +171,8 @@ def test_opening_all_running_ring_does_not_auto_close():
     closed = []
     w.close_requested.connect(lambda: closed.append(1))
     # All already running: opening must NOT auto-close (no click happened).
-    w.set_accounts([RingAccount("a", "ttr", "L", "T", "", True, True),
-                    RingAccount("b", "ttr", "L", "T", "", True, True)])
+    w.set_accounts([RingAccount("a", "ttr", "L", "T", "", True),
+                    RingAccount("b", "ttr", "L", "T", "", True)])
     assert closed == []
 
 
@@ -183,8 +183,8 @@ def test_accounts_paint_does_not_crash():
     from utils.overlay.radial_menu import RadialMenuWidget
     from utils.radial_menu_model import RingAccount
     w = RadialMenuWidget(emblem_diameter=160); w.resize(500, 500)
-    w.set_accounts([RingAccount("a", "ttr", "L", None, "", True, False),   # placeholder
-                    RingAccount("b", "cc", "L2", "Toon", "", True, True)])
+    w.set_accounts([RingAccount("a", "ttr", "L", None, "", False),   # placeholder
+                    RingAccount("b", "cc", "L2", "Toon", "", True)])
     w._hover = ("accounts", 0)   # exercise hover-label path
     pm = QPixmap(500, 500); p = QPainter(pm); w.render(p, QPoint(0, 0)); p.end()
 
@@ -242,7 +242,7 @@ def test_running_account_paints_status_dot():
     from utils.overlay.radial_menu import RadialMenuWidget
     from utils.radial_menu_model import RingAccount
     w = RadialMenuWidget(emblem_diameter=160); w.resize(500, 500)
-    w.set_accounts([RingAccount("a", "ttr", "L", "Toon", "", True, True)])
+    w.set_accounts([RingAccount("a", "ttr", "L", "Toon", "", True)])
     # settle the entrance so the account paints at full size
     w._advance(10_000)
     img = QImage(500, 500, QImage.Format_ARGB32); img.fill(0)
@@ -427,7 +427,7 @@ def test_windowed_variant_accounts_subring_and_back():
     from utils.overlay.radial_menu import RadialMenuWidget
     from utils.radial_menu_model import RingAccount
     w = RadialMenuWidget(emblem_diameter=160, variant="windowed"); w.resize(500, 500)
-    w.set_accounts([RingAccount("a", "ttr", "L", "T", "", True, False)])
+    w.set_accounts([RingAccount("a", "ttr", "L", "T", "", False)])
     assert w.state == "accounts"
     back = []
     w.back_requested.connect(lambda: back.append(1))

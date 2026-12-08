@@ -188,7 +188,12 @@ def test_render_landed_for_an_incomplete_toon_does_not_grow_the_fetch_queue(qapp
     menu = RadialMenuWidget(emblem_diameter=120)
     menu.set_accounts([_acct("a1", "dna-a")])
     assert menu._loading == set()
-    n = pf.pending_count
+    # Fetch work = queued + in flight. Since f68400f a never-rendered outfit
+    # sends its first poses at once (the canary and what is on screen), and
+    # this suite's executor never finishes them, so they sit in flight.
+    def work():
+        return pf.pending_count + pf.in_flight_count
+    n = work()
     assert n > 0
     # A pose we do not show lands; ours ("portrait") is still missing.
     real_png(store.path_for("ttr", "Toon", "dna-a", "waving"))
@@ -196,7 +201,7 @@ def test_render_landed_for_an_incomplete_toon_does_not_grow_the_fetch_queue(qapp
     menu._on_render_landed("ttr", "Toon", "waving")
     menu._on_render_landed("ttr", "Toon", "waving")
     assert menu._loading == set()
-    assert pf.pending_count == n               # nothing was added
+    assert work() == n                         # nothing was added
 
 
 def test_kill_switch_still_refreshes(qapp, monkeypatch):
