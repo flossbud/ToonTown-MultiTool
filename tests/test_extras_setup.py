@@ -313,7 +313,7 @@ def test_the_head_band_is_the_stage_and_the_footer_names_settings(qapp):
     step = _step(qapp)
     band = step.grab().toImage().pixelColor(step.width() // 2, 4)
     assert band.blue() > band.red() + 30
-    assert step.footer.text() == "Skip it and connect later in Settings › Integrations."
+    assert step.footer.text() == "Skip it and connect later in Settings › Sites."
     assert step.address.address() == "https://toonhq.org/groups/"
     tracker = _step(qapp, "ttrtracker", dark=False)
     assert tracker.address.address() == "https://ttrtracker.com"

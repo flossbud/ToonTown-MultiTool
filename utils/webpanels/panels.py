@@ -160,7 +160,7 @@ class WebPanels(QObject):
 
     def available(self) -> bool:
         """True when a site can be shown. False: no strip draws the group,
-        Settings hides the Integrations card."""
+        and Settings' Sites page says this build cannot show sites."""
         return False
 
     def start(self) -> None:

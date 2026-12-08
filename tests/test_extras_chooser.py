@@ -170,7 +170,7 @@ def test_continue_has_focus_so_enter_goes_on(make):
 def test_the_footer_names_the_sites_switched_on(make):
     w = make()
     assert w.footer_text() == ("Change these any time in Settings › Features, "
-                               "Game windows and Integrations.")
+                               "Games and Sites.")
     w.tile("ttrtracker").click()
     assert w.footer_text().startswith("Next you’ll sign in to TTR Tracker. ")
     w.tile("toonhq").click()

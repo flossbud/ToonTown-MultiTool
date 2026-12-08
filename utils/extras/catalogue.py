@@ -9,11 +9,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-# Where each extra lives in the launchpad's Settings, as the chooser's
-# footer names it.
+# Where each extra lives in the launchpad's Settings: the tab the chooser's
+# footer and the setup step name (Arrange is the Game windows section of the
+# Games tab; the sites are the Sites tab).
 FEATURES = "Features"
-GAME_WINDOWS = "Game windows"
-INTEGRATIONS = "Integrations"
+GAME_WINDOWS = "Games"
+INTEGRATIONS = "Sites"
 
 KEEP_ALIVE = "keep_alive"
 CLICK_SYNC = "click_sync"

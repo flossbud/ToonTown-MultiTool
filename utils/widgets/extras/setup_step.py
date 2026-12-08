@@ -138,7 +138,7 @@ class SetupStep(QWidget):
         self.host.browser_clicked.connect(lambda: self.browser_clicked.emit(self.site_id))
         self.footer = FooterBar(is_dark, self)
         self.footer.set_runs([("Skip it and connect later in ", False),
-                              ("Settings › Integrations", True), (".", False)])
+                              (f"Settings › {C.INTEGRATIONS}", True), (".", False)])
         self.skip_button = GhostButton("Skip for now", is_dark)
         self.skip_button.setObjectName("extras_skip")
         self.next_button = GoldButton(f"Next: {next_name}" if next_name else "Finish")

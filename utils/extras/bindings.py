@@ -3,7 +3,7 @@ is set to now, whether the player's settings file holds it, and writing it.
 
 Keep-alive, Click sync, Instant action and Arrange are app-wide switches in
 the settings file. A site's switch is its button on the strips (Settings >
-Integrations, the per-site switch); signing in to it is the setup step that
+Sites, the per-site switch); signing in to it is the setup step that
 follows Continue, the same as Settings' Connect.
 """
 from __future__ import annotations
