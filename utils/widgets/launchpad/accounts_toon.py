@@ -1372,16 +1372,11 @@ class ToonAccountsSheet(tk.SheetFrame):
             self._confirm_forget = False
         if panel is None:
             return
-        # The focus leaves the panel before the panel goes: back to the
-        # row's gear, or nowhere while the sheet itself is being hidden.
-        # Deleting a panel that holds the focus while its sheet is swapped
-        # out crashed the process later (the window tests' teardown).
+        # The focus goes back to the row's gear, where the editor was opened.
         focus = QApplication.focusWidget()
-        if focus is not None and panel.isAncestorOf(focus):
-            if row is not None and self.isVisible() and row.gear.isVisible():
-                row.gear.setFocus(Qt.OtherFocusReason)
-            else:
-                focus.clearFocus()
+        if focus is not None and panel.isAncestorOf(focus) and row is not None \
+                and self.isVisible() and row.gear.isVisible():
+            row.gear.setFocus(Qt.OtherFocusReason)
 
         def gone(panel=panel) -> None:
             for lst in self.lists.values():
