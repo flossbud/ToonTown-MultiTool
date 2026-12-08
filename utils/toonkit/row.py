@@ -59,6 +59,7 @@ class RowStack(ToonWidget):
         self._spacing = spacing
         self._insets = (0, 0, 0, 0)          # left, top, right, bottom
         self._offsets: dict = {}             # item -> x offset while sliding in
+        self._lifts: dict = {}               # item -> y offset while sliding to its place
         self._placing = False
         policy = QSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
         policy.setHeightForWidth(True)
@@ -83,7 +84,10 @@ class RowStack(ToonWidget):
         if widget in self._items:
             self._items.remove(widget)
             widget.removeEventFilter(self)
+            for move in ("in", "flip", "new", "out"):       # nothing moves a row that left
+                motion.stop(self, f"{move}{id(widget)}")
             self._offsets.pop(widget, None)
+            self._lifts.pop(widget, None)
             self.relayout()
 
     def set_insets(self, left: int, top: int, right: int, bottom: int) -> None:
@@ -133,7 +137,8 @@ class RowStack(ToonWidget):
             for i, w in enumerate(self._shown()):
                 h = height_for(w, inner)
                 y -= self._pull(w, i)
-                w.setGeometry(QRect(left + round(self._offsets.get(w, 0)), y, inner, h))
+                w.setGeometry(QRect(left + round(self._offsets.get(w, 0)),
+                                    y + round(self._lifts.get(w, 0)), inner, h))
                 y += h + self._spacing
         finally:
             self._placing = False
@@ -157,6 +162,77 @@ class RowStack(ToonWidget):
         return False
 
     # ── motion ──────────────────────────────────────────────────────────
+    def tops(self) -> dict:
+        """Where each shown item's top is now (before any slide), by item:
+        take it, change the list, then slide_from() it."""
+        return {w: w.y() - round(self._lifts.get(w, 0)) for w in self._shown()}
+
+    def slide_from(self, tops: dict, ms: int = T.MS_FLIP) -> list[QWidget]:
+        """Items that moved since `tops` was taken slide from where they
+        were to where they are now (first, last, invert, play). `tops` maps
+        an item to its old top; an item it does not name stays put. Returns
+        the items that moved."""
+        self.relayout()
+        moved = []
+        for w in self._shown():
+            old = tops.get(w)
+            if old is None:
+                continue
+            delta = old - (w.y() - round(self._lifts.get(w, 0)))
+            if not delta:
+                continue
+            moved.append(w)
+
+            def frame(t: float, w=w, delta=delta) -> None:
+                self._lifts[w] = delta * (1.0 - t)
+                self.relayout()
+
+            def done(w=w) -> None:
+                self._lifts.pop(w, None)
+                self.relayout()
+
+            motion.out(self, f"flip{id(w)}", ms, frame, on_done=done)
+        return moved
+
+    def drop_in(self, widget: QWidget, ms: int = T.MS_ROW_NEW) -> None:
+        """A new item drops in from 12 px up, fading in."""
+        if widget not in self._items:
+            return
+
+        def frame(t: float) -> None:
+            self._lifts[widget] = T.ROW_NEW[0] * (1.0 - t)
+            if isinstance(widget, ToonWidget):
+                widget.set_fade(min(1.0, max(0.0, t)))
+            self.relayout()
+
+        def done() -> None:
+            self._lifts.pop(widget, None)
+            if isinstance(widget, ToonWidget):
+                widget.set_fade(1.0)
+            self.relayout()
+
+        motion.run(self, f"new{id(widget)}", ms, T.ease_plate(), frame, on_done=done)
+
+    def send_out(self, widget: QWidget, on_done=None, ms: int = T.MS_ROW_OUT) -> None:
+        """An item leaves 24 px to the right, fading out; then on_done()."""
+        if widget not in self._items:
+            if on_done is not None:
+                on_done()
+            return
+
+        def frame(t: float) -> None:
+            self._offsets[widget] = T.ROW_OUT[0] * t
+            if isinstance(widget, ToonWidget):
+                widget.set_fade(1.0 - min(1.0, max(0.0, t)))
+            self.relayout()
+
+        def done() -> None:
+            self._offsets.pop(widget, None)
+            if on_done is not None:
+                on_done()
+
+        motion.run(self, f"out{id(widget)}", ms, T.ease_css_in(), frame, on_done=done)
+
     def play_in(self, first_delay: int = T.MS_ROW_DELAY) -> None:
         """Rows slide in from 18 px to the right and fade in, 32 ms apart."""
         for i, w in enumerate(self._shown()):

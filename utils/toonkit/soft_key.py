@@ -504,6 +504,11 @@ class AddKey(ToonWidget):
     def text(self) -> str:
         return self._text
 
+    def click(self) -> None:
+        """Press it from code, as SoftKey.click() does."""
+        if self.isEnabled():
+            self.clicked.emit()
+
     def sizeHint(self) -> QSize:                       # noqa: N802
         if self._vertical:
             return QSize(60, self._h)
