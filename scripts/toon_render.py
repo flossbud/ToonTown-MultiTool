@@ -101,7 +101,7 @@ NO_PASSWORD = "ad6c821b"        # the account the failed sign-in state uses
 # ("part") or not at all ("old"), so a milestone's pairs can be picked out.
 STATE_SURFACES = {
     **{k: ("shell", "launcher")
-       for k in ("01", "02", "03", "04", "04b", "04c", "04d", "05", "05b")},
+       for k in ("01", "02", "03", "04", "04b", "04c", "04d", "04e", "05", "05b")},
     "06": ("shell", "accounts"), "07": ("shell", "accounts"),
     "08": ("shell", "appearance"),
     "09": ("shell", "keysets"), "10": ("shell", "keysets"),
@@ -134,6 +134,7 @@ STATES = [
     ("04b", "04b-launcher-failed", None),
     ("04c", "04c-launcher-card-states", None),
     ("04d", "04d-launcher-session-states", None),
+    ("04e", "04e-launcher-keyring-advisory", None),
     ("05", "05-launcher-cc-empty", None),
     ("05b", "05b-launcher-cc-two", None),
     ("06", "06-accounts", "25-dark-accounts"),
@@ -881,6 +882,15 @@ class Stage:
         self.set_state(self.HIRO, LoginState.NEED_2FA, "Enter your ToonGuard code")
         self.set_state(self.BUFFET, LoginState.LOGGING_IN, "Logging in…")
         return self.grab()
+
+    def state_04e(self):
+        """The keyring works but warns (degraded, still launchable): the
+        warn strip over the launcher, one line, the rest as its tooltip."""
+        self.view.set_credential_state("advisory")
+        try:
+            return self.grab()
+        finally:
+            self.view.set_credential_state("ok")
 
     def state_05(self):
         if self.tab._ordered_accounts("cc"):

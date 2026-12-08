@@ -235,14 +235,22 @@ class GrandstandView(QWidget):
         root.setContentsMargins(*((0, 0, 0, 0) if self._toon else STACK_MARGINS))
         root.setSpacing(STACK_GAP)
 
-        self.advisory = QFrame(self)
-        self.advisory.setObjectName("gs_advisory")
-        self.advisory.setFixedHeight(26)
+        if self._toon:
+            # The kit's warn strip, one elided line with the copy as its
+            # tooltip: the strip is its own label.
+            from utils.widgets.launchpad.shell import NoticeStrip
+            self.advisory = NoticeStrip(wrap=False, parent=self)
+            self.advisory.setObjectName("gs_advisory")
+            self.advisory_label = self.advisory
+        else:
+            self.advisory = QFrame(self)
+            self.advisory.setObjectName("gs_advisory")
+            self.advisory.setFixedHeight(26)
+            adv = QHBoxLayout(self.advisory)
+            adv.setContentsMargins(12, 0, 12, 0)
+            self.advisory_label = _AdvisoryLabel(self.advisory)
+            adv.addWidget(self.advisory_label)
         self.advisory.setVisible(False)
-        adv = QHBoxLayout(self.advisory)
-        adv.setContentsMargins(12, 0, 12, 0)
-        self.advisory_label = _AdvisoryLabel(self.advisory)
-        adv.addWidget(self.advisory_label)
         root.addWidget(self.advisory)
 
         # Page 0 is the roster stack, page 1 the focus-mode sheet (spec §2).
@@ -481,13 +489,16 @@ class GrandstandView(QWidget):
 
     def apply_theme(self, is_dark: bool) -> None:
         self._is_dark = is_dark
-        a = gp.advisory_strip(is_dark)
-        self.advisory.setStyleSheet(
-            f"QFrame#gs_advisory {{ background: {a['bg'].name(QColor.HexArgb)};"
-            f" border: 1px solid {a['border'].name(QColor.HexArgb)};"
-            " border-radius: 8px; }")
-        self.advisory_label.setStyleSheet(
-            f"color: {a['ink'].name()}; font-size: 11px; background: transparent;")
+        if self._toon:
+            self.advisory.apply_theme(is_dark)
+        else:
+            a = gp.advisory_strip(is_dark)
+            self.advisory.setStyleSheet(
+                f"QFrame#gs_advisory {{ background: {a['bg'].name(QColor.HexArgb)};"
+                f" border: 1px solid {a['border'].name(QColor.HexArgb)};"
+                " border-radius: 8px; }")
+            self.advisory_label.setStyleSheet(
+                f"color: {a['ink'].name()}; font-size: 11px; background: transparent;")
         self.selector.apply_theme(is_dark)
         self.hero.apply_theme(is_dark)
         self.hero.crew_area.apply_theme(is_dark)

@@ -633,3 +633,176 @@ def test_the_classic_shelf_does_not_scroll_on_a_drag(qapp, render_cache):
     assert bar.value() == 0 and not s._edge_timer.isActive()
     _send(card, QEvent.MouseButtonRelease, edge, buttons=Qt.NoButton)
     s.close()
+
+
+# ── the shelf's motion: pick, star, run, drop, deal (slice 5) ───────────
+
+from utils.widgets.grandstand.toon import motion as tfx  # noqa: E402
+
+
+@pytest.fixture
+def moving(monkeypatch):
+    """Real-time motion, whatever the machine's reduced-motion setting."""
+    monkeypatch.setattr(app_motion, "is_reduced", lambda: False)
+    monkeypatch.setattr(app_motion, "_TEST_DURATION_SCALE", 1.0)
+
+
+@pytest.fixture
+def stage(qapp, render_cache):
+    host = QWidget()
+    host.resize(900, 420)
+    s = roster.ToonCardShelf(host)
+    s.setGeometry(0, 0, 900, 400)
+    s.set_entries([_entry(a, toon=f"T{a}") for a in "abc"])
+    s.set_selection([], None)
+    s.set_game("ttr")
+    s.apply_theme(False)
+    host.show()
+    qapp.processEvents()
+    yield s
+    host.close()
+
+
+def _settle(card, ms=700):
+    QTest.qWait(ms)
+    assert not tfx.moving(card) and card.graphicsEffect() is None
+
+
+def test_a_click_that_picks_a_card_squashes_it_and_pops_its_badge(stage, moving):
+    card = stage.card_for("b")
+    stage.card_clicked.emit("b")
+    stage.set_selection(["b"], None)                     # as the view answers it
+    layer = tfx.layer_of(card)
+    assert layer is not None and {"pick", "num", "head"} <= layer.keys
+    assert layer.before is not None                      # fading from the unpicked card
+    assert layer.geometry().contains(card.geometry())
+    QTest.qWait(140)                                     # cdIn's 55 %: squashed
+    assert layer.sy < 0.97 and layer.dy > 3
+    _settle(card)
+    assert card.fx("head_sy", 1.0) == 1.0 and card.fx("num_scale", 1.0) == 1.0
+
+
+def test_an_unpick_springs_the_card_up(stage, moving):
+    card = stage.card_for("b")
+    stage.set_selection(["b"], None)
+    stage.card_clicked.emit("b")
+    stage.set_selection([], None)
+    layer = tfx.layer_of(card)
+    assert layer is not None and "pick" in layer.keys and "head" not in layer.keys
+    QTest.qWait(170)
+    assert layer.dy < 0 and layer.sx > 1.0              # cdOut: up and over
+    _settle(card)
+
+
+def test_a_selection_nobody_clicked_does_not_move(stage, moving):
+    stage.set_selection(["a", "b"], "a")                 # a refresh, Clear, a load
+    assert not any(tfx.moving(stage.card_for(a)) for a in "abc")
+    stage.card_clicked.emit("c")                         # a click the view refused
+    QTest.qWait(10)
+    stage.set_selection([], "a")
+    assert not tfx.moving(stage.card_for("c"))
+
+
+def test_a_clicked_star_pops_and_the_one_that_lost_it_does_not(stage, moving):
+    stage.set_selection([], "a")
+    stage.star_clicked.emit("b")
+    stage.set_selection([], "b")
+    assert "star" in tfx.layer_of(stage.card_for("b")).keys
+    assert not tfx.moving(stage.card_for("a"))
+    QTest.qWait(170)
+    assert stage.card_for("b").fx("star_scale", 1.0) > 1.3
+    _settle(stage.card_for("b"))
+
+
+def test_a_toon_that_goes_in_pops_its_card_but_a_card_built_running_does_not(stage, moving):
+    card = stage.card_for("a")
+    card.set_state("running")
+    assert {"pop", "head"} <= tfx.layer_of(card).keys
+    _settle(card)
+    card.set_state("running")                            # no change, no pop
+    assert not tfx.moving(card)
+    stage.set_entries([_entry(a, toon=f"T{a}", state="running") for a in "xy"])
+    assert not any(tfx.moving(c) for c in stage.findChildren(tc.ToonRosterCard))
+
+
+def test_a_dropped_card_pops(stage, moving):
+    card = stage.card_for("c")
+    stage._on_drop(card)
+    assert "pop" in tfx.layer_of(card).keys
+    _settle(card, 400)
+
+
+def test_a_game_switch_deals_the_cards_and_the_add_key_in_turn(stage, moving):
+    stage.set_game("ttr")                                # the same game: no deal
+    assert not tfx.moving(stage.add_tile)
+    stage.set_game("cc")
+    cards = [stage.card_for(a) for a in "abc"]
+    assert all(tfx.moving(w) for w in cards + [stage.add_tile])
+    QTest.qWait(30)
+    layers = [tfx.layer_of(w) for w in cards]
+    assert all(lay.alpha == 0.0 for lay in layers)       # held until their turn
+    QTest.qWait(150)                                     # a's turn (60 ms) came first
+    assert layers[0].alpha > layers[2].alpha
+    QTest.qWait(700)
+    assert not any(tfx.moving(w) for w in cards + [stage.add_tile])
+    assert all(w.graphicsEffect() is None for w in cards + [stage.add_tile])
+
+
+def test_reduced_motion_moves_nothing(stage, monkeypatch):
+    monkeypatch.setattr(app_motion, "is_reduced", lambda: True)
+    stage.card_clicked.emit("a")
+    stage.set_selection(["a"], None)
+    stage.set_game("cc")
+    stage._on_drop(stage.card_for("b"))
+    stage.card_for("c").set_state("running")
+    assert not any(tfx.moving(w) for w in
+                   [stage.card_for(a) for a in "abc"] + [stage.add_tile])
+    assert stage.card_for("a").is_selected()
+
+
+def test_the_layer_paints_the_card_where_it_stands(stage, moving):
+    """Mid-move the card is the layer's: the window shows the card (not a
+    hole), and the card itself is see-through behind it."""
+    card = stage.card_for("b")
+    host = stage.parentWidget()
+    origin = card.mapTo(host, QPoint(0, 0))
+    spot = origin + QPoint(card.width() // 2, card.height() - 30)   # the footer
+    still = host.grab().toImage().pixelColor(spot)
+    stage._on_drop(card)
+    QTest.qWait(10)
+    moving_img = host.grab().toImage()
+    assert tfx.layer_of(card) is not None
+    assert moving_img.pixelColor(spot) == still          # the face, painted by the layer
+    _settle(card, 400)
+
+
+def test_the_play_key_pops_when_its_words_change(toon_hero, moving):
+    h = toon_hero
+    h.set_party(["Flossbud"])
+    popped = []
+    h.play_button.pop = lambda: popped.append(h.play_button.text())
+    h.set_party(["Flossbud"])                            # the same words
+    h.set_party(["Flossbud", "Hiro"])
+    assert popped == ["Play 2 Toons"]
+
+
+def test_the_keyring_advisory_is_the_kits_warn_strip(qapp, render_cache):
+    from utils.widgets.grandstand.party import LaunchParty
+    from utils.widgets.grandstand.view import GrandstandView, KEYRING_WARNING_COPY
+    from utils.widgets.launchpad.shell import NoticeStrip
+    view = GrandstandView(LaunchParty(_Settings()), toon=True)
+    view.resize(820, 700)
+    view.show()
+    assert isinstance(view.advisory, NoticeStrip) and view.advisory_label is view.advisory
+    view.set_credential_state("advisory")
+    qapp.processEvents()
+    assert view.advisory.isVisibleTo(view)
+    assert view.advisory.full_text() == KEYRING_WARNING_COPY.advisory_reason()
+    assert view.advisory.toolTip() == KEYRING_WARNING_COPY.body
+    long_copy = "Your keyring answered slowly " * 12
+    view.set_credential_state("advisory", long_copy)
+    qapp.processEvents()
+    assert view.advisory.text().endswith("…") and view.advisory.toolTip() == long_copy
+    view.set_credential_state("blocked", "No keyring")
+    assert not view.advisory.isVisibleTo(view)
+    view.close()

@@ -187,11 +187,22 @@ class ToonHeroStage(HeroStage):
 
     # ── inbound ─────────────────────────────────────────────────────────
     def set_game(self, game: str) -> None:
+        switched = getattr(self, "_shown_game", None) not in (None, game)
+        self._shown_game = game
         super().set_game(game)
         if not self._party:
             self.set_party([])                       # the hint names the game
         if self._ready:
             self._place_official()
+            if switched and self.plate.isVisible():
+                self.plate.pop()                     # the deal pops the plate
+
+    def set_party(self, names: list[str]) -> None:
+        before = self.play_button.text() if self._ready else ""
+        super().set_party(names)
+        # .play.fx: the key pops when its words change.
+        if before and self.play_button.text() != before:
+            self.play_button.pop()
 
     def set_main(self, toon_name: str | None) -> None:
         before = self.plate.text()

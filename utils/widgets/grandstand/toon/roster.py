@@ -13,12 +13,13 @@ is CardShelf's.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QRectF, QSize, Qt
+from PySide6.QtCore import QRectF, QSize, Qt, QTimer
 from PySide6.QtWidgets import QHBoxLayout, QWidget
 
 from utils import toonkit as tk
 from utils.toonkit import tokens as T
 from utils.widgets.grandstand.card_shelf import ADD_TOOLTIP, CardShelf
+from utils.widgets.grandstand.toon import motion as fx
 from utils.widgets.grandstand.toon.card import ToonRosterCard
 from utils.widgets.grandstand.toon.game_keys import NAME
 
@@ -107,7 +108,15 @@ class ToonCardShelf(CardShelf):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         self._game = "ttr"
+        self._dealt_game = None
+        # The card a click or a key just picked (or starred): the next
+        # selection plays its motion. Connected before anyone else, so it
+        # is noted before the view answers the click.
+        self._fx_pick = None
+        self._fx_star = None
         super().__init__(parent)
+        self.card_clicked.connect(lambda aid: self._note("_fx_pick", aid))
+        self.star_clicked.connect(lambda aid: self._note("_fx_star", aid))
         # The page paints itself (rounded, with a lip); the window's QWidget
         # rule must not fill the square behind it.
         self.setAttribute(Qt.WA_StyledBackground, False)
@@ -159,6 +168,39 @@ class ToonCardShelf(CardShelf):
     def set_game(self, game: str) -> None:
         self._game = game
         self.empty.set_game(game)
+        if self._dealt_game is not None and game != self._dealt_game:
+            self.deal_in()
+        self._dealt_game = game
+
+    # ── motion ──────────────────────────────────────────────────────────
+    def _note(self, attr: str, account_id: str) -> None:
+        setattr(self, attr, account_id)
+        # A click the view answers without a new selection (a failed
+        # sign-in opens its fix) must not leave the next one to animate.
+        QTimer.singleShot(0, self, lambda: setattr(self, attr, None))
+
+    def deal_in(self) -> None:
+        """rowIn: the game's cards, then the add key, slide in one after
+        another (.dl)."""
+        for place, aid in enumerate(self._order):
+            fx.deal_in(self._cards[aid], place)
+        fx.deal_in(self.add_tile, len(self._order))
+
+    def set_selection(self, selected_ids: list, star_id) -> None:
+        picked = self._cards.get(self._fx_pick) if self._fx_pick else None
+        starred = self._cards.get(self._fx_star) if self._fx_star else None
+        self._fx_pick = self._fx_star = None
+        before = was_picked = was_starred = None
+        if picked is not None and fx.can_move(picked):
+            was_picked = picked.is_selected()
+            before = fx.picture(picked)
+        if starred is not None:
+            was_starred = starred.is_starred()
+        super().set_selection(selected_ids, star_id)
+        if before is not None and picked.is_selected() != was_picked:
+            picked.play_pick(before)
+        if starred is not None and starred.is_starred() != was_starred:
+            starred.star_pop()
 
     def set_entries(self, entries: list) -> None:
         super().set_entries(entries)
@@ -231,6 +273,9 @@ class ToonCardShelf(CardShelf):
     def _on_lift(self, card) -> None:
         # The drag swallows the release: the card's pressed look ends here.
         card._set_pressed(False)
+
+    def _on_drop(self, card) -> None:
+        fx.key_pop(card)                    # .cd.drop: keyPop 260 ms
 
     def _restyle_links(self) -> None:
         pass                       # the keys dim themselves when disabled
