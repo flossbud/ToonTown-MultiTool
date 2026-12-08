@@ -215,18 +215,23 @@ class UpdateRunner(QObject):
         if self._parent is None:
             self.failed.emit("No parent widget to confirm install; aborting.")
             return
-        from PySide6.QtWidgets import QMessageBox
-        box = QMessageBox(self._parent)
-        box.setWindowTitle("Install update")
-        box.setText(f"Install {info.get('tag_name', 'update')} now?")
-        box.setInformativeText(
-            "The app will close while the installer runs, then reopen "
-            "automatically when the update finishes."
-        )
-        box.setStandardButtons(QMessageBox.Yes | QMessageBox.Cancel)
-        box.setDefaultButton(QMessageBox.Yes)
-        if box.exec() != QMessageBox.Yes:
-            return
+        from utils.widgets.launchpad import popups
+        if popups.can_ask(self._parent):                # the toon look's popup card
+            if not popups.confirm_install_update(self._parent, info.get("tag_name", "update")):
+                return
+        else:
+            from PySide6.QtWidgets import QMessageBox
+            box = QMessageBox(self._parent)
+            box.setWindowTitle("Install update")
+            box.setText(f"Install {info.get('tag_name', 'update')} now?")
+            box.setInformativeText(
+                "The app will close while the installer runs, then reopen "
+                "automatically when the update finishes."
+            )
+            box.setStandardButtons(QMessageBox.Yes | QMessageBox.Cancel)
+            box.setDefaultButton(QMessageBox.Yes)
+            if box.exec() != QMessageBox.Yes:
+                return
         try:
             # /RELAUNCH=1 tells the installer to reopen the app after this
             # silent update (we quit it below; the installer's Restart Manager
@@ -306,6 +311,10 @@ class UpdateRunner(QObject):
         from PySide6.QtWidgets import QMessageBox
         from utils.clipboard import copy_text
         if self._parent is None:
+            return
+        from utils.widgets.launchpad import popups
+        if popups.can_ask(self._parent):                # the toon look's popup card
+            popups.copy_command(self._parent, title, command, note)
             return
         box = QMessageBox(self._parent)
         box.setWindowTitle(title)

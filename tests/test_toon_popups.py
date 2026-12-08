@@ -1,0 +1,404 @@
+"""The launcher window's popups on the toon card: their words, their keys,
+what each answer means, and which windows get them."""
+import os
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QKeyEvent
+from PySide6.QtCore import QEvent
+from PySide6.QtWidgets import QLineEdit, QMessageBox, QWidget
+
+import utils.motion as app_motion
+from utils import toonkit as tk
+from utils.toonkit import look
+from utils.widgets.launchpad import popups
+
+
+@pytest.fixture(autouse=True)
+def _still(qapp, monkeypatch):
+    monkeypatch.setattr(app_motion, "_TEST_DURATION_SCALE", 0.0, raising=False)
+    monkeypatch.setattr(app_motion, "is_reduced", lambda: True)
+
+
+@pytest.fixture
+def win(qapp):
+    w = QWidget()
+    w.resize(852, 830)
+    w.toon_popup_host = tk.PopupHost(w, is_dark=False)
+    w.errors = []
+    w.show()
+    qapp.processEvents()
+    yield w
+    w.toon_popup_host.abort()
+    w.close()
+    if w.errors:
+        raise w.errors[0]
+
+
+def _answering(win, value, seen=None, before=None):
+    """Answer the popup once it is up, as its key would. A failure in here
+    would leave the popup waiting for good, so it closes the popup and is
+    raised when the test ends."""
+    def go():
+        host = win.toon_popup_host
+        try:
+            card = host.current()
+            assert card is not None, "no popup came up"
+            if seen is not None:
+                seen.append(card)
+            if before is not None:
+                before(card)
+            if value is None:
+                host.event(QKeyEvent(QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier))
+            else:
+                card.key(value).click()
+        except BaseException as e:  # noqa: BLE001
+            win.errors.append(e)
+            host.abort()
+    QTimer.singleShot(0, go)
+
+
+def _texts(card):
+    return [text for _kind, text in card.blocks()]
+
+
+def _keys(card):
+    return [(k.text(), k.tone()) for k in card.keys()]
+
+
+def test_popups_is_a_registered_surface():
+    assert "popups" in look.surfaces()
+
+
+def test_only_a_window_with_a_popup_host_asks_on_the_card(qapp, win):
+    child = QWidget(win)
+    assert popups.can_ask(win) and popups.can_ask(child)
+    plain = QWidget()
+    assert not popups.can_ask(plain) and not popups.can_ask(None)
+    with pytest.raises(RuntimeError):
+        popups.confirm_xdotool(plain)
+
+
+# ── the design's five, word for word ─────────────────────────────────────
+def test_keep_alive_asks_with_the_warning_and_cancel_is_the_default(qapp, win):
+    seen = []
+    _answering(win, "ok", seen)
+    assert popups.ask_keep_alive(win) is True
+    card = seen[0]
+    assert card.title() == "Enable Keep-Alive?" and card.plate._tone == "danger"
+    assert [k for k, _ in card.blocks()] == ["text", "risk", "fine"]
+    assert _texts(card) == [
+        "Keep-Alive sends key presses to your toon windows while you are not playing.",
+        "Toontown Rewritten and Corporate Clash both prohibit automation tools like this. "
+        "Using Keep-Alive, especially in public areas, can lead to warnings, suspension or "
+        "permanent termination of your account.",
+        "ToonTown MultiTool is provided as-is and accepts no responsibility for what happens "
+        "if you use it."]
+    assert _keys(card) == [("Cancel", "plain"), ("Enable Keep-Alive", "warn")]
+    assert card.default_key().text() == "Cancel"
+    _answering(win, None)
+    assert popups.ask_keep_alive(win) is False          # Esc
+    _answering(win, "")
+    assert popups.ask_keep_alive(win) is False          # Cancel
+
+
+def test_the_one_consent_goes_to_the_card_in_a_toon_window(qapp, win, monkeypatch):
+    from utils.widgets import keep_alive_consent as consent
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: pytest.fail("the old box came up"))
+    asked = []
+    monkeypatch.setattr(popups, "ask_keep_alive", lambda parent: asked.append(parent) or True)
+    assert consent.ask_keep_alive_consent(win) is True
+    assert asked == [win]
+
+
+def test_the_one_consent_keeps_its_message_box_elsewhere(qapp, monkeypatch):
+    from utils.widgets import keep_alive_consent as consent
+    monkeypatch.setattr(popups, "ask_keep_alive", lambda parent: pytest.fail("the card came up"))
+    shown = []
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: shown.append(self.windowTitle()))
+    plain = QWidget()
+    assert consent.ask_keep_alive_consent(plain) is False
+    assert shown == [consent.TITLE]
+
+
+def test_xdotool_warns_and_keeps_xlib_by_default(qapp, win):
+    seen = []
+    _answering(win, "ok", seen)
+    assert popups.confirm_xdotool(win) is True
+    card = seen[0]
+    assert card.title() == "Switch to xdotool?"
+    assert card.blocks() == [
+        ("risk", "On GNOME Wayland, xdotool triggers repeated Remote Desktop permission "
+                 "prompts and will likely break input sending."),
+        ("text", "Xlib is strongly recommended here."),
+        ("fine", "Switching restarts the input service.")]
+    assert _keys(card) == [("Keep Xlib", "plain"), ("Switch anyway", "warn")]
+    assert card.default_key().text() == "Keep Xlib"
+    _answering(win, None)
+    assert popups.confirm_xdotool(win) is False
+
+
+def test_clear_credentials_says_what_clearing_does_here(qapp, win):
+    seen = []
+    _answering(win, "", seen)
+    assert popups.confirm_clear_credentials(win) is False
+    card = seen[0]
+    assert card.title() == "Clear stored credentials?"
+    assert _texts(card)[0] == (
+        "This deletes every saved Toontown Rewritten and Corporate Clash password from "
+        "your system keyring. It can’t be undone.")
+    # Clearing removes the accounts too (CredentialsManager.clear_all), so
+    # the design's "Your accounts stay in the list" would not be true.
+    assert "stay in the list" not in _texts(card)[1]
+    assert "leave the list" in _texts(card)[1]
+    assert _keys(card) == [("Cancel", "plain"), ("Clear credentials", "danger")]
+    assert card.default_key().text() == "Cancel"
+    _answering(win, "ok")
+    assert popups.confirm_clear_credentials(win) is True
+
+
+def test_clearing_really_takes_the_accounts(tmp_path, monkeypatch):
+    """The fact the popup's fine print rests on."""
+    import inspect
+    from utils.credentials_manager import CredentialsManager
+    source = inspect.getsource(CredentialsManager.clear_all)
+    assert "self._accounts = []" in source
+
+
+def test_login_failed_names_the_game_the_account_and_the_reason(qapp, win):
+    seen = []
+    _answering(win, "edit", seen)
+    assert popups.login_failed(win, "ttr", 1, "No password is saved for flossbud27.") == "edit"
+    card = seen[0]
+    assert card.title() == "Toontown Rewritten login failed"
+    assert card.blocks() == [("text", "Account 1 couldn’t sign in."),
+                             ("message", "No password is saved for flossbud27.")]
+    assert _keys(card) == [("Edit sign-in", "plain"), ("OK", "primary")]
+    assert card.default_key().text() == "OK"
+    _answering(win, "ok", seen)
+    assert popups.login_failed(win, "cc", 3, "x", more=2) == "ok"
+    assert seen[1].title() == "Corporate Clash login failed"
+    assert seen[1].blocks()[-1] == ("fine", "2 more accounts failed the same way.")
+    _answering(win, None, seen)
+    assert popups.login_failed(win, "cc", 3, "x", more=1, can_edit=False) == ""
+    assert seen[2].blocks()[-1] == ("fine", "1 more account failed the same way.")
+    assert _keys(seen[2]) == [("OK", "primary")]
+
+
+def test_cc_update_failed_offers_the_official_launcher(qapp, win):
+    seen = []
+    _answering(win, "ok", seen)
+    assert popups.cc_update_failed(win, "Patch server timed out.") is True
+    card = seen[0]
+    assert card.title() == "Corporate Clash update failed"
+    assert card.blocks() == [
+        ("text", "Could not update Corporate Clash automatically."),
+        ("message", "Patch server timed out."),
+        ("text", "Open the official Corporate Clash launcher to update?")]
+    assert _keys(card) == [("Cancel", "plain"), ("Open official launcher", "primary")]
+    assert card.default_key().text() == "Cancel"
+    _answering(win, None)
+    assert popups.cc_update_failed(win, "x") is False
+
+
+# ── ToonGuard ────────────────────────────────────────────────────────────
+def test_toonguard_returns_what_was_typed_or_none(qapp, win):
+    seen = []
+
+    def type_code(card):
+        field = card.first_focus()
+        assert isinstance(field, tk.Field) and field.echoMode() == QLineEdit.Password
+        field.setText(" 123 456 ")
+    _answering(win, "ok", seen, type_code)
+    assert popups.ask_toonguard(win, "Hector Pepperoni", "Check your app.") == " 123 456 "
+    card = seen[0]
+    assert card.title() == "Enter your ToonGuard code"
+    assert card.blocks() == [
+        ("text", "Hector Pepperoni needs the code from your authenticator to sign in."),
+        ("fine", "Check your app.")]
+    assert _keys(card) == [("Cancel", "plain"), ("Sign in", "primary")]
+    _answering(win, "", None, type_code)
+    assert popups.ask_toonguard(win, "Hector") is None
+    _answering(win, None, None, type_code)
+    assert popups.ask_toonguard(win, "Hector") is None
+
+
+def test_toonguard_enter_confirms_and_the_eye_shows_the_code(qapp, win):
+    def press_enter(card):
+        field = card.first_focus()
+        eye = field.trailing()
+        eye.click()
+        assert field.echoMode() == QLineEdit.Normal
+        eye.click()
+        assert field.echoMode() == QLineEdit.Password
+        field.setText("424242")
+        field.returnPressed.emit()
+    _answering(win, "", None, press_enter)              # Enter answers before the key
+    assert popups.ask_toonguard(win, "Hector") == "424242"
+
+
+# ── the rest of the launcher's dialogs ───────────────────────────────────
+def test_hotkey_move_keeps_the_binding_by_default(qapp, win):
+    seen = []
+    _answering(win, "ok", seen)
+    assert popups.confirm_hotkey_move(win, "Ctrl+1", "Load keyset 1") is True
+    assert seen[0].title() == "Hotkey in use"
+    assert _texts(seen[0])[0] == "Ctrl+1 is already bound to Load keyset 1."
+    assert seen[0].default_key().text() == "Keep it there"
+    _answering(win, None)
+    assert popups.confirm_hotkey_move(win, "Ctrl+1", "Load keyset 1") is False
+
+
+def test_delete_and_quit_confirms(qapp, win):
+    seen = []
+    _answering(win, "ok", seen)
+    assert popups.confirm_delete_account(win, "Hector") is True
+    assert seen[0].title() == "Delete Hector?" and seen[0].default_key().text() == "Cancel"
+    assert _keys(seen[0])[-1] == ("Delete", "danger")
+    _answering(win, None)
+    assert popups.confirm_delete_account(win, "Hector") is False
+
+    _answering(win, "ok", seen)
+    assert popups.confirm_quit_game(win) == (True, False)
+    assert seen[1].title() == "Quit this game?" and seen[1].default_key().text() == "Cancel"
+    _answering(win, "never")
+    assert popups.confirm_quit_game(win) == (True, True)
+    _answering(win, None)
+    assert popups.confirm_quit_game(win) == (False, False)
+
+
+def test_launch_error_copies_without_closing(qapp, win, monkeypatch):
+    copied = []
+    monkeypatch.setattr("utils.clipboard.copy_text", lambda text: copied.append(text) or True)
+    seen = []
+
+    def copy_then_close(card):
+        seen.append(card)
+        copy = card.keys()[0]
+        copy.click()
+        assert copied == ["Traceback: boom"] and copy.text() == "Copied"
+        assert win.toon_popup_host.current() is card        # still up
+    _answering(win, "ok", None, copy_then_close)
+    popups.launch_error(win, "Hector", "ttr", "Traceback: boom")
+    card = seen[0]
+    assert card.title() == "Launch failed"
+    assert card.blocks()[0][1].startswith("Hector · Toontown Rewritten · ")
+    assert card.blocks()[1] == ("message", "Traceback: boom")
+    assert [k.text() for k in card.keys()][1] == "Close"
+
+
+def test_uipi_elevation_answers(qapp, win):
+    seen = []
+    _answering(win, "restart", seen)
+    assert popups.uipi_elevation(win, ["Toon 2", "Toon 3"]) == "restart"
+    card = seen[0]
+    assert card.title() == "Background toons can’t move"
+    assert ("message", "Affected: Toon 2, Toon 3") in card.blocks()
+    assert [k.text() for k in card.keys()] == [
+        "Don’t ask again", "Not now", "Restart as administrator"]
+    assert card.default_key().text() == "Not now"
+    _answering(win, "never")
+    assert popups.uipi_elevation(win) == "never"
+    _answering(win, None)
+    assert popups.uipi_elevation(win) == ""
+
+
+def test_update_questions(qapp, win, monkeypatch):
+    seen = []
+    _answering(win, "ok", seen)
+    assert popups.confirm_install_update(win, "v9.9.9") is True
+    assert _texts(seen[0])[0] == "Install v9.9.9 now?"
+    _answering(win, "")
+    assert popups.confirm_install_update(win, "v9.9.9") is False
+
+    copied = []
+    monkeypatch.setattr("utils.clipboard.copy_text", lambda text: copied.append(text) or True)
+    _answering(win, "ok", seen, lambda card: card.keys()[0].click())
+    popups.copy_command(win, "Update", "yay -S ttmt", "Run this command yourself.")
+    assert copied == ["yay -S ttmt"]
+    assert seen[1].blocks() == [("text", "Run this command yourself."),
+                                ("message", "yay -S ttmt")]
+
+
+def test_macos_permissions_shows_live_states_and_asks(qapp, win, monkeypatch):
+    from utils import macos_permissions as mp
+    opened = []
+    monkeypatch.setattr(mp, "open_settings", opened.append)
+
+    class Manager:
+        PERMS = ("accessibility", "input_monitoring")
+
+        def __init__(self):
+            self.state = {"accessibility": "request", "input_monitoring": "open_settings"}
+            self.requested = []
+
+        def next_action(self, perm):
+            return self.state[perm]
+
+        def request(self, perm):
+            self.requested.append(perm)
+            self.state[perm] = "granted"
+
+    class Probe:
+        def present(self):
+            return True
+
+    manager = Manager()
+
+    def use(card):
+        rows = [w for w in card.findChildren(tk.Row)]
+        assert [r.title() for r in rows] == ["Accessibility", "Input Monitoring",
+                                             "Command Line Tools"]
+        assert [r.description() for r in rows[:2]] == ["Not granted", "Open Settings"]
+        grant, open_settings, install = (r.control_widget for r in rows)
+        assert (grant.text(), open_settings.text(), install.text()) == (
+            "Grant", "Open Settings", "Installed")
+        assert not install.isEnabled()
+        grant.click()
+        assert manager.requested == ["accessibility"]
+        assert rows[0].description() == "Granted" and not grant.isEnabled()
+        open_settings.click()
+        assert opened == ["input_monitoring"]
+    _answering(win, "ok", None, use)
+    popups.macos_permissions(win, manager, True, clt_probe=Probe())
+
+    def moved(card):
+        assert card.blocks()[0][0] == "risk"
+        assert all(not r.control_widget.isEnabled() for r in card.findChildren(tk.Row)[:2])
+    manager = Manager()
+    _answering(win, "ok", None, moved)
+    popups.macos_permissions(win, manager, False, clt_probe=Probe())
+
+
+def test_the_old_macos_dialog_still_reads_the_shared_words(qapp):
+    from utils.widgets import macos_permissions_dialog as old
+    assert old.status_text("request") == "Not granted" and old.button_text("request") == "Grant"
+    assert old.button_text("open_settings") == "Open Settings"
+    assert old.status_text("granted") == old.button_text("granted") == "Granted"
+
+
+def test_toast_speaks_on_the_window(qapp, win):
+    child = QWidget(win)
+    popups.toast(child, "Hover hints are off.")
+    toast = tk.Toast.show_in(win, "Hover hints are on.")
+    assert toast.text() == "Hover hints are on." and toast.parent() is win
+    popups.toast(None, "nobody")                        # no window: nothing, no error
+
+
+def test_a_question_the_app_raises_waits_for_the_open_popup(qapp, win):
+    order = []
+    popups.when_free(win, lambda: order.append("at once"))
+    assert order == ["at once"]
+
+    def while_open(card):
+        popups.when_free(win, lambda: order.append("after"))
+        assert order == ["at once"]                 # held back: a popup is up
+    _answering(win, "", None, while_open)
+    popups.confirm_xdotool(win)
+    for _ in range(3):
+        qapp.processEvents()
+    assert order == ["at once", "after"]
+    popups.when_free(QWidget(), lambda: order.append("no host"))
+    assert order[-1] == "no host"
