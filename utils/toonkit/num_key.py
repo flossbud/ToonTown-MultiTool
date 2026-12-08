@@ -7,7 +7,7 @@ from PySide6.QtCore import QRectF, QSize, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QSizePolicy
 
-from utils.toonkit import fonts, motion, paint
+from utils.toonkit import a11y, fonts, motion, paint
 from utils.toonkit import tokens as T
 from utils.toonkit.base import ToonWidget
 
@@ -16,9 +16,11 @@ POP_BLEED = 8                       # room the pop's turn and overshoot take
 
 class NumKey(ToonWidget):
     """A 34 x 34 badge with a 3 px lip. `hidden` is the faint look of a row
-    that is switched off."""
+    that is switched off. Not a control: read as text (its row's name
+    says the number too)."""
 
     lip = T.LIP_KEY
+    a11y_role = a11y.Role.StaticText
 
     def __init__(self, number: int | str = "", accent=T.NUM_ACCENT, parent=None,
                  is_dark: bool | None = None):

@@ -24,7 +24,7 @@ from PySide6.QtCore import QEvent, QEventLoop, QPointF, QRect, QRectF, QSize, Qt
 from PySide6.QtGui import QPainter, QPixmap, QRegion
 from PySide6.QtWidgets import QApplication, QWidget
 
-from utils.toonkit import art, fonts, motion, paint
+from utils.toonkit import a11y, art, fonts, motion, paint
 from utils.toonkit import tokens as T
 from utils.toonkit.base import FocusRing, ToonWidget, focus_chain_step
 from utils.toonkit.plate import Plate, Sticker
@@ -128,12 +128,20 @@ class PopupCard(ToonWidget):
 
     answered = Signal(str)
     lip = T.LIP_SHEET
+    # A dialog (an alert in the danger tone), named by its title, the body
+    # its description.
+    a11y_role = a11y.Role.Dialog
+
+    def a11y_state(self, state) -> None:
+        state.modal = True
 
     def __init__(self, title: str, body, keys: list[PopupKey], tone: str = "page",
                  parent=None, is_dark: bool | None = None):
         super().__init__(parent, is_dark)
         self._title = title
         self.plate = Plate(title, T.POPUP_PLATE_PX, tone, parent=self, is_dark=self._dark)
+        if tone == "danger":
+            self.a11y_role = a11y.Role.AlertMessage
         self._items: list = []
         for item in ([body] if isinstance(body, (str, Block)) else list(body or [])):
             if isinstance(item, str):
@@ -341,6 +349,13 @@ class PopupHost(QWidget):
 
     opened = Signal(object)          # the card
     finished = Signal(str)           # the answer, when the popup is gone
+    # It holds the focus while a card lands: a screen reader hears the
+    # card's title.
+    a11y_role = a11y.Role.Pane
+
+    def a11y_name(self) -> str:
+        card = self.current()
+        return card.title() if card is not None else ""
 
     def __init__(self, parent: QWidget, is_dark: bool | None = None, inset: int = 0,
                  radius: int = 0):
@@ -358,6 +373,7 @@ class PopupHost(QWidget):
         self._heads = None           # () -> [(image, crop)], the player's own toons
         self._sticker_at = STICKER_AT
         self.scrim = _Scrim(self)    # a click on it does nothing: a popup wants an answer
+        self.scrim.setAccessibleName("The window behind the question")
         self.scrim.set_color(T.tokens(self._dark).scrim)
         self.picture = _Picture(self)
         self.sticker = Sticker(self, is_dark=self._dark)

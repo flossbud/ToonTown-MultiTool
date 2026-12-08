@@ -14,7 +14,7 @@ from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QSizePolicy
 
-from utils.toonkit import fonts, motion, paint
+from utils.toonkit import a11y, fonts, motion, paint
 from utils.toonkit import tokens as T
 from utils.toonkit.base import FocusRing, ToonWidget
 
@@ -27,8 +27,12 @@ SW_OFF = motion.Keyframes([(0.0, dict(x=float(KNOB_TRAVEL), sx=1.0)),
 
 
 class Switch(ToonWidget):
+    """On or off. A screen reader hears a check box (Qt has no switch role);
+    the row it sits on names it."""
+
     toggled = Signal(bool)
     lip = T.LIP_SWITCH
+    a11y_role = a11y.Role.CheckBox
 
     def __init__(self, checked: bool = False, accent=T.CATEGORY["about"], parent=None,
                  is_dark: bool | None = None):
@@ -66,7 +70,16 @@ class Switch(ToonWidget):
             self._knob = dict(x=float(KNOB_TRAVEL) if on else 0.0, sx=1.0)
             self._track = 1.0 if on else 0.0
             self.update()
+        a11y.state_changed(self, checked=True)
         self.toggled.emit(on)
+
+    def a11y_state(self, state) -> None:
+        state.checkable = True
+        state.checked = self._on
+
+    def a11y_toggle(self) -> None:
+        """A screen reader's Toggle: the player's own, guard and all."""
+        self.toggle()
 
     def set_guard(self, guard) -> None:
         """Ask before the player's click or key press changes the switch:
@@ -171,6 +184,9 @@ class Slider(ToonWidget):
 
     value_changed = Signal(int)
     value_committed = Signal(int)
+    # Its number is the Value text ("120 %"); the row it sits on, or its
+    # owner, names it.
+    a11y_role = a11y.Role.Slider
 
     TRACK_W = 150
     TRACK_H = 14
@@ -191,7 +207,6 @@ class Slider(ToonWidget):
         self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setCursor(Qt.PointingHandCursor)
-        self.setAccessibleName("Slider")
 
     def _clamp(self, v) -> int:
         try:
@@ -218,8 +233,12 @@ class Slider(ToonWidget):
             return False
         self._value = value
         self.update()
+        a11y.value_changed(self, value)
         self.value_changed.emit(value)
         return True
+
+    def a11y_value(self) -> str:
+        return f"{self._value}{self._suffix or ''}"
 
     def sizeHint(self) -> QSize:                       # noqa: N802
         label = self.LABEL_GAP + self.LABEL_W if self._suffix is not None else 0
@@ -322,6 +341,11 @@ class Meter(ToonWidget):
     TRACK_H = Slider.TRACK_H
     LABEL_H = 16
     GAP = 6
+
+    a11y_role = a11y.Role.ProgressBar
+
+    def a11y_value(self) -> str:
+        return f"{round(self._fraction * 100)} %"
 
     def __init__(self, label: str = "", tail: str = "", fraction: float = 0.0,
                  accent=None, parent=None, is_dark: bool | None = None):

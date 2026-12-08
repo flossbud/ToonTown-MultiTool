@@ -21,7 +21,7 @@ from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import QAbstractScrollArea, QSizePolicy, QWidget
 
-from utils.toonkit import fonts, fx, motion, paint
+from utils.toonkit import a11y, fonts, fx, motion, paint
 from utils.toonkit import tokens as T
 from utils.toonkit.base import ToonWidget
 
@@ -639,6 +639,7 @@ class Row(ToonWidget):
     def set_title(self, text: str) -> None:
         self._title = text
         self.setAccessibleName(text)
+        self._name_controls()
         self._changed()
 
     def description(self) -> str:
@@ -653,6 +654,7 @@ class Row(ToonWidget):
         self._desc = paint.Wrapped(text or "", font, 1.4, anywhere=boxed)
         self._desc_tone = tone
         self._desc_boxed = bool(boxed)
+        self._name_controls()
         self._changed()
 
     def set_helper_filter(self, fn) -> None:
@@ -667,6 +669,7 @@ class Row(ToonWidget):
             self.set_description(text, tone, mono)
             return
         self._desc.set_text((text or "").strip())
+        self._name_controls()
         self._changed()
 
     def set_leading(self, widget: QWidget | None) -> None:
@@ -696,7 +699,23 @@ class Row(ToonWidget):
         widget.show()
         widget.installEventFilter(self)       # a control hidden later gives its room back
         self._controls.append(widget)
+        self._name_control(widget)
         self._changed()
+
+    # A control with no name of its own is named by its row, as a label names
+    # its field, and described by the row's words: a screen reader on the
+    # switch hears "Keep-Alive, check box, not checked" and why.
+    def _name_control(self, widget: QWidget) -> None:
+        if not widget.accessibleName() or getattr(widget, "_a11y_by_row", False):
+            widget._a11y_by_row = True
+            widget.setAccessibleName(self._title)
+        if not widget.accessibleDescription() or getattr(widget, "_a11y_desc_by_row", False):
+            widget._a11y_desc_by_row = True
+            widget.setAccessibleDescription(self._desc.text)
+
+    def _name_controls(self) -> None:
+        for widget in self._controls + ([self._full] if self._full is not None else []):
+            self._name_control(widget)
 
     def controls(self) -> list[QWidget]:
         return list(self._controls)
@@ -711,6 +730,7 @@ class Row(ToonWidget):
         widget.setParent(self)
         widget.show()
         self._full = widget
+        self._name_control(widget)
         self._changed()
 
     def _drop_controls(self) -> None:
@@ -945,6 +965,8 @@ class SubRows(RowStack):
 class SectionHead(ToonWidget):
     """A heading inside a page: Fredoka 18 / 600, an optional 24 px logo."""
 
+    a11y_role = a11y.Role.Heading
+
     def __init__(self, title: str, logo: QPixmap | None = None, first: bool = False,
                  parent=None, is_dark: bool | None = None):
         super().__init__(parent, is_dark)
@@ -952,6 +974,7 @@ class SectionHead(ToonWidget):
         self._logo = logo if logo is not None and not logo.isNull() else None
         self._first = first
         self._font = fonts.display(18, 600)
+        self.setAccessibleName(title)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
     def title(self) -> str:
@@ -982,6 +1005,11 @@ class SectionHead(ToonWidget):
 
 class Note(ToonWidget):
     """A footnote: 12 px, secondary ink, under a dashed rule."""
+
+    a11y_role = a11y.Role.StaticText
+
+    def a11y_name(self) -> str:
+        return self._text.text
 
     def __init__(self, text: str, rule: bool = True, parent=None,
                  is_dark: bool | None = None):

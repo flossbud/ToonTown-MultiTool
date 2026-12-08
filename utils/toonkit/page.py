@@ -14,7 +14,7 @@ from __future__ import annotations
 from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt
 from PySide6.QtWidgets import QFrame, QScrollArea, QSizePolicy, QWidget
 
-from utils.toonkit import fonts, motion, paint
+from utils.toonkit import a11y, fonts, motion, paint
 from utils.toonkit import tokens as T
 from utils.toonkit.base import FocusRing, ToonWidget, mark_focus_host
 from utils.toonkit.plate import Plate
@@ -177,6 +177,12 @@ class ScrollBox(ToonWidget):
 
 class Page(ToonWidget):
     lip = T.LIP_PAGE
+    # A screen reader hears a pane named by its plate, its words as the
+    # description.
+    a11y_role = a11y.Role.Pane
+
+    def a11y_name(self) -> str:
+        return self.plate.text()
 
     def __init__(self, title: str = "", description: str = "", tabbed: bool = True,
                  sticker_room: bool = True, plate_px: float = 26, parent=None,
@@ -185,6 +191,7 @@ class Page(ToonWidget):
         self._tabbed = tabbed
         self._sticker_room = sticker_room
         self._desc = paint.Wrapped(description, fonts.ui(13, 400), 1.4)
+        self.setAccessibleDescription(description)
         self._desc_state = dict(dy=0.0, opacity=1.0)
         self._extra: QWidget | None = None
         self._body: QWidget | None = None
@@ -218,6 +225,7 @@ class Page(ToonWidget):
     def set_header(self, title: str, description: str = "") -> None:
         self.plate.set_text(title)
         self._desc.set_text(description)
+        self.setAccessibleDescription(description)
         self._place()
         self.update()
 

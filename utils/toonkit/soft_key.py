@@ -20,7 +20,7 @@ from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QSizePolicy
 
-from utils.toonkit import fonts, icons, motion, paint
+from utils.toonkit import a11y, fonts, icons, motion, paint
 from utils.toonkit import tokens as T
 from utils.toonkit.base import FocusRing, ToonWidget
 
@@ -66,6 +66,9 @@ def _font(spec):
 class SoftKey(ToonWidget):
     clicked = Signal()
     toggled = Signal(bool)
+    # A screen reader hears a button; a checkable key (or one a group made a
+    # radio button) says checked, any other key pressed in says pressed.
+    a11y_role = a11y.Role.Button
 
     def __init__(self, text: str = "", tone: str = "plain", size: str = "sheet",
                  icon: str | None = None, display: bool = False, parent=None,
@@ -131,11 +134,27 @@ class SoftKey(ToonWidget):
     def set_busy(self, busy: bool) -> None:
         """The Play key while launching: its paler face. Disabled as well
         (a launch under way), it keeps that face over the off edge and ink."""
-        self._busy = bool(busy)
+        busy = bool(busy)
+        if busy != self._busy:
+            self._busy = busy
+            a11y.state_changed(self, busy=True)
         self.update()
 
     def setCheckable(self, checkable: bool) -> None:   # noqa: N802
         self._checkable = bool(checkable)
+
+    def _a11y_checks(self) -> bool:
+        return self._checkable or self.a11y_role in (a11y.Role.RadioButton,
+                                                     a11y.Role.CheckBox)
+
+    def a11y_state(self, state) -> None:
+        if self._a11y_checks():
+            state.checkable = True
+            state.checked = self._on
+        elif self._on:
+            state.pressed = True
+        if self._busy:
+            state.busy = True
 
     def is_on(self) -> bool:
         return self._on
@@ -149,6 +168,7 @@ class SoftKey(ToonWidget):
         if on == self._on:
             return
         self._on = on
+        self._a11y_on_changed()
         if not animate or not self.isVisible():
             motion.stop(self, "on")
             self._mix, self._move = (1.0 if on else 0.0), None
@@ -203,9 +223,16 @@ class SoftKey(ToonWidget):
         if self._checkable:
             self._on = not self._on
             self._mix = 1.0 if self._on else 0.0
+            self._a11y_on_changed()
             self.update()
             self.toggled.emit(self._on)
         self.clicked.emit()
+
+    def _a11y_on_changed(self) -> None:
+        if self._a11y_checks():
+            a11y.state_changed(self, checked=True)
+        else:
+            a11y.state_changed(self, pressed=True)
 
     # ── geometry ────────────────────────────────────────────────────────
     def _content_width(self) -> float:
@@ -445,6 +472,7 @@ class TagKey(SoftKey):
         super().__init__(text, "plain", "tag", parent=parent, is_dark=is_dark)
         self._dot = QColor(color)
         self._label = text if label is None else label
+        self.setAccessibleName(self._label)         # what is painted, not "[Input]"
         self.setCheckable(True)
 
     def label(self) -> str:
@@ -482,6 +510,7 @@ class AddKey(ToonWidget):
     middle: give the key a tooltip and an accessible name then."""
 
     clicked = Signal()
+    a11y_role = a11y.Role.Button
 
     def __init__(self, text: str, icon: str = "plus", height: int = 44,
                  radius: int = T.R_OPT, vertical: bool = False, parent=None,

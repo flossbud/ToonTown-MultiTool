@@ -6,6 +6,7 @@ from PySide6.QtCore import QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import QSizePolicy
 
+from utils.toonkit import a11y
 from utils.toonkit import tokens as T
 from utils.toonkit.base import ToonWidget
 
@@ -29,6 +30,7 @@ def greyed(image: QImage) -> QImage:
 
 
 class Emblem(ToonWidget):
+    a11y_role = a11y.Role.Graphic          # a picture; its owner names it
     def __init__(self, picture, size: int = SIZE, parent=None, is_dark: bool | None = None):
         super().__init__(parent, is_dark)
         self._size = int(size)

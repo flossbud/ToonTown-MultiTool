@@ -15,7 +15,7 @@ from __future__ import annotations
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtWidgets import QWidget
 
-from utils.toonkit import fonts, icons, paint
+from utils.toonkit import a11y, fonts, icons, paint
 from utils.toonkit import tokens as T
 from utils.toonkit.base import ToonWidget
 from utils.toonkit.soft_key import SoftKey
@@ -37,6 +37,8 @@ class KeyMenu(ToonWidget):
 
     picked = Signal(int)
     closed = Signal()
+    # A list whose value is the line the keys are on ("Flossbud (TTR), 2 of 3").
+    a11y_role = a11y.Role.List
 
     ITEM_H = 30
     PAD = 5
@@ -152,6 +154,11 @@ class KeyMenu(ToonWidget):
         p.end()
 
     # ── events ──────────────────────────────────────────────────────────
+    def a11y_value(self) -> str:
+        if not 0 <= self._hot < len(self._items):
+            return ""
+        return f"{self._items[self._hot]}, {self._hot + 1} of {len(self._items)}"
+
     def mouseMoveEvent(self, e) -> None:
         index = self._index_at(QPointF(e.position()))
         if index >= 0 and index != self._hot:
@@ -182,6 +189,7 @@ class KeyMenu(ToonWidget):
             self._hot = {Qt.Key_Down: min(last, self._hot + 1), Qt.Key_Up: max(0, self._hot - 1),
                          Qt.Key_Home: 0, Qt.Key_End: last}[key]
             self._scroll_to_hot()
+            a11y.value_changed(self, self.a11y_value())
             self.update()
         else:
             super().keyPressEvent(e)
@@ -190,7 +198,12 @@ class KeyMenu(ToonWidget):
 
 
 class DropKey(SoftKey):
+    """A key that opens a KeyMenu, with QComboBox's calls. A screen reader
+    hears a combo box: its name is its label (the row it sits on, or one the
+    owner sets), its value the item it shows."""
+
     currentIndexChanged = Signal(int)                  # noqa: N815 (QComboBox's name)
+    a11y_role = a11y.Role.ComboBox
 
     def __init__(self, width: int = 200, parent=None, is_dark: bool | None = None):
         super().__init__("", "plain", "sheet", parent=parent, is_dark=is_dark)
@@ -235,7 +248,21 @@ class DropKey(SoftKey):
             return
         self._index = index
         self.setText(self._items[index][0])
+        a11y.value_changed(self, self.currentText())
         self.currentIndexChanged.emit(index)
+
+    def setText(self, text: str) -> None:              # noqa: N802
+        """The item shown; the accessible name stays the key's label."""
+        name = self.accessibleName()
+        super().setText(text)
+        self.setAccessibleName(name)
+
+    def a11y_value(self) -> str:
+        return self.currentText()
+
+    def a11y_state(self, state) -> None:
+        super().a11y_state(state)
+        state.hasPopup = True
 
     def setFixedWidth(self, width: int) -> None:       # noqa: N802
         self._width = int(width)
@@ -260,6 +287,7 @@ class DropKey(SoftKey):
         it. Not shown yet: open_menu() shows it under the key."""
         menu = KeyMenu([text for text, _data in self._items], self._index,
                        min_width=self.width(), parent=self, is_dark=self.is_dark)
+        menu.setAccessibleName(a11y.name_of(self) or "Choices")
         menu.picked.connect(self.setCurrentIndex)
         return menu
 

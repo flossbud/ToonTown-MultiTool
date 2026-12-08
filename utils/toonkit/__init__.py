@@ -30,8 +30,11 @@ fx.play(widget, key, ms, ...) moves a widget as one picture (scale, slide,
 fade, its children with it); see fx.py.
 
 look.register(name) / look.stamp(is_dark) is the start-up proof line.
+
+a11y: what each painted widget tells a screen reader (a role, its state, a
+value, a name); see a11y.py. Its factory is installed here, at import.
 """
-from utils.toonkit import art, fonts, fx, icons, look, motion, paint, popup, tokens  # noqa: F401
+from utils.toonkit import a11y, art, fonts, fx, icons, look, motion, paint, popup, tokens  # noqa: F401
 from utils.toonkit import tokens as T  # noqa: F401
 from utils.toonkit.base import (  # noqa: F401
     FocusRing,
@@ -55,3 +58,5 @@ from utils.toonkit.soft_key import AddKey, IconKey, SoftKey, TagKey  # noqa: F40
 from utils.toonkit.switch import Meter, Slider, Switch  # noqa: F401
 from utils.toonkit.toast import Toast  # noqa: F401
 from utils.toonkit.tokens import Tokens  # noqa: F401
+
+a11y.install()
