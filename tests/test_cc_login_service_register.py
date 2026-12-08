@@ -1,8 +1,21 @@
 """Tests for CCLoginWorker.register_and_login."""
 
 import time
+import json
 from unittest.mock import MagicMock
 import pytest
+
+
+
+class _Resp(MagicMock):
+    """A requests.Response stand-in: .json() as each test sets it, and the
+    .text a real response always carries as a str. The service logs the
+    body (since 30335b32, token redaction in logs), so a bare MagicMock
+    .text made every call end in 'Unexpected error ...: TypeError'."""
+
+    @property
+    def text(self):
+        return json.dumps(self.json.return_value)
 
 
 @pytest.fixture(scope="module")
@@ -33,7 +46,7 @@ def test_register_success_emits_launcher_token_then_login_success(qapp, monkeypa
     call_log = []
     def fake_post(url, **kw):
         call_log.append(url)
-        resp = MagicMock()
+        resp = _Resp()
         resp.status_code = 200
         if "register" in url:
             resp.json.return_value = {
@@ -69,7 +82,7 @@ def test_register_success_emits_launcher_token_then_login_success(qapp, monkeypa
 
 def test_register_failure_emits_login_failed_with_api_message(qapp, monkeypatch):
     from services.cc_login_service import CCLoginWorker
-    resp = MagicMock()
+    resp = _Resp()
     resp.status_code = 200
     resp.json.return_value = {
         "status": False, "message": "Invalid username or password.",
@@ -88,7 +101,7 @@ def test_register_passes_friendly_username_password_to_api(qapp, monkeypatch):
     captured = {}
     def fake_post(url, **kw):
         captured.setdefault("calls", []).append((url, kw))
-        resp = MagicMock()
+        resp = _Resp()
         resp.status_code = 200
         resp.json.return_value = {"status": True, "token": "t"}
         return resp
@@ -110,7 +123,7 @@ def test_register_2fa_hint_in_message_routes_to_need_2fa(qapp, monkeypatch):
     """Defensive: if CC's response message contains '2fa', surface that
     verbatim via login_failed so the user knows where to look."""
     from services.cc_login_service import CCLoginWorker
-    resp = MagicMock()
+    resp = _Resp()
     resp.status_code = 200
     resp.json.return_value = {
         "status": False, "message": "2FA required for this account."}
@@ -128,7 +141,7 @@ def test_register_status_true_but_no_token_emits_failure(qapp, monkeypatch):
     token, surface a clear failure message rather than emitting an empty
     launcher_token_obtained and then chaining into /login with garbage."""
     from services.cc_login_service import CCLoginWorker
-    resp = MagicMock()
+    resp = _Resp()
     resp.status_code = 200
     resp.json.return_value = {"status": True}  # no token field
     monkeypatch.setattr("requests.post", lambda *a, **kw: resp)
