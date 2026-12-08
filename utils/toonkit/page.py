@@ -216,6 +216,22 @@ class Page(ToonWidget):
     def resizeEvent(self, e) -> None:
         super().resizeEvent(e)
         self._place()
+        self._fit_rows()
+
+    def showEvent(self, e) -> None:
+        super().showEvent(e)
+        self._fit_rows()
+
+    def _fit_rows(self) -> None:
+        """Size the rows as the scroll area would. A page that was sized
+        while hidden never hears its rows' new height, and would come up
+        with the scroll range of its old width."""
+        view = self._scroll.viewport().size()
+        if view.width() <= 0:
+            return
+        size = QSize(view.width(), max(view.height(), self.rows.height_for(view.width())))
+        if self.rows.size() != size:
+            self.rows.resize(size)
 
     def sizeHint(self) -> QSize:                       # noqa: N802
         return QSize(504, 600)
