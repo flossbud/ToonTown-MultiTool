@@ -148,7 +148,7 @@ def test_an_empty_game_says_so_beside_the_add_tile(page, qapp):
     qapp.processEvents()
     assert page.empty.isVisible()
     assert page.empty.title() == "No Corporate Clash accounts yet"
-    assert page.empty.body() == "Add one and its toons show up here."
+    assert page.empty.body() == ""                      # the title stands alone
     assert page.add_tile.isVisible() and page.add_tile.toolTip() == "Add account"
     assert page.add_tile.accessibleName() == "Add account"
     assert page.add_tile.width() == 60
@@ -549,11 +549,11 @@ def test_the_empty_party_line_speaks_of_the_game(toon_hero):
     h.set_roster_counts(0, 0)
     assert h.names_text() == "Add a Corporate Clash account to get started."
     h.set_roster_counts(2, 1)
-    assert h.names_text() == "1 toon is playing. Pick more below to launch alongside."
+    assert h.names_text() == "1 toon is playing."
     h.set_roster_counts(3, 2)
-    assert h.names_text().startswith("2 toons are playing.")
+    assert h.names_text() == "2 toons are playing."
     h.set_roster_counts(3, 0)
-    assert h.names_text() == "Choose one or more toons below to build your launch party."
+    assert h.names_text() == "Choose one or more toons below."
     h.set_party(["Hiro"])
     assert h.names_text() == "Hiro"
 
@@ -835,14 +835,15 @@ def test_the_card_its_star_and_its_key_carry_the_references_hints(hosted):
     assert card.a11y_name() == "Flossbud"
 
 
-def test_with_no_toon_yet_the_star_waits_and_says_why(hosted, qapp):
+def test_with_no_toon_yet_the_star_waits(hosted, qapp):
     card = hosted
     picks, stars = [], []
     card.clicked.connect(lambda *a: picks.append(a))
     card.star_clicked.connect(lambda *a: stars.append(a))
     card.set_entry(_entry(toon=None))
     assert not card.star.isEnabled()
-    assert card.star.toolTip() == "Play once to discover a toon"
+    assert card.star.toolTip() == ""                    # dimmed, and says nothing
+    assert card.pencil.toolTip() == ""
     assert card.star.accessibleName() == "Make main toon"
     top = card.window()                                 # routed as a pointer's click is
     at = card.star.mapTo(top, card.star.rect().center())

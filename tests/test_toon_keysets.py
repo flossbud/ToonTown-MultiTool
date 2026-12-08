@@ -92,7 +92,8 @@ def test_keyset_one_is_pinned(qapp, km):
     one, two = _sheet(km).rows()
     assert not one.grip.is_active() and two.grip.is_active()
     assert not one.delete_key.isEnabled() and two.delete_key.isEnabled()
-    assert "base set" in one.delete_key.toolTip() and "base set" in one.grip.toolTip()
+    fixed = "Keyset 1 cannot be modified or deleted"
+    assert one.delete_key.toolTip() == fixed and one.grip.toolTip() == fixed
     assert one.hide_key.isEnabled()
 
 

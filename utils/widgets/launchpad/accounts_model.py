@@ -155,19 +155,17 @@ def form_primary_text(mode: str) -> str:
 
 
 KEEP_IN_KEYRING = "Keep in system keyring"
-KEYRING_UNAVAILABLE = "Credential storage unavailable. You will type it each launch."
+KEYRING_UNAVAILABLE = "Credential storage unavailable. You'll have to enter it each launch."
 USERNAME_REQUIRED = "Username is required"
 PASSWORD_REQUIRED = "Password is required"
 
 TOONS_NOTE = ("The star picks the toon this account shows on the launcher. "
               "Each toon keeps its own look.")
-NO_TOONS_NOTE = ("No toons seen yet. Launch this account once and play a toon; "
-                 "it shows up here.")
 EMPTY_SLOT = "Empty slot"
 EMPTY_SLOT_SUB = "Shows up after you play this toon"
 
 LABEL_HELP = "Optional name shown instead of the username."
-LABEL_PLACEHOLDER = "e.g. Gag grind alt"
+LABEL_PLACEHOLDER = "e.g. soundless alt"
 REMOVE_HELP = "Takes it off the launcher. Toon looks are kept."
 
 
@@ -183,7 +181,7 @@ def remove_question(account: AccountInfo) -> str:
     return f"Remove {account.title} from the launcher?"
 
 
-REMOVE_DETAIL = "The saved login is forgotten too. Toon looks are kept."
+REMOVE_DETAIL = "The saved login is forgotten too."
 
 
 def toon_line(toon: ToonInfo) -> str:

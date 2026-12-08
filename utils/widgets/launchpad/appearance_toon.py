@@ -41,12 +41,8 @@ from utils.widgets.grandstand.toon import look_pieces as lp
 look.register("appearance")
 
 TITLE = "Appearance"
-PAGE_COPY = ("Backdrop and pose follow this toon everywhere the launcher shows "
-             "it. Changes apply as you make them.")
-CAPTION = "On the launcher"
-LOOKS_HELP = "A whole backdrop in one tap."
-POSE_HELP = "Shown on the card and on the stage."
-ACCENT_HELP = "The colour of this toon's name and portrait on the float strips."
+PAGE_COPY = "Customize your Toon Card."
+ACCENT_TITLE = "Color"          # the toon's accent: its name and portrait on the strips
 FRAMING_HELP = "How the toon sits in its round portrait on the float strips."
 DRAG_HINT = "Drag to move"
 OTHER_TOONS = "Edit another toon's look"
@@ -58,12 +54,10 @@ FILLS = ("Auto", "Solid", "Gradient")
 ACCENTS = ("Game", "Custom")
 PATTERN_NONE = "None"
 WAITING_TITLE = "No toon yet"
-WAITING_BODY = ("A look belongs to a toon. Launch this account once so the "
-                "launcher can discover its toon; its look can be chosen here "
-                "after that.")
+WAITING_BODY = "Launch this account once so the launcher can discover its toon."
 SPECIES_BODY = ("Corporate Clash publishes no render service, so {toon} is shown "
                 "with the {species} race icon the launcher ships with. Backdrop, "
-                "pattern and accent all still apply.")
+                "pattern and color all still apply.")
 NO_DNA_BODY = ("Poses need a toon render, and the launcher has not read {toon}'s "
                "look from the game yet. Play this toon once more and every pose "
                "becomes selectable here.")
@@ -73,7 +67,6 @@ SIDE_W = 190                    # .p-side flex 0 0 190px
 SIDE_PAD_TOP, SIDE_PAD_RIGHT = 26, 16
 SIDE_GAP = 12
 CARD_SIZE = QSize(174, 300)     # .p-card .cd
-CAP_PT = 11
 ZOOM_RANGE = (50, 300)          # percent
 TURN_RANGE = (-180, 180)        # degrees
 FRAME_GAP = 20
@@ -165,29 +158,8 @@ class LaunchTabLooks(AppearanceBackend):
 
 
 # ── the side column ─────────────────────────────────────────────────────
-class _Caption(tk.ToonWidget):
-    """.p-cap: ON THE LAUNCHER, white on the sheet's blue."""
-
-    def __init__(self, text: str, parent=None, is_dark=None):
-        super().__init__(parent, is_dark)
-        self._text = text.upper()
-        self._font = tk.fonts.ui(CAP_PT, 700, spacing=0.08 * CAP_PT)
-        self.setFixedHeight(QFontMetrics(self._font).height())
-        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-
-    def text(self) -> str:
-        return self._text
-
-    def paintEvent(self, _e) -> None:
-        p = self.painter()
-        p.setFont(self._font)
-        p.setPen(QColor("#ffffff"))                    # .p-cap: #fff on the sheet's blue
-        p.drawText(QRectF(self.rect()), Qt.AlignHCenter | Qt.AlignVCenter, self._text)
-        p.end()
-
-
 class _Side(tk.ToonWidget):
-    """.p-side: the live card, its caption, and the account's other toons."""
+    """.p-side: the live card and the account's other toons."""
 
     def __init__(self, parent=None, is_dark=None):
         super().__init__(parent, is_dark)
@@ -199,7 +171,6 @@ class _Side(tk.ToonWidget):
         self.card.setFocusPolicy(Qt.NoFocus)
         for child in self.card.findChildren(QWidget):
             child.setFocusPolicy(Qt.NoFocus)
-        self.caption = _Caption(CAPTION, parent=self, is_dark=self._dark)
         self.toons = tk.DropKey(width=CARD_SIZE.width(), parent=self, is_dark=self._dark)
         self.toons.setAccessibleName(OTHER_TOONS)
         self.toons.setToolTip(OTHER_TOONS)
@@ -211,8 +182,6 @@ class _Side(tk.ToonWidget):
         y = SIDE_PAD_TOP
         self.card.move(x, y)
         y += CARD_SIZE.height() + SIDE_GAP
-        self.caption.setGeometry(0, y, w, self.caption.height())
-        y += self.caption.height() + SIDE_GAP
         hint = self.toons.sizeHint()
         self.toons.setGeometry(x, y, CARD_SIZE.width(), hint.height())
 
@@ -446,7 +415,7 @@ class ToonAppearanceSheet(tk.SheetFrame):
         self.waiting_row = tk.Row(WAITING_TITLE, WAITING_BODY, is_dark=d)
         page.add(self.waiting_row)
 
-        self.looks_row = tk.Row("Looks", LOOKS_HELP, is_dark=d)
+        self.looks_row = tk.Row("Looks", is_dark=d)
         self.looks = lp.LooksGrid([(row[0], look_entry(i)) for i, row in enumerate(gp.LOOKS)],
                                   is_dark=d)
         self.looks.picked.connect(self._on_look)
@@ -484,19 +453,19 @@ class ToonAppearanceSheet(tk.SheetFrame):
         self.pattern_pal = _PaletteSlot(is_dark=d)
         page.add(self.pattern_pal)
 
-        self.accent_row = tk.Row("Accent", ACCENT_HELP, is_dark=d)
+        self.accent_row = tk.Row(ACCENT_TITLE, is_dark=d)
         self.accent_seg = tk.Segmented(list(ACCENTS), 0, is_dark=d)
-        self.accent_seg.setAccessibleName("Accent")
+        self.accent_seg.setAccessibleName(ACCENT_TITLE)
         self.accent_seg.index_changed.connect(self._on_accent_mode)
         self.accent_wells = _Wells(is_dark=d)
-        self.well_accent = self.accent_wells.add(lp.ColorWell("Accent colour", is_dark=d))
+        self.well_accent = self.accent_wells.add(lp.ColorWell("Custom color", is_dark=d))
         self.accent_row.add_control(self.accent_seg)
         self.accent_row.add_control(self.accent_wells)
         page.add(self.accent_row)
         self.accent_pal = _PaletteSlot(is_dark=d)
         page.add(self.accent_pal)
 
-        self.pose_row = tk.Row("Pose", POSE_HELP, is_dark=d)
+        self.pose_row = tk.Row("Pose", is_dark=d)
         self.poses = lp.PoseGrid([(p, POSE_LABELS.get(p, p)) for p in POSE_NAMES], is_dark=d)
         self.poses.picked.connect(self._on_pose)
         self.pose_row.set_full_width_control(self.poses)

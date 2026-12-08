@@ -229,9 +229,8 @@ class NoticeStrip(tk.ToonWidget):
 
 
 ADMIN_TEXT = (
-    "Some games can run as administrator, which stops MultiTool from moving your "
-    "other toons. If your toons will not move together, restart MultiTool as "
-    "administrator or start the game without administrator access."
+    "If MultiTool is not launched with elevated privileges, unintended issues "
+    "or errors may occur."
 )
 
 

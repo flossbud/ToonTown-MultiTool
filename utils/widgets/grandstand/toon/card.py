@@ -80,7 +80,7 @@ RUN_DOT = QColor("#22b455")
 LABELS = {"running": "Stop", "loading": "Stop", "need_2fa": "Enter 2FA"}
 # Hover hints, the reference's words (demo-launcher.js, the card).
 STAR_HINT, STAR_MAIN_HINT = "Make main toon", "Current main toon"
-STAR_NO_TOON_HINT = "Play once to discover a toon"
+STAR_NO_TOON_HINT = ""          # a dimmed star says nothing
 CARD_HINT = "Add {name} to this launch"
 CARD_PICKED_HINT = "In this launch, position {n}"
 CARD_RUNNING_HINT = "{name} is playing"

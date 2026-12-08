@@ -40,7 +40,7 @@ look.register("settings")
 TITLE = "Settings"
 # key, label, description (the handoff's copy)
 TABS = (
-    ("features", "Features", "Extras that run while you play. All optional."),
+    ("features", "Features", "Extras that run with TTMT. All optional."),
     ("strips", "Float strips", "The controls that sit on each game window."),
     ("sites", "Sites", "Sites that open in a small window under the strip."),
     ("games", "Games", "Where each game lives and how it runs."),
@@ -59,8 +59,8 @@ KEEP = object()
 COPY = {
     "Enable Keep-Alive": (
         "Keep-Alive",
-        "Presses a key on idle toons so they stay in the game. Against TTR and CC ToS, "
-        "so it is off by default. Use at your own risk.", False),
+        "Presses a key on idle toons so they don't automatically log off. Against TTR and "
+        "CC ToS, so it is off by default. Use at your own risk.", False),
     "Action": ("Action", None, True),
     "Interval": ("Interval", None, True),
     "Enable Click Sync": (

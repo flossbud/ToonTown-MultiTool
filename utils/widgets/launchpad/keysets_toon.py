@@ -41,6 +41,7 @@ from utils.widgets.launchpad.keysets_model import FOOTER, GAMES, ROW_CAPS, SUB, 
 look.register("keysets")
 
 LOGO = {"ttr": "ttr.png", "cc": "cc.png"}
+KEYSET_1_FIXED = "Keyset 1 cannot be modified or deleted"
 ROW_PAD = 10                        # above and below a row's keys
 ROW_GAP = 10                        # between the pieces of a row
 CAP_GAP = 4
@@ -122,7 +123,7 @@ class KeysetRow(tk.ToonWidget):
         n = view.number
         self.grip = tk.Grip(view.can_drag,
                             "Drag to renumber" if view.can_drag
-                            else "Keyset 1 is the base set: it stays first",
+                            else KEYSET_1_FIXED,
                             parent=self, is_dark=self._dark)
         self.num = tk.NumKey(n, T.keyset(n), parent=self, is_dark=self._dark)
         self.num.set_hidden(view.hidden)
@@ -146,14 +147,12 @@ class KeysetRow(tk.ToonWidget):
         self.hide_key.setAccessibleName(
             f"{'Show' if view.hidden else 'Hide'} keyset {n} on strips")
         self.hide_key.setEnabled(view.can_hide)
-        if not view.can_hide:
-            self.hide_key.setToolTip("At least one keyset stays on the strips")
         self.delete_key = tk.IconKey("trash", icon_px=15, danger_hover=True,
                                      tooltip="Delete keyset", parent=self, is_dark=self._dark)
         self.delete_key.setAccessibleName(f"Delete keyset {n}")
         self.delete_key.setEnabled(view.can_delete)
         if not view.can_delete:
-            self.delete_key.setToolTip("Keyset 1 is the base set and can't be deleted")
+            self.delete_key.setToolTip(KEYSET_1_FIXED)
         self.edit_key.clicked.connect(lambda: self.edit_clicked.emit(self.set_id))
         self.hide_key.clicked.connect(lambda: self.hide_clicked.emit(self.set_id))
         self.delete_key.clicked.connect(lambda: self.delete_clicked.emit(self.set_id))

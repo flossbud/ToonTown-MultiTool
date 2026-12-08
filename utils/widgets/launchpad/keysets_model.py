@@ -18,7 +18,7 @@ from utils import logical_actions
 from utils.key_registry import DISPLAY_NAMES_FROM_REGISTRY
 
 TITLE = "Keysets"
-SUB = "Numbered movement-key layouts. Each toon picks one from its strip."
+SUB = "Numbered movement-key layouts."
 FOOTER = ("Bindings can also be changed from any strip: right-click a keyset "
           "number, then Edit keyset.")
 GAMES = ("ttr", "cc")

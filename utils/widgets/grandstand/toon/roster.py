@@ -39,7 +39,7 @@ FADE_BOTTOM = 10                  # the fades stop above the thumb
 TITLE = "Choose your toons"
 EMPTY_TITLE_PX = 18
 EMPTY_BODY_PX = 13
-EMPTY_BODY = "Add one and its toons show up here."
+EMPTY_BODY = ""          # the title stands alone
 QWIDGETSIZE_MAX = 16777215
 
 
@@ -63,8 +63,8 @@ def overflows(row_w: int, count: int) -> bool:
 
 
 class EmptyGame(tk.ToonWidget):
-    """"No Corporate Clash accounts yet" over "Add one and its toons show up
-    here.", centred in the row's free width."""
+    """"No Corporate Clash accounts yet", centred in the row's free width.
+    A second line under it is drawn only when EMPTY_BODY has words."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -85,12 +85,15 @@ class EmptyGame(tk.ToonWidget):
         t = self.t
         p = self.painter()
         b = self.box()
-        title_h, body_h = round(EMPTY_TITLE_PX * 1.25), round(EMPTY_BODY_PX * 1.4)
-        top = b.center().y() - (title_h + 4 + body_h) / 2
+        body = self.body()
+        title_h = round(EMPTY_TITLE_PX * 1.25)
+        body_h = round(EMPTY_BODY_PX * 1.4) if body else 0
+        top = b.center().y() - (title_h + (4 + body_h if body else 0)) / 2
         tk.paint.text_line(p, QRectF(b.x(), top, b.width(), title_h), self.title(),
                            tk.fonts.display(EMPTY_TITLE_PX, 600), t.tx, Qt.AlignCenter)
-        tk.paint.text_line(p, QRectF(b.x(), top + title_h + 4, b.width(), body_h),
-                           self.body(), tk.fonts.ui(EMPTY_BODY_PX), t.tx2, Qt.AlignCenter)
+        if body:
+            tk.paint.text_line(p, QRectF(b.x(), top + title_h + 4, b.width(), body_h),
+                               body, tk.fonts.ui(EMPTY_BODY_PX), t.tx2, Qt.AlignCenter)
         p.end()
 
 
