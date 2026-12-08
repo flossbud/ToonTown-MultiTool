@@ -771,12 +771,28 @@ class Stage:
             dialog.hide()
             return 0                      # Rejected / Cancel
 
+        # The popup card waits in the window's own popup host: shown, left
+        # to land, pictured with the window, then answered as Esc would.
+        from utils.toonkit.popup import PopupHost
+        host_exec = PopupHost.exec
+
+        def card_exec(host, card, sticker="toon", art_index=1):
+            if not host.open(card, None, sticker, art_index):
+                return ""
+            stage.pump(0.25)
+            if stage._captured is None:
+                stage._captured = stage.grab()
+            host.abort()
+            return ""
+
+        PopupHost.exec = card_exec
         for cls in saved:
             setattr(cls, "exec", fake_exec)
         try:
             trigger()
             self.pump(0.1)
         finally:
+            PopupHost.exec = host_exec
             for cls, original in saved.items():
                 if original is not None:
                     setattr(cls, "exec", original)

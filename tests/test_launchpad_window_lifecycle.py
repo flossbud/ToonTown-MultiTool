@@ -375,30 +375,28 @@ def raised(monkeypatch):
     return calls
 
 
-def _capture_box(monkeypatch, win, seen):
-    from PySide6.QtCore import Qt
-    from PySide6.QtWidgets import QMessageBox
+def _capture_popup(monkeypatch, win, seen, name, answer):
+    """The launch popups are cards inside the window (utils.widgets.launchpad
+    .popups), so there is no dialog to keep on top: the window comes up."""
+    from utils.widgets.launchpad import popups
 
-    def fake_exec(box):
-        seen.append({
-            "visible": win.isVisible(),
-            "parent": box.parent(),
-            "on_top": bool(box.windowFlags() & Qt.WindowStaysOnTopHint),
-        })
-        return QMessageBox.Ok
-    monkeypatch.setattr(QMessageBox, "exec", fake_exec)
+    def fake(parent, *args, **kwargs):
+        seen.append({"visible": win.isVisible(), "parent": parent, "args": args,
+                     "host": popups.can_ask(parent)})
+        return answer
+    monkeypatch.setattr(popups, name, fake)
 
 
 def test_login_failed_box_brings_the_window_up(lw, monkeypatch, qapp, raised):
     win, L = lw
     _hide_behind_toons(win, monkeypatch)
     seen = []
-    _capture_box(monkeypatch, win, seen)
+    _capture_popup(monkeypatch, win, seen, "login_failed", "ok")
     win.launch_tab._show_failure_dialog("ttr", "a", "Wrong password")
     qapp.processEvents()
     assert seen and seen[0]["visible"] is True
-    assert seen[0]["parent"] is win
-    assert seen[0]["on_top"] is True           # offscreen: never the active window
+    assert seen[0]["parent"] is win and seen[0]["host"] is True
+    assert seen[0]["args"][0] == "ttr" and seen[0]["args"][2] == "Wrong password"
     assert win.lifecycle.window == "visible"
     assert raised == [1]
 
@@ -409,11 +407,11 @@ def test_cc_update_failed_box_brings_the_window_up(lw, monkeypatch, qapp, raised
     win.launch_tab._slots["cc"]["c1"] = AccountSlot(account_id="c1")
     _hide_behind_toons(win, monkeypatch)
     seen = []
-    _capture_box(monkeypatch, win, seen)
+    _capture_popup(monkeypatch, win, seen, "cc_update_failed", False)
     win.launch_tab._offer_cc_launcher_fallback("c1", "patch failed")
     qapp.processEvents()
     assert seen and seen[0]["visible"] is True and seen[0]["parent"] is win
-    assert seen[0]["on_top"] is True
+    assert seen[0]["args"] == ("patch failed",)
     assert raised == [1]
 
 
@@ -443,7 +441,7 @@ def test_dialogs_go_through_the_lifecycle_and_keep_the_open_sheet(lw, monkeypatc
     win, L = lw
     win.open_sheet(SHEET_KEYSETS)
     _hide_behind_toons(win, monkeypatch)
-    _capture_box(monkeypatch, win, [])
+    _capture_popup(monkeypatch, win, [], "login_failed", "ok")
     win.launch_tab._show_failure_dialog("ttr", "a", "x")
     assert win.lifecycle.window == "visible"
     assert win.open_sheet_name() == SHEET_KEYSETS

@@ -293,6 +293,7 @@ class LaunchpadWindow(QMainWindow):
         # Popups in the toon look belong to the window, over any sheet:
         # tk.popup.host_for() finds this host from any widget inside.
         from utils.toonkit import PopupHost, art
+        from utils.widgets.launchpad import popups  # noqa: F401  (registers "popups")
         self.toon_popup_host = PopupHost(self.container, is_dark=self._is_dark())
         self.toon_popup_host.set_heads(lambda: art.own_heads(self.settings_manager))
 
@@ -414,16 +415,21 @@ class LaunchpadWindow(QMainWindow):
         settings = self.settings_manager
         if settings.get(UIPI_ELEVATION_PROMPT_DISMISSED, False):
             return
-        from utils.widgets.uipi_elevation_dialog import UipiElevationDialog
+        from utils.widgets.launchpad import popups
         targets = details.get("targets") or [details]
         toons = [f"Toon {t.get('toon_index', -1) + 1}"
                  for t in targets if t.get("toon_index", -1) >= 0]
-        dialog = UipiElevationDialog(affected_toons=toons, parent=self)
-        self._uipi_dialog = dialog
-        dialog.restart_as_admin.connect(self._restart_elevated_from_prompt)
-        dialog.dont_ask_again.connect(
-            lambda: settings.set(UIPI_ELEVATION_PROMPT_DISMISSED, True))
-        dialog.exec()
+
+        def ask() -> None:
+            # The card is inside this window: it has to be in front first.
+            self.show_for(lifecycle.CURRENT)
+            answer = popups.uipi_elevation(self, toons)
+            if answer == "never":
+                settings.set(UIPI_ELEVATION_PROMPT_DISMISSED, True)
+            elif answer == "restart":
+                self._restart_elevated_from_prompt()
+
+        popups.when_free(self, ask)
 
     def _restart_elevated_from_prompt(self) -> None:
         """Relaunch elevated. If the prompt is cancelled the app keeps
@@ -988,6 +994,8 @@ class LaunchpadWindow(QMainWindow):
         self._hints_enabled = not self._hints_enabled
         self.settings_manager.set("hints_enabled", self._hints_enabled)
         self.header.set_hints_enabled(self._hints_enabled)
+        from utils.widgets.launchpad import popups
+        popups.toast(self, f"Hover hints are {'on' if self._hints_enabled else 'off'}.")
         # Tooltips stay hidden while hints are off: the application style
         # does it (utils/app_style.py), never an application event filter.
         app_style.set_hints_enabled(self._hints_enabled)
@@ -1395,18 +1403,19 @@ class LaunchpadWindow(QMainWindow):
         if status.sleep_blocked or self._sleep_warning_shown:
             return
         self._sleep_warning_shown = True
-        from PySide6.QtWidgets import QMessageBox
-        box = QMessageBox(self)
-        box.setIcon(QMessageBox.Warning)
-        box.setWindowTitle("Keep-Alive cannot block sleep")
-        box.setText(
-            "Keep-Alive is running, but this computer's sleep or hibernate "
-            "setting could not be held off. Your toons may be disconnected if "
-            "the machine sleeps.\n\nThis is unexpected. You can keep the machine "
-            "awake in your system's power settings as a workaround."
-        )
-        box.setStandardButtons(QMessageBox.Ok)
-        box.exec()
+        from utils.widgets.launchpad import popups
+
+        def tell() -> None:
+            # The card is inside this window: it has to be in front first.
+            self.show_for(lifecycle.CURRENT)
+            popups.notice(self, "Keep-Alive cannot block sleep", [
+                popups.P.risk("Keep-Alive is running, but this computer's sleep or "
+                              "hibernate setting could not be held off. Your toons may "
+                              "be disconnected if the machine sleeps."),
+                popups.P.fine("This is unexpected. You can keep the machine awake in "
+                              "your system's power settings as a workaround.")])
+
+        popups.when_free(self, tell)
 
     # ── TTR settings ───────────────────────────────────────────────────────
 
