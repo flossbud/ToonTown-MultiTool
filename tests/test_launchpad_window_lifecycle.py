@@ -424,15 +424,15 @@ def test_2fa_prompt_brings_the_window_up(lw, monkeypatch, qapp, raised):
     win.launch_tab._slots["ttr"]["t1"] = AccountSlot(account_id="t1", worker=worker)
     _hide_behind_toons(win, monkeypatch)
     seen = []
-
-    def get_text(parent, *a, **k):
-        seen.append({"visible": win.isVisible(), "parent_window": parent.window()})
-        return "", False
-    monkeypatch.setattr(lt.QInputDialog, "getText", staticmethod(get_text))
+    # The toon window asks on its popup card; the old dialog must not show.
+    monkeypatch.setattr(lt.QInputDialog, "getText", staticmethod(
+        lambda *a, **k: pytest.fail("the toon window asked through QInputDialog")))
+    _capture_popup(monkeypatch, win, seen, "ask_toonguard", None)
     win.launch_tab._prompt_2fa("ttr", "t1", "Enter your code")
     qapp.processEvents()
     assert seen and seen[0]["visible"] is True
-    assert seen[0]["parent_window"] is win
+    assert seen[0]["parent"] is win and seen[0]["host"] is True
+    assert seen[0]["args"][1] == "Enter your code"
     assert raised == [1]
     worker.cancel.assert_called_once_with()
 

@@ -7,7 +7,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest  # noqa: E402
 from PySide6.QtCore import QPoint, Qt  # noqa: E402
-from PySide6.QtGui import QColor, QImage, QPainter, QRegion  # noqa: E402
+from PySide6.QtGui import QColor, QCursor, QImage, QPainter, QRegion  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QWidget  # noqa: E402
 
@@ -214,6 +214,9 @@ def _entry(aid="a", *, toon="Flossbud", state="idle", message="", login_failed=F
 
 @pytest.fixture
 def hosted(qapp, render_cache):
+    # The cursor is the whole run's: a test before this one may have left it
+    # where this card shows, and a hovered card has another face.
+    QCursor.setPos(QPoint(-10000, -10000))
     parent = QWidget()
     parent.resize(400, 400)
     card = tc.ToonRosterCard(parent)
@@ -226,6 +229,7 @@ def hosted(qapp, render_cache):
     card.set_entry(_entry())
     card.apply_theme(False)            # not whatever an earlier test left the app in
     qapp.processEvents()
+    assert not card._hover
     yield card
     parent.close()
 

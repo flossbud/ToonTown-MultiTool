@@ -147,4 +147,7 @@ def test_return_to_account_waits_for_appearance_close_not_generic_page_change(st
     assert stage.open_sheet_name() is None
     stage.launch_tab.grandstand.close_sheet()
     assert stage.open_sheet_name() == SHEET_ACCOUNTS
-    assert stage.accounts_sheet.account_id() == account
+    # The toon Accounts sheet returns to its list with the account's row
+    # focused, not into the account's sign-in editor.
+    assert stage.accounts_sheet.account_id() is None
+    assert stage.accounts_sheet.focusWidget() is stage.accounts_sheet.row(account)

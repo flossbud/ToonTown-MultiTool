@@ -92,6 +92,15 @@ class LauncherAccountsBackend(AccountsBackend):
                 primary_name=item["primary"]))
         return out
 
+    def main_toon(self, game: str):
+        view = getattr(self._tab, "grandstand", None)
+        try:
+            star = view.party().star(game) if view is not None else None
+        except Exception:  # noqa: BLE001
+            star = None
+        info = self.account(star) if star else None
+        return info.primary if info is not None else None
+
     def keyring_available(self) -> bool:
         return bool(getattr(self._creds, "keyring_available", False))
 

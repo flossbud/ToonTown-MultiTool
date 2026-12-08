@@ -749,11 +749,11 @@ class LaunchpadWindow(QMainWindow):
         from utils.widgets.launchpad.accounts_launcher_backend import (
             LauncherAccountsBackend,
         )
-        from utils.widgets.launchpad.accounts_sheet import AccountsSheet
+        from utils.widgets.launchpad.accounts_toon import ToonAccountsSheet
         self.accounts_backend = LauncherAccountsBackend(
             self.launch_tab, customizations=self.session.customizations,
             appearance_opener=self._open_look_from_account, parent=self)
-        self.accounts_sheet = AccountsSheet(self.accounts_backend, is_dark=self._is_dark())
+        self.accounts_sheet = ToonAccountsSheet(self.accounts_backend, is_dark=self._is_dark())
         self.register_sheet(SHEET_ACCOUNTS, self.accounts_sheet)
         self.accounts_sheet.launch_login_finished.connect(self._on_launch_login_finished)
         # Accounts whose launch is waiting for a password, in the order they
@@ -839,8 +839,10 @@ class LaunchpadWindow(QMainWindow):
                                   toon: str, saved: bool) -> None:
         pending, self._return_to_account = self._return_to_account, None
         if pending == account_id and self.accounts_backend.account(account_id) is not None:
+            # Back on the list, the account's row in view: the pencil came
+            # from the row, not from its sign-in editor.
             self.open_sheet(SHEET_ACCOUNTS)
-            self.accounts_sheet.open_account(account_id)
+            self.accounts_sheet.reveal_account(account_id)
 
     def _on_hotkey_status(self, failures) -> None:
         try:
@@ -971,9 +973,14 @@ class LaunchpadWindow(QMainWindow):
     def _on_toon_sheet_opened(self, frame) -> None:
         self.header.set_open_sheet(self._sheet_names.get(id(frame)))
 
-    def _on_toon_sheet_closed(self, _frame) -> None:
+    def _on_toon_sheet_closed(self, frame) -> None:
         if not self.sheet_host.is_open():
             self.header.set_open_sheet(None)
+        sheet = getattr(self, "accounts_sheet", None)
+        if frame is sheet and sheet is not None and sheet.launch_login_account() is not None:
+            # Closing the sheet on a launch question is that account's
+            # Cancel; the next account waiting is asked after it.
+            sheet.cancel_launch_login()
 
     def _on_sheet_closed(self) -> None:
         if not self.toon_sheet_host.is_open():  # else a toon sheet took its place
