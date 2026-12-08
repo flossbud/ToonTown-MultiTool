@@ -145,10 +145,27 @@ def _make(tab=None):
     return ctl, factory, win
 
 
+def _scale_and_settle(qapp, ctl, notches, monkeypatch):
+    """Scale the cluster the way the float UI does since 197bf881: through the
+    snapshot-proxy gesture (snapshot, park, animate, settle, drop). Its timings
+    are shortened so the whole gesture settles in a few event-loop turns."""
+    import time
+    from PySide6.QtTest import QTest
+    import utils.overlay.scale_gesture_proxy as sgp
+    for name in ("_SETTLE_IDLE_MS", "_ANIM_MS", "_HANDOFF_HOLD_MS"):
+        monkeypatch.setattr(sgp, name, 1)
+    ctl.set_scale_by_notches(notches)
+    assert ctl._scale_gesture_active(), "a provider scale runs as a gesture"
+    deadline = time.monotonic() + 5
+    while ctl._scale_gesture_active() and time.monotonic() < deadline:
+        QTest.qWait(5)
+    assert not ctl._scale_gesture_active(), "the scale gesture never settled"
+
+
 # ---------------------------------------------------------------------------
 # 1. Rescale + surface-size reconciliation
 # ---------------------------------------------------------------------------
-def test_scale_down_shrinks_cards_and_reconciles_surface_size(qapp, tab):
+def test_scale_down_shrinks_cards_and_reconciles_surface_size(qapp, tab, monkeypatch):
     """Cards scale via view transform, not apply_metrics.  The surface WINDOW
     shrinks to base*s; the card widget stays at its framed 1.0 base size and
     the ScaledCardView transform zooms the render."""
@@ -168,13 +185,10 @@ def test_scale_down_shrinks_cards_and_reconciles_surface_size(qapp, tab):
             f"card {i} surface must fit the 1.0 base size, got {geo}"
         )
 
-    # Scroll down a few notches -> smaller scale.
-    ctl.set_scale_by_notches(-3)
-    # Scale updates synchronously even though the recompute is debounced.
+    # Scroll down a few notches -> smaller scale, committed at the settle.
+    _scale_and_settle(qapp, ctl, -3, monkeypatch)
     assert ctl._scale == step_scale(1.0, -3)
     assert ctl._scale < 1.0
-    # Drive the debounced recompute.
-    qapp.processEvents()
 
     s = ctl._scale
     bw, bh = compact.overlay_base_card_size()
@@ -195,96 +209,9 @@ def test_scale_down_shrinks_cards_and_reconciles_surface_size(qapp, tab):
     ctl.leave()
 
 
-def test_flush_pending_recompute_is_synchronous(qapp, tab):
-    """flush_pending_recompute() applies the debounced recompute without a tick.
-    Under the transform contract, surfaces are base*s and view transform == s."""
-    compact = tab._compact
-    ctl, factory, win = _make(tab)
-    ctl.enter()
-    qapp.processEvents()
-
-    ctl.set_scale_by_notches(-2)
-    assert ctl._recompute_pending is True
-    ctl.flush_pending_recompute()
-    assert ctl._recompute_pending is False
-
-    s = ctl._scale
-    bw, bh = compact.overlay_base_card_size()
-    for i in range(4):
-        geo = ctl._surfaces[i].geometry()
-        assert (geo.width(), geo.height()) == (round(bw * s), round(bh * s))
-        assert round(ctl._surfaces[i]._scaled_view.view_transform().m11(), 3) == round(s, 3)
-    ctl.leave()
-
-
 # ---------------------------------------------------------------------------
 # 2. Debounce / coalesce
 # ---------------------------------------------------------------------------
-def test_rapid_scroll_coalesces_to_one_recompute(qapp, tab):
-    """A burst of notches in one tick must coalesce into ONE scale_emblem call
-    (the debounce signal under the view-transform contract)."""
-    compact = tab._compact
-    ctl, factory, win = _make(tab)
-    ctl.enter()
-    qapp.processEvents()
-
-    # Spy on scale_emblem (the new recompute signal; wrapping the real call so
-    # emblem still scales).
-    calls: list = []
-    real_se = compact.scale_emblem
-
-    def spy(scale):
-        calls.append(scale)
-        return real_se(scale)
-
-    compact.scale_emblem = spy
-
-    # A rapid burst within one tick.
-    ctl.set_scale_by_notches(-1)
-    ctl.set_scale_by_notches(-1)
-    ctl.set_scale_by_notches(-1)
-    assert calls == [], "the recompute must be deferred, not run per notch"
-
-    final = step_scale(step_scale(step_scale(1.0, -1), -1), -1)
-    assert ctl._scale == final, "scale updates synchronously to the final value"
-
-    qapp.processEvents()
-    assert len(calls) == 1, "the burst must coalesce into ONE scale_emblem call"
-    assert calls[0] == final, "the single recompute runs at the FINAL scale"
-
-    compact.scale_emblem = real_se
-    ctl.leave()
-
-
-def test_leave_cancels_pending_recompute(qapp, tab):
-    """A pending recompute is cancelled by leave() and never fires after teardown."""
-    compact = tab._compact
-    ctl, factory, win = _make(tab)
-    ctl.enter()
-    qapp.processEvents()
-
-    calls: list = []
-    real_apply = compact.apply_metrics
-
-    def spy(metrics):
-        calls.append(metrics.scale)
-        return real_apply(metrics)
-
-    compact.apply_metrics = spy
-
-    ctl.set_scale_by_notches(-2)
-    assert ctl._recompute_pending is True
-    # Tear down BEFORE the tick that would run the recompute.
-    ctl.leave()
-    assert ctl._recompute_pending is False
-    # leave() resets framed (scale-1.0) metrics -> exactly one apply_metrics(1.0),
-    # the scaled recompute (the -2 notches) is NOT among them.
-    qapp.processEvents()
-    assert calls == [1.0], f"only the framed reset must run, got {calls}"
-
-    compact.apply_metrics = real_apply
-
-
 # ---------------------------------------------------------------------------
 # 3. provider=None keeps the Task 3.2 behaviour (synchronous, no debounce)
 # ---------------------------------------------------------------------------
@@ -313,11 +240,11 @@ def test_provider_none_is_synchronous_no_debounce(qapp):
     ctl.leave()
 
 
-def test_provider_path_reasserts_above_on_scale(qapp, tab):
-    """The PRIMARY (provider/debounced) scale path must re-assert ABOVE on every
-    surface after the recompute. A regression dropping the reassert in
-    _recompute_now() would otherwise go uncaught (the stub-path coverage in
-    tests/test_overlay_topmost.py only exercises the provider=None branch)."""
+def test_provider_path_reasserts_above_on_scale(qapp, tab, monkeypatch):
+    """The provider scale path (the snapshot-proxy gesture) must re-assert ABOVE
+    on every surface when it settles (reassert_after_settle). A regression
+    dropping that re-assert would otherwise go uncaught (the stub-path coverage
+    in tests/test_overlay_topmost.py only exercises the provider=None branch)."""
     backend = _AboveSpyBackend()
     factory = _RealSurfaceFactory(backend)
     win = _StubWindow()
@@ -328,9 +255,8 @@ def test_provider_path_reasserts_above_on_scale(qapp, tab):
     qapp.processEvents()
 
     backend.above_calls.clear()
-    ctl.set_scale_by_notches(-2)          # schedules the debounced recompute
-    ctl.flush_pending_recompute()         # run the provider recompute now
-    # Every one of the 4 cards + emblem gets ABOVE re-applied after the recompute
+    _scale_and_settle(qapp, ctl, -2, monkeypatch)
+    # Every one of the 4 cards + emblem gets ABOVE re-applied after the settle
     # (the glow surface is also re-asserted, so it is a superset, not exactly 5).
     assert set(ctl._surfaces).issubset(set(backend.above_calls))
     assert len(ctl._surfaces) == 5
@@ -355,8 +281,11 @@ def test_cluster_spacing_matches_framed_grid_gap(qapp, tab):
 
 def test_glow_surface_built_on_enter_and_torn_down_on_leave(qapp, tab):
     """The accent-glow surface (framed-parity halo behind the cluster) is created
-    below the cards on enter and destroyed on leave."""
-    import shiboken6
+    below the cards on enter and destroyed on leave. Since c7229bb1 it spans
+    only the cards on screen, so it exists only while some cell holds a game
+    window: two detected windows here."""
+    tab.window_manager.ttr_window_ids = ["0x1", "0x2"]
+    assert tab._compact.occupied_cells(), "two windows occupy two cells"
     ctl, factory, win = _make(tab)
     assert ctl._glow_surface is None
     ctl.enter()
@@ -369,7 +298,17 @@ def test_glow_surface_built_on_enter_and_torn_down_on_leave(qapp, tab):
     assert ctl._glow_surface is None and ctl._glow_widget is None
 
 
-def test_reenter_uses_remembered_scale(qapp, tab):
+def test_no_glow_while_no_card_is_on_screen(qapp, tab):
+    """With no game window the cluster is the emblem alone: nothing to glow."""
+    assert not tab._compact.occupied_cells()
+    ctl, factory, win = _make(tab)
+    ctl.enter()
+    qapp.processEvents()
+    assert ctl._glow_surface is None
+    ctl.leave()
+
+
+def test_reenter_uses_remembered_scale(qapp, tab, monkeypatch):
     """A scale-down then leave then re-enter must render at the REMEMBERED overlay
     scale: leave resets the framed cards to 1.0 but self._scale persists, and
     enter() re-applies the scale via per-card view transform + window = base*s.
@@ -379,8 +318,7 @@ def test_reenter_uses_remembered_scale(qapp, tab):
     ctl, factory, win = _make(tab)
     ctl.enter()
     qapp.processEvents()
-    ctl.set_scale_by_notches(-3)
-    qapp.processEvents()
+    _scale_and_settle(qapp, ctl, -3, monkeypatch)
     scaled = ctl._scale
     assert scaled < 1.0
     ctl.leave()
