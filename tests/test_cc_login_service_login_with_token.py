@@ -1,8 +1,21 @@
 """Tests for CCLoginWorker.login_with_token."""
 
 import time
+import json
 from unittest.mock import MagicMock
 import pytest
+
+
+
+class _Resp(MagicMock):
+    """A requests.Response stand-in: .json() as each test sets it, and the
+    .text a real response always carries as a str. The service logs the
+    body (since 30335b32, token redaction in logs), so a bare MagicMock
+    .text made every call end in 'Unexpected error ...: TypeError'."""
+
+    @property
+    def text(self):
+        return json.dumps(self.json.return_value)
 
 
 @pytest.fixture(scope="module")
@@ -28,7 +41,7 @@ def test_login_with_token_success_emits_login_success(qapp, monkeypatch):
     from services.cc_login_service import CCLoginWorker
     worker = CCLoginWorker()
 
-    login_resp = MagicMock()
+    login_resp = _Resp()
     login_resp.json.return_value = {
         "status": True, "success": True, "message": "OK",
         "token": "game-token-abc", "toonstep": False,
@@ -51,7 +64,7 @@ def test_login_with_token_bad_token_emits_friendly_failure(qapp, monkeypatch):
     from services.cc_login_service import CCLoginWorker
     worker = CCLoginWorker()
 
-    resp = MagicMock()
+    resp = _Resp()
     resp.json.return_value = {
         "status": False, "success": False, "bad_token": True,
         "message": "Token invalid",
@@ -70,7 +83,7 @@ def test_login_with_token_passes_bearer_header(qapp, monkeypatch):
     from services.cc_login_service import CCLoginWorker
     worker = CCLoginWorker()
     captured = {}
-    resp = MagicMock()
+    resp = _Resp()
     resp.json.return_value = {"status": True, "success": True, "token": "g"}
     resp.status_code = 200
     def fake_post(url, **kw):
