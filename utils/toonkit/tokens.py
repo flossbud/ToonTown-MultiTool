@@ -376,6 +376,8 @@ class Tokens:
     focus: QColor
     link: QColor
     link_hover: QColor
+    sel_text: QColor            # a picked item's name (.p-look.on, .p-pose.on): --seld,
+                                # #6ab4ff in dark (demo-dark.css)
     path_ink: QColor            # install paths on the Games page
     # Layers
     scrim: QColor
@@ -444,6 +446,7 @@ _LIGHT = Tokens(
     warn_tint=QColor("#fff1dc"), warn_tint_ink=QColor("#4a2c00"),
     danger_text=QColor("#b02a2a"), ok_text=QColor("#157a36"),
     link=QColor("#0054b8"), link_hover=QColor("#0077ff"), path_ink=QColor("#14532d"),
+    sel_text=QColor("#0054b8"),
     scrim=rgba(0, 22, 66, 0.62), sheet_shadow=rgba(0, 18, 56, 0.55),
     sticker_edge=QColor("#ffffff"), sticker_drop=rgba(11, 42, 74, 0.25),
     toast_bg=QColor("#ffffff"), toast_ink=QColor("#0b2a4a"),
@@ -472,6 +475,7 @@ _DARK = Tokens(
     warn_tint=rgba(255, 149, 0, 0.16), warn_tint_ink=QColor("#ffd9a3"),
     danger_text=QColor("#ff9b9b"), ok_text=QColor("#6fe08a"),
     link=QColor("#6ab4ff"), link_hover=QColor("#6ab4ff"), path_ink=QColor("#8fe0a8"),
+    sel_text=QColor("#6ab4ff"),
     scrim=rgba(0, 22, 66, 0.66), sheet_shadow=rgba(0, 0, 0, 0.70),
     sticker_edge=QColor("#4468a8"), sticker_drop=rgba(0, 0, 0, 0.35),
     toast_bg=QColor("#1b3360"), toast_ink=QColor("#e8f1ff"),
