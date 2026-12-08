@@ -1268,8 +1268,12 @@ class LaunchpadWindow(QMainWindow):
             self.update_flow.chip_clicked()
 
     def _on_update_sheet_requested(self, show: bool) -> None:
+        """The update flow asks for its sheet: by itself once per version or
+        when a hand-over failed, else from a click. Behind a question being
+        answered (a click cannot come through its scrim anyway)."""
         if show:
-            self.update_sheet.show_update()
+            from utils.widgets.launchpad import popups
+            popups.when_free(self, self.update_sheet.show_update)
         else:
             self.update_sheet.hide_sheet()
 
@@ -1292,9 +1296,15 @@ class LaunchpadWindow(QMainWindow):
             self._maybe_show_whats_new()
 
     def _maybe_show_whats_new(self) -> None:
-        """Once, on the first launch of a new version."""
+        """Once, on the first launch of a new version: after the extras
+        chooser, and behind a question being answered (popups.when_free)."""
         if self.extras.active():
             self._whats_new_deferred = True
+            return
+        from utils.widgets.launchpad import popups
+        host = getattr(self, "toon_popup_host", None)
+        if host is not None and host.is_open():
+            popups.when_free(self, self._maybe_show_whats_new)
             return
         from utils import release_highlights
         from utils.update_flow import is_first_run, whats_new_to_show

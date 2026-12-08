@@ -784,6 +784,106 @@ def test_sheet_host_returns_focus_and_keeps_tab_inside(qapp):
     win.close()
 
 
+# A popup card is above every sheet: the app can open a sheet by itself
+# (What's new, an update, a sign-in's account) while a question is up.
+
+def _question_and_sheets(qapp, popups_first):
+    win = _host(qapp, 852, 830)
+    # First in the focus chain: where Qt itself puts a focus whose widget
+    # went, so no test passes on that fallback landing on the opener.
+    other = tk.SoftKey("Keysets", "paper", "nav", parent=win)
+    other.move(140, 62)
+    other.show()
+    opener = tk.SoftKey("Settings", "paper", "nav", parent=win)
+    opener.move(16, 62)
+    opener.show()
+    win.activateWindow()
+    qapp.processEvents()
+    opener.setFocus()
+    if qapp.focusWidget() is not opener:
+        pytest.skip("this platform gives no keyboard focus to a test window")
+    if popups_first:                 # built first: below the sheet host until a sheet opens
+        popups = tk.PopupHost(win, is_dark=False)
+        sheets = tk.SheetHost(win)
+    else:
+        sheets = tk.SheetHost(win)
+        popups = tk.PopupHost(win, is_dark=False)
+    card = tk.PopupCard("Question", "Words", [tk.PopupKey("Cancel", ""),
+                                               tk.PopupKey("OK", "ok", "primary", default=True)])
+    return win, opener, sheets, popups, card
+
+
+def _on_top(win, widget):
+    hit = win.childAt(widget.mapTo(win, widget.rect().center()))
+    return hit is widget or widget.isAncestorOf(hit)
+
+
+def _escape_to_focus(qapp):
+    """Esc to the focused widget as the keyboard sends it: through the
+    application, so a key that ignores it passes it to its parents."""
+    for kind in (QEvent.KeyPress, QEvent.KeyRelease):
+        qapp.sendEvent(qapp.focusWidget(), QKeyEvent(kind, Qt.Key_Escape, Qt.NoModifier))
+    qapp.processEvents()
+
+
+@pytest.mark.parametrize("popups_first", [False, True])
+def test_a_sheet_opened_under_an_open_card_stays_under_it(qapp, popups_first):
+    win, opener, sheets, popups, card = _question_and_sheets(qapp, popups_first)
+    answers = []
+    assert popups.open(card, answers.append)
+    qapp.processEvents()
+    ok = card.key("ok")
+    assert qapp.focusWidget() is ok
+    frame = _settings_frame(False)
+    sheets.open(frame)                                   # the app, by itself
+    qapp.processEvents()
+    assert sheets.is_open() and popups.is_open()
+    assert _on_top(win, ok) and not _on_top(win, frame.close_key)
+    assert qapp.focusWidget() is ok                      # the keyboard stays with the card
+    _escape_to_focus(qapp)
+    assert answers == [""] and sheets.is_open()          # Esc answered the card, not the sheet
+    assert qapp.focusWidget() is frame.close_key         # then the sheet has the keyboard
+    _escape_to_focus(qapp)
+    assert not sheets.is_open() and qapp.focusWidget() is opener
+    win.close()
+
+
+@pytest.mark.parametrize("popups_first", [False, True])
+def test_a_card_opened_over_a_sheet_is_on_top(qapp, popups_first):
+    win, opener, sheets, popups, card = _question_and_sheets(qapp, popups_first)
+    frame = _settings_frame(False)
+    sheets.open(frame, opener=opener)
+    qapp.processEvents()
+    assert qapp.focusWidget() is frame.close_key
+    answers = []
+    assert popups.open(card, answers.append)
+    qapp.processEvents()
+    assert _on_top(win, card.key("ok")) and qapp.focusWidget() is card.key("ok")
+    card.key("ok").click()
+    assert answers == ["ok"] and qapp.focusWidget() is frame.close_key
+    win.close()
+
+
+def test_a_sheet_closing_under_an_open_card_does_not_answer_it(qapp):
+    win, opener, sheets, popups, card = _question_and_sheets(qapp, False)
+    frame = _settings_frame(False)
+    sheets.open(frame, opener=opener)
+    answers = []
+    assert popups.open(card, answers.append)
+    qapp.processEvents()
+    ok = card.key("ok")
+    assert popups.focus_after() is frame.close_key
+    sheets.close()                                       # the app closes it under the card
+    qapp.processEvents()
+    assert not sheets.is_open()
+    assert answers == [] and popups.is_open()            # nothing answered the card
+    assert qapp.focusWidget() is ok and _on_top(win, ok)
+    assert popups.focus_after() is opener                # not a key of the gone sheet
+    ok.click()
+    assert answers == ["ok"] and qapp.focusWidget() is opener
+    win.close()
+
+
 def test_scrim_click_closes(qapp):
     win = _host(qapp, 852, 830)
     host = tk.SheetHost(win)
