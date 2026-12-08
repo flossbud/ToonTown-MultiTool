@@ -996,3 +996,16 @@ def test_a_code_answered_after_a_relaunch_goes_nowhere(stage, qapp, monkeypatch)
         w.submit_2fa.assert_not_called()
         w.cancel.assert_not_called()
     assert tab._pending_2fa == set()
+
+
+def test_a_dropped_draft_says_so_on_the_windows_toast(stage, qapp):
+    from utils import toonkit as tk
+    from utils.widgets.launchpad import accounts_toon as at
+    stage.open_list()
+    sheet = stage.accounts_sheet
+    assert sheet.open_add_form("ttr")
+    qapp.processEvents()
+    stage.toon_sheet_host.close()
+    qapp.processEvents()
+    toasts = [t for t in stage.findChildren(tk.Toast) if t.isVisible()]
+    assert [t.text() for t in toasts] == [at.DROPPED_TOAST]

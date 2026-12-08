@@ -1407,11 +1407,10 @@ class ToonAccountsSheet(tk.SheetFrame):
             self._toast(DROPPED_TOAST)
 
     def _toast(self, text: str) -> None:
-        host = self.window()
-        central = getattr(host, "centralWidget", None)
-        target = central() if callable(central) else None
+        """The window's toast, in the window's theme."""
+        from utils.widgets.launchpad import popups
         try:
-            tk.Toast.show_in(target or host, text)
+            popups.toast(self, text)
         except Exception:  # noqa: BLE001 (a toast never stops a close)
             print(f"[Accounts] {text}")
 
