@@ -113,6 +113,10 @@ R_CARD = 20
 R_ART = 13
 R_KEY = 12
 R_LKEY = 11                         # launcher small keys, keyset numbers
+R_NUM = 11                          # the numbered badge of a list row
+R_EDIT = 16                         # the panel that opens under a row
+R_FIELD_KEY = 8                     # the icon key inside a field
+R_MSG = 10                          # a popup's message box
 R_OPT = 14                          # option picker keys, risk boxes, the add key
 R_PLAY = 16
 R_CAP = 8
@@ -165,9 +169,27 @@ SHEET_W = 664
 SHEET_MARGIN_V = 82                 # sheet height = window height minus this
 SHEET_PAD = 16
 SHEET_TOP_H = 54
+POPUP_PAD = (24, 34, 24, 22)        # left, top, right, bottom
+POPUP_DROP = 36                     # the card sits half of this below the middle
+POPUP_PLATE_PX = 22
+POPUP_RISE = 18                     # px below its place when it starts to pop in
+POPUP_SCALE = 0.82                  # and its size then
+POPUP_TILT = -2.0                   # and its turn, in degrees
+POPUP_OUT_SCALE = 0.9               # the size it shrinks to as it goes
 TABS_W = 128
 TAB_W, TAB_W_HOVER, TAB_H, TAB_H_SMALL = 114, 121, 42, 36
 POPUP_W = 460
+NUM_ACCENT = "#0070f0"              # a list row's number, where the row has no colour of its own
+NUM_POP_SCALE = 0.6
+NUM_POP_TILT = -14.0
+EDIT_PAD = (14, 12)                 # the edit panel's padding: sides, top and bottom
+EDIT_POINTER_X = 43                 # its pointer's tip, from the panel's left edge
+EDIT_POINTER_H = 10                 # and how far the tip stands above the panel
+EDIT_RISE = (-10.0, 0.94)           # where it comes in from: dy, scale
+EDIT_SINK = (-8.0, 0.95)            # and where it goes
+EDIT_ORIGIN_X = 41
+H_EDIT_FIELD = 38
+R_EDIT_FIELD = 11
 
 # ── Motion (ms) ─────────────────────────────────────────────────────────
 MS_SHEET_IN = 320
@@ -177,6 +199,8 @@ MS_SHEET_RISE = 60                  # px the sheet rises on opening
 MS_SHEET_SINK = 40                  # px it sinks on closing
 MS_POPUP_IN = 340
 MS_POPUP_OUT = 150
+MS_POPUP_SCRIM = 160
+MS_POPUP_STICKER_DELAY = 120
 MS_PLATE = 380
 MS_FADE_UP = 300
 MS_FADE_UP_DELAY = 80
@@ -297,6 +321,7 @@ class Tokens:
     field: QColor               # inputs
     field_edge: QColor
     field_focus: QColor
+    field_bad: QColor               # the edge of an input whose value is refused
     # Plates
     plate: QColor
     plate_ink: QColor
@@ -390,7 +415,7 @@ _LIGHT = Tokens(
     off=QColor("#dbe6f3"), offd=QColor("#bccde2"),
     knob=QColor("#ffffff"), knob_lip=rgba(0, 0, 0, 0.16),
     edge=QColor("#b5d2f5"), field=QColor("#ffffff"), field_edge=QColor("#b5d2f5"),
-    field_focus=QColor("#0070f0"),
+    field_focus=QColor("#0070f0"), field_bad=QColor("#d13c3c"),
     plate_hero=QColor("#ffffff"), plate_hero_ink=QColor("#0b2a4a"),
     plate_hero_lip=rgba(0, 0, 0, 0.30),
     warn_tint=QColor("#fff1dc"), warn_tint_ink=QColor("#4a2c00"),
@@ -418,7 +443,7 @@ _DARK = Tokens(
     off=QColor("#273a5c"), offd=QColor("#13213b"),
     knob=QColor("#c9dcf7"), knob_lip=rgba(0, 0, 0, 0.16),
     edge=QColor("#4468a8"), field=QColor("#0a1629"), field_edge=QColor("#4468a8"),
-    field_focus=QColor("#3399ff"),
+    field_focus=QColor("#3399ff"), field_bad=QColor("#ff7575"),
     plate_hero=QColor("#0f1d36"), plate_hero_ink=QColor("#e8f1ff"),
     plate_hero_lip=rgba(0, 0, 0, 0.45),
     warn_tint=rgba(255, 149, 0, 0.16), warn_tint_ink=QColor("#ffd9a3"),
