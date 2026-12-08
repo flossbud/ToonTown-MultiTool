@@ -46,6 +46,14 @@ def _build_tab(qapp, tmp_path, monkeypatch):
     return tab
 
 
+
+def _accent_of(tab, slot):
+    """The accent slot `slot`'s card is painted in. Since c3304373 (pinwheel
+    as the single Multitoon UI) that is the painted card background of the
+    grid cell holding the slot; the old top stripe is gone."""
+    layout = tab._compact
+    return layout._cells[layout._slot_to_cell[slot]]["bg"]._accent
+
 def test_tab_has_customizations_manager(qapp, tmp_path, monkeypatch):
     from utils.toon_customizations_manager import ToonCustomizationsManager
     tab = _build_tab(qapp, tmp_path, monkeypatch)
@@ -110,9 +118,6 @@ def test_customizations_follow_toon_name_across_slots(qapp, tmp_path, monkeypatc
     """Lock-in: customizations are keyed by toon name, not slot index.
     When a toon moves between slots, its customization moves with it."""
     tab = _build_tab(qapp, tmp_path, monkeypatch)
-    # Bypass the 1s cold-start delay so stripe.set_color() applies
-    # immediately during the test (otherwise set_card_brand is gated off).
-    tab._compact._cold_start_in_progress = False
     # The deferred chrome refresh consults enabled_toons + service_running
     # to decide full-brand vs muted; set both so the override applies at
     # full saturation.
@@ -127,9 +132,8 @@ def test_customizations_follow_toon_name_across_slots(qapp, tmp_path, monkeypatc
     tab._set_card_brand_for_slot(0, "ttr", enabled=True)
     qapp.processEvents()
 
-    stripe_0 = tab._compact._card_slots[0]["card_stripe"]
     from PySide6.QtGui import QColor
-    assert stripe_0.target_color() == QColor("#56c856"), (
+    assert _accent_of(tab, 0) == QColor("#56c856"), (
         "Slot 0 should pick up Flossbud's accent override"
     )
 
@@ -139,12 +143,11 @@ def test_customizations_follow_toon_name_across_slots(qapp, tmp_path, monkeypatc
     tab._set_card_brand_for_slot(2, "ttr", enabled=True)
     qapp.processEvents()
 
-    stripe_2 = tab._compact._card_slots[2]["card_stripe"]
-    assert stripe_2.target_color() == QColor("#56c856"), (
+    assert _accent_of(tab, 2) == QColor("#56c856"), (
         "Slot 2 should now have Flossbud's accent (customization moved with name)"
     )
     # Slot 0 should fall back to default (empty / no override).
-    assert stripe_0.target_color() != QColor("#56c856"), (
+    assert _accent_of(tab, 0) != QColor("#56c856"), (
         "Slot 0 should no longer show Flossbud's accent after she moved away"
     )
 
@@ -189,13 +192,11 @@ def test_theme_switch_preserves_badge_game_state(qapp, tmp_path, monkeypatch):
 
 def test_saved_customizations_apply_on_initial_name_arrival(qapp, tmp_path, monkeypatch):
     """Regression: when names arrive AFTER game detection (typical
-    initial load), the stripe / chip / body should pick up the
-    customization from the manager without requiring a manual refresh.
+    initial load), the card should pick up the customization from the
+    manager without requiring a manual refresh.
     """
     from PySide6.QtGui import QColor
     tab = _build_tab(qapp, tmp_path, monkeypatch)
-    # Bypass cold-start gate so stripe.set_color actually lands.
-    tab._compact._cold_start_in_progress = False
     # Mirror the running-app state so the deferred refresh applies the
     # override at full saturation, not muted.
     tab.enabled_toons[0] = True
@@ -210,23 +211,22 @@ def test_saved_customizations_apply_on_initial_name_arrival(qapp, tmp_path, monk
     #    game tag, but toon_names is still empty so the override lookup
     #    returns {}.
     tab._set_card_brand_for_slot(0, "ttr", enabled=True)
-    stripe = tab._compact._card_slots[0]["card_stripe"]
-    # At this point the stripe shows the brand default (no override).
+    # At this point the card shows the brand default (no override).
     from utils.theme_manager import get_theme_colors, resolve_theme
     is_dark = resolve_theme(tab.settings_manager) == "dark"
     brand = QColor(get_theme_colors(is_dark)["game_pill_ttr"])
-    assert stripe.target_color() == brand, (
-        "Sanity: pre-name stripe should be brand default"
+    assert _accent_of(tab, 0) == brand, (
+        "Sanity: pre-name card should be brand default"
     )
 
     # 2. Names arrive.
     tab._apply_toon_names(["Flossbud", None, None, None])
     qapp.processEvents()
 
-    # 3. Stripe should now reflect the saved customization without any
+    # 3. The card should now reflect the saved customization without any
     #    manual user intervention.
-    assert stripe.target_color() == QColor("#56c856"), (
-        "After name arrives, stripe should pick up the saved accent "
+    assert _accent_of(tab, 0) == QColor("#56c856"), (
+        "After name arrives, the card should pick up the saved accent "
         "override automatically"
     )
 
@@ -235,9 +235,6 @@ def test_customizations_keyed_by_game_isolate_cc_vs_ttr(qapp, tmp_path, monkeypa
     """Lock-in: a CC toon and a TTR toon with the same name keep
     independent customizations (namespaced keys)."""
     tab = _build_tab(qapp, tmp_path, monkeypatch)
-    # Bypass the 1s cold-start delay so stripe.set_color() applies
-    # immediately during the test.
-    tab._compact._cold_start_in_progress = False
     tab.enabled_toons[0] = True
     tab.service_running = True
     tab.customizations.set("cc", "Flossbud", {"accent": "#e74a4a"})
@@ -249,15 +246,14 @@ def test_customizations_keyed_by_game_isolate_cc_vs_ttr(qapp, tmp_path, monkeypa
     qapp.processEvents()
 
     from PySide6.QtGui import QColor
-    stripe_0 = tab._compact._card_slots[0]["card_stripe"]
-    assert stripe_0.target_color() == QColor("#e74a4a"), (
+    assert _accent_of(tab, 0) == QColor("#e74a4a"), (
         "CC slot must show CC-namespaced override, not TTR's"
     )
 
     # Now treat slot 0 as TTR Flossbud
     tab._set_card_brand_for_slot(0, "ttr", enabled=True)
     qapp.processEvents()
-    assert stripe_0.target_color() == QColor("#56c856"), (
+    assert _accent_of(tab, 0) == QColor("#56c856"), (
         "Same slot, same name, but TTR game tag picks up TTR override"
     )
 
