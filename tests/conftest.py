@@ -42,9 +42,10 @@ def _app_theme_put_back():
     restyles the whole test application: its stylesheet, its palette, and
     theme_manager's idea of what is applied. Put all three back after every
     test, or each later test that paints sees the dark #1a1a1a and fails
-    depending on the order the files ran in."""
+    depending on the order the files ran in. A bare QCoreApplication (a
+    few service tests make one) has no stylesheet or palette to put back."""
     app = QApplication.instance()
-    if app is None:
+    if not isinstance(app, QApplication):
         yield
         return
     from utils import theme_manager
@@ -78,8 +79,8 @@ def _shutdown_multitoon_input_services():
     from PySide6.QtCore import QObject
     from PySide6.QtWidgets import QApplication
     app = QApplication.instance()
-    if app is None:
-        return
+    if not isinstance(app, QApplication):
+        return   # none, or a bare QCoreApplication: no widgets to walk
     for top in app.topLevelWidgets():
         candidates = [top] + top.findChildren(QObject)
         for w in candidates:
