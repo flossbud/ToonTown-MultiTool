@@ -192,20 +192,28 @@ class MovementKeyField(QLineEdit):
             return "Alt_L"
         return None
 
-    def keyPressEvent(self, e):
-        if not self._awaiting:
-            return e.ignore()
+    @staticmethod
+    def key_of(e) -> str | None:
+        """The canonical key name a key press binds, or None for a key that
+        cannot be bound. The one capture rule: this field and the toon
+        Keysets sheet's keys both read it."""
         is_numpad = bool(e.modifiers() & Qt.KeypadModifier)
         if is_numpad:
-            key = self._NUMPAD_KEYS.get(e.key())
+            key = MovementKeyField._NUMPAD_KEYS.get(e.key())
         else:
-            key = self._side_aware_modifier_key(e)
+            key = MovementKeyField._side_aware_modifier_key(e)
             if key is None:
                 key = SPECIAL_KEYS.get(e.key())
         if key is None:
             text = e.text()
             if text and text.isprintable():
                 key = text.lower() if text.isalpha() else text
+        return key or None
+
+    def keyPressEvent(self, e):
+        if not self._awaiting:
+            return e.ignore()
+        key = self.key_of(e)
         if key:
             self._key = key
             self._awaiting = False

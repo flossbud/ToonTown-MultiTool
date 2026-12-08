@@ -162,6 +162,21 @@ H_LKEY = 30                         # launcher keys
 H_POPUP_KEY = 40
 H_PLAY = 50
 H_CAP = 26
+CAP_PAD = 7                         # a row cap's side padding, inside its edge
+CAP_MIN_W = 28
+H_BIND = 40                         # the tall cap in a binding editor
+R_BIND = 11
+BIND_W = 54                         # a column of the movement cross
+BIND_LABEL_GAP = 4                  # between the cap's lip and its action's name
+BIND_LABEL_H = 14
+BIND_IN_SCALE = 0.8                 # a bind key coming in: from 80 %, 8 px low
+BIND_IN_RISE = 8.0
+KEY_POP_SCALE = 1.1                 # the swell of a key that was just bound
+GRIP = 16                           # the six-dot drag handle
+ROW_OUT = (24.0, 0.96)              # a removed row leaves 24 px right at 96 %
+ROW_NEW = (-12.0, 0.96)             # a new row drops in from 12 px up at 96 %
+DRAG_DIM = 0.45                     # the row being dragged
+CAPS_HIDDEN = 0.5                   # the caps of a row that is switched off
 SWITCH_W, SWITCH_H, SWITCH_KNOB = 52, 30, 22
 
 # Sheet geometry
@@ -238,6 +253,8 @@ MS_EDITOR_OUT = 150
 MS_EDITOR_KEY = 300
 MS_EDITOR_STAGGER = 28
 MS_ROW_NEW = 360
+MS_FLIP = 280                       # rows sliding to their new places
+MS_EDITOR_KEY_DELAY = 60            # before an opened editor's first key comes in
 MS_ROW_OUT = 180
 MS_LISTEN = 900
 MS_THEME = 320
@@ -286,6 +303,11 @@ def ease_css_out() -> QEasingCurve:
 def ease_css_in() -> QEasingCurve:
     """CSS `ease-in`, cubic-bezier(.42, 0, 1, 1): closing."""
     return _bezier(0.42, 0.0, 1.0, 1.0)
+
+
+def ease_css_in_out() -> QEasingCurve:
+    """CSS `ease-in-out`, cubic-bezier(.42, 0, .58, 1): the listening key's dip."""
+    return _bezier(0.42, 0.0, 0.58, 1.0)
 
 
 # ── Themed colours ──────────────────────────────────────────────────────

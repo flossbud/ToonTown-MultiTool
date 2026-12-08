@@ -199,7 +199,7 @@ class EditPanel(ToonWidget):
         self._content.hide()
         self._phase = "wait"
         self.update()
-        QTimer.singleShot(0, self._fly_in)
+        QTimer.singleShot(0, self, self._fly_in)     # not once the panel is gone
 
     def _picture(self) -> QPixmap:
         self._phase = ""

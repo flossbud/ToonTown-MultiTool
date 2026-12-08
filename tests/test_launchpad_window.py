@@ -323,8 +323,9 @@ def test_a_header_button_opens_its_sheet_and_lights_up(window, qapp):
     window.header.buttons.buttons[SHEET_KEYSETS].click()
     assert window.open_sheet_name() == SHEET_KEYSETS
     assert window.header.open_sheet() == SHEET_KEYSETS
-    assert window.sheet_host.is_open()
-    assert window.sheet_host.isVisible()
+    assert window.toon_sheet_host.is_open()             # Keysets is in the toon look
+    assert window.toon_sheet_host.isVisible()
+    assert not window.sheet_host.is_open()
 
 
 def test_settings_opens_in_the_toon_host_and_lights_up(window, qapp):
@@ -353,11 +354,14 @@ def test_pressing_another_button_swaps_sheets(window, qapp):
     window.header.buttons.buttons[SHEET_KEYSETS].click()
     assert window.open_sheet_name() == SHEET_KEYSETS
     assert window.header.open_sheet() == SHEET_KEYSETS
-    assert window.sheet_host.is_open()
+    assert window.toon_sheet_host.is_open() and not window.sheet_host.is_open()
+    window.header.buttons.buttons[SHEET_SETTINGS].click()   # toon to toon: same host
+    assert window.open_sheet_name() == SHEET_SETTINGS
+    assert window.toon_sheet_host.current() is window.settings_sheet
 
 
 def test_one_sheet_is_open_at_a_time_across_the_two_hosts(window, qapp):
-    """The slide-over (Accounts, Keysets) and the toon host (Settings) never
+    """The slide-over (Accounts) and the toon host (Settings, Keysets) never
     show a sheet each."""
     window.open_sheet(SHEET_ACCOUNTS)
     window.open_sheet(SHEET_SETTINGS)
@@ -365,8 +369,13 @@ def test_one_sheet_is_open_at_a_time_across_the_two_hosts(window, qapp):
     assert window.open_sheet_name() == SHEET_SETTINGS
     _settle(qapp)                               # the slide-over's closing motion ends
     assert window.header.open_sheet() == SHEET_SETTINGS
-    window.open_sheet(SHEET_KEYSETS)
+    window.open_sheet(SHEET_ACCOUNTS)
     assert window.sheet_host.is_open() and not window.toon_sheet_host.is_open()
+    assert window.open_sheet_name() == SHEET_ACCOUNTS
+    _settle(qapp)
+    assert window.header.open_sheet() == SHEET_ACCOUNTS
+    window.open_sheet(SHEET_KEYSETS)
+    assert window.toon_sheet_host.is_open() and not window.sheet_host.is_open()
     assert window.open_sheet_name() == SHEET_KEYSETS
     _settle(qapp)
     assert window.header.open_sheet() == SHEET_KEYSETS
@@ -377,8 +386,12 @@ def test_one_sheet_is_open_at_a_time_across_the_two_hosts(window, qapp):
 
 
 def test_closing_from_the_sheet_itself_unlights_the_button(window, qapp):
-    window.header.buttons.buttons[SHEET_KEYSETS].click()
+    window.header.buttons.buttons[SHEET_ACCOUNTS].click()
     window.sheet_host.close()                   # scrim click, Esc, close button
+    assert window.header.open_sheet() is None
+    assert window.open_sheet_name() is None
+    window.header.buttons.buttons[SHEET_KEYSETS].click()
+    window.toon_sheet_host.current().close_key.click()
     assert window.header.open_sheet() is None
     assert window.open_sheet_name() is None
     window.header.buttons.buttons[SHEET_SETTINGS].click()
@@ -431,24 +444,31 @@ def test_the_sheet_sits_under_the_header_over_the_launcher(window, qapp):
 
 
 def test_keysets_button_opens_the_real_keysets_sheet(window, qapp):
-    from utils.widgets.launchpad.keysets_sheet import KeysetsSheet
+    from utils import toonkit as tk
+    from utils.widgets.launchpad.keysets_toon import ToonKeysetsSheet
     window.header.buttons.buttons[SHEET_KEYSETS].click()
-    sheet = window.sheet_host.current_content()
-    assert isinstance(sheet, KeysetsSheet)
+    sheet = window.toon_sheet_host.current()
+    assert isinstance(sheet, ToonKeysetsSheet)
     assert sheet._km is window.keymap_manager
-    assert window.sheet_host.panel.header.title_label.text() == KeysetsSheet.TITLE
+    assert sheet.title() == ToonKeysetsSheet.TITLE == "Keysets"
     assert window.header.open_sheet() == SHEET_KEYSETS
+    assert "keysets" in tk.look.surfaces()              # the [Look] line names it
 
 
 def test_keysets_sheet_opens_on_the_game_the_launcher_shows(window, qapp):
     window.launch_tab.grandstand._party.set_active_game("cc")
     assert window._launcher_game() == "cc"
     window.open_sheet(SHEET_KEYSETS)
-    assert window.sheet_host.current_content()._game == "cc"
+    sheet = window.toon_sheet_host.current()
+    assert sheet.game() == "cc" and sheet.current() == "cc"
+    sheet.set_game("ttr")                               # the player looks at the other game
+    window.open_sheet(None)
+    window.open_sheet(SHEET_KEYSETS)                    # opened again: the launcher's game
+    assert window.toon_sheet_host.current().game() == "cc"
     window.open_sheet(None)
     window.launch_tab.grandstand._party.set_active_game("ttr")
     window.open_sheet(SHEET_KEYSETS)
-    assert window.sheet_host.current_content()._game == "ttr"
+    assert window.toon_sheet_host.current().game() == "ttr"
 
 
 def test_a_registered_sheet_replaces_the_placeholder(window, qapp):

@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -527,10 +528,69 @@ def _child(out: str) -> int:
         b.put("danger key", danger, width=460, height=danger.height_for(460))
         shoot(b, "popup-card", is_dark)
 
+    def binds_board(is_dark: bool) -> None:
+        """Key caps, bind keys and the grip, then a keyset's row and editor."""
+        from utils.keymap_manager import KeymapManager
+        from utils.widgets.launchpad import keysets_model as model
+        from utils.widgets.launchpad.keysets_toon import BindBoard, KeysetRow
+        tk.FocusRing.pointer_used()
+        b = Board(1000, 760, is_dark, paper=True)
+        b.heading("key cap (26): plain, wide, in conflict, shared with another set, dimmed")
+        b.put("plain", tk.KeyCap("W", is_dark=is_dark))
+        b.put("wide", tk.KeyCap("R Shift", is_dark=is_dark))
+        bad = tk.KeyCap("W", is_dark=is_dark)
+        bad.set_tone("conflict")
+        b.put("conflict", bad)
+        shared = tk.KeyCap("G", is_dark=is_dark)
+        shared.set_tone("warn")
+        b.put("shared", shared)
+        dim = tk.KeyCap("NP 8", is_dark=is_dark)
+        dim.set_dim(T.CAPS_HIDDEN)
+        b.put("hidden set", dim)
+        b.put("grip", tk.Grip(True, is_dark=is_dark))
+        b.put("no grip", tk.Grip(False, is_dark=is_dark))
+        b.heading("bind key (40 + label): idle, hover, listening, conflict, shared, locked")
+        b.put("idle", tk.BindKey("Forward", "\u2191", is_dark=is_dark))
+        hover = tk.BindKey("Jump", "Space", is_dark=is_dark)
+        hover._hover = True
+        b.put("hover", hover, width=70)
+        listening = tk.BindKey("Book", "Alt", is_dark=is_dark)
+        listening._listening = True
+        b.put("listening", listening, width=70)
+        clash = tk.BindKey("Gags", "W", is_dark=is_dark)
+        clash.set_tone("conflict")
+        b.put("conflict", clash, width=70)
+        warn = tk.BindKey("Tasks", "T", is_dark=is_dark)
+        warn.set_tone("warn")
+        b.put("shared", warn, width=70)
+        locked = tk.BindKey("Map", "Shift", is_dark=is_dark)
+        locked.set_locked(True, "Locked")
+        b.put("locked", locked, width=70)
+        b.heading("a keyset: its row (open, in conflict), its editor; a hidden set's row")
+        os.environ["TTMT_CONFIG_DIR"] = tempfile.mkdtemp(prefix="toonkit-gallery-")
+        km = KeymapManager()
+        km.add_set("ttr", keys={"forward": "w", "left": "a", "reverse": "s", "right": "d",
+                                "jump": "w", "gags": "g"})
+        hid = km.add_set("ttr", keys={"forward": "KP_8", "left": "KP_4", "reverse": "KP_5",
+                                      "right": "KP_6", "jump": "KP_0", "gags": "g"})
+        km.set_hidden("ttr", hid, True)
+        views = model.views(km, "ttr", lambda g: False)
+        b.put("row", KeysetRow(views[1], is_open=True, is_dark=is_dark), width=560)
+        panel = tk.EditPanel(T.keyset(2), is_dark=is_dark)
+        board = BindBoard(views[1], "ttr", is_dark=is_dark)
+        panel.set_body(board)
+        panel.set_foot_text("Click a key, then press the new one. Esc cancels.")
+        panel.add_foot_widget(tk.SoftKey("Done", display=True, is_dark=is_dark))
+        b.put("editor", panel, width=560, height=panel.height_for(560))
+        panel.open()
+        b.put("hidden", KeysetRow(views[2], is_dark=is_dark), width=560)
+        shoot(b, "caps-binds-keyset", is_dark)
+
     for dark in (False, True):
         keys_board(dark)
         logs_board(dark)
         popup_board(dark)
+        binds_board(dark)
         controls_board(dark)
         rows_board(dark)
         plates_board(dark)
