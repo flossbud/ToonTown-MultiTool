@@ -14,7 +14,8 @@ widget and everything inside it):
     SoftKey, IconKey, AddKey     keys
     DropKey, KeyMenu             a key that opens a list of choices
     TagKey                       a small on / off key with a colour dot
-    Field                        a one-line text input
+    Field                        a one-line text input (sizes, a refused edge, an icon key inside)
+    NumKey, EditPanel            a list row's number, and the panel that opens under the row
     Emblem                       a round picture with a ring
     Switch, Slider               pills
     Segmented, OptionPicker      pick one
@@ -23,17 +24,21 @@ widget and everything inside it):
     Page                         the paper page
     Tab, TabColumn, SheetFrame, SheetHost        the sheet over the launcher
     Toast
+    PopupCard, PopupKey, PopupHost, ask(), confirm()   the popup card (see popup.py)
 
 look.register(name) / look.stamp(is_dark) is the start-up proof line.
 """
-from utils.toonkit import art, fonts, icons, look, motion, paint, tokens  # noqa: F401
+from utils.toonkit import art, fonts, icons, look, motion, paint, popup, tokens  # noqa: F401
 from utils.toonkit import tokens as T  # noqa: F401
 from utils.toonkit.base import FocusRing, ToonWidget, mark_focus_host  # noqa: F401
 from utils.toonkit.drop_key import DropKey, KeyMenu  # noqa: F401
+from utils.toonkit.edit_panel import EditPanel  # noqa: F401
 from utils.toonkit.emblem import Emblem  # noqa: F401
-from utils.toonkit.field import Field  # noqa: F401
+from utils.toonkit.field import Field, FieldKey  # noqa: F401
+from utils.toonkit.num_key import NumKey  # noqa: F401
 from utils.toonkit.page import Page, ScrollThumb  # noqa: F401
 from utils.toonkit.plate import Plate, Sticker  # noqa: F401
+from utils.toonkit.popup import PopupCard, PopupHost, PopupKey, ask, confirm  # noqa: F401
 from utils.toonkit.row import Note, Row, RowStack, SectionHead, SubRows  # noqa: F401
 from utils.toonkit.segmented import OptionPicker, Segmented  # noqa: F401
 from utils.toonkit.sheet import SheetFrame, SheetHost, Tab, TabColumn  # noqa: F401
