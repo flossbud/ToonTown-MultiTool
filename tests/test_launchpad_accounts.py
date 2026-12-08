@@ -1110,3 +1110,44 @@ def test_a_dropped_draft_says_so_on_the_windows_toast(stage, qapp):
     qapp.processEvents()
     toasts = [t for t in stage.findChildren(tk.Toast) if t.isVisible()]
     assert [t.text() for t in toasts] == [at.DROPPED_TOAST]
+
+
+def test_a_party_that_fails_one_way_gets_one_card_that_counts(stage, qapp, monkeypatch):
+    """Four accounts that fail with the same server message: one login-failed
+    card, its fine print counting the other three as they land; Edit sign-in
+    opens the first account. A failure after the card was answered is a new
+    card: nothing is gathered across that."""
+    monkeypatch.delattr(stage.launch_tab, "_show_failure_dialog")   # the real card
+    tab, host = stage.launch_tab, stage.toon_popup_host
+    ids = [add(stage, "ttr", f"user{n}") for n in range(1, 5)]
+    for account_id in ids:
+        tab.launch_account("ttr", account_id)
+    assert [entry[1] for entry in stage.launches] == ids
+    for n, account_id in enumerate(ids):
+        tab._on_login_failed("ttr", account_id, tab._slots["ttr"][account_id].worker,
+                             "Server is down.")
+        qapp.processEvents()
+        card = host.current()
+        assert card is not None and card.title() == "Toontown Rewritten login failed"
+        if n:
+            word = "account" if n == 1 else "accounts"
+            assert card.blocks()[-1] == ("fine", f"{n} more {word} failed the same way.")
+    assert card.blocks()[:2] == [("text", "Account 1 couldn’t sign in."),
+                                 ("message", "Server is down.")]
+    card.key("edit").click()
+    for _ in range(3):
+        qapp.processEvents()
+    assert host.current() is None
+    assert stage.open_sheet_name() == SHEET_ACCOUNTS
+    assert stage.accounts_sheet.account_id() == ids[0]
+
+    stage.toon_sheet_host.close()
+    qapp.processEvents()
+    tab.launch_account("ttr", ids[1])
+    tab._on_login_failed("ttr", ids[1], tab._slots["ttr"][ids[1]].worker, "Server is down.")
+    qapp.processEvents()
+    again = host.current()
+    assert again is not None and again is not card
+    assert again.blocks() == [("text", "Account 2 couldn’t sign in."),
+                              ("message", "Server is down.")]
+    again.key("ok").click()

@@ -2843,14 +2843,10 @@ class LaunchTab(QWidget):
         self._prepare_launch_dialog(game, account_id)   # window up before parenting
         from utils.widgets.launchpad import popups
         if popups.can_ask(self.window()):               # the toon look's popup card
-            router = self._accounts_router
-            answer = popups.login_failed(
-                self.window(), game, self._position_of(game, account_id), msg,
-                can_edit=router is not None)
-            if answer == "edit" and router is not None:
-                # The popup ran a nested event loop: the account may be gone.
-                if self._global_index_of(account_id) is not None:
-                    (getattr(router, "open_fix", None) or router.open_account)(account_id)
+            # One card per reason: the accounts of a party that fail the
+            # same way share it, counted as they land.
+            self._login_failed_cards().add(
+                game, account_id, self._position_of(game, account_id), msg)
             return
         box = QMessageBox(self.window())
         box.setIcon(QMessageBox.Warning)
@@ -2864,6 +2860,24 @@ class LaunchTab(QWidget):
         if self._overlay_active():
             box.setWindowFlag(Qt.WindowStaysOnTopHint, True)
         box.exec()
+
+    def _login_failed_cards(self):
+        """The window's login-failed cards (the toon look only)."""
+        from utils.widgets.launchpad import popups
+        window = self.window()
+        on_edit = self._edit_failed_sign_in if self._accounts_router is not None else None
+        cards = getattr(self, "_failed_cards", None)
+        if cards is None or cards._window is not window or (cards._on_edit is None) != (on_edit is None):
+            cards = self._failed_cards = popups.LoginFailedCards(window, on_edit)
+        return cards
+
+    def _edit_failed_sign_in(self, account_id) -> None:
+        """A login-failed card's "Edit sign-in". The card waited for its
+        answer: the account may be gone by now."""
+        router = self._accounts_router
+        if router is None or self._global_index_of(account_id) is None:
+            return
+        (getattr(router, "open_fix", None) or router.open_account)(account_id)
 
     def _on_game_launched(self, game, account_id, launcher, pid):
         slot = self._slots[game].get(account_id)
