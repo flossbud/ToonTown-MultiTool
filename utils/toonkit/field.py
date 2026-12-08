@@ -57,6 +57,11 @@ class FieldKey(ToonWidget):
         self.setToolTip(text)
         self.setAccessibleName(text)
 
+    def click(self) -> None:
+        """Press it from code, as SoftKey.click() does."""
+        if self.isEnabled():
+            self.clicked.emit()
+
     def sizeHint(self) -> QSize:                       # noqa: N802
         return QSize(TRAIL, TRAIL)
 
@@ -125,7 +130,8 @@ class Field(QLineEdit):
         self._trailing: FieldKey | None = None
         self.setPlaceholderText(placeholder)
         family, px, weight = self._m["font"]
-        self.setFont(fonts.mono(12, 400) if mono else getattr(fonts, family)(px, weight))
+        self._face = fonts.mono(12, 400) if mono else getattr(fonts, family)(px, weight)
+        self.setFont(self._face)
         self.setFixedHeight(self._m["h"])
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setFrame(False)
@@ -198,6 +204,12 @@ class Field(QLineEdit):
             f" background: {T.css(t.field)}; border: {T.BORDER}px solid {T.css(edge)};"
             f" border-radius: {m['radius']}px; color: {T.css(t.tx)};"
             f" padding: 0 {right}px 0 {left}px;"
+            # A widget with a stylesheet takes its font from the cascade, so
+            # the app's "QWidget { font-family; font-size }" would win over
+            # setFont(): the face is said here, where this rule wins.
+            f" font-family: \"{self._face.family()}\";"
+            f" font-size: {self._face.pixelSize()}px;"
+            f" font-weight: {int(self._face.weight())};"
             f" selection-background-color: {T.css(t.sel)};"
             f" selection-color: {T.css(t.sel_ink)}; }}"
             f"QLineEdit:focus {{ border-color: {T.css(focus)}; }}")
