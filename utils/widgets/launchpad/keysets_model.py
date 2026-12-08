@@ -1,7 +1,7 @@
 """What the Keysets sheet shows, with no widgets in it: one view per keyset
 (its number, keys, what may be done to it, its conflicts), the count line,
-the drop place of a drag, and the Detect action. Both looks of the sheet
-(keysets_sheet.py and keysets_toon.py) read this, so the rules live once:
+the drop place of a drag, and the Detect action. The sheet (keysets_toon.py)
+reads this, so its rules stay apart from how it is drawn:
 
 - Keyset 1 is the base set the input engine translates from: it stays first
   (no drag), cannot be deleted, and can be hidden. Its keys are locked while
