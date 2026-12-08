@@ -31,8 +31,9 @@ fade, its children with it); see fx.py.
 
 look.register(name) / look.stamp(is_dark) is the start-up proof line.
 
-a11y: what each painted widget tells a screen reader (a role, its state, a
-value, a name); see a11y.py. Its factory is installed here, at import.
+a11y: what each painted widget tells a screen reader, pushed onto the widget
+as its accessible name and description; see a11y.py, also for what is NOT
+said (roles, states, actions) and why no Python accessibility factory exists.
 """
 from utils.toonkit import a11y, art, fonts, fx, icons, look, motion, paint, popup, tokens  # noqa: F401
 from utils.toonkit import tokens as T  # noqa: F401
@@ -59,4 +60,3 @@ from utils.toonkit.switch import Meter, Slider, Switch  # noqa: F401
 from utils.toonkit.toast import Toast  # noqa: F401
 from utils.toonkit.tokens import Tokens  # noqa: F401
 
-a11y.install()

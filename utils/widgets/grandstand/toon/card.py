@@ -472,7 +472,7 @@ class ToonRosterCard(RosterCard):
         was = self._state
         super().set_state(state, message, raw)
         if was != self._state:
-            tk.a11y.state_changed(self, busy=True)
+            tk.a11y.refresh(self)
         if self._settled and was != "running" and self._state == "running":
             self.run_pop()
 
@@ -488,10 +488,14 @@ class ToonRosterCard(RosterCard):
         return self.name_text()
 
     def a11y_state(self, state) -> None:
-        state.checkable = True
-        state.checked = self._selected
+        # Picked is said by the description ("number 2 in the launch"), not
+        # as "On" / "Off".
         if self._state in self._BUSY:
             state.busy = True
+
+    def event(self, e) -> bool:
+        tk.a11y.on_event(self, e)   # not a ToonWidget: the same refresh, by hand
+        return super().event(e)
 
     def a11y_description(self) -> str:
         parts = [self.user_text()]
@@ -524,7 +528,7 @@ class ToonRosterCard(RosterCard):
         changed = bool(value) != self._selected
         super().set_selected(value)
         if changed:
-            tk.a11y.state_changed(self, checked=True)
+            tk.a11y.refresh(self)
             self._place()
             self._hints()
 

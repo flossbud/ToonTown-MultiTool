@@ -704,14 +704,16 @@ class Row(ToonWidget):
 
     # A control with no name of its own is named by its row, as a label names
     # its field, and described by the row's words: a screen reader on the
-    # switch hears "Keep-Alive, check box, not checked" and why.
+    # switch hears "Keep-Alive", then "Off. Presses a key on idle toons."
+    # A name the kit worked out itself (a tooltip) does not count as its own.
     def _name_control(self, widget: QWidget) -> None:
-        if not widget.accessibleName() or getattr(widget, "_a11y_by_row", False):
+        if not a11y.own_name(widget) or getattr(widget, "_a11y_by_row", False):
             widget._a11y_by_row = True
             widget.setAccessibleName(self._title)
-        if not widget.accessibleDescription() or getattr(widget, "_a11y_desc_by_row", False):
+        if not a11y.own_description(widget) or getattr(widget, "_a11y_desc_by_row", False):
             widget._a11y_desc_by_row = True
             widget.setAccessibleDescription(self._desc.text)
+        a11y.refresh(widget)
 
     def _name_controls(self) -> None:
         for widget in self._controls + ([self._full] if self._full is not None else []):

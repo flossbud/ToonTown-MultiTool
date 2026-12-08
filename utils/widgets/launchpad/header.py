@@ -128,7 +128,7 @@ class HintKey(tk.ToonWidget):
     def set_on(self, on: bool) -> None:
         if bool(on) != self._on:
             self._on = bool(on)
-            tk.a11y.state_changed(self, checked=True)
+            tk.a11y.refresh(self)
         self.update()
 
     def click(self) -> None:
