@@ -25,7 +25,7 @@ class _StubSettingsManager:
 def test_apply_cached_keymap_when_settings_json_unreadable(monkeypatch):
     """If _refresh_ttr_settings returns None but settings_manager has a
     last_detected_keymap, we must apply that cache to set 0 instead of
-    silently leaving the keymap at WASD defaults."""
+    silently leaving the keymap at its defaults."""
     from main import MultiToonTool
 
     # Build the smallest possible stub — we only need the helper, not the
@@ -51,7 +51,7 @@ def test_apply_cached_keymap_when_settings_json_unreadable(monkeypatch):
     assert n > 0, "Cached keymap must be applied when live detection fails"
     # v2 update_set_key signature: (game, set_index, action, key)
     by_direction = {action: key for (_game, _idx, action, key) in keymap_calls}
-    assert by_direction["up"] == "Up"
+    assert by_direction["forward"] == "Up"   # v2 action name (9b87b179)
     assert by_direction["jump"] == "Control_L"
 
 
@@ -83,5 +83,5 @@ def test_live_detection_takes_precedence_over_cache(monkeypatch):
     instance._apply_startup_ttr_keymap()
     # v2 update_set_key signature: (game, set_index, action, key)
     by_direction = {action: key for (_game, _idx, action, key) in keymap_calls}
-    assert by_direction["up"] == "Up"
+    assert by_direction["forward"] == "Up"   # v2 action name (9b87b179)
     assert by_direction["jump"] == "Control_L"
