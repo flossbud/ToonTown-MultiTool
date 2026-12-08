@@ -411,7 +411,8 @@ class Walk:
             time.sleep(1.5)
             steps = (self.look_line, self.title_band, self.launcher, self.sheets_and_focus,
                      self.tab_stays_in_a_sheet, self.accounts, self.pencils, self.keysets,
-                     self.settings, self.theme_with_a_sheet_open, self.reduced_motion)
+                     self.settings, self.theme_with_a_sheet_open, self.reduced_motion,
+                     self.keyboard_reach)
             for step in steps:
                 try:
                     step()
@@ -823,6 +824,45 @@ class Walk:
                    moving_before and self.on_qt(reduced) and not moving_after,
                    f"before: moves {moving_before}; after: reduced {self.on_qt(reduced)}, "
                    f"moves {moving_after}")
+        self.close_sheets()
+
+
+    # 11 ─ keys a screen-reader or keyboard player needs
+    def keyboard_reach(self):
+        from PySide6.QtCore import Qt
+        from utils import toonkit as tk
+        win = self.win
+        hint = lambda: win.header.hint_btn                              # noqa: E731
+        self.on_qt(lambda: win.header.buttons.buttons["accounts"].setFocus(Qt.TabFocusReason))
+        self.key("shift+Tab", settle=0.5)
+        on_hint = self.on_qt(lambda: self.focus() is hint())
+        ring = self.on_qt(lambda: tk.FocusRing.showing_for(hint()))
+        before = self.on_qt(lambda: hint().is_on())
+        self.key("space", settle=0.4)
+        toggled = self.on_qt(lambda: hint().is_on()) != before
+        self.key("space", settle=0.4)                                   # back as it was
+        self.check("Shift + Tab from Accounts reaches the hint key, ringed; Space toggles it",
+                   on_hint and ring and toggled,
+                   f"focus on it {on_hint}, ring {ring}, toggled {toggled}")
+        time.sleep(2.5)                                                 # the toast goes
+
+        shelf = win.launch_tab.grandstand.shelf
+        first = self.on_qt(lambda: shelf.order()[0])
+        self.on_qt(lambda: win.launch_tab._open_appearance_sheet("ttr", first))
+        time.sleep(1.0)
+        disc = lambda: win.appearance_sheet.framing.disc               # noqa: E731
+        self.on_qt(lambda: win.appearance_sheet.page_.ensure_visible(disc()))
+        self.on_qt(lambda: disc().setFocus(Qt.TabFocusReason))
+        time.sleep(0.3)
+        before = self.on_qt(lambda: disc().frame())
+        self.key("shift+Right", settle=0.6)
+        after = self.on_qt(lambda: disc().frame())
+        ring = self.on_qt(lambda: tk.FocusRing.showing_for(disc()))
+        self.check("the framing disc takes the focus, ringed; Shift + Right moves the toon right",
+                   after[1] > before[1] and after[2] == before[2] and ring,
+                   f"offset {before[1]:.3f},{before[2]:.3f} -> {after[1]:.3f},{after[2]:.3f}, "
+                   f"ring {ring}")
+        self.click(lambda: win.appearance_sheet.undo_key, settle=0.6)
         self.close_sheets()
 
 
