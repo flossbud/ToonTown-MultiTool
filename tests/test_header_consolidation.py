@@ -58,7 +58,7 @@ def test_on_active_page_changed_drives_wordmark(qapp):
     # choke point now lights the wordmark instead of the removed app icon.
     inst = _bare(qapp)
     inst.header = inst._build_header()
-    inst._on_active_page_changed(5)                 # Credits is active
+    inst._on_active_page_changed(4)                 # Credits is active (20342584)
     assert inst.header_logo._active is True
     inst._on_active_page_changed(0)                 # back to a dock page
     assert inst.header_logo._active is False
