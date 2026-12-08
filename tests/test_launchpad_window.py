@@ -217,6 +217,36 @@ def test_the_previous_launcher_cannot_be_mounted_in_the_launchpad(
         _dispose(win, qapp)
 
 
+def test_the_window_leaves_the_process_environment_alone(isolated, monkeypatch, qapp):
+    """The window used to write TTMT_GRANDSTAND=1 into the process
+    environment to get its launcher, so every classic LaunchTab built after
+    it in the same process mounted Grandstand. Its LaunchTab is asked for
+    the toon look instead; the environment is not touched."""
+    import os
+    from unittest.mock import MagicMock
+    from tabs.launch_tab import LaunchTab
+    from utils.launchpad_window import LaunchpadWindow
+    monkeypatch.delenv("TTMT_GRANDSTAND", raising=False)
+    before = {k: v for k, v in os.environ.items() if k.startswith("TTMT_")}
+    win = LaunchpadWindow()
+    try:
+        assert getattr(win.launch_tab, "grandstand", None) is not None
+        after = {k: v for k, v in os.environ.items() if k.startswith("TTMT_")}
+        assert after == before
+    finally:
+        _dispose(win, qapp)
+    cred = MagicMock()
+    cred.keyring_available, cred.keyring_probe_pending = True, False
+    cred.get_accounts_metadata.return_value = []
+    settings = MagicMock()
+    settings.get.return_value = None
+    classic = LaunchTab(cred_manager=cred, settings_manager=settings)
+    try:
+        assert getattr(classic, "grandstand", None) is None
+    finally:
+        classic.deleteLater()
+
+
 def test_the_launcher_fills_the_window_under_the_header(window):
     """The toon shell: a 108 title band across the window, then the area
     padded 0 16 22 on the sheet (toon redesign handoff, .tb and .area). The

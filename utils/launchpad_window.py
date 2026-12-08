@@ -167,12 +167,14 @@ class LaunchpadWindow(QMainWindow):
         )
 
         # The launchpad hosts the Grandstand launcher only; the previous
-        # launcher's pages have no place in this window.
+        # launcher's pages have no place in this window. LaunchTab's toon
+        # look mounts it whatever the flag says: nothing is written to the
+        # process environment (it outlived the window and turned every
+        # later classic LaunchTab in the process into a Grandstand one).
         from utils.widgets.grandstand import view as grandstand_view
         if not grandstand_view.grandstand_enabled():
             print(f"[NextUI] {grandstand_view._FLAG}=0 is ignored: the launchpad "
                   "window hosts the Grandstand launcher only")
-            os.environ[grandstand_view._FLAG] = "1"
 
         from tabs.launch_tab import LaunchTab
         self.launch_tab = LaunchTab(
