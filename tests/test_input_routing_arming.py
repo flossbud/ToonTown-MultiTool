@@ -1,0 +1,261 @@
+"""Strict routing arms whatever order the focus and the window list arrive in.
+
+WindowManager's poll loop announces a focus change as soon as it sees one and
+lists game windows only every 2 s, after the announcement. A game window that
+takes the keyboard as it appears is therefore announced before it is a listed
+game window. Routing (the key grabs in InputService, the key listener in
+HotkeyManager) used to be decided on focus changes only, so such a game stayed
+unrouted until the focus moved away and back: its keys went to it natively and
+no other toon got them.
+
+These tests use the real WindowManager (its own window scan, with the
+platform's discovery faked), the real InputService (its own grabber wiring,
+with the platform's grabber faked) and the real HotkeyManager (with pynput's
+Listener faked), on each platform's path.
+"""
+from __future__ import annotations
+
+import queue
+import sys
+import types
+
+import pytest
+
+from services import hotkey_manager as hk_mod
+from services.hotkey_manager import HotkeyManager
+from services.input_service import InputService
+from services.window_manager import WindowManager
+from utils.keymap_manager import KeymapManager
+from utils.win32_integrity import Capability
+
+GAME = "4194304"
+SECOND = "4194400"
+GAME_PID = 4242
+
+
+class FakeGrabber:
+    """Stands in for the platform's movement grabber: records each command and
+    reports the change back the way the real ones do."""
+
+    needs_focused_passthrough = True
+
+    def __init__(self):
+        self.calls: list = []
+        self._changed = None
+
+    def prepare(self, **kwargs):
+        self._changed = kwargs.get("on_grabs_changed")
+        return True
+
+    def install_grabs(self, canonical_set, passthrough_keysyms=None,
+                      route_all=False, route_keys=None):
+        self.calls.append(("install", canonical_set, bool(route_all)))
+        if self._changed:
+            self._changed(canonical_set)
+
+    def uninstall_grabs(self):
+        self.calls.append(("uninstall",))
+        if self._changed:
+            self._changed(None)
+
+    def should_suppress(self, _key):
+        return True
+
+    def stop(self):
+        pass
+
+
+class FakeListener:
+    started = 0
+
+    def __init__(self, **kwargs):
+        self.kwargs = kwargs
+
+    def start(self):
+        FakeListener.started += 1
+
+    def stop(self):
+        pass
+
+    def join(self, timeout=None):
+        pass
+
+
+class Settings:
+    def __init__(self):
+        self.values: dict = {}
+
+    def get(self, key, default=None):
+        return self.values.get(key, default)
+
+    def on_change(self, _cb):
+        pass
+
+
+class Registry:
+    def __init__(self, games):
+        self.games = games
+
+    def get_game_for_window(self, wid):
+        return self.games.get(str(wid))
+
+    def classify_window_for_filtering(self, wid):
+        return self.games.get(str(wid)), True
+
+    def get_game(self, _pid):
+        return None
+
+
+@pytest.fixture(params=["linux", "darwin", "win32"])
+def rig(request, monkeypatch, tmp_path, qapp):
+    platform = request.param
+    monkeypatch.setenv("TTMT_CONFIG_DIR", str(tmp_path))
+    games: dict[str, str] = {}
+    shown: list[str] = []                    # what the platform's discovery finds
+    monkeypatch.setattr("utils.game_registry.GameRegistry.instance",
+                        lambda: Registry(games))
+
+    grabber = FakeGrabber()
+    monkeypatch.setattr("utils.x11_movement_grabber.MovementKeyGrabber", lambda: grabber)
+    monkeypatch.setattr("utils.x11_movement_grabber.xlib_available", lambda: True)
+    monkeypatch.setattr("utils.macos_movement_grabber.MacOSMovementKeyGrabber", lambda: grabber)
+    monkeypatch.setattr("utils.win32_movement_grabber.Win32MovementKeyGrabber", lambda: grabber)
+
+    # Each platform's window discovery, behind the real WindowManager scan.
+    monkeypatch.setattr("utils.x11_discovery.find_game_windows",
+                        lambda: [(w, games[w]) for w in shown])
+    monkeypatch.setattr("utils.macos_discovery.find_game_windows",
+                        lambda: [(w, games[w]) for w in shown])
+    monkeypatch.setattr("utils.macos_discovery._enumerate_game_windows",
+                        lambda: [types.SimpleNamespace(pid=GAME_PID) for _ in shown])
+    win32gui = types.SimpleNamespace(
+        IsWindowVisible=lambda h: True,
+        GetWindowText=lambda h: "Toontown Rewritten",
+        GetParent=lambda h: 0, GetWindow=lambda h, k: 0,
+        GetWindowLong=lambda h, k: 0, GetClientRect=lambda h: (0, 0, 800, 600),
+        EnumWindows=lambda proc, arg: [proc(int(w), arg) for w in shown])
+    win32con = types.SimpleNamespace(GW_OWNER=4, GWL_STYLE=-16, GWL_EXSTYLE=-20,
+                                     WS_CHILD=0x40000000, WS_EX_TOOLWINDOW=0x80)
+    monkeypatch.setitem(sys.modules, "win32gui", win32gui)
+    monkeypatch.setitem(sys.modules, "win32con", win32con)
+
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(hk_mod, "keyboard", types.SimpleNamespace(Listener=FakeListener))
+    FakeListener.started = 0
+
+    wm = WindowManager(None)
+    wm._detection_enabled = True
+    q: queue.Queue = queue.Queue()
+    n = lambda: max(1, len(wm.get_window_ids()))      # noqa: E731
+    svc = InputService(
+        window_manager=wm,
+        get_enabled_toons=lambda: [True] * n(),
+        get_movement_modes=lambda: ["both"] * n(),
+        get_event_queue_func=lambda: q,
+        settings_manager=Settings(),
+        get_keymap_assignments=lambda: [0] * n(),
+        keymap_manager=KeymapManager(),
+        capability_provider=lambda _w: Capability.OK,
+    )
+    svc._xlib = types.SimpleNamespace()       # a connected delivery backend
+    svc._start_key_grabber()                  # the real wiring
+    hm = HotkeyManager(wm, q)
+    hm._darwin_capture_ready = True           # the macOS keyboard shim cannot load here
+
+    def focus(wid):
+        """What the poll loop does on seeing a new active window: record it,
+        announce it. It lists windows only afterwards, every 2 s."""
+        with wm._lock:
+            wm._active_id = wid
+        wm.active_window_changed.emit(wid or "")
+
+    def show(wid, game="ttr"):
+        games[wid] = game
+        shown.append(wid)
+
+    def hide(wid):
+        shown.remove(wid)
+
+    rig = types.SimpleNamespace(platform=platform, wm=wm, svc=svc, hm=hm,
+                                grabber=grabber, focus=focus, show=show, hide=hide)
+    yield rig
+    hm._stop_listener()
+
+
+def _armed(rig) -> bool:
+    return bool(rig.grabber.calls and rig.grabber.calls[-1][0] == "install"
+                and rig.svc._ttr_grabs_active)
+
+
+def test_a_game_focused_before_it_is_listed_is_routed_once_it_is_listed(rig):
+    rig.show(GAME)
+    rig.focus(GAME)                     # announced first: not a listed game yet
+    assert not _armed(rig)
+    assert not rig.hm.is_listening
+    rig.wm.assign_windows()             # the next scan lists it; no focus change follows
+    assert rig.wm.get_window_ids() == [GAME]
+    assert _armed(rig), rig.grabber.calls
+    assert rig.grabber.calls[-1] == ("install", "arrows", True)
+    assert rig.hm.is_listening
+    if rig.platform == "darwin":
+        assert rig.hm._darwin_game_pids == frozenset({GAME_PID})
+
+
+def test_a_game_listed_before_it_is_focused_is_routed_as_before(rig):
+    rig.show(GAME)
+    rig.wm.assign_windows()
+    rig.focus(GAME)
+    assert _armed(rig)
+    assert rig.hm.is_listening
+
+
+def test_a_listing_that_changes_nothing_for_the_focused_game_touches_nothing(rig, monkeypatch):
+    rig.show(GAME)
+    rig.wm.assign_windows()
+    rig.focus(GAME)
+    calls = list(rig.grabber.calls)
+    started = FakeListener.started
+    focus_side_effects = []
+    monkeypatch.setattr(rig.svc, "_drain_focused_passthrough",
+                        lambda: focus_side_effects.append("drain"))
+    monkeypatch.setattr(rig.svc, "_fsm_handle_focus_change",
+                        lambda wid: focus_side_effects.append(("fsm", wid)))
+    rig.show(SECOND)                    # a second game window appears
+    rig.wm.assign_windows()
+    rig.wm.window_ids_updated.emit(rig.wm.get_window_ids())   # and the same list again
+    assert set(rig.wm.get_window_ids()) == {GAME, SECOND}
+    assert rig.grabber.calls == calls   # no grab churn
+    assert FakeListener.started == started
+    assert rig.hm.is_listening
+    assert focus_side_effects == []     # a listing is not a focus change
+    assert _armed(rig)
+
+
+def test_a_focused_game_that_leaves_the_list_is_no_longer_routed(rig):
+    rig.show(GAME)
+    rig.wm.assign_windows()
+    rig.focus(GAME)
+    assert _armed(rig)
+    rig.show(SECOND)
+    rig.hide(GAME)                      # GAME closed; the focus has not moved yet
+    rig.wm.assign_windows()
+    assert rig.wm.get_window_ids() == [SECOND]
+    assert rig.grabber.calls[-1] == ("uninstall",)
+    assert not rig.svc._ttr_grabs_active
+
+
+def test_routing_says_when_it_turns_on_and_off_and_why(rig, capsys):
+    rig.show(GAME)
+    rig.focus(GAME)
+    capsys.readouterr()
+    rig.wm.assign_windows()
+    out = capsys.readouterr().out
+    assert f"[Input] strict routing on: TTR window {GAME} listed while focused" in out
+    rig.focus("")                       # the focus leaves for a window that is no game
+    out = capsys.readouterr().out
+    assert "[Input] strict routing off: no window has the focus" in out
+    rig.focus(GAME)
+    out = capsys.readouterr().out
+    assert f"[Input] strict routing on: TTR window {GAME} focused" in out
+    rig.wm.window_ids_updated.emit(rig.wm.get_window_ids())
+    assert "strict routing" not in capsys.readouterr().out   # no change, no line
