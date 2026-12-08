@@ -521,6 +521,10 @@ class LaunchTab(QWidget):
 
         self._scroll = QScrollArea()
         self._scroll.setObjectName("launch_tab_scroll")
+        self._scroll.setAccessibleName("Launcher")
+        if self._toon_look:
+            # Not a stop of its own on Tab: the keys and cards inside are.
+            self._scroll.setFocusPolicy(Qt.NoFocus)
         self._scroll.viewport().setObjectName("launch_tab_viewport")
         self._scroll.setWidgetResizable(True)
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)

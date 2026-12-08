@@ -25,6 +25,9 @@ from utils.widgets.grandstand.look_paint import paint_look_panel
 # The reference's palette (demo-ui.js SW): twelve swatches, white and ink last.
 SWATCHES = ("#e74a4a", "#e7894a", "#d9a04e", "#e6d35a", "#56c856", "#4ae7d9",
             "#4a8fe7", "#4a5fe7", "#b04ae7", "#e74ab0", "#ffffff", "#1a1d29")
+# What a screen reader says for each (a hex code read aloud says nothing).
+SWATCH_NAMES = dict(zip(SWATCHES, ("Red", "Orange", "Gold", "Yellow", "Green", "Turquoise",
+                                   "Sky blue", "Blue", "Purple", "Pink", "White", "Black")))
 
 OUTLINE_W = 3                   # outline: 3px solid var(--sel)
 OUTLINE_OFF = 2                 # outline-offset: 2px
@@ -160,6 +163,7 @@ class _Pressable(tk.ToonWidget):
     Space / Enter, the kit's focus ring round focus_shape()."""
 
     clicked = Signal()
+    a11y_role = tk.a11y.Role.Button
 
     def __init__(self, parent=None, is_dark=None):
         super().__init__(parent, is_dark)
@@ -217,9 +221,17 @@ class LookSwatch(_Pressable):
         self.setAccessibleName(f"Look: {name}")
         self.setToolTip(name)
 
+    # One of a group: a radio button, checked when it is the toon's look.
+    a11y_role = tk.a11y.Role.RadioButton
+
+    def a11y_state(self, state) -> None:
+        state.checkable = True
+        state.checked = self._on
+
     def set_on(self, on: bool) -> None:
-        self._on = bool(on)
-        self.setAccessibleName(f"Look: {self.name}" + (" (current)" if on else ""))
+        if bool(on) != self._on:
+            self._on = bool(on)
+            tk.a11y.state_changed(self, checked=True)
         self.update()
 
     def is_on(self) -> bool:
@@ -348,6 +360,14 @@ class ColorWell(_Pressable):
 
     lip = TILE_LIP
 
+    def a11y_value(self) -> str:
+        name = self._color.name()
+        return SWATCH_NAMES.get(name, name)
+
+    def a11y_state(self, state) -> None:
+        state.hasPopup = True
+        state.expanded = self._open
+
     def __init__(self, label: str, parent=None, is_dark=None):
         super().__init__(parent, is_dark)
         self._color = QColor("#ffffff")
@@ -409,14 +429,22 @@ class _Swatch(_Pressable):
         self.color = color
         self._on = False
         self.setFixedSize(SW_D, SW_D)
-        self.setAccessibleName(color)
+        self.setAccessibleName(SWATCH_NAMES.get(color, color))
         self.setToolTip(color)
+
+    a11y_role = tk.a11y.Role.RadioButton
+
+    def a11y_state(self, state) -> None:
+        state.checkable = True
+        state.checked = self._on
 
     def sizeHint(self) -> QSize:                       # noqa: N802
         return QSize(SW_D, SW_D)
 
     def set_on(self, on: bool) -> None:
-        self._on = bool(on)
+        if bool(on) != self._on:
+            self._on = bool(on)
+            tk.a11y.state_changed(self, checked=True)
         self.update()
 
     def halo_rect(self) -> QRectF:
@@ -555,6 +583,12 @@ class PoseTile(_Pressable):
         self.setAccessibleName(f"Pose: {label}")
         self.setToolTip(label)
 
+    a11y_role = tk.a11y.Role.RadioButton
+
+    def a11y_state(self, state) -> None:
+        state.checkable = True
+        state.checked = self._on
+
     def set_art(self, art: Optional[QPixmap]) -> None:
         self._art = art if art is not None and not art.isNull() else None
         self.update()
@@ -563,8 +597,9 @@ class PoseTile(_Pressable):
         return self._art is not None
 
     def set_on(self, on: bool) -> None:
-        self._on = bool(on)
-        self.setAccessibleName(f"Pose: {self.label}" + (" (current)" if on else ""))
+        if bool(on) != self._on:
+            self._on = bool(on)
+            tk.a11y.state_changed(self, checked=True)
         self.update()
 
     def is_on(self) -> bool:
@@ -660,6 +695,11 @@ class FramingDisc(tk.ToonWidget):
 
     framing_dragged = Signal(float, float)        # off_x, off_y
     drag_finished = Signal()
+    # The arrow keys move the toon too (Shift for a bigger step), each press
+    # one move and one let-go, so the keyboard can do what the drag does.
+    NUDGE, NUDGE_FAR = 2, 10                      # disc pixels per press
+    a11y_role = tk.a11y.Role.Graphic
+    KEYS_HINT = "Drag, or use the arrow keys (Shift for bigger steps), to move the toon."
 
     def __init__(self, diameter: int = FRAME_D, parent=None, is_dark=None):
         super().__init__(parent, is_dark)
@@ -701,6 +741,11 @@ class FramingDisc(tk.ToonWidget):
         self._drag_from = None
         self.setCursor(Qt.OpenHandCursor if value else Qt.ArrowCursor)
         self.setToolTip("Drag to move" if value else "")
+        self.setAccessibleDescription(self.KEYS_HINT if value else "")
+        self.setFocusPolicy(Qt.StrongFocus if value else Qt.NoFocus)
+
+    def focus_shape(self):
+        return QRectF(0, 0, self._d, self._d), self._d / 2.0
 
     def is_draggable(self) -> bool:
         return self._draggable
@@ -728,15 +773,31 @@ class FramingDisc(tk.ToonWidget):
         if self._drag_from is None:
             super().mouseMoveEvent(e)
             return
-        zoom, off_x, off_y, rotate = self._drag_initial
-        delta = e.position() - self._drag_from
-        # The badge paints rotate-then-offset, the offset scaled by the zoom:
-        # undo both so the portrait stays under the pointer.
+        self.framing_dragged.emit(*self._moved(self._drag_initial,
+                                               e.position() - self._drag_from))
+        e.accept()
+
+    def _moved(self, frame: tuple, delta: QPointF) -> tuple[float, float]:
+        """The offsets that put the picture `delta` disc pixels from where
+        `frame` has it. The badge paints rotate-then-offset, the offset
+        scaled by the zoom: undo both so the portrait follows."""
+        zoom, off_x, off_y, rotate = frame
         angle = math.radians(-rotate)
         dx = delta.x() * math.cos(angle) - delta.y() * math.sin(angle)
         dy = delta.x() * math.sin(angle) + delta.y() * math.cos(angle)
         scale = self.inner_diameter() * max(zoom, 0.01)
-        self.framing_dragged.emit(off_x + dx / scale, off_y + dy / scale)
+        return off_x + dx / scale, off_y + dy / scale
+
+    def keyPressEvent(self, e) -> None:
+        step = {Qt.Key_Left: (-1, 0), Qt.Key_Right: (1, 0),
+                Qt.Key_Up: (0, -1), Qt.Key_Down: (0, 1)}.get(e.key())
+        if not self._draggable or step is None or self._drag_from is not None:
+            super().keyPressEvent(e)
+            return
+        tk.FocusRing.keyboard_used()
+        n = self.NUDGE_FAR if e.modifiers() & Qt.ShiftModifier else self.NUDGE
+        self.framing_dragged.emit(*self._moved(self._frame, QPointF(step[0] * n, step[1] * n)))
+        self.drag_finished.emit()
         e.accept()
 
     def mouseReleaseEvent(self, e) -> None:

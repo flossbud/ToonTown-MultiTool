@@ -154,6 +154,13 @@ class ChordKey(ChordCaptureButton):
         self.setCursor(Qt.PointingHandCursor)
         self.setAttribute(Qt.WA_Hover, True)
         self.setFlat(True)
+        self.setAccessibleDescription(self.text())
+
+    def setText(self, text: str) -> None:              # noqa: N802
+        """The chord (or the recording prompt) is the description: the row
+        it sits on names the key."""
+        super().setText(text)
+        self.setAccessibleDescription(text)
 
     def apply_theme(self, is_dark: bool) -> None:
         self.t = T.tokens(bool(is_dark))
@@ -398,6 +405,7 @@ class _Link(tk.ToonWidget):
     brighter under the pointer."""
 
     clicked = Signal()
+    a11y_role = tk.a11y.Role.Link
 
     def __init__(self, text: str, px: float = 13, parent=None, is_dark: bool | None = None):
         super().__init__(parent, is_dark)
@@ -446,6 +454,9 @@ class _Link(tk.ToonWidget):
     def mouseReleaseEvent(self, e) -> None:
         if e.button() == Qt.LeftButton and self.rect().contains(e.position().toPoint()):
             self.clicked.emit()
+
+    def click(self) -> None:
+        self.clicked.emit()
 
     def keyPressEvent(self, e) -> None:
         if e.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space) and not e.isAutoRepeat():

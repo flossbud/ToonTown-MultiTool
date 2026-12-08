@@ -108,6 +108,9 @@ class KeysetRow(tk.ToonWidget):
     hide_clicked = Signal(str)
     delete_clicked = Signal(str)
     move_requested = Signal(str, int)            # Alt + Up / Down
+    # A list item ("Keyset 2"); the keys that move it, from any key in the
+    # row, are its description (the grip is for the pointer).
+    a11y_role = tk.a11y.Role.ListItem
 
     def __init__(self, view: model.SetView, is_open: bool = False, parent=None,
                  is_dark: bool | None = None):
@@ -156,6 +159,8 @@ class KeysetRow(tk.ToonWidget):
         self.delete_key.clicked.connect(lambda: self.delete_clicked.emit(self.set_id))
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setAccessibleName(f"Keyset {n}" + (", hidden from strips" if view.hidden else ""))
+        if view.can_drag:
+            self.setAccessibleDescription("Alt + Up or Alt + Down changes its number.")
         self._place()
 
     def is_open(self) -> bool:

@@ -43,6 +43,7 @@ NOTE = "The pencil changes a toon’s backdrop and pose. The gear edits the sign
 EMPTY_TITLE = "No {game} accounts yet"
 EMPTY_BODY = "Add one to see its toons on the launcher."
 ADD_TEXT = "Add account"
+MOVE_KEYS_HINT = "Alt + Up or Alt + Down changes its place."
 FULL_TOOLTIP = f"{m.MAX_ACCOUNTS_PER_GAME} accounts is the most a game can hold"
 DROPPED_TOAST = "An account without a username was not added."
 NO_USERNAME = "no username yet"
@@ -185,6 +186,9 @@ class AccountRow(tk.ToonWidget):
     look_clicked = Signal(str)
     remove_clicked = Signal(str)
     move_requested = Signal(str, int)            # Alt + Up / Down
+    # A list item named "Hector Pepperoni, launches number 1"; the keys that
+    # move it are its description (the grip is for the pointer).
+    a11y_role = tk.a11y.Role.ListItem
 
     def __init__(self, account, look_entry: dict | None, number: int, parent=None,
                  is_dark: bool | None = None):
@@ -192,6 +196,7 @@ class AccountRow(tk.ToonWidget):
         self.account = account
         self.look_entry = dict(look_entry or {})
         self._open = False
+        self.setAccessibleDescription(MOVE_KEYS_HINT)
         self.grip = tk.Grip(True, "Drag to change the launch order", parent=self,
                             is_dark=is_dark)
         self.num = tk.NumKey(number, ACCENT, parent=self, is_dark=is_dark)
@@ -225,8 +230,9 @@ class AccountRow(tk.ToonWidget):
         self.trash.setToolTip("Stop the game before removing" if account.running
                               else "Remove account")
         self.gear.setAccessibleName(f"Edit sign-in for {name}")
+        self.pencil.setAccessibleName(f"Change backdrop and pose for {name}")
         self.trash.setAccessibleName(f"Remove {name}")
-        self.setAccessibleName(f"{name}, launches number {self.number()}")
+        self._name()
         failed = account.login == m.LOGIN_FAILED and not account.running
         set_tone = getattr(self.gear, "set_tone", None)
         if set_tone is not None:
@@ -247,8 +253,12 @@ class AccountRow(tk.ToonWidget):
     def set_number(self, n: int, pop: bool = False) -> None:
         if self.number() != n:
             self.num.set_number(n)
+            self._name()
             if pop:
                 self.num.pop()
+
+    def _name(self) -> None:
+        self.setAccessibleName(f"{self.title()}, launches number {self.number()}")
 
     def number(self) -> int:
         getter = getattr(self.num, "number", None)
@@ -384,8 +394,20 @@ class _ToonPick(tk.ToonWidget):
         self.setFocusPolicy(Qt.StrongFocus)
         self.setCursor(Qt.PointingHandCursor)
         self.setToolTip(tooltip)
-        self.setAccessibleName(toon.name + (" (shown on the card)" if shown else ""))
+        self.setAccessibleName(toon.name)
+        self.setAccessibleDescription(tooltip)
         _renders_landed(self)
+
+    # One of the account's toons: a radio button, checked on the one its
+    # card shows.
+    a11y_role = tk.a11y.Role.RadioButton
+
+    def a11y_state(self, state) -> None:
+        state.checkable = True
+        state.checked = self.shown
+
+    def click(self) -> None:
+        self.clicked.emit(self.toon.name)
 
     def enterEvent(self, e) -> None:
         self._hover = True

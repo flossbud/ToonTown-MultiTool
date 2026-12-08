@@ -97,6 +97,7 @@ class EmptyGame(tk.ToonWidget):
 class ToonCardShelf(CardShelf):
     CARD_CLASS = ToonRosterCard
     EDGE_SCROLL = True
+    SCROLL_TAKES_FOCUS = False
     PANEL_MARGINS = (0, HEAD_TOP, 0, PAGE_LIP)
     HEAD_H = KEYS_TOP + 30 + 3                       # the keys and their lip
     HEAD_SPACING = KEY_GAP

@@ -100,9 +100,15 @@ def nav_tint(name: str, is_dark: bool) -> QColor:
 
 
 class HintKey(tk.ToonWidget):
-    """The hover-hints toggle: a flat chip key with a white help icon."""
+    """The hover-hints toggle: a flat chip key with a white help icon. A
+    toggle button to a screen reader, reachable by Tab like the nav keys."""
 
     clicked = Signal()
+    a11y_role = tk.a11y.Role.Button
+
+    def a11y_state(self, state) -> None:
+        state.checkable = True
+        state.checked = self._on
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -111,7 +117,7 @@ class HintKey(tk.ToonWidget):
         self._down = False
         self.setFixedSize(HINT_W, HINT_H)
         self.setCursor(Qt.PointingHandCursor)
-        self.setFocusPolicy(Qt.NoFocus)
+        self.setFocusPolicy(Qt.StrongFocus)
         self.setAttribute(Qt.WA_Hover, True)
         self.setProperty("_always_tooltip", True)
         self.setAccessibleName("Hover hints")
@@ -120,11 +126,24 @@ class HintKey(tk.ToonWidget):
         return self._on
 
     def set_on(self, on: bool) -> None:
-        self._on = bool(on)
+        if bool(on) != self._on:
+            self._on = bool(on)
+            tk.a11y.state_changed(self, checked=True)
         self.update()
 
     def click(self) -> None:
         self.clicked.emit()
+
+    def focus_shape(self):
+        return self.box(), HINT_RADIUS
+
+    def keyPressEvent(self, e) -> None:
+        if e.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space) and not e.isAutoRepeat():
+            super().keyPressEvent(e)          # the focus ring learns it was the keyboard
+            self.clicked.emit()
+            e.accept()
+            return
+        super().keyPressEvent(e)
 
     def enterEvent(self, e) -> None:
         self._hover = True
