@@ -182,6 +182,7 @@ SWITCH_W, SWITCH_H, SWITCH_KNOB = 52, 30, 22
 # Sheet geometry
 SHEET_W = 664
 SHEET_MARGIN_V = 82                 # sheet height = window height minus this
+SHEET_FIT_MIN = 220                 # the least height of a sheet that fits its page
 SHEET_PAD = 16
 SHEET_TOP_H = 54
 POPUP_PAD = (24, 34, 24, 22)        # left, top, right, bottom

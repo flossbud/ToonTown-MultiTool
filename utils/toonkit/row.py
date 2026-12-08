@@ -649,6 +649,9 @@ class Note(ToonWidget):
         policy.setHeightForWidth(True)
         self.setSizePolicy(policy)
 
+    def text(self) -> str:
+        return self._text.text
+
     def set_text(self, text: str) -> None:
         self._text.set_text(text)
         self.updateGeometry()

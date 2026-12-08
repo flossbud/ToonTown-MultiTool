@@ -312,3 +312,93 @@ class Slider(ToonWidget):
         if self._move_to(target):
             self.value_committed.emit(self._value)
         e.accept()
+
+
+class Meter(ToonWidget):
+    """How far along something is: the slider's pill track with its lip,
+    filled from the left, under a label (left) and a tail such as a
+    percentage (right). Not a control. `bad` fills it in the danger red."""
+
+    TRACK_H = Slider.TRACK_H
+    LABEL_H = 16
+    GAP = 6
+
+    def __init__(self, label: str = "", tail: str = "", fraction: float = 0.0,
+                 accent=None, parent=None, is_dark: bool | None = None):
+        super().__init__(parent, is_dark)
+        self._label, self._tail = label, tail
+        self._fraction = self._shown = max(0.0, min(1.0, float(fraction)))
+        self._accent = QColor(accent) if accent is not None else None
+        self._bad = False
+        self._label_font = fonts.ui(12, 600)
+        self._tail_font = fonts.mono(11.5, 500)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setFocusPolicy(Qt.NoFocus)
+        self._name()
+
+    def label(self) -> str:
+        return self._label
+
+    def tail(self) -> str:
+        return self._tail
+
+    def fraction(self) -> float:
+        return self._fraction
+
+    def is_bad(self) -> bool:
+        return self._bad
+
+    def set_text(self, label: str, tail: str = "") -> None:
+        self._label, self._tail = label, tail
+        self._name()
+        self.update()
+
+    def set_bad(self, bad: bool) -> None:
+        self._bad = bool(bad)
+        self.update()
+
+    def set_fraction(self, fraction: float, animate: bool = True) -> None:
+        fraction = max(0.0, min(1.0, float(fraction)))
+        start, self._fraction = self._shown, fraction
+        self._name()
+        if not animate or not self.isVisible():
+            motion.stop(self, "fill")
+            self._shown = fraction
+            self.update()
+            return
+
+        def frame(v: float) -> None:
+            self._shown = v
+            self.update()
+
+        motion.out(self, "fill", T.MS_SWITCH_TRACK, frame, start=start, end=fraction)
+
+    def _name(self) -> None:
+        self.setAccessibleName(f"{self._label}: {round(self._fraction * 100)} %"
+                               if self._label else f"{round(self._fraction * 100)} %")
+
+    def sizeHint(self) -> QSize:                       # noqa: N802
+        return QSize(240, self.LABEL_H + self.GAP + self.TRACK_H + T.LIP_SWITCH)
+
+    minimumSizeHint = sizeHint                         # noqa: N815
+
+    def paintEvent(self, _e) -> None:
+        t = self.t
+        p = self.painter()
+        box = self.box()
+        top = QRectF(box.x(), box.y(), box.width(), self.LABEL_H)
+        tail_w = paint.text_width(self._tail, self._tail_font) if self._tail else 0.0
+        if self._tail:
+            paint.text_line(p, top, self._tail, self._tail_font, t.tx2,
+                            Qt.AlignRight | Qt.AlignVCenter, elide=False)
+        paint.text_line(p, top.adjusted(0, 0, -(tail_w + 10 if tail_w else 0), 0), self._label,
+                        self._label_font, t.danger_text if self._bad else t.tx)
+        track = QRectF(box.x(), box.y() + self.LABEL_H + self.GAP, box.width(), self.TRACK_H)
+        inner = paint.slab(p, track, self.TRACK_H / 2.0, t.off, edge=t.offd, border=T.BORDER,
+                           lip=T.LIP_SWITCH, lip_color=t.offd)
+        if self._shown > 0.0:
+            fill = t.danger if self._bad else (self._accent or t.sel)
+            w = max(inner.height(), inner.width() * self._shown)
+            paint.fill(p, QRectF(inner.left(), inner.top(), w, inner.height()),
+                       inner.height() / 2.0, fill)
+        p.end()

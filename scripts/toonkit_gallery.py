@@ -586,7 +586,33 @@ def _child(out: str) -> int:
         b.put("hidden", KeysetRow(views[2], is_dark=is_dark), width=560)
         shoot(b, "caps-binds-keyset", is_dark)
 
+    def lists_board(is_dark: bool) -> None:
+        b = Board(640, 830, is_dark, paper=True)
+        b.heading("meter (the slider's track): none, part, full, bad; an icon to swap ends")
+        b.put("0 %", tk.Meter("48 MB", "", 0.0, is_dark=is_dark), width=180)
+        b.put("64 %", tk.Meter("Downloading \u00b7 31 of 48 MB", "64%", 0.64, is_dark=is_dark),
+              width=220)
+        bad = tk.Meter("Paused \u00b7 31 of 48 MB", "", 0.64, is_dark=is_dark)
+        bad.set_bad(True)
+        b.put("bad", bad, width=180)
+        b.newline()
+        b.put("100 %", tk.Meter("Downloaded \u00b7 48 MB", "", 1.0, is_dark=is_dark), width=180)
+        b.put("swap", tk.IconKey("swap", is_dark=is_dark))
+        b.heading("option picker as a one-column list: picked, one that cannot be picked")
+        items = [("a", "Bottles \u00b7 Corporate-Clash", "~/Games/bottles/Corporate-Clash"),
+                 ("b", "Lutris \u00b7 corporate-clash", "No longer on disk"),
+                 ("c", "Steam \u00b7 Proton", "~/.steam/steamapps/common/Corporate Clash")]
+        pick = tk.OptionPicker(items, "a", columns=1, is_dark=is_dark)
+        pick.set_option_enabled("b", False)
+        b.put("list", pick, width=400)
+        b.heading("scroll box: a list past its most height scrolls inside, with the thumb")
+        many = tk.OptionPicker([(str(i), f"Proton {9 - i}.0", "From Steam") for i in range(8)],
+                               "1", columns=1, is_dark=is_dark)
+        b.put("scrolls", tk.ScrollBox(many, 200, is_dark=is_dark), width=400)
+        shoot(b, "meter-list-scrollbox", is_dark)
+
     for dark in (False, True):
+        lists_board(dark)
         keys_board(dark)
         logs_board(dark)
         popup_board(dark)

@@ -2156,3 +2156,69 @@ def test_scroll_box_grows_to_its_limit_then_scrolls(qapp):
     tall.set_max_height(200)
     assert tall.heightForWidth(400) == 200
     host.close()
+
+
+def test_meter_shows_how_far_and_goes_red(qapp):
+    host = _host(qapp, 400, 120)
+    meter = tk.Meter("Downloading", "20%", 0.2, parent=host, is_dark=False)
+    meter.setGeometry(10, 10, 300, meter.sizeHint().height())
+    meter.show()
+    assert meter.focusPolicy() == Qt.NoFocus and not hasattr(meter, "clicked")
+    assert meter.accessibleName() == "Downloading: 20 %"
+    t = tk.tokens(False)
+
+    def filled(image, color) -> int:
+        y = meter.LABEL_H + meter.GAP + meter.TRACK_H // 2
+        return sum(1 for x in range(image.width()) if image.pixelColor(x, y) == color)
+
+    a = filled(meter.grab().toImage(), t.sel)
+    meter.set_fraction(0.8, animate=False)
+    b = filled(meter.grab().toImage(), t.sel)
+    assert 0 < a < b and abs(b / a - 4.0) < 0.5 and meter.fraction() == 0.8
+    meter.set_fraction(7)                                   # kept within 0..1
+    assert meter.fraction() == 1.0
+    meter.set_fraction(0.5, animate=False)
+    meter.set_bad(True)
+    image = meter.grab().toImage()
+    assert filled(image, t.danger) > 0 and filled(image, t.sel) == 0 and meter.is_bad()
+    meter.set_text("Paused", "")
+    assert (meter.label(), meter.tail()) == ("Paused", "")
+    host.close()
+
+
+def test_meter_fill_is_instant_under_reduced_motion(qapp, monkeypatch):
+    host = _host(qapp, 400, 120)
+    meter = tk.Meter("Downloading", "", 0.0, parent=host, is_dark=False)
+    meter.setGeometry(10, 10, 300, meter.sizeHint().height())
+    meter.show()
+    monkeypatch.setattr(app_motion, "is_reduced", lambda: True)
+    meter.set_fraction(0.6)
+    assert meter._shown == 0.6 and not tk.motion.running(meter, "fill")
+    host.close()
+
+
+def test_a_sheet_that_fits_is_as_tall_as_its_page_and_no_taller_than_the_window(qapp):
+    win = _host(qapp, 852, 830)
+    host = tk.SheetHost(win, is_dark=False)
+    frame = tk.SheetFrame("Short", None, False)
+    page = tk.Page("A plate", "One line.", tabbed=False, is_dark=False)
+    frame.set_page(page)
+    page.add(tk.Note("A note.", is_dark=False))
+    full = host.sheet_rect().height()
+    frame.set_fit(True)
+    host.open(frame)
+    qapp.processEvents()
+    short = host.sheet_rect()
+    assert frame.geometry() == short and short.height() < full
+    card_mid = short.y() + (short.height() - T.LIP_SHEET) / 2             # its lip hangs below
+    assert card_mid == pytest.approx(host.height() / 2, abs=1)            # still centred
+    assert page.rows.height() <= page._scroll.viewport().height()         # nothing scrolls
+    for i in range(40):
+        page.add(tk.Note(f"Line {i}", is_dark=False))
+    host.refit()
+    assert frame.geometry().height() == full                # past the window: it scrolls
+    frame.set_fit(False)
+    host.refit()
+    assert frame.geometry().height() == full
+    host.close()
+    win.close()
