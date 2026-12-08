@@ -602,7 +602,8 @@ def test_tab_logs_warning_when_acquire_fails(monkeypatch):
     tab._inhibit_gen = 0
     tab._inhibit_worker = None
     logs = []
-    tab.log = lambda m: logs.append(m)
+    # The tab logs this one as a warning (log(msg, level='warn')).
+    tab.log = lambda m, level=None: logs.append((m, level))
     tab._sleep_inhibitor = SimpleNamespace(
         status=si.InhibitStatus(),
         acquire=lambda: None,
@@ -613,7 +614,7 @@ def test_tab_logs_warning_when_acquire_fails(monkeypatch):
 
     MultitoonTab._acquire_sleep_inhibitor(tab)
     _drive_inhibit_worker(tab)
-    assert any("could not" in m.lower() for m in logs)
+    assert any("could not" in m.lower() and level == "warn" for m, level in logs)
 
 
 def test_release_calls_inhibitor_release_even_when_not_active():
