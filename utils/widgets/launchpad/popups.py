@@ -34,7 +34,7 @@ COPY_BACK_MS = 1500
 
 def can_ask(parent: QWidget | None) -> bool:
     """Whether `parent`'s window shows toon popups."""
-    return popup.host_for(parent) is not None
+    return isinstance(parent, QWidget) and popup.host_for(parent) is not None
 
 
 def toast(parent: QWidget | None, text: str) -> None:
@@ -50,7 +50,7 @@ def when_free(parent: QWidget | None, ask) -> None:
     """Call `ask` now, or once the popup that is up has been answered. For a
     question the app raises on its own (not from a click), which must not be
     lost because the player happens to be answering another."""
-    host = popup.host_for(parent)
+    host = popup.host_for(parent) if isinstance(parent, QWidget) else None
     if host is None or not host.is_open():
         ask()
         return
@@ -258,6 +258,98 @@ def copy_command(parent: QWidget | None, title: str, command: str, note: str) ->
     tk.ask(parent, title, [P.text(note), P.message(command)],
            [tk.PopupKey("Copy command", action=copy),
             tk.PopupKey("OK", "ok", "primary", default=True)])
+
+
+LIST_ROOM = 330                     # what a popup's title, copy, keys and margins take
+LIST_MIN, LIST_MAX = 150, 360       # a list of choices scrolls past this height
+ART_GAMES = 3                       # the Games page's toon asks about game installs
+
+
+def _pick_from(parent: QWidget | None, title: str, intro: str, items: list[tuple[str, str, str]],
+               value: str, confirm_text, *, disabled=(), art_index: int = ART_GAMES) -> str | None:
+    """A popup with a one-column list of choices (value, title, description)
+    under one line of copy, Cancel and a primary key. `confirm_text(value)`
+    names the primary key for the choice that is on; it is dimmed while none
+    is. A double click takes a choice at once. Returns the value, or None."""
+    host = popup.host_for(parent)
+    if host is None:
+        raise RuntimeError("this window shows no toon popups: check popups.can_ask() first")
+    picker = tk.OptionPicker(items, value, columns=1)
+    for v in disabled:
+        picker.set_option_enabled(v, False)
+    box = tk.ScrollBox(picker, max(LIST_MIN, min(LIST_MAX, host.height() - LIST_ROOM)))
+    card = tk.PopupCard(title, [P.text(intro), box],
+                        [tk.PopupKey("Cancel", ""),
+                         tk.PopupKey(confirm_text(picker.value()), "ok", "primary", default=True)])
+    card.picker, card.list_box = picker, box           # for tests and renders
+    ok = card.key("ok")
+
+    def follow(_value: str = "") -> None:
+        ok.setText(confirm_text(picker.value()))
+        ok.setEnabled(bool(picker.value()))
+
+    def take(_value: str) -> None:
+        follow()
+        card.answer("ok")
+
+    picker.value_changed.connect(follow)
+    picker.activated.connect(take)
+    follow()
+    if picker.value():
+        on = picker.keys()[[v for v, _t, _d in items].index(picker.value())]
+        QTimer.singleShot(0, on, lambda: box.ensure_visible(on))
+    else:
+        first = next((k for k in picker.keys() if k.isEnabled()), None)
+        card.set_first_focus(first)
+    answer = host.exec(card, art_index=art_index)
+    return picker.value() if answer == "ok" and picker.value() else None
+
+
+def pick_cc_install(parent: QWidget | None, installs, active_signature: str | None = None):
+    """Which Corporate Clash install to use: the WineInstall picked, or None.
+    The rules are CCInstallPickerDialog's (the classic window's picker): an
+    install gone from disk is left out unless it is the one in use, which
+    is listed but cannot be picked; the one in use starts picked."""
+    from utils.widgets import cc_install_picker as rules
+    active = active_signature or None
+    rows = rules.listed(installs, active)
+    by_value = {str(i): inst for i, (inst, _a, _s) in enumerate(rows)}
+    items, disabled, value = [], [], ""
+    for i, (inst, is_active, is_stale) in enumerate(rows):
+        where = rules._short_path(inst.exe_path)
+        if is_stale:
+            where += " · No longer on disk"
+            disabled.append(str(i))
+        elif is_active:
+            where += " · In use now"
+            value = value or str(i)
+        items.append((str(i), inst.display_name, where))
+
+    def confirm_text(v: str) -> str:
+        return rules.confirm_text(by_value.get(v), active)
+
+    picked = _pick_from(parent, rules.TITLE, rules.INTRO, items, value, confirm_text,
+                        disabled=disabled)
+    return by_value.get(picked) if picked is not None else None
+
+
+def pick_cc_compat(parent: QWidget | None, tools, current_override: str,
+                   steam_default_display: str) -> str | None:
+    """Which Proton build launches Corporate Clash through Steam: "" for
+    Steam's own selection, a build's proton_dir, or None when cancelled (as
+    CCCompatPickerDialog.chosen_override())."""
+    from utils.widgets import cc_compat_picker as rules
+    kinds = {"USER": "Added by you", "OFFICIAL": "From Steam"}
+    items = [("0", rules.AUTO_NAME, rules.auto_sub(steam_default_display))]
+    for i, tool in enumerate(tools, start=1):
+        tag = rules.source_tag(tool.source)
+        items.append((str(i), tool.nickname, kinds.get(tag, tag.title())))
+    picked = _pick_from(parent, rules.TITLE, rules.INTRO, items,
+                        str(rules.initial_index(tools, current_override)), lambda _v: "Save")
+    if picked is None:
+        return None
+    index = int(picked)
+    return "" if index == 0 else tools[index - 1].proton_dir
 
 
 def macos_permissions(parent: QWidget | None, manager, location_ok: bool, *,

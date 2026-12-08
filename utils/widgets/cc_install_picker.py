@@ -15,6 +15,31 @@ from utils.widgets.picker_card import PickerCard
 
 _CONFIRM_KEEP = "Keep this install"
 _CONFIRM_USE = "Use this install"
+TITLE = "Choose Corporate Clash install"
+INTRO = "Multiple Corporate Clash installs were detected. Choose which one to use."
+
+
+def listed(installs, active_signature: str | None) -> list[tuple]:
+    """What the picker lists, as (install, is_active, is_stale), for the
+    dialog and for the toon popup. An install whose exe is gone from disk is
+    left out, unless it is the active one: that one is listed stale (shown,
+    not pickable) so the player sees why their last pick no longer launches."""
+    rows = []
+    for inst in installs:
+        exists = os.path.exists(inst.exe_path)
+        is_active = bool(active_signature and install_signature(inst) == active_signature)
+        if not exists and not is_active:
+            continue
+        rows.append((inst, is_active, not exists))
+    return rows
+
+
+def confirm_text(install, active_signature: str | None) -> str:
+    """The confirm key's words while `install` is the picked row."""
+    if install is not None and active_signature \
+            and install_signature(install) == active_signature:
+        return _CONFIRM_KEEP
+    return _CONFIRM_USE
 
 
 def _short_path(p: str) -> str:
@@ -48,7 +73,7 @@ class CCInstallPickerDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setObjectName("picker_dialog")
-        self.setWindowTitle("Choose Corporate Clash install")
+        self.setWindowTitle(TITLE)
         self.setModal(True)
         self._active_signature = active_signature or None
         self._cards: list[PickerCard] = []
@@ -61,10 +86,7 @@ class CCInstallPickerDialog(QDialog):
         outer.setContentsMargins(18, 18, 18, 18)
         outer.setSpacing(12)
 
-        intro = QLabel(
-            "Multiple Corporate Clash installs were detected. "
-            "Choose which one to use."
-        )
+        intro = QLabel(INTRO)
         intro.setObjectName("picker_intro")
         intro.setWordWrap(True)
         outer.addWidget(intro)
@@ -88,29 +110,21 @@ class CCInstallPickerDialog(QDialog):
         self._card_layout.setContentsMargins(0, 0, 0, 0)
         self._card_layout.setSpacing(8)
 
-        for inst in installs:
-            exists = os.path.exists(inst.exe_path)
-            is_active = bool(
-                self._active_signature
-                and install_signature(inst) == self._active_signature
-            )
-            if not exists and not is_active:
-                # Truly orphaned: drop entirely.
-                continue
+        for inst, is_active, is_stale in listed(installs, self._active_signature):
             i = len(self._cards)
             card = PickerCard(
                 chip_slug=inst.launcher,
                 name=inst.display_name,
                 path=_short_path(inst.exe_path),
                 active=is_active,
-                stale=(not exists),
+                stale=is_stale,
             )
             card.clicked.connect(lambda i=i: self._on_card_clicked(i))
             card.doubleClicked.connect(lambda i=i: self._on_card_double_clicked(i))
             self._card_layout.addWidget(card)
             self._cards.append(card)
             self._card_installs.append(inst)
-            self._card_is_stale.append(not exists)
+            self._card_is_stale.append(is_stale)
 
         self._card_layout.addStretch(1)
         self._scroll.setWidget(card_holder)
@@ -176,14 +190,8 @@ class CCInstallPickerDialog(QDialog):
     def _update_confirm_button(self) -> None:
         idx = self._selected_index
         self.confirm_btn.setEnabled(idx >= 0)
-        if (
-            self._active_signature
-            and 0 <= idx < len(self._card_installs)
-            and install_signature(self._card_installs[idx]) == self._active_signature
-        ):
-            self.confirm_btn.setText(_CONFIRM_KEEP)
-        else:
-            self.confirm_btn.setText(_CONFIRM_USE)
+        picked = self._card_installs[idx] if 0 <= idx < len(self._card_installs) else None
+        self.confirm_btn.setText(confirm_text(picked, self._active_signature))
 
     def _confirm(self) -> None:
         idx = self._selected_index

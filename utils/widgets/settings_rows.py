@@ -511,12 +511,16 @@ class SettingsRowsMixin:
         from services.wine_runtimes import install_signature
         from utils.widgets.cc_install_picker import CCInstallPickerDialog
         stored = self.settings_manager.get(CC_ENGINE_INSTALL_SIGNATURE, "")
-        dlg = CCInstallPickerDialog(
-            installs, parent=self._dialog_window(), active_signature=stored or None,
-        )
-        if dlg.exec() != dlg.DialogCode.Accepted:
-            return
-        picked = dlg.selected_install()
+        from utils.widgets.launchpad import popups
+        if popups.can_ask(self._dialog_window()):
+            picked = popups.pick_cc_install(self._dialog_window(), installs, stored or None)
+        else:
+            dlg = CCInstallPickerDialog(
+                installs, parent=self._dialog_window(), active_signature=stored or None,
+            )
+            if dlg.exec() != dlg.DialogCode.Accepted:
+                return
+            picked = dlg.selected_install()
         if picked is None:
             return
         path = os.path.dirname(picked.exe_path)
@@ -643,13 +647,18 @@ class SettingsRowsMixin:
         default_display = (
             self._compat_nickname_for(resolved) if resolved else "(none installed)"
         )
-        dlg = CCCompatPickerDialog(
-            tools=tools, current_override=override,
-            steam_default_display=default_display, parent=self._dialog_parent(),
-        )
-        if dlg.exec() != dlg.DialogCode.Accepted:
-            return
-        chosen = dlg.chosen_override()
+        from utils.widgets.launchpad import popups
+        if popups.can_ask(self._dialog_parent()):
+            chosen = popups.pick_cc_compat(self._dialog_parent(), tools, override,
+                                           default_display)
+        else:
+            dlg = CCCompatPickerDialog(
+                tools=tools, current_override=override,
+                steam_default_display=default_display, parent=self._dialog_parent(),
+            )
+            if dlg.exec() != dlg.DialogCode.Accepted:
+                return
+            chosen = dlg.chosen_override()
         if chosen is None:
             return
         self.settings_manager.set("cc_steam_proton_override", chosen)

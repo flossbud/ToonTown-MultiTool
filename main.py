@@ -2395,11 +2395,19 @@ def _maybe_prompt_for_cc_install(main_window, settings_manager):
     current_set_hash = install_set_hash(installs)
 
     if _should_prompt_for_cc_install(installs, stored, stored_set_hash):
-        dlg = CCInstallPickerDialog(
-            installs, parent=main_window, active_signature=stored or None,
-        )
-        if dlg.exec() == dlg.DialogCode.Accepted:
-            picked = dlg.selected_install()
+        from utils.widgets.launchpad import popups
+        # The toon window asks on its own popup card; a window that is not
+        # up (started to the tray) keeps the dialog, which shows by itself.
+        if popups.can_ask(main_window) and main_window.isVisible():
+            picked = popups.pick_cc_install(main_window, installs, stored or None)
+            accepted = picked is not None
+        else:
+            dlg = CCInstallPickerDialog(
+                installs, parent=main_window, active_signature=stored or None,
+            )
+            accepted = dlg.exec() == dlg.DialogCode.Accepted
+            picked = dlg.selected_install() if accepted else None
+        if accepted:
             if picked is not None:
                 settings_manager.set("cc_engine_dir", os.path.dirname(picked.exe_path))
                 settings_manager.set(CC_ENGINE_INSTALL_SIGNATURE, install_signature(picked))
@@ -2730,7 +2738,13 @@ if __name__ == "__main__":
             settings.set("macos_permissions_onboarding_shown", True)
     # Fire the multi-install picker on a 0-delay timer so Qt has finished
     # processing the show event before any modal dialog steals focus.
-    QTimer.singleShot(0, lambda: _maybe_prompt_for_cc_install(window, window.settings_manager))
+    def _boot_cc_pick():
+        # Not while another popup of the toon window is being answered.
+        from utils.widgets.launchpad import popups
+        popups.when_free(
+            window, lambda: _maybe_prompt_for_cc_install(window, window.settings_manager))
+
+    QTimer.singleShot(0, _boot_cc_pick)
     _exit_code = app.exec()
     if _guard is not None:
         _guard.release()

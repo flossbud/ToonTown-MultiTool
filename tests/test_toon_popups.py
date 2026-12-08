@@ -436,3 +436,159 @@ def test_a_real_click_on_a_guarded_switch_asks_on_the_card(qapp, win):
     assert moved == [True] and sw.isChecked()
     QTest.mouseClick(sw, Qt.LeftButton)                 # off: no question
     assert moved == [True, False]
+
+
+# ── the two Corporate Clash pickers ──────────────────────────────────────
+def _installs(tmp_path, n=3):
+    from services.wine_runtimes import WineInstall
+    out = []
+    for i in range(n):
+        folder = tmp_path / f"cc{i}"
+        folder.mkdir()
+        exe = folder / "CorporateClash.exe"
+        exe.write_text("x")
+        out.append(WineInstall(exe_path=str(exe), launcher=("bottles", "lutris", "wine")[i % 3],
+                               prefix_path=str(folder), display_name=f"Install {i}",
+                               metadata={}))
+    return out
+
+
+def _with_card(win, act):
+    """Run `act(card)` on the popup once it is up; a failure closes it."""
+    def run():
+        try:
+            act(win.toon_popup_host.current())
+        except Exception as e:                      # noqa: BLE001
+            win.errors.append(e)
+            win.toon_popup_host.abort()
+    QTimer.singleShot(0, run)
+
+
+def test_install_picker_lists_installs_and_returns_the_pick(win, tmp_path):
+    from services.wine_runtimes import install_signature
+    installs = _installs(tmp_path)
+    active = install_signature(installs[1])
+    seen = {}
+
+    def act(card):
+        seen["title"] = card.title()
+        seen["titles"] = [k.title() for k in card.picker.keys()]
+        seen["descs"] = [k.description() for k in card.picker.keys()]
+        seen["on"] = card.picker.value()
+        seen["ok"] = (card.key("ok").text(), card.key("ok").isEnabled())
+        card.picker.keys()[2].click()
+        seen["ok2"] = card.key("ok").text()
+        card.key("ok").click()
+
+    _with_card(win, act)
+    picked = popups.pick_cc_install(win, installs, active)
+    assert picked is installs[2]
+    assert seen["title"] == "Choose Corporate Clash install"
+    assert seen["titles"] == ["Install 0", "Install 1", "Install 2"]
+    assert seen["descs"][1].endswith("· In use now") and "In use" not in seen["descs"][0]
+    assert seen["on"] == "1" and seen["ok"] == ("Keep this install", True)
+    assert seen["ok2"] == "Use this install"
+
+
+def test_install_picker_keep_cancel_and_double_click(win, tmp_path):
+    from services.wine_runtimes import install_signature
+    installs = _installs(tmp_path)
+    active = install_signature(installs[0])
+    _with_card(win, lambda card: card.key("ok").click())
+    assert popups.pick_cc_install(win, installs, active) is installs[0]     # keep
+    _with_card(win, lambda card: (card.picker.keys()[1].click(), card.answer("")))
+    assert popups.pick_cc_install(win, installs, active) is None            # cancel
+    _with_card(win, lambda card: card.picker.keys()[2].double_clicked.emit())
+    assert popups.pick_cc_install(win, installs, active) is installs[2]     # double click
+
+
+def test_install_picker_with_nothing_in_use_and_a_stale_pick(win, tmp_path):
+    import os
+    from services.wine_runtimes import install_signature
+    installs = _installs(tmp_path)
+    seen = {}
+
+    def nothing_on(card):
+        seen["on"] = card.picker.value()
+        seen["ok"] = card.key("ok").isEnabled()
+        card.key("ok").click()                      # dimmed: nothing happens
+        seen["still"] = win.toon_popup_host.is_open()
+        card.picker.keys()[0].click()
+        seen["ok2"] = card.key("ok").isEnabled()
+        card.key("ok").click()
+
+    _with_card(win, nothing_on)
+    assert popups.pick_cc_install(win, installs, None) is installs[0]
+    assert seen == {"on": "", "ok": False, "still": True, "ok2": True}
+
+    stale_sig = install_signature(installs[1])
+    os.remove(installs[1].exe_path)                 # the one in use is gone from disk
+    os.remove(installs[2].exe_path)                 # an unused one too: not listed
+
+    def stale(card):
+        seen["titles"] = [k.title() for k in card.picker.keys()]
+        seen["enabled"] = [k.isEnabled() for k in card.picker.keys()]
+        seen["desc"] = card.picker.keys()[1].description()
+        seen["on"] = card.picker.value()
+        card.picker.keys()[1].click()               # cannot be picked
+        card.picker.keys()[1].double_clicked.emit()
+        seen["on2"] = card.picker.value()
+        card.answer("")
+
+    _with_card(win, stale)
+    assert popups.pick_cc_install(win, installs, stale_sig) is None
+    assert seen["titles"] == ["Install 0", "Install 1"] and seen["enabled"] == [True, False]
+    assert seen["desc"].endswith("· No longer on disk") and seen["on"] == seen["on2"] == ""
+
+
+def test_compat_picker_returns_what_the_dialog_does(win):
+    from services.steam_proton_tools import ProtonTool
+    tools = [ProtonTool(name=f"proton_{i}", display_name=f"Proton {i}", nickname=f"Proton {i}",
+                        proton_dir=f"/steam/proton{i}", source=src, steam_root="/steam",
+                        version_key=(i,))
+             for i, src in enumerate(("official", "compatibilitytools.d"), start=8)]
+    seen = {}
+
+    def look(card):
+        seen["title"] = card.title()
+        seen["titles"] = [k.title() for k in card.picker.keys()]
+        seen["descs"] = [k.description() for k in card.picker.keys()]
+        seen["on"] = card.picker.value()
+        seen["ok"] = card.key("ok").text()
+        card.key("ok").click()
+
+    _with_card(win, look)
+    assert popups.pick_cc_compat(win, tools, "/steam/proton9", "Proton 8") == "/steam/proton9"
+    assert seen["title"] == "Compatibility runtime" and seen["ok"] == "Save"
+    assert seen["titles"][0] == "Use Steam's selection" and len(seen["titles"]) == 3
+    assert seen["descs"] == ["Resolves to: Proton 8", "From Steam", "Added by you"]
+    assert seen["on"] == "2"
+    _with_card(win, lambda card: (card.picker.keys()[0].click(), card.key("ok").click()))
+    assert popups.pick_cc_compat(win, tools, "/steam/proton9", "Proton 8") == ""
+    _with_card(win, lambda card: card.answer(""))
+    assert popups.pick_cc_compat(win, tools, "/steam/proton9", "Proton 8") is None
+    _with_card(win, lambda card: card.key("ok").click())       # an override that is gone
+    assert popups.pick_cc_compat(win, tools, "/steam/uninstalled", "Proton 8") == ""
+    _with_card(win, lambda card: card.key("ok").click())       # no builds at all
+    assert popups.pick_cc_compat(win, [], "", "(none installed)") == ""
+
+
+def test_a_long_list_of_choices_scrolls_inside_the_card(win):
+    from services.steam_proton_tools import ProtonTool
+    tools = [ProtonTool(name=f"p{i}", display_name=f"Proton {i}", nickname=f"Proton {i}",
+                        proton_dir=f"/p{i}", source="official", steam_root="/steam",
+                        version_key=(i,)) for i in range(14)]
+    seen = {}
+
+    def look(card):
+        box = card.list_box
+        seen["over"] = box.overflows()
+        seen["h"] = box.height()
+        seen["fits"] = win.toon_popup_host.card_rect(card).bottom() <= win.height()
+        seen["thumb"] = box._thumb.isVisible()
+        card.answer("")
+
+    _with_card(win, look)
+    popups.pick_cc_compat(win, tools, "/p13", "Proton 1")
+    assert seen["over"] and seen["thumb"] and seen["fits"]
+    assert popups.LIST_MIN <= seen["h"] <= popups.LIST_MAX

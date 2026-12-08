@@ -134,12 +134,17 @@ def _prompt_inline_picker(parent, installs, settings_manager) -> bool:
     """Open the install picker directly. Persist the user's choice on
     accept and return True; return False on cancel."""
     stored = settings_manager.get(CC_ENGINE_INSTALL_SIGNATURE, "")
-    dlg = CCInstallPickerDialog(
-        installs, parent=parent, active_signature=stored or None,
-    )
-    if dlg.exec() != dlg.DialogCode.Accepted:
-        return False
-    picked = dlg.selected_install()
+    from utils.widgets.launchpad import popups
+    window = parent.window() if parent is not None else None
+    if popups.can_ask(window):
+        picked = popups.pick_cc_install(window, installs, stored or None)
+    else:
+        dlg = CCInstallPickerDialog(
+            installs, parent=parent, active_signature=stored or None,
+        )
+        if dlg.exec() != dlg.DialogCode.Accepted:
+            return False
+        picked = dlg.selected_install()
     if picked is None:
         return False
     settings_manager.set("cc_engine_dir", os.path.dirname(picked.exe_path))
