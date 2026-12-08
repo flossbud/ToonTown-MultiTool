@@ -71,6 +71,13 @@ class Toast(ToonWidget):
         motion.ease(self, "fade", T.MS_TOAST_FADE, self._fade_to, start=self._opacity,
                     end=0.0, on_done=self.hide)
 
+    def clear(self) -> None:
+        """Gone at once, no fade (a picture or a window that is going)."""
+        self._timer.stop()
+        motion.stop(self)
+        self._t = self._opacity = 0.0
+        self.hide()
+
     def _rise_to(self, v: float) -> None:
         self._t = v
         self.update()

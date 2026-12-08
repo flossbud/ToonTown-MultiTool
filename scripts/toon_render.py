@@ -718,6 +718,7 @@ class Stage:
         view.party().set_star("ttr", MAIN_TTR)
         view.refresh("ttr")
         self.pump(0.05)
+        self.clear_overlays()               # last: closing a sheet may have raised a toast
 
     def close(self) -> None:
         try:
@@ -925,6 +926,23 @@ class Stage:
         p.drawPixmap(int(x), int(y), pop)
         p.end()
         return base
+
+    def clear_overlays(self) -> None:
+        """A toast or a popup card a state left (a dropped draft's toast,
+        say) goes at once, so it cannot show in the next state's picture."""
+        try:
+            from utils.toonkit.popup import PopupHost
+            from utils.toonkit.toast import Toast
+        except ImportError:                       # a tree before the kit
+            return
+        for toast in self.win.findChildren(Toast):
+            if hasattr(toast, "clear"):
+                toast.clear()
+            else:
+                toast.hide()
+        for host in self.win.findChildren(PopupHost):
+            if host.is_open():
+                host.abort()
 
     def close_dialogs(self) -> None:
         from PySide6.QtWidgets import QApplication, QDialog

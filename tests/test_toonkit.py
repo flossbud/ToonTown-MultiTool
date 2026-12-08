@@ -846,6 +846,19 @@ def test_toast_sits_at_the_bottom_centre(qapp, dark):
     win.close()
 
 
+def test_a_cleared_toast_is_gone_at_once_with_motion_on(qapp, monkeypatch):
+    monkeypatch.setattr(app_motion, "_TEST_DURATION_SCALE", 1.0)
+    monkeypatch.setattr(app_motion, "is_reduced", lambda: False)
+    win = _host(qapp, 852, 830)
+    toast = tk.Toast.show_in(win, "An account without a username was not added.")
+    assert toast.isVisible()
+    toast.clear()
+    assert toast.isHidden() and not tk.motion.running(toast, "fade")
+    QTest.qWait(tk.T.MS_TOAST + 50)
+    assert toast.isHidden()                         # nothing brings it back
+    win.close()
+
+
 def test_look_stamp(qapp, monkeypatch):
     monkeypatch.setattr(tk.look, "_surfaces", [])
     assert tk.look.stamp(False) == "[Look] toon fonts=ok theme=light motion=on surfaces=none"
