@@ -1110,3 +1110,85 @@ def test_the_startup_question_is_marked_through_the_windows_own_settings(
     # Granted now: the next start reads the mark and asks nothing.
     monkeypatch.setattr(mp, "PermissionManager", lambda: _Permissions(granted=True))
     assert main._offer_macos_permissions_at_startup(window, mains) == ""
+
+
+# ── A question is above every sheet ────────────────────────────────────────
+
+def _question(window, qapp):
+    from utils import toonkit as tk
+    card = tk.PopupCard("A question", "Words", [tk.PopupKey("OK", "ok", "primary", default=True)])
+    answers = []
+    assert window.toon_popup_host.open(card, answers.append)
+    _settle(qapp)
+    return card, answers
+
+
+def _on_top(window, widget):
+    hit = window.container.childAt(widget.mapTo(window.container, widget.rect().center()))
+    return hit is widget or widget.isAncestorOf(hit)
+
+
+def test_a_sheet_the_app_opens_under_a_question_leaves_it_on_top(window, qapp):
+    """What's new, an update or a sign-in's account opening by itself while
+    the player is asked something: the card stays on top and answerable,
+    and Esc answers the card, not the sheet."""
+    card, answers = _question(window, qapp)
+    ok = card.key("ok")
+    window.open_sheet(SHEET_SETTINGS)
+    _settle(qapp)
+    assert window.toon_sheet_host.is_open()
+    assert _on_top(window, ok)
+    focused = qapp.focusWidget()
+    assert focused is ok or card.isAncestorOf(focused)
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent
+    for kind in (QEvent.KeyPress, QEvent.KeyRelease):
+        qapp.sendEvent(focused, QKeyEvent(kind, Qt.Key_Escape, Qt.NoModifier))
+    _settle(qapp)
+    assert answers == [""]
+    assert window.open_sheet_name() == SHEET_SETTINGS
+
+
+def test_a_click_on_the_band_while_a_question_is_up_opens_no_sheet(window, qapp):
+    """The player cannot open a sheet under a card: the card's scrim covers
+    the title band and takes the click."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    card, answers = _question(window, qapp)
+    key = window.header.buttons.buttons[SHEET_SETTINGS]
+    point = key.mapTo(window.container, key.rect().center())
+    hit = window.container.childAt(point)
+    assert window.toon_popup_host.isAncestorOf(hit)
+    QTest.mouseClick(hit, Qt.LeftButton, Qt.NoModifier, hit.mapFrom(window.container, point))
+    _settle(qapp)
+    assert window.open_sheet_name() is None and answers == []
+
+
+def test_whats_new_waits_behind_a_question(window, qapp, monkeypatch):
+    import utils.update_flow as uf
+    shown = []
+    monkeypatch.setattr(uf, "whats_new_to_show", lambda *a, **k: "notes")
+    monkeypatch.setattr(window.update_sheet, "show_whats_new",
+                        lambda notes, url="": shown.append(notes))
+    monkeypatch.setattr(window.update_sheet, "is_open", lambda: False)
+    card, answers = _question(window, qapp)
+    window._maybe_show_whats_new()
+    _settle(qapp)
+    assert shown == []
+    card.key("ok").click()
+    _settle(qapp)
+    assert answers == ["ok"] and shown == ["notes"]
+
+
+def test_the_update_sheet_waits_behind_a_question(window, qapp, monkeypatch):
+    shown = []
+    monkeypatch.setattr(window.update_sheet, "show_update", lambda: shown.append(1))
+    card, answers = _question(window, qapp)
+    window._on_update_sheet_requested(True)          # the flow, by itself
+    _settle(qapp)
+    assert shown == []
+    card.key("ok").click()
+    _settle(qapp)
+    assert shown == [1]
+    window._on_update_sheet_requested(True)          # nothing up: at once
+    assert shown == [1, 1]

@@ -420,6 +420,16 @@ class PopupHost(QWidget):
     def current(self) -> PopupCard | None:
         return self._card if self._open else None
 
+    def focus_after(self) -> QWidget | None:
+        """What gets the focus back when the open card goes."""
+        return self._back if self._open else None
+
+    def set_focus_after(self, widget: QWidget | None) -> None:
+        """Give the focus to `widget` when the open card goes instead (a
+        sheet that opened or closed under the card)."""
+        if self._open:
+            self._back = widget
+
     def set_heads(self, provider) -> None:
         """`provider()` gives the player's own toon heads, [(image, crop)];
         stock heads are used when it gives none."""

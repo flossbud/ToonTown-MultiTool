@@ -440,6 +440,13 @@ class SheetFrame(ToonWidget):
         e.ignore()
 
 
+def _is_inside(host: QWidget, widget: QWidget) -> bool:
+    try:
+        return widget is host or host.isAncestorOf(widget)
+    except RuntimeError:                     # already deleted
+        return True
+
+
 class _Scrim(QWidget):
     """The dimmed window behind a sheet or a popup. Its owner names it and
     says whether a click on it does anything (a sheet's closes)."""
@@ -551,21 +558,45 @@ class SheetHost(QWidget):
     def current(self) -> SheetFrame | None:
         return self._frame if self._open else None
 
+    def _popup_hosts(self) -> list:
+        """The popup hosts beside this host (children of the same parent):
+        a popup card is above every sheet."""
+        from utils.toonkit.popup import PopupHost     # popup.py imports this module
+        parent = self.parentWidget()
+        if parent is None:
+            return []
+        return [c for c in parent.children() if isinstance(c, PopupHost)]
+
+    def _asking(self):
+        """The popup host beside this one with a card up, or None."""
+        return next((h for h in self._popup_hosts() if h.is_open()), None)
+
     def open(self, frame: SheetFrame, opener: QWidget | None = None) -> None:
         """Show `frame`. `opener` gets the focus back on close (default: the
         widget that has it now). Opening while another sheet is open swaps
-        it in place, without the rise."""
+        it in place, without the rise.
+
+        A sheet never covers a popup card: it is raised to just under any
+        popup host beside it. While a card is up (a sheet the app opens by
+        itself; a click cannot reach a sheet's key through the card's scrim)
+        the keyboard stays with the card, and the sheet gets it when the card
+        goes."""
         swap = self._open and self._frame is not None and self._frame is not frame
         if self._open and self._frame is frame:
             return
+        asking = self._asking()
         if swap:
             self._frame.hide()
             try:
                 self._frame.close_requested.disconnect(self.close)
             except (RuntimeError, TypeError):
                 pass
+        elif opener is not None:
+            self._opener = opener
+        elif asking is not None:
+            self._opener = asking.focus_after()      # where the focus was before the card
         else:
-            self._opener = opener if opener is not None else QApplication.focusWidget()
+            self._opener = QApplication.focusWidget()
         self._frame = frame
         frame.setParent(self)
         frame.apply_theme(self._dark)
@@ -575,9 +606,14 @@ class SheetHost(QWidget):
         self._drop_ghost()                  # opened again while closing
         self.show()
         self.raise_()
+        for host in self._popup_hosts():
+            self.stackUnder(host)
         frame.show()
         frame.raise_()
-        frame.close_key.setFocus(Qt.OtherFocusReason)
+        if asking is None:
+            frame.close_key.setFocus(Qt.OtherFocusReason)
+        else:
+            asking.set_focus_after(frame.close_key)
         if swap:
             frame.set_fade(1.0)
             self._set_shift(0.0)
@@ -705,7 +741,15 @@ class SheetHost(QWidget):
                 pass
         self._shift = 0.0
         opener, self._opener = self._opener, None
-        if opener is not None:
+        asking = self._asking()
+        if asking is not None:
+            # A card is up: the keyboard stays with it. When it goes, the
+            # focus goes where this sheet would have put it, if the card
+            # meant to give it to something in this sheet.
+            after = asking.focus_after()
+            if after is None or _is_inside(self, after):
+                asking.set_focus_after(opener)
+        elif opener is not None:
             try:
                 if opener.isVisible():
                     opener.setFocus(Qt.OtherFocusReason)
