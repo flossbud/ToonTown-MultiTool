@@ -36,9 +36,19 @@ from utils.widgets.grandstand.draft import MODE_ADD, AccountDraft
 # takes what is left of the 688px content area.
 SELECTOR_H = 72
 HERO_H = 232
+# An account in one of these is on its way in (tabs/launch_tab.py's
+# _IN_FLIGHT_STATES): the hero's Play says Launching… in the toon look.
+LAUNCHING_STATES = frozenset({"logging_in", "launching", "loading", "queued", "need_2fa"})
 STACK_MARGINS = (14, 14, 14, 16)
 STACK_GAP = 10
 ADVISORY_STACK_GAP = 8
+
+# The toon look (toon redesign handoff, demo-launcher.css .games .hero
+# .page): the hero 12 under the game keys, the roster page 18 under the
+# hero. Each piece's widget holds its own lip (4 and 6), so the layout gap
+# is the design's gap less the lip above it.
+TOON_HERO_GAP = 12 - 4
+TOON_PAGE_GAP = 18 - 6
 
 # Bumped by each milestone so a live validator can tell which build is running.
 MILESTONE = 1
@@ -177,9 +187,13 @@ class GrandstandView(QWidget):
     appearance_closed = Signal(str, str, str, bool)   # game, account id, toon, saved
     subject_toon_chosen = Signal(str, str, str)       # game, account_id, toon
 
-    def __init__(self, party, log=None, parent: QWidget | None = None) -> None:
+    def __init__(self, party, log=None, parent: QWidget | None = None,
+                 toon: bool = False) -> None:
         super().__init__(parent)
         self._log = log or (lambda _msg: None)
+        # The toon look (the launchpad window) builds the classes in
+        # grandstand/toon; the classic window keeps these.
+        self._toon = bool(toon)
         # First statement with any observable effect: the running-code stamp.
         # LaunchTab.log routes to the Debug tab, which drops everything that
         # is not [Credentials] unless logging is switched on, so print it
@@ -211,23 +225,32 @@ class GrandstandView(QWidget):
         # carries the state at render time, and the sheet's preview must open
         # showing what the card shows now.
         self._live_states: dict[tuple[str, str], tuple] = {}
+        self._staged: set[str] = set()
         # The in-flight page collapse: (group, proxy label) or None.
         self._transition = None
 
         self.setObjectName("grandstand_view")
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(*STACK_MARGINS)
+        root.setContentsMargins(*((0, 0, 0, 0) if self._toon else STACK_MARGINS))
         root.setSpacing(STACK_GAP)
 
-        self.advisory = QFrame(self)
-        self.advisory.setObjectName("gs_advisory")
-        self.advisory.setFixedHeight(26)
+        if self._toon:
+            # The kit's warn strip, one elided line with the copy as its
+            # tooltip: the strip is its own label.
+            from utils.widgets.launchpad.shell import NoticeStrip
+            self.advisory = NoticeStrip(wrap=False, parent=self)
+            self.advisory.setObjectName("gs_advisory")
+            self.advisory_label = self.advisory
+        else:
+            self.advisory = QFrame(self)
+            self.advisory.setObjectName("gs_advisory")
+            self.advisory.setFixedHeight(26)
+            adv = QHBoxLayout(self.advisory)
+            adv.setContentsMargins(12, 0, 12, 0)
+            self.advisory_label = _AdvisoryLabel(self.advisory)
+            adv.addWidget(self.advisory_label)
         self.advisory.setVisible(False)
-        adv = QHBoxLayout(self.advisory)
-        adv.setContentsMargins(12, 0, 12, 0)
-        self.advisory_label = _AdvisoryLabel(self.advisory)
-        adv.addWidget(self.advisory_label)
         root.addWidget(self.advisory)
 
         # Page 0 is the roster stack, page 1 the focus-mode sheet (spec §2).
@@ -243,31 +266,49 @@ class GrandstandView(QWidget):
         self.roster_page.setStyleSheet("#gs_roster_page { background: transparent; }")
         stack = QVBoxLayout(self.roster_page)
         stack.setContentsMargins(0, 0, 0, 0)
-        stack.setSpacing(STACK_GAP)
+        stack.setSpacing(0 if self._toon else STACK_GAP)
+        self._stack = stack
 
-        from utils.widgets.grandstand.game_selector import GameSelector
-        self.selector = GameSelector(self.roster_page)
-        self.selector.setFixedHeight(SELECTOR_H)
+        if self._toon:
+            from utils.widgets.grandstand.toon.game_keys import ToonGameKeys
+            self.selector = ToonGameKeys(self.roster_page)
+        else:
+            from utils.widgets.grandstand.game_selector import GameSelector
+            self.selector = GameSelector(self.roster_page)
+            self.selector.setFixedHeight(SELECTOR_H)
         self.selector.set_active(self._party.active_game())
         self.selector.game_clicked.connect(self._on_game_clicked)
         stack.addWidget(self.selector)
+        if self._toon:
+            stack.addSpacing(TOON_HERO_GAP)
 
-        from utils.widgets.grandstand.hero_stage import HeroStage
-        self.hero = HeroStage(self.roster_page)
-        self.hero.setFixedHeight(HERO_H)
+        if self._toon:
+            from utils.widgets.grandstand.toon import hero as toon_hero
+            self.hero = toon_hero.ToonHeroStage(self.roster_page)
+            self.hero.setFixedHeight(toon_hero.HEIGHT + toon_hero.LIP)
+        else:
+            from utils.widgets.grandstand.hero_stage import HeroStage
+            self.hero = HeroStage(self.roster_page)
+            self.hero.setFixedHeight(HERO_H)
         self.hero.set_game(self._party.active_game())
         self.hero.play_clicked.connect(self._on_play)
         self.hero.official_clicked.connect(self._emit_official_launcher_intent)
         stack.addWidget(self.hero)
+        if self._toon:
+            stack.addSpacing(TOON_PAGE_GAP)
 
         # The shelf's slot: the shelf now, the toon browser beside it from
         # Task 6 (handoff §4.7 — the shelf swaps in place, the stage stays put).
         self.shelf_stack = QStackedWidget(self.roster_page)
         self.shelf_stack.setObjectName("gs_shelf_stack")
         self.shelf_stack.setStyleSheet("#gs_shelf_stack { background: transparent; }")
-        from utils.widgets.grandstand.card_shelf import CardShelf
         from utils.widgets.grandstand.toon_browser import ToonBrowser
-        self.shelf = CardShelf(self.shelf_stack)
+        if self._toon:
+            from utils.widgets.grandstand.toon.roster import ToonCardShelf
+            self.shelf = ToonCardShelf(self.shelf_stack)
+        else:
+            from utils.widgets.grandstand.card_shelf import CardShelf
+            self.shelf = CardShelf(self.shelf_stack)
         self.shelf_stack.addWidget(self.shelf)
         self.browser = ToonBrowser(self.shelf_stack)
         self.shelf_stack.addWidget(self.browser)
@@ -404,6 +445,8 @@ class GrandstandView(QWidget):
         are ignored: a state can arrive for an account already deleted."""
         self._live_states[(game, account_id)] = (state, message, raw)
         if game == self._party.active_game():
+            self.hero.set_launching(self.party_launching(game))
+            self.hero.set_roster_counts(len(self._entries[game]), self._playing(game))
             self.shelf.set_state(account_id, state, message, raw)
             if self.account_sheet.account_id() == account_id:
                 self.account_sheet.set_account_state(state, message, raw)
@@ -441,17 +484,21 @@ class GrandstandView(QWidget):
         """The advisory strip's tighter gap applies between every band: the
         root gap (strip -> pages) and the roster page's own gaps."""
         self.layout().setSpacing(gap)
-        self.roster_page.layout().setSpacing(gap)
+        if not self._toon:            # the toon bands keep the design's gaps
+            self.roster_page.layout().setSpacing(gap)
 
     def apply_theme(self, is_dark: bool) -> None:
         self._is_dark = is_dark
-        a = gp.advisory_strip(is_dark)
-        self.advisory.setStyleSheet(
-            f"QFrame#gs_advisory {{ background: {a['bg'].name(QColor.HexArgb)};"
-            f" border: 1px solid {a['border'].name(QColor.HexArgb)};"
-            " border-radius: 8px; }")
-        self.advisory_label.setStyleSheet(
-            f"color: {a['ink'].name()}; font-size: 11px; background: transparent;")
+        if self._toon:
+            self.advisory.apply_theme(is_dark)
+        else:
+            a = gp.advisory_strip(is_dark)
+            self.advisory.setStyleSheet(
+                f"QFrame#gs_advisory {{ background: {a['bg'].name(QColor.HexArgb)};"
+                f" border: 1px solid {a['border'].name(QColor.HexArgb)};"
+                " border-radius: 8px; }")
+            self.advisory_label.setStyleSheet(
+                f"color: {a['ink'].name()}; font-size: 11px; background: transparent;")
         self.selector.apply_theme(is_dark)
         self.hero.apply_theme(is_dark)
         self.hero.crew_area.apply_theme(is_dark)
@@ -543,16 +590,47 @@ class GrandstandView(QWidget):
         # all read launch_order, never the order the cards were picked in.
         order = self._party.launch_order(game, self.card_order(game))
 
+        if self._toon:
+            self.shelf.set_game(game)
         self.shelf.set_selection(order, star)
         self.shelf.set_links_enabled(
             clear_selection=bool(selected), clear_main=star is not None)
 
         by_id = {e.account_id: e for e in entries}
+        self.hero.set_roster_counts(len(entries), self._playing(game))
         self.hero.set_party([
             (by_id[aid].display_name if aid in by_id else aid) for aid in order])
         names = self._main_names.get(game, {})
         self.hero.set_main(names.get(star) if star else None)
-        self.hero.set_lineup(lineup_entries(entries, order))
+        self.hero.set_lineup(lineup_entries(entries, order, saved_pose=self._toon))
+        self.hero.set_launching(self.party_launching(game))
+
+    def set_staged_launches(self, account_ids) -> None:
+        """Accounts a party launch has reserved and not started yet: their
+        own state stays idle until their turn. With the live states they
+        tell the hero a launch is under way."""
+        self._staged = set(account_ids)
+        game = self._party.active_game()
+        self.hero.set_launching(self.party_launching(game))
+
+    def _playing(self, game: str) -> int:
+        """How many of the game's accounts are playing now."""
+        count = 0
+        for e in self._entries.get(game, []):
+            live = self._live_states.get((game, e.account_id))
+            if str(live[0] if live is not None else e.state) == "running":
+                count += 1
+        return count
+
+    def party_launching(self, game: str) -> bool:
+        """Some of the picked toons are waiting their turn or signing in."""
+        for aid in self._party.selected(game):
+            if aid in self._staged:
+                return True
+            live = self._live_states.get((game, aid))
+            if live is not None and str(live[0]) in LAUNCHING_STATES:
+                return True
+        return False
 
     def _on_play(self) -> None:
         if self.is_credential_blocked():

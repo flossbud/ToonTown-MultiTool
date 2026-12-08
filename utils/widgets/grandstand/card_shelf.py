@@ -30,7 +30,7 @@ import math
 from typing import Optional
 
 from PySide6.QtCore import (
-    QEasingCurve, QEvent, QPoint, QPointF, QPropertyAnimation, Qt, Signal,
+    QEasingCurve, QEvent, QPoint, QPointF, QPropertyAnimation, Qt, QTimer, Signal,
 )
 from PySide6.QtGui import QLinearGradient, QPainter
 from PySide6.QtWidgets import (
@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
 )
 
 import utils.motion as motion
+from utils.toonkit.tokens import ease_out
 from utils.widgets.grandstand import palette as gp
 from utils.widgets.grandstand.roster_card import (
     CARD_ASPECT, CARD_H, CARD_MAX_H, CARD_W, RosterCard, card_size_for,
@@ -60,16 +61,14 @@ TITLE = "CHOOSE YOUR TOONS"
 
 # Reorder. A press that moves this far sideways is a drag, not a pick.
 DRAG_THRESHOLD = 6
+# Edge auto-scroll: a card dragged within EDGE_ZONE of the shelf's edge
+# scrolls it, up to EDGE_STEP px a tick at the very edge, so a mouse-only
+# player can reach a slot that is off screen.
+EDGE_ZONE = 48
+EDGE_STEP = 14
+EDGE_MIN_STEP = 2
+EDGE_TICK_MS = 16
 SLIDE_MS = 320
-
-
-def _out_easing() -> QEasingCurve:
-    """The handoff's "out" easing, cubic-bezier(.22, 1, .36, 1): settling.
-    B2 takes it from the toon kit's tokens."""
-    curve = QEasingCurve(QEasingCurve.BezierSpline)
-    curve.addCubicBezierSegment(QPointF(0.22, 1.0), QPointF(0.36, 1.0),
-                                QPointF(1.0, 1.0))
-    return curve
 
 
 def moved(order: list, account_id: str, step: int) -> list:
@@ -149,20 +148,21 @@ class _EdgeFades(QWidget):
         sides = self._shelf.fade_sides()
         if not sides:
             return
-        d = gp.shelf_scroll(self._shelf.is_dark())
+        fade_in, fade_out = self._shelf.fade_colours()
+        fade_w = self._shelf.FADE_W
         p = QPainter(self)
         h = self.height()
         if "left" in sides:
-            g = QLinearGradient(QPointF(0.0, 0.0), QPointF(float(FADE_W), 0.0))
-            g.setColorAt(0.0, d["fade_in"])
-            g.setColorAt(1.0, d["fade_out"])
-            p.fillRect(0, 0, FADE_W, h, g)
+            g = QLinearGradient(QPointF(0.0, 0.0), QPointF(float(fade_w), 0.0))
+            g.setColorAt(0.0, fade_in)
+            g.setColorAt(1.0, fade_out)
+            p.fillRect(0, 0, fade_w, h, g)
         if "right" in sides:
-            g = QLinearGradient(QPointF(float(self.width() - FADE_W), 0.0),
+            g = QLinearGradient(QPointF(float(self.width() - fade_w), 0.0),
                                 QPointF(float(self.width()), 0.0))
-            g.setColorAt(0.0, d["fade_out"])
-            g.setColorAt(1.0, d["fade_in"])
-            p.fillRect(self.width() - FADE_W, 0, FADE_W, h, g)
+            g.setColorAt(0.0, fade_out)
+            g.setColorAt(1.0, fade_in)
+            p.fillRect(self.width() - fade_w, 0, fade_w, h, g)
         p.end()
 
 
@@ -183,6 +183,20 @@ class CardShelf(QWidget):
     clear_main_clicked = Signal()
     order_changed = Signal(list)          # every account id, new card order
 
+    # Metrics and pieces a subclass may change (the toon look's roster page,
+    # grandstand/toon/roster.py, does); the values here are the classic ones.
+    CARD_CLASS = RosterCard
+    # Edge auto-scroll while a card is dragged (off in the classic look).
+    EDGE_SCROLL = False
+    PANEL_MARGINS = (PANEL_MARGIN,) * 4
+    HEAD_H = HEAD_H
+    HEAD_SPACING = 14
+    ROW_MARGINS = ROW_MARGINS
+    SHELF_GAP = SHELF_GAP
+    ADD_W = ADD_W
+    BAR_H = BAR_H
+    FADE_W = FADE_W
+
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("gs_shelf")
@@ -197,12 +211,18 @@ class CardShelf(QWidget):
         self._shake_anim: Optional[QPropertyAnimation] = None
         # Reorder: the press that may become a drag, the drag in progress,
         # and the slide animations it runs (held so they are not collected).
-        self._press: Optional[tuple] = None        # (account id, global x, card x)
+        # (account id, global x, card x, scroll value) at the press
+        self._press: Optional[tuple] = None
+        self._edge_speed = 0.0
+        self._edge_gx = 0.0
+        self._edge_timer = QTimer(self)
+        self._edge_timer.setInterval(EDGE_TICK_MS)
+        self._edge_timer.timeout.connect(self._edge_tick)
         self._drag: Optional[dict] = None
         self._slides: dict[str, QPropertyAnimation] = {}
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(PANEL_MARGIN, PANEL_MARGIN, PANEL_MARGIN, PANEL_MARGIN)
+        root.setContentsMargins(*self.PANEL_MARGINS)
         root.setSpacing(0)
 
         # The head row is a fixed 34px (handoff §4.1c). The shelf is the only
@@ -212,23 +232,11 @@ class CardShelf(QWidget):
         self.head.setObjectName("gs_shelf_head")
         self.head.setStyleSheet(
             "#gs_shelf_head { background: transparent; }")
-        self.head.setFixedHeight(HEAD_H)
+        self.head.setFixedHeight(self.HEAD_H)
         head = QHBoxLayout(self.head)
         head.setContentsMargins(0, 0, 0, 0)
-        head.setSpacing(14)
-        self.title = QLabel(TITLE, self)
-        head.addWidget(self.title, 1, Qt.AlignVCenter)
-
-        self.clear_selection_link = QPushButton("Clear selection", self)
-        self.clear_main_link = QPushButton("Clear main", self)
-        self.manage_link = QPushButton("Manage", self)
-        for btn, sig in ((self.clear_selection_link, self.clear_selection_clicked),
-                         (self.clear_main_link, self.clear_main_clicked),
-                         (self.manage_link, self.manage_clicked)):
-            btn.setFlat(True)
-            btn.setCursor(Qt.PointingHandCursor)
-            btn.clicked.connect(sig.emit)
-            head.addWidget(btn, 0, Qt.AlignVCenter)
+        head.setSpacing(self.HEAD_SPACING)
+        self._build_head(head)
         root.addWidget(self.head)
 
         self.scroll = QScrollArea(self)
@@ -242,8 +250,8 @@ class CardShelf(QWidget):
         self._strip.setStyleSheet(
             "#gs_shelf_strip { background: transparent; }")
         self._row = QHBoxLayout(self._strip)
-        self._row.setContentsMargins(*ROW_MARGINS)
-        self._row.setSpacing(SHELF_GAP)
+        self._row.setContentsMargins(*self.ROW_MARGINS)
+        self._row.setSpacing(self.SHELF_GAP)
         # The strip must never be squeezed below its cards. QScrollArea with
         # widgetResizable=True otherwise resizes the strip down to the viewport
         # and the fixed 148px cards overlap instead of overflowing, so nothing
@@ -265,7 +273,7 @@ class CardShelf(QWidget):
         # floor must include it.
         bar.rangeChanged.connect(self._fit_strip)
 
-        self.add_tile = _AddTile(self._strip)
+        self.add_tile = self._make_add_tile()
         self.add_tile.clicked.connect(self.add_account_clicked.emit)
         self._row.insertWidget(self._row.count() - 1, self.add_tile, 0, Qt.AlignTop)
         self._card_size = card_size_for(CARD_H)
@@ -278,6 +286,31 @@ class CardShelf(QWidget):
         self._fit_strip()
         self._fades.setGeometry(self.scroll.geometry())
         self._fades.raise_()
+
+    # ── pieces (a subclass's own look) ─────────────────────────────────────
+
+    def _build_head(self, head: QHBoxLayout) -> None:
+        """The title on the left, the three links on the right."""
+        self.title = QLabel(TITLE, self)
+        head.addWidget(self.title, 1, Qt.AlignVCenter)
+        self.clear_selection_link = QPushButton("Clear selection", self)
+        self.clear_main_link = QPushButton("Clear main", self)
+        self.manage_link = QPushButton("Manage", self)
+        for btn, sig in ((self.clear_selection_link, self.clear_selection_clicked),
+                         (self.clear_main_link, self.clear_main_clicked),
+                         (self.manage_link, self.manage_clicked)):
+            btn.setFlat(True)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.clicked.connect(sig.emit)
+            head.addWidget(btn, 0, Qt.AlignVCenter)
+
+    def _make_add_tile(self):
+        return _AddTile(self._strip)
+
+    def fade_colours(self) -> tuple:
+        """The edge fades' (outer, inner) colours."""
+        d = gp.shelf_scroll(self._is_dark)
+        return d["fade_in"], d["fade_out"]
 
     # ── inbound ────────────────────────────────────────────────────────────
 
@@ -335,7 +368,7 @@ class CardShelf(QWidget):
         self._order = []
 
         for index, entry in enumerate(entries):
-            card = RosterCard(self._strip)
+            card = self.CARD_CLASS(self._strip)
             # Drag and Alt + arrows. Its chips too, for the keys only: a
             # button takes plain arrows for moving focus, and the card is
             # "focused" while one of its own chips has the focus.
@@ -451,7 +484,8 @@ class CardShelf(QWidget):
         if not isinstance(obj, RosterCard):
             return super().eventFilter(obj, event)
         if kind == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
-            self._press = (obj.account_id(), event.globalPosition().x(), obj.x())
+            self._press = (obj.account_id(), event.globalPosition().x(), obj.x(),
+                           self.scroll.horizontalScrollBar().value())
             return False
         if kind == QEvent.MouseMove and event.buttons() & Qt.LeftButton \
                 and self._press is not None and self._press[0] == obj.account_id():
@@ -459,24 +493,76 @@ class CardShelf(QWidget):
             if self._drag is None and abs(dx) >= DRAG_THRESHOLD:
                 self._start_drag(obj)
             if self._drag is not None:
-                self._drag_to(self._press[2] + dx)
+                self._edge_gx = event.globalPosition().x()
+                self._follow_pointer()
+                self._edge_check()
                 return True
             return False
         if kind == QEvent.MouseButtonRelease and event.button() == Qt.LeftButton:
+            self._stop_edge_scroll()
+            if self._drag is not None and self._press is not None:
+                self._edge_gx = event.globalPosition().x()
+                self._follow_pointer()
             self._press = None
             if self._drag is not None:
                 self._drop()
                 return True                # a drag is not a pick
         return super().eventFilter(obj, event)
 
+    # ── edge auto-scroll ───────────────────────────────────────────────────
+
+    def _follow_pointer(self) -> None:
+        """The dragged card under the pointer: where it was pressed, moved
+        by the pointer and by any scrolling since."""
+        aid, gx, card_x, scroll_at_press = self._press
+        shift = self.scroll.horizontalScrollBar().value() - scroll_at_press
+        self._drag_to(card_x + (self._edge_gx - gx) + shift)
+
+    def edge_speed(self, x: float) -> float:
+        """Scroll px per tick for a pointer at viewport x (negative: left)."""
+        width = self.scroll.viewport().width()
+        if x < EDGE_ZONE:
+            depth = (EDGE_ZONE - max(0.0, x)) / EDGE_ZONE
+            return -max(EDGE_MIN_STEP, EDGE_STEP * depth)
+        if x > width - EDGE_ZONE:
+            depth = (min(float(width), x) - (width - EDGE_ZONE)) / EDGE_ZONE
+            return max(EDGE_MIN_STEP, EDGE_STEP * depth)
+        return 0.0
+
+    def _edge_check(self) -> None:
+        if not self.EDGE_SCROLL or self._drag is None:
+            return
+        x = self.scroll.viewport().mapFromGlobal(QPoint(round(self._edge_gx), 0)).x()
+        self._edge_speed = self.edge_speed(x)
+        if self._edge_speed and not self._edge_timer.isActive():
+            self._edge_timer.start()
+        elif not self._edge_speed:
+            self._edge_timer.stop()
+
+    def _edge_tick(self) -> None:
+        bar = self.scroll.horizontalScrollBar()
+        if self._drag is None or self._press is None or not self._edge_speed:
+            self._stop_edge_scroll()
+            return
+        before = bar.value()
+        bar.setValue(before + round(self._edge_speed))
+        if bar.value() == before:
+            return                              # at the end: nothing to reach
+        self._follow_pointer()
+
+    def _stop_edge_scroll(self) -> None:
+        self._edge_timer.stop()
+        self._edge_speed = 0.0
+
     def _start_drag(self, card: RosterCard) -> None:
         self._row.activate()
         slots = [self._cards[aid].x() for aid in self._order]
-        pitch = (slots[1] - slots[0]) if len(slots) > 1 else card.width() + SHELF_GAP
+        pitch = (slots[1] - slots[0]) if len(slots) > 1 else card.width() + self.SHELF_GAP
         self._drag = {"id": card.account_id(), "slots": slots, "pitch": pitch,
                       "index": self._order.index(card.account_id()),
                       "y": card.y()}
         card.raise_()
+        self._on_lift(card)
 
     def _drag_to(self, x: float) -> None:
         d = self._drag
@@ -499,10 +585,22 @@ class CardShelf(QWidget):
         others = [aid for aid in self._order if aid != d["id"]]
         others.insert(d["index"], d["id"])
         self._commit(others)
+        card = self._cards.get(d["id"])
+        if card is not None:
+            self._on_drop(card)
+
+    # Motion hooks: the classic shelf has none; the toon shelf lifts the card
+    # out of its pressed look and pops it where it lands.
+    def _on_lift(self, card) -> None:
+        pass
+
+    def _on_drop(self, card) -> None:
+        pass
 
     def _cancel_drag(self) -> None:
         """A rebuild or a theme change mid-drag: forget it, nothing moves."""
         self._press = None
+        self._stop_edge_scroll()
         if self._drag is not None:
             self._drag = None
             self._stop_slides()
@@ -520,7 +618,7 @@ class CardShelf(QWidget):
             return
         anim = QPropertyAnimation(card, b"pos", self)
         anim.setDuration(SLIDE_MS)
-        anim.setEasingCurve(_out_easing())
+        anim.setEasingCurve(ease_out())        # the handoff's out easing
         anim.setStartValue(start if start is not None else card.pos())
         anim.setEndValue(target)
         anim.finished.connect(lambda a=account_id, x=anim: self._slide_done(a, x))
@@ -560,8 +658,9 @@ class CardShelf(QWidget):
 
     def _chrome_h(self) -> int:
         """Everything in the panel's height that is not a card."""
-        return (2 * PANEL_MARGIN + HEAD_H + ROW_MARGINS[1] + ROW_MARGINS[3]
-                + BAR_H)
+        m = self.PANEL_MARGINS
+        return (m[1] + m[3] + self.HEAD_H + self.ROW_MARGINS[1]
+                + self.ROW_MARGINS[3] + self.BAR_H)
 
     def card_size(self):
         """The size every card on the shelf has now."""
@@ -572,7 +671,7 @@ class CardShelf(QWidget):
         smallest card the bar's room is kept whether or not the bar shows;
         at the floor there is none to keep (the floor adds the bar when it
         shows), and card_size_for never goes below the smallest card."""
-        return scroll_h - ROW_MARGINS[1] - ROW_MARGINS[3] - BAR_H
+        return scroll_h - self.ROW_MARGINS[1] - self.ROW_MARGINS[3] - self.BAR_H
 
     def _size_cards(self) -> None:
         count = len(self._cards)
@@ -587,7 +686,7 @@ class CardShelf(QWidget):
         self._card_size = size
         for card in self._cards.values():
             card.set_card_size(size)
-        self.add_tile.setFixedSize(ADD_W, size.height())
+        self.add_tile.setFixedSize(self.ADD_W, size.height())
 
     def _fit_strip(self, *_) -> None:
         """The scroll area is never shorter than the smallest card's row. Its
@@ -601,7 +700,7 @@ class CardShelf(QWidget):
         bar = self.scroll.horizontalScrollBar()
         bar_h = bar.sizeHint().height() if bar.maximum() > bar.minimum() else 0
         self.scroll.setMinimumHeight(
-            CARD_H + ROW_MARGINS[1] + ROW_MARGINS[3] + bar_h)
+            CARD_H + self.ROW_MARGINS[1] + self.ROW_MARGINS[3] + bar_h)
 
     # ── edge fades ─────────────────────────────────────────────────────────
 

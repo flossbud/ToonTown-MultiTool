@@ -185,8 +185,12 @@ def roster_entry(*, account_id: str, game: str, label: str, username: str,
 
 
 def lineup_entries(entries: list[RosterEntry],
-                   order: list[str]) -> list[LineupEntry]:
+                   order: list[str], saved_pose: bool = False) -> list[LineupEntry]:
     """Resolve the hero lineup for one launch order.
+
+    `saved_pose`: each toon stands in its saved pose, a bust or the whole
+    toon (the toon look: "picked toons stand on the banner in their saved
+    pose"); otherwise the stage draws STAGE_POSE for everyone.
 
     Two rules from README Q7 live here: the stage holds LINEUP_SLOTS toons, and
     an account with no discovered toon takes a slot **only when one is spare**,
@@ -209,8 +213,8 @@ def lineup_entries(entries: list[RosterEntry],
     out: list[LineupEntry] = []
     for e in chosen:
         # The saved customizer pose (e.pose) feeds the badge, radial and
-        # preview; the stage draws STAGE_POSE for everyone.
-        pose = STAGE_POSE
+        # preview; the classic stage draws STAGE_POSE for everyone.
+        pose = (e.pose or STAGE_POSE) if saved_pose else STAGE_POSE
         if e.toon_name is None:
             treatment, stem = "placeholder", None
         elif e.portrait_mode == PORTRAIT_SPECIES:
