@@ -188,6 +188,9 @@ class CardShelf(QWidget):
     CARD_CLASS = RosterCard
     # Edge auto-scroll while a card is dragged (off in the classic look).
     EDGE_SCROLL = False
+    # The scroll area is a Tab stop of its own (arrow keys scroll it); the
+    # toon shelf leaves Tab to its cards and keys.
+    SCROLL_TAKES_FOCUS = True
     PANEL_MARGINS = (PANEL_MARGIN,) * 4
     HEAD_H = HEAD_H
     HEAD_SPACING = 14
@@ -240,6 +243,9 @@ class CardShelf(QWidget):
         root.addWidget(self.head)
 
         self.scroll = QScrollArea(self)
+        self.scroll.setAccessibleName("Accounts")
+        if not self.SCROLL_TAKES_FOCUS:
+            self.scroll.setFocusPolicy(Qt.NoFocus)
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.NoFrame)
         self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)

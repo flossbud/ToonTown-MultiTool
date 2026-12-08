@@ -3,8 +3,9 @@
 Every kit control paints itself, so what a screen reader hears comes from
 utils/toonkit/a11y.py: a role, its state (checked, selected, busy), a value,
 a name, and a Press or Toggle action. The first half pins those per widget;
-the second (with the app's own pieces) walks every toon surface of the
-real window.
+the second walks every toon surface of the real window and fails on any
+control a player can work that has no name or no role, or that Tab cannot
+reach without a reason written down here.
 
 Construction checks: offscreen, no screen reader listening (one test turns
 Qt's accessibility on to run the change notices).
@@ -16,11 +17,14 @@ os.environ.setdefault("TTMT_NO_VENV_REEXEC", "1")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QCoreApplication, QEvent
+from PySide6.QtCore import QCoreApplication, QEvent, Qt
 from PySide6.QtGui import QAccessible
 from PySide6.QtGui import QAccessibleActionInterface as Act
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import (QAbstractButton, QAbstractSlider, QApplication, QComboBox,
+                               QLineEdit, QScrollBar, QWidget)
 
+from tests.test_launchpad_accounts import add, stage  # noqa: F401
+from tests.test_launchpad_window import _dispose, isolated  # noqa: F401
 from utils import toonkit as tk
 
 R = QAccessible.Role
@@ -260,3 +264,113 @@ def test_the_change_notices_run_while_a_reader_listens(made, qapp):
     finally:
         QAccessible.setActive(False)
     assert face(switch).state().checked and face(key).state().checked
+
+
+# ── every toon surface of the real window ──────────────────────────────────
+
+def _controllable(widget) -> bool:
+    """A widget a player can work: by Tab, or by a click."""
+    w = widget
+    while w is not None and not w.isWindow():
+        if w.testAttribute(Qt.WA_TransparentForMouseEvents) and not (
+                widget.focusPolicy() & Qt.TabFocus):
+            return False                    # it, or a parent, lets the pointer through
+        w = w.parentWidget()
+    if isinstance(widget, (QAbstractButton, QLineEdit, QAbstractSlider, QComboBox)):
+        return True
+    if widget.focusPolicy() & Qt.TabFocus:
+        return True
+    if hasattr(type(widget), "clicked"):
+        return True
+    return widget.testAttribute(Qt.WA_SetCursor) and widget.cursor().shape() in (
+        Qt.PointingHandCursor, Qt.OpenHandCursor)
+
+
+# Off the Tab order on purpose, each with its keyboard way written down.
+def _pointer_only(widget) -> str:
+    from utils.toonkit.sheet import _Scrim
+    from utils.widgets.window_chrome import _TrafficDot
+    if isinstance(widget, tk.Grip):
+        return "the row's Alt + Up / Down moves it"
+    if isinstance(widget, _Scrim):
+        return "Esc and the sheet's close key"
+    if isinstance(widget, _TrafficDot):
+        return "the desktop's own window keys"
+    return ""
+
+
+def _ours(widget) -> bool:
+    module = type(widget).__module__
+    return module.startswith(("utils.toonkit", "utils.widgets.launchpad",
+                              "utils.widgets.grandstand.toon")) \
+        or module.endswith("launchpad_window")
+
+
+def audit(win, where: str) -> list[str]:
+    QApplication.processEvents()
+    problems = []
+    for w in win.findChildren(QWidget):
+        if not w.isVisible() or w.width() <= 0 or not _controllable(w):
+            continue
+        if isinstance(w, QScrollBar):
+            continue                        # Qt's own, with a real value interface
+        what = f"{where}: {type(w).__module__}.{type(w).__qualname__}"
+        iface = face(w)
+        if not iface.text(QAccessible.Name).strip():
+            problems.append(f"{what} has no name (tooltip {w.toolTip()!r})")
+        if _ours(w) and iface.role() == R.Client:
+            problems.append(f"{what} ({iface.text(QAccessible.Name)!r}) has no role")
+        if w.isEnabled() and not (w.focusPolicy() & Qt.TabFocus) and not _pointer_only(w):
+            problems.append(f"{what} ({iface.text(QAccessible.Name)!r}) is not reachable by Tab")
+    return problems
+
+
+def test_every_control_on_every_toon_surface_has_a_name_a_role_and_a_tab_stop(stage, qapp):
+    win, tab = stage, stage.launch_tab
+    first = add(win, "ttr", "flossbud27")
+    second = add(win, "ttr", "hirofloss")
+    tab._recent_toons.record(first, "Hector Pepperoni", "ttr", dna="bb")
+    tab._render_current_view("ttr")
+    problems = audit(win, "launcher")
+    shelf = tab.grandstand.shelf
+    shelf.card_for(first).click()
+    problems += audit(win, "launcher, a card picked")
+
+    win.open_sheet("accounts")
+    problems += audit(win, "accounts")
+    win.accounts_sheet.row(second).gear.click()
+    problems += audit(win, "accounts, sign-in editor")
+    win.accounts_sheet.close_editor(force=True)
+    win.accounts_sheet.lists["ttr"].add_key.click()
+    problems += audit(win, "accounts, new account")
+    win.open_sheet(None)
+
+    tab._open_appearance_sheet("ttr", first)
+    problems += audit(win, "appearance")
+    win.appearance_sheet.well_pc.click()                # the pattern colour's palette
+    problems += audit(win, "appearance, a palette open")
+    win.open_sheet(None)
+
+    win.open_sheet("keysets")
+    keysets = win._sheets["keysets"]
+    keysets.game_page().add_key.click()
+    QApplication.processEvents()
+    keysets.rows()[1].edit_key.click()
+    problems += audit(win, "keysets, editor open")
+    win.open_sheet(None)
+
+    win.open_sheet("settings")
+    settings = win.settings_sheet
+    for key in settings.tabs.keys():
+        settings.set_tab(key)
+        problems += audit(win, f"settings, {key}")
+    win.open_sheet(None)
+
+    card = tk.PopupCard("Remove this account?", "The saved login is forgotten too.",
+                        [tk.PopupKey("Cancel", "", default=True),
+                         tk.PopupKey("Remove", "ok", "danger")])
+    assert win.toon_popup_host.open(card)
+    problems += audit(win, "popup")
+    win.toon_popup_host.abort()
+
+    assert not problems, "\n".join(problems)

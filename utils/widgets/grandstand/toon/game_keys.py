@@ -42,10 +42,19 @@ def meta_text(count: int) -> str:
 
 
 class ToonGameKey(tk.ToonWidget):
-    """One game key. clicked(game) on a click, Space or Enter."""
+    """One game key. clicked(game) on a click, Space or Enter. A tab to a
+    screen reader: the two keys switch the page below."""
 
     clicked = Signal(str)
     lip = LIP
+    a11y_role = tk.a11y.Role.PageTab
+
+    def a11y_state(self, state) -> None:
+        state.selectable = True
+        state.selected = self._active
+
+    def click(self) -> None:
+        self.clicked.emit(self._game)
 
     def __init__(self, game: str, parent: QWidget | None = None,
                  is_dark: bool | None = None) -> None:
@@ -81,7 +90,9 @@ class ToonGameKey(tk.ToonWidget):
         return self._active
 
     def set_active(self, value: bool) -> None:
-        self._active = bool(value)
+        if bool(value) != self._active:
+            self._active = bool(value)
+            tk.a11y.state_changed(self, selected=True)
         self.update()
 
     # ── input ────────────────────────────────────────────────────────────

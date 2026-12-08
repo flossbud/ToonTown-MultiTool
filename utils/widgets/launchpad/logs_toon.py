@@ -84,6 +84,7 @@ class ToonLogPane(LogConsolePane):
         self._dark = bool(is_dark)
         super().__init__(proxy, parent)
         self.view.setToolTip(TIPS["line"])
+        self.view.setAccessibleName("Log lines")
         self.view.verticalScrollBar().set_theme(True)
         self.toast.hide()                           # the window's toast speaks instead
 

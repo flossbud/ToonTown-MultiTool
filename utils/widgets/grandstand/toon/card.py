@@ -407,12 +407,59 @@ class ToonRosterCard(RosterCard):
     def set_entry(self, entry) -> None:
         super().set_entry(entry)
         self._settled = True
+        self._name_chips()
+
+    def set_position(self, position) -> None:
+        super().set_position(position)
+        self._name_chips()
+
+    def set_starred(self, value: bool) -> None:
+        super().set_starred(value)
+        self._name_chips()
+
+    def _name_chips(self) -> None:
+        """The chips paint a glyph ("★", "+", "2", a pencil); a screen reader
+        is told what each one is for."""
+        self.star.setAccessibleName("Main toon" if self._starred else "Make main toon")
+        self.ribbon.setAccessibleName("Pick" if self._position is None
+                                      else f"Number {self._position} in the launch")
+        for chip in (self.pencil, self.gear):
+            chip.setAccessibleName(chip.toolTip())
 
     def set_state(self, state: str, message: str = "", raw: str = "") -> None:
         was = self._state
         super().set_state(state, message, raw)
+        if was != self._state:
+            tk.a11y.state_changed(self, busy=True)
         if self._settled and was != "running" and self._state == "running":
             self.run_pop()
+
+    # ── what a screen reader hears ──────────────────────────────────────
+    # A toggle button named by its toon, checked when picked, busy while a
+    # sign-in or a launch is under way; the account, its place in the launch
+    # and the footer's words are the description. Its own keys (star,
+    # pencil, gear, the action) are buttons of their own.
+    a11y_role = tk.a11y.Role.Button
+    _BUSY = frozenset({"logging_in", "launching", "queued", "loading"})
+
+    def a11y_name(self) -> str:
+        return self.name_text()
+
+    def a11y_state(self, state) -> None:
+        state.checkable = True
+        state.checked = self._selected
+        if self._state in self._BUSY:
+            state.busy = True
+
+    def a11y_description(self) -> str:
+        parts = [self.user_text()]
+        if self._selected and self._position is not None:
+            parts.append(f"number {self._position} in the launch")
+        parts.append(self.footer_text())
+        return " · ".join(p for p in parts if p)
+
+    def click(self) -> None:
+        self._emit_click()
 
     # ── pieces ──────────────────────────────────────────────────────────
     def _make_chip(self, role: str, size: int, on_hover=None, on_focus=None):
@@ -435,6 +482,7 @@ class ToonRosterCard(RosterCard):
         changed = bool(value) != self._selected
         super().set_selected(value)
         if changed:
+            tk.a11y.state_changed(self, checked=True)
             self._place()
 
     def face_rect(self) -> QRectF:
