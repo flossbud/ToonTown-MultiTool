@@ -73,8 +73,16 @@ class Segmented(ToonWidget):
         for i, key in enumerate(self._keys):
             key.set_on(i == index, animate=animate and i in (old, index))
 
+    def set_guard(self, guard) -> None:
+        """Ask before the player's pick takes: guard(index) -> bool, False
+        leaves the selection where it is. setCurrentIndex() is not asked."""
+        self._guard = guard
+
     def _pick(self, index: int) -> None:
         if index == self._index:
+            return
+        guard = getattr(self, "_guard", None)
+        if guard is not None and (not guard(index) or index == self._index):
             return
         self.setCurrentIndex(index, animate=True)
         self.index_changed.emit(index)
