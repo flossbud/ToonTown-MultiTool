@@ -409,7 +409,8 @@ class Walk:
         try:
             self.x = XInput()
             time.sleep(1.5)
-            steps = (self.look_line, self.title_band, self.launcher, self.sheets_and_focus,
+            steps = (self.look_line, self.title_band, self.launcher, self.card_hints,
+                     self.sheets_and_focus,
                      self.tab_stays_in_a_sheet, self.accounts, self.pencils, self.keysets,
                      self.settings, self.theme_with_a_sheet_open, self.reduced_motion,
                      self.keyboard_reach)
@@ -501,6 +502,32 @@ class Walk:
         time.sleep(0.5)
 
     # 2 ─ the launcher: pick, unpick, drag, Alt + arrows
+    # 3b ─ a card's hover hints, and the hint key turning them off
+    def card_hints(self):
+        from PySide6.QtWidgets import QToolTip
+        shelf = lambda: self.win.launch_tab.grandstand.shelf            # noqa: E731
+        first = self.on_qt(lambda: shelf().order()[0])
+        card = lambda: shelf().card_for(first)                          # noqa: E731
+        name = self.on_qt(lambda: card().name_text())
+
+        def tip():
+            return QToolTip.text() if QToolTip.isVisible() else ""
+        self.hover(lambda: self.win.header, settle=0.4)                 # away, so a tip can start
+        self.hover(card, fy=0.85, settle=1.6)
+        shown = self.on_qt(tip)
+        self.check("hovering a card shows its hint in the reference's words",
+                   shown == f"Add {name} to this launch", repr(shown))
+        self.hover(lambda: card().star, settle=1.6)
+        star = self.on_qt(tip)
+        self.check("and its star's", star in ("Make main toon", "Current main toon"), repr(star))
+        hint = lambda: self.win.header.hint_btn                         # noqa: E731
+        self.click(hint, settle=0.4)                                    # hints off
+        self.hover(card, fy=0.85, settle=1.6)
+        off = self.on_qt(tip)
+        self.click(hint, settle=0.4)                                    # back on
+        self.check("with the hint key off the card shows none", off == "", repr(off))
+        self.hover(lambda: self.win.header, settle=0.3)
+
     def launcher(self):
         view = lambda: self.win.launch_tab.grandstand                   # noqa: E731
         shelf = lambda: view().shelf                                    # noqa: E731
@@ -777,11 +804,19 @@ class Walk:
                        if r.title() == row_title)
             return next(k for k in row.findChildren(tk.SoftKey) if k.text() == text)
         other = "Light" if self.theme == "dark" else "Dark"
-        self.click(lambda: option("Appearance", other), settle=1.0)
+
+        def fade():
+            import utils.toonkit as tk
+            return tk.fx.fade_layer(win.container) is not None
+        self.click(lambda: option("Appearance", other), settle=0.05)
+        fading = self.on_qt(fade)
+        self.check(f"{other}: the window cross-fades into it, the sheet in the picture",
+                   fading, f"a fading picture over the window: {fading}")
+        self.wait(lambda: not fade(), 2)
         dark = self.on_qt(lambda: win._is_dark())
         parts = self.on_qt(lambda: (sheet()._dark, win.header._dark,
                                     win.toon_sheet_host.current() is sheet()))
-        self.check(f"{other} with Settings open: the window and the sheet follow at once",
+        self.check(f"{other} with Settings open: the window and the sheet follow",
                    dark == (other == "Dark") and parts[0] == dark and parts[1] == dark and parts[2],
                    f"dark {dark}, sheet {parts[0]}, header {parts[1]}, still open {parts[2]}")
         mine = "Dark" if self.theme == "dark" else "Light"
