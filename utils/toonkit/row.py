@@ -530,6 +530,14 @@ class Row(ToonWidget):
         super().resizeEvent(e)
         self._place()
 
+    def showEvent(self, e) -> None:
+        # A control whose size changed while the row was hidden could not
+        # say so (Qt's updateGeometry only tells a visible parent): lay out
+        # again on the way in.
+        super().showEvent(e)
+        self._place()
+        self.updateGeometry()
+
     def event(self, e) -> bool:
         if e.type() == QEvent.LayoutRequest:
             self._place()
