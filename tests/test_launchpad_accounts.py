@@ -1151,3 +1151,35 @@ def test_a_party_that_fails_one_way_gets_one_card_that_counts(stage, qapp, monke
     assert again.blocks() == [("text", "Account 2 couldn’t sign in."),
                               ("message", "Server is down.")]
     again.key("ok").click()
+
+
+def test_stop_on_a_card_closes_the_game_and_says_so(stage, qapp, monkeypatch):
+    """A card's Stop, confirmed: the game closes and the window's toast
+    says "{name} has left the game." Cancelled: nothing closes, nothing is
+    said. A game that exits by itself is no toast."""
+    from utils import toonkit as tk
+    from utils.widgets.launchpad import popups
+    tab = stage.launch_tab
+    account_id = add(stage, "ttr", "flossbud", label="Gag alt")
+    slot = tab._slots["ttr"][account_id]
+    slot.launcher = FakeLauncher()
+    slot.launcher.running = True
+
+    def toasts():
+        return [t.text() for t in stage.findChildren(tk.Toast) if t.isVisible()]
+
+    asked = []
+    monkeypatch.setattr(popups, "confirm_quit_game",
+                        lambda parent: (asked.append(parent), (False, False))[1])
+    tab.grandstand.quit_requested.emit("ttr", account_id)       # the card's Stop
+    assert len(asked) == 1 and not slot.launcher.killed and toasts() == []
+    monkeypatch.setattr(popups, "confirm_quit_game", lambda parent: (True, False))
+    tab.grandstand.quit_requested.emit("ttr", account_id)
+    assert slot.launcher.killed
+    assert toasts() == ["Gag alt has left the game."]
+
+    for toast in stage.findChildren(tk.Toast):
+        toast.clear()
+    tab._on_game_exited("ttr", account_id, slot.launcher, 0)       # it went by itself
+    qapp.processEvents()
+    assert toasts() == []
