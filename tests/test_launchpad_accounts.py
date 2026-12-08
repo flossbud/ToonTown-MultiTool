@@ -897,3 +897,102 @@ def test_without_an_accounts_sheet_the_editor_is_as_it_was(stage):
     editor._close_popovers()
     tab.grandstand.subject_toon_chosen.emit("ttr", account_id, "Hector")
     assert tab._recent_toons.primary_name(account_id) == "Hector"    # the old write
+
+
+# ── ToonGuard on the popup card ──────────────────────────────────────────
+def _asking_worker(stage, game, account_id):
+    from unittest.mock import MagicMock
+    from tabs.launch_tab import AccountSlot
+    worker = MagicMock(name="asker")
+    stage.launch_tab._slots[game][account_id] = AccountSlot(
+        account_id=account_id, worker=worker)
+    return worker
+
+
+@pytest.mark.parametrize("typed", ["123 456", None])
+def test_a_toonguard_code_is_asked_on_the_card(stage, qapp, monkeypatch, typed):
+    import tabs.launch_tab as lt
+    monkeypatch.setattr(lt.QInputDialog, "getText", staticmethod(
+        lambda *a, **k: pytest.fail("the toon window asked through QInputDialog")))
+    tab = stage.launch_tab
+    account_id = add(stage, "ttr", "flossbud")
+    tab._recent_toons.record(account_id, "Hector", "ttr", dna="aa")
+    worker = _asking_worker(stage, "ttr", account_id)
+    seen = []
+
+    def on_open(card):
+        seen.append((card.title(), card.body_text()))
+        if typed is None:
+            card.answer("")
+        else:
+            card.first_focus().setText(typed)
+            card.answer("ok")
+    stage.toon_popup_host.opened.connect(on_open)
+    try:
+        tab._prompt_2fa("ttr", account_id, "Check your authenticator app.")
+        qapp.processEvents()
+    finally:
+        stage.toon_popup_host.opened.disconnect(on_open)
+    assert seen and seen[0][0] == "Enter your ToonGuard code"
+    assert "Hector needs the code" in seen[0][1]           # the account's toon
+    if typed is None:
+        worker.cancel.assert_called_once_with()
+        worker.submit_2fa.assert_not_called()
+        slot = tab._slots["ttr"][account_id]
+        assert slot.state == "idle" and slot.message == "2FA cancelled"
+    else:
+        worker.submit_2fa.assert_called_once_with("123 456")
+        worker.cancel.assert_not_called()
+    assert tab._pending_2fa == set()
+
+
+def test_a_code_asked_while_another_popup_is_up_waits_for_it(stage, qapp, monkeypatch):
+    """The sign-in asks on its own: the question is not lost (nor refused)
+    because the player is answering another popup."""
+    from utils import toonkit as tk
+    from utils.widgets.launchpad import popups
+    tab = stage.launch_tab
+    account_id = add(stage, "ttr", "flossbud")
+    worker = _asking_worker(stage, "ttr", account_id)
+    asked = []
+    monkeypatch.setattr(popups, "ask_toonguard",
+                        lambda parent, name, banner="": asked.append(name) or "777")
+    other = tk.PopupCard("Something else", "Answer me first.",
+                         [tk.PopupKey("OK", "ok", "primary", default=True)])
+    assert stage.toon_popup_host.open(other)
+    tab._prompt_2fa("ttr", account_id, "")
+    qapp.processEvents()
+    assert asked == [] and not worker.submit_2fa.called
+    tab._prompt_2fa("ttr", account_id, "")                   # asked again: still one question
+    stage.toon_popup_host.answer("ok")
+    for _ in range(20):
+        qapp.processEvents()
+        if asked:
+            break
+    assert asked == ["flossbud"]
+    worker.submit_2fa.assert_called_once_with("777")
+
+
+def test_a_code_answered_after_a_relaunch_goes_nowhere(stage, qapp, monkeypatch):
+    """The card waits like the dialog did; a relaunch meanwhile replaced the
+    worker, and the answer belongs to the one that asked."""
+    from unittest.mock import MagicMock
+    from utils import toonkit as tk
+    from utils.widgets.launchpad import popups
+    tab = stage.launch_tab
+    account_id = add(stage, "ttr", "flossbud")
+    asker = _asking_worker(stage, "ttr", account_id)
+    newcomer = MagicMock(name="newcomer")
+    monkeypatch.setattr(popups, "ask_toonguard", lambda *a, **k: "777")
+    other = tk.PopupCard("Something else", "Answer me first.",
+                         [tk.PopupKey("OK", "ok", "primary", default=True)])
+    assert stage.toon_popup_host.open(other)
+    tab._prompt_2fa("ttr", account_id, "")
+    tab._slots["ttr"][account_id].worker = newcomer
+    stage.toon_popup_host.answer("ok")
+    for _ in range(20):
+        qapp.processEvents()
+    for w in (asker, newcomer):
+        w.submit_2fa.assert_not_called()
+        w.cancel.assert_not_called()
+    assert tab._pending_2fa == set()
