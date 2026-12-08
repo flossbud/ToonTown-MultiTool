@@ -1738,3 +1738,46 @@ def test_a_field_keeps_its_own_face_under_the_app_stylesheet(qapp):
         host.close()
     finally:
         qapp.setStyleSheet(before)
+
+
+def test_a_guarded_switch_asks_before_it_moves(qapp):
+    host = _host(qapp)
+    sw = tk.Switch(False, parent=host)
+    sw.show()
+    seen, moved, allow = [], [], [False]
+
+    def guard(on):
+        seen.append((on, sw.isChecked()))           # still where it was while asked
+        return allow[0]
+    sw.set_guard(guard)
+    sw.toggled.connect(moved.append)
+    sw.toggle()
+    assert seen == [(True, False)] and moved == [] and not sw.isChecked()
+    allow[0] = True
+    QTest.mouseClick(sw, Qt.LeftButton)
+    assert moved == [True] and sw.isChecked()
+    sw.setChecked(False)                            # set from code: not asked
+    assert len(seen) == 2 and moved == [True, False]
+    host.close()
+
+
+def test_a_guarded_segment_asks_before_it_moves(qapp):
+    host = _host(qapp)
+    seg = tk.Segmented(["Xlib", "xdotool"], 0, parent=host)
+    seg.show()
+    seen, picked, allow = [], [], [False]
+
+    def guard(index):
+        seen.append((index, seg.currentIndex()))
+        return allow[0]
+    seg.set_guard(guard)
+    seg.index_changed.connect(picked.append)
+    seg.keys()[1].click()
+    assert seen == [(1, 0)] and picked == [] and seg.currentIndex() == 0
+    assert seg.keys()[0].is_on() and not seg.keys()[1].is_on()
+    allow[0] = True
+    seg.keys()[1].click()
+    assert picked == [1] and seg.currentIndex() == 1
+    seg.setCurrentIndex(0)                          # set from code: not asked
+    assert len(seen) == 2
+    host.close()

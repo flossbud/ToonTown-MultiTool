@@ -445,9 +445,92 @@ def _child(out: str) -> int:
         b.put("three keys", three, width=460)
         shoot(b, "logs-sites-games", is_dark)
 
+    def popup_board(is_dark: bool) -> None:
+        """The popup card, a list row's number and edit panel, an editor's fields."""
+        from PySide6.QtCore import QSize
+        P = tk.popup
+        tk.FocusRing.pointer_used()
+        b = Board(1000, 400, is_dark, paper=True)
+        b.heading("number key (34): three, the hidden look")
+        for n in (1, 2, 3):
+            b.put(str(n), tk.NumKey(n, is_dark=is_dark))
+        hid = tk.NumKey(4, is_dark=is_dark)
+        hid.set_hidden(True)
+        b.put("hidden", hid)
+        green = tk.NumKey(5, T.KEYSET[3], is_dark=is_dark)
+        b.put("another accent", green)
+        b.heading("editor field (38): empty, typed, refused, with an icon key")
+        b.put("empty", tk.Field("Username", size="editor", is_dark=is_dark), width=200)
+        typed = tk.Field("Username", size="editor", is_dark=is_dark)
+        typed.setText("flossbud27")
+        b.put("typed", typed, width=200)
+        bad = tk.Field("Toon name", size="editor", is_dark=is_dark)
+        bad.setText("???")
+        bad.set_bad(True)
+        b.put("refused", bad, width=200)
+        pw = tk.Field("Password", size="editor", is_dark=is_dark)
+        pw.setText("hunter2")
+        pw.setEchoMode(pw.EchoMode.Password)
+        pw.set_trailing("eye", "Show password")
+        b.put("icon key", pw, width=200)
+        b.heading("edit panel: body, dashed rule, foot text and keys")
+        panel = tk.EditPanel(is_dark=is_dark)
+        form = QWidget()
+        one = tk.Field("Label", size="editor", parent=form, is_dark=is_dark)
+        one.setText("Hector Pepperoni")
+        two = tk.Field("Username", size="editor", parent=form, is_dark=is_dark)
+        two.setText("flossbud27")
+        one.setGeometry(0, 0, 210, 38)
+        two.setGeometry(222, 0, 210, 38)
+        form.setMinimumHeight(38)
+        form.sizeHint = lambda: QSize(432, 38)
+        panel.set_body(form)
+        panel.set_foot_text("Passwords are kept in your system keyring, never in the settings file.")
+        panel.add_foot_widget(tk.SoftKey("Cancel", display=True, is_dark=is_dark))
+        panel.add_foot_widget(tk.SoftKey("Done", "primary", display=True, is_dark=is_dark))
+        b.put("open", panel, width=476, height=panel.height_for(476))
+        panel.open()
+        shoot(b, "number-field-panel", is_dark)
+        b = Board(1000, 760, is_dark)
+        b.heading("popup card (460): the warning, a failure with its message, a field")
+        warn = tk.PopupCard(
+            "Enable Keep-Alive?",
+            [P.text("Keep-Alive sends key presses to your toon windows while you are not playing."),
+             P.risk("Toontown Rewritten and Corporate Clash both prohibit automation tools "
+                    "like this."),
+             P.fine("ToonTown MultiTool is provided as-is.")],
+            [tk.PopupKey("Cancel", "", default=True),
+             tk.PopupKey("Enable Keep-Alive", "ok", "warn")], tone="danger", is_dark=is_dark)
+        b.put("danger plate", warn, width=460, height=warn.height_for(460))
+        fail = tk.PopupCard(
+            "Toontown Rewritten login failed",
+            [P.text("Account 1 couldn’t sign in."),
+             P.message("No password is saved for flossbud27."),
+             P.fine("2 more accounts failed the same way.")],
+            [tk.PopupKey("Edit sign-in", "edit"),
+             tk.PopupKey("OK", "ok", "primary", default=True)], is_dark=is_dark)
+        b.put("message box", fail, width=460, height=fail.height_for(460))
+        b.newline()
+        code = tk.Field("Code", size="editor", is_dark=is_dark)
+        guard = tk.PopupCard(
+            "Enter your ToonGuard code",
+            [P.text("Hector Pepperoni needs the code from your authenticator to sign in."), code],
+            [tk.PopupKey("Cancel", ""), tk.PopupKey("Sign in", "ok", "primary", default=True)],
+            is_dark=is_dark)
+        b.put("a field in the body", guard, width=460, height=guard.height_for(460))
+        danger = tk.PopupCard(
+            "Clear stored credentials?",
+            [P.text("This deletes every saved password from your system keyring."),
+             P.fine("It can’t be undone.")],
+            [tk.PopupKey("Cancel", "", default=True),
+             tk.PopupKey("Clear credentials", "ok", "danger")], is_dark=is_dark)
+        b.put("danger key", danger, width=460, height=danger.height_for(460))
+        shoot(b, "popup-card", is_dark)
+
     for dark in (False, True):
         keys_board(dark)
         logs_board(dark)
+        popup_board(dark)
         controls_board(dark)
         rows_board(dark)
         plates_board(dark)
