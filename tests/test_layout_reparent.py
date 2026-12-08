@@ -1,9 +1,10 @@
-"""Regression test for the multitoon-full-ui shared-widget reparenting bug.
+"""The classic Multitoon tab's shared widgets, toon-data fetches and
+keep-alive refresh.
 
-The Compact and Full layouts both consume the same per-slot widget instances
-(portrait, name label, enable button, etc.). When set_layout_mode swaps between
-them, each layout's populate() must re-add the widgets so they end up parented
-under the visible layout. If populate is broken, Full UI renders empty.
+Since c3304373 (pinwheel as the single Multitoon UI) the tab shows one
+layout at every size: set_layout_mode is a no-op and the pinwheel
+(_compact) owns the shared per-slot widgets. The tests of the compact /
+full swap and of the old compact looks went with it.
 
 Run via pytest with QT_QPA_PLATFORM=offscreen (set in fixture if needed)."""
 
@@ -101,61 +102,6 @@ def test_compact_owns_shared_widgets_at_startup(tab):
             f"slot {i} toon_button should be under _compact"
         )
         assert _is_descendant_of(tab.set_selectors[i], tab._compact)
-
-
-def test_swap_to_full_reparents_shared_widgets(tab):
-    tab.set_layout_mode("full")
-    assert tab._mode == "full"
-
-    # Per-slot widgets should now live under _full._content (the inner
-    # widget tree of the QGraphicsView wrapper). Qt's parent chain ends
-    # at _content because it lives inside a QGraphicsProxyWidget — the
-    # proxy boundary is opaque to widget.parent(). The wrapper still
-    # logically owns the cards; we just walk to the right ownership root.
-    full_content = tab._full._content
-    for i in range(4):
-        assert _is_descendant_of(tab.toon_buttons[i], full_content), (
-            f"slot {i} toon_button should be under _full._content after swap"
-        )
-        assert _is_descendant_of(tab.slot_badges[i], full_content)
-
-
-def test_config_label_reparented_to_full(tab):
-    """Config label must be a descendant of _full._content in full mode."""
-    tab.set_layout_mode("full")
-    full_content = tab._full._content
-    assert _is_descendant_of(tab.config_label, full_content), (
-        "config_label should be under _full._content in full mode"
-    )
-    assert not _is_descendant_of(tab.config_label, tab._compact), (
-        "config_label should NOT be under _compact in full mode"
-    )
-
-    tab.set_layout_mode("compact")
-    assert _is_descendant_of(tab.config_label, tab._compact), (
-        "config_label should be under _compact after swap back"
-    )
-
-
-def test_swap_back_to_compact_reparents_again(tab):
-    # In compact mode, service_status_bar lives under compact
-    assert _is_descendant_of(tab.service_status_bar, tab._compact)
-
-    tab.set_layout_mode("full")
-    # In full mode, service_status_bar moves into _full._content (the
-    # inner widget tree behind the QGraphicsView wrapper).
-    full_content = tab._full._content
-    assert _is_descendant_of(tab.service_status_bar, full_content)
-
-    tab.set_layout_mode("compact")
-    assert tab._mode == "compact"
-
-    # Back in compact: service_status_bar is under compact again
-    assert _is_descendant_of(tab.service_status_bar, tab._compact)
-    assert not _is_descendant_of(tab.service_status_bar, full_content)
-
-    for i in range(4):
-        assert _is_descendant_of(tab.toon_buttons[i], tab._compact)
 
 
 def test_prewarm_full_layout_restores_compact_ownership(qapp, tab):
@@ -272,225 +218,33 @@ def test_set_layout_mode_idempotent(tab):
     assert _is_descendant_of(tab.service_status_bar, tab._compact)
 
 
-def test_set_layout_mode_flips_mode_before_setCurrentWidget(tab):
-    """Regression: _mode must be flipped BEFORE setCurrentWidget so Qt's resize
-    cascade during the swap routes through the new mode's gates."""
-    captured = []
-    orig = tab._stack.setCurrentWidget
+def test_toggle_keep_alive_sends_the_keep_alive_state(qapp, tab):
+    """Toggling keep-alive on a disabled-but-detected toon must re-run
+    apply_visual_state, which tells the window's session indicator the slot
+    is now in its keep_alive state.
 
-    def spy(target):
-        captured.append(tab._mode)
-        return orig(target)
-
-    tab._stack.setCurrentWidget = spy
-    try:
-        tab.set_layout_mode("full")
-        assert captured[-1] == "full", (
-            f"_mode should be 'full' when setCurrentWidget runs; got {captured[-1]}"
-        )
-
-        tab.set_layout_mode("compact")
-        assert captured[-1] == "compact", (
-            f"_mode should be 'compact' when setCurrentWidget runs; got {captured[-1]}"
-        )
-    finally:
-        tab._stack.setCurrentWidget = orig
-
-
-def test_full_to_compact_roundtrip_restores_shared_widget_sizes(tab):
-    """After Full -> Compact, shared widgets must be back to Compact's defaults
-    (selector 28px tall, ka_bar elastic, no leftover padding-right on name)."""
-    # Initial state: Compact defaults
-    assert tab.set_selectors[0].maximumHeight() == 28
-
-    tab.set_layout_mode("full")
-    # Full mode uses compact's same sizing (compact-clone refactor)
-    assert tab.set_selectors[0].maximumHeight() == 28
-
-    tab.set_layout_mode("compact")
-    # Compact must keep defaults
-    assert tab.set_selectors[0].maximumHeight() == 28, (
-        f"selector height should remain 28; got {tab.set_selectors[0].maximumHeight()}"
-    )
-    # ka_bar: maximumWidth should be unconstrained (16777215 is QWIDGETSIZE_MAX)
-    assert tab.ka_progress_bars[0].maximumWidth() >= 16777215, (
-        f"ka_bar width should be elastic after roundtrip; got max width {tab.ka_progress_bars[0].maximumWidth()}"
-    )
-    # name_label stylesheet should not contain accumulated padding stanzas
-    name_label, _ = tab.toon_labels[0]
-    sheet = name_label.styleSheet()
-    assert sheet.count("padding-right") <= 1, (
-        f"padding-right should not accumulate; sheet={sheet!r}"
-    )
-
-
-def test_compact_visual_state_does_not_apply_full_scaling(tab):
-    """Service/window updates in Compact must not let hidden Full cards resize shared widgets."""
-    assert tab._mode == "compact"
-    tab.window_manager.ttr_window_ids = ["fake-window-id"]
-    tab.input_service = object()
-    tab.service_running = True
-    tab.enabled_toons[0] = True
-
-    tab.apply_visual_state(0)
-
-    assert tab.toon_buttons[0].maximumHeight() == 32
-    assert tab.toon_buttons[0].maximumWidth() == 88
-    assert tab.chat_buttons[0].maximumHeight() == 32
-    assert tab.chat_buttons[0].maximumWidth() == 32
-    assert tab.keep_alive_buttons[0].maximumHeight() == 32
-    assert tab.keep_alive_buttons[0].maximumWidth() == 32
-    assert tab.ka_progress_bars[0].maximumHeight() == 7
-    assert tab.ka_progress_bars[0].maximumWidth() >= 16777215
-    assert tab.set_selectors[0].maximumHeight() == 28
-
-
-def test_stats_labels_keep_icons_in_full_mode(tab):
-    """Full should not alternate between icon stats and LAFF/JB text labels."""
-    tab.set_layout_mode("full")
-    tab.window_manager.ttr_window_ids = ["fake-window-id"]
-    tab._last_window_ids = ["fake-window-id"]
-    tab.toon_names[0] = "Mint"
-    tab.toon_laffs[0] = 16
-    tab.toon_max_laffs[0] = 16
-    tab.toon_beans[0] = 10306
-
-    tab._refresh_toon_stats_labels()
-
-    assert tab.laff_labels[0].text() == " 16/16"
-    assert tab.bean_labels[0].text() == " 10,306"
-    assert not tab.laff_labels[0].icon().isNull()
-    assert not tab.bean_labels[0].icon().isNull()
-
-
-def test_compact_startup_uses_original_widget_sizes(tab):
-    """Regression: at startup, shared widgets must keep Compact's expected
-    constraints. Compact sets the badge to 64x64 in Direction D design."""
-    badge = tab.slot_badges[0]
-    assert badge.minimumSize().width() == 64 and badge.minimumSize().height() == 64, (
-        f"badge min should be (64, 64); got {badge.minimumSize()}"
-    )
-    assert badge.maximumSize().width() == 64 and badge.maximumSize().height() == 64, (
-        f"badge max should be (64, 64); got {badge.maximumSize()}"
-    )
-    # ka_bar: SmoothProgressBar defaults are setFixedHeight(7) + setMinimumWidth(40)
-    ka_bar = tab.ka_progress_bars[0]
-    assert ka_bar.minimumWidth() == 40, (
-        f"ka_bar min width should be 40; got {ka_bar.minimumWidth()}"
-    )
-    assert ka_bar.maximumHeight() == 7, (
-        f"ka_bar should be fixed at 7px tall; got max height {ka_bar.maximumHeight()}"
-    )
-
-
-def test_full_layout_uses_full_surface_colors(tab):
-    """Full Multitoon card surfaces use bg_card and border_card from the theme."""
-    tab.set_layout_mode("full")
-    tab.refresh_theme()
-    c = tab._c()
-
-    card_sheet = tab._full._card_slots[0]["card"].styleSheet()
-    assert c["bg_card"] in card_sheet
-    assert c["border_card"] in card_sheet
-
-
-def test_compact_light_layout_uses_full_card_surface_colors(tab):
-    """Compact light mode: Direction D brand-stripe chrome uses bg_card as
-    the card background in both light and dark modes. Empty slots get a
-    dashed border using border_light."""
-    tab.settings_manager.set("theme", "light")
-    tab.set_layout_mode("compact")
-    tab.refresh_theme()
-    c = tab._c()
-
-    card_sheet = tab.toon_cards[0].styleSheet()
-    # Direction D always uses bg_card as the card background surface
-    assert c["bg_card"] in card_sheet, (
-        f"light card should use bg_card ({c['bg_card']}); got {card_sheet!r}"
-    )
-    # The old inner-card surface token must not appear (it's for ka_group insets)
-    assert c["bg_card_inner"] not in card_sheet, (
-        f"light card should not use bg_card_inner; got {card_sheet!r}"
-    )
-
-
-def test_compact_dark_layout_keeps_original_card_surface_colors(tab):
-    """Dark mode: Direction D brand-stripe chrome uses bg_card as the card
-    background. The old bg_card_inner token is for ka_group insets, not cards."""
-    tab.settings_manager.set("theme", "dark")
-    tab.set_layout_mode("compact")
-    tab.refresh_theme()
-    c = tab._c()
-
-    card_sheet = tab.toon_cards[0].styleSheet()
-    # Direction D always uses bg_card as the card background surface
-    assert c["bg_card"] in card_sheet, (
-        f"dark card should use bg_card ({c['bg_card']}); got {card_sheet!r}"
-    )
-    # The old bg_card_inner and border_muted tokens are for ka_group insets
-    assert c["bg_card_inner"] not in card_sheet, (
-        f"dark card should not use bg_card_inner; got {card_sheet!r}"
-    )
-
-
-def test_full_to_compact_roundtrip_restores_button_sizes(tab):
-    """After Full -> Compact, buttons must reset to Compact's creation defaults."""
-    tab.set_layout_mode("full")
-    # Full mode uses compact-clone sizing — same as compact
-    assert tab.toon_buttons[0].maximumHeight() == 32
-
-    tab.set_layout_mode("compact")
-
-    btn = tab.toon_buttons[0]
-    assert btn.maximumHeight() == 32, (
-        f"enable button height should be 32; got {btn.maximumHeight()}"
-    )
-    assert btn.maximumWidth() == 88, (
-        f"enable button width should be 88; got {btn.maximumWidth()}"
-    )
-
-    chat = tab.chat_buttons[0]
-    assert chat.maximumHeight() == 32, (
-        f"chat button height should be 32; got {chat.maximumHeight()}"
-    )
-    assert chat.maximumWidth() == 32, (
-        f"chat button width should be 32; got {chat.maximumWidth()}"
-    )
-
-    ka = tab.keep_alive_buttons[0]
-    assert ka.maximumHeight() == 32, (
-        f"KA button height should be 32; got {ka.maximumHeight()}"
-    )
-    assert ka.maximumWidth() == 32, (
-        f"KA button width should be 32; got {ka.maximumWidth()}"
-    )
-
-
-def test_toggle_keep_alive_refreshes_status_dot_to_orange_pulse(qapp, tab):
-    """Toggling keep-alive on a disabled-but-detected toon must flip the status
-    dot to the keep_alive state (orange + pulsing).
-
-    Regression: the widget-build refactor dropped apply_visual_state(index) from
-    toggle_keep_alive, so the dot stayed in its previous state after the toggle.
+    Regression: the widget-build refactor dropped apply_visual_state(index)
+    from toggle_keep_alive, so the state stayed as it was after the toggle.
+    (Before c3304373 the card's own status dot turned orange and pulsed;
+    the pinwheel's dot shows only a broadcasting toon, and the keep_alive
+    state goes to the window through dot_state_changed.)
     """
-    # Slot 0: window detected, toon disabled. Establish baseline state.
-    # The master Keep-Alive flag must be on for toggle_keep_alive to take effect
-    # (it now early-returns when the global setting is off).
+    # The master Keep-Alive flag must be on for toggle_keep_alive to take
+    # effect (it early-returns when the global setting is off).
     tab.settings_manager.set("keep_alive_enabled", True)
     tab.input_service = object()
     tab.window_manager.ttr_window_ids = ["fake-window-id"]
     tab.enabled_toons[0] = False
+    seen = []
+    tab.dot_state_changed.connect(lambda i, state: seen.append((i, state)))
     tab.apply_visual_state(0)
     qapp.processEvents()
+    assert seen[-1] == (0, "disabled"), seen
 
-    _, status_dot = tab.toon_labels[0]
-    assert not status_dot._pulsing, "baseline disabled dot should not pulse"
-
-    # Now flip keep-alive on. Dot should become keep_alive (orange + pulsing).
     tab.toggle_keep_alive(0)
     qapp.processEvents()
+    assert seen[-1] == (0, "keep_alive"), seen
 
-    assert status_dot._pulsing, "status dot should pulse when keep-alive is on"
-    assert status_dot._color.name() == "#ff9900", (
-        f"status dot should be orange (#ff9900) for keep_alive state; got {status_dot._color.name()}"
-    )
+    tab.toggle_keep_alive(0)
+    qapp.processEvents()
+    assert seen[-1] == (0, "disabled"), seen
