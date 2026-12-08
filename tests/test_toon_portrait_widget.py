@@ -197,13 +197,21 @@ def test_key_landing_after_set_dna_reads_the_cache(render_cache, last):
     assert v._pixmap is None and v._loading is False       # nothing on disk: slot circle
 
 
-def test_toon_portrait_widget_draws_circle_outline_when_set(qt_app, monkeypatch, tmp_path):
-    """The TTR portrait widget paints the circle outline when set.
+def _yellow_from_the_left(img, cy=32):
+    """Walk inward at the vertical centre; True at the first outline-yellow
+    pixel in the outer ten columns."""
+    for x in range(0, 10):
+        px = img.pixelColor(x, cy)
+        if px.red() > 200 and px.green() > 180 and px.blue() < 120:
+            return True
+    return False
 
-    Note: the widget hard-caps at 64x64 via setMaximumSize. Don't override.
-    With width=64, cx=cy=32, r=30, and outline thick (width=4, inset=2),
-    the outline ring is at radius 28..30 from center, so the leftmost
-    outline pixel is at x = cx - 30 = 2 (rect outer edge) through x = 4."""
+
+def test_a_saved_circle_outline_draws_no_second_ring(qt_app, monkeypatch, tmp_path):
+    """The portrait's circle outline was removed on purpose (d1344df6: the
+    pinwheel's accent ring already borders the portrait, and the outline
+    made a double ring). A value saved before then stays in the file and is
+    read by resolve_circle_outline, but nothing paints it."""
     monkeypatch.setenv("TTMT_CONFIG_DIR", str(tmp_path))
     from utils.rendition_poses import RenditionPoseFetcher
     RenditionPoseFetcher._instance = None
@@ -211,6 +219,7 @@ def test_toon_portrait_widget_draws_circle_outline_when_set(qt_app, monkeypatch,
         RenditionPoseFetcher, "request", lambda *a, **k: None
     )
     from tabs.multitoon._tab import ToonPortraitWidget
+    from utils.toon_customization_resolve import resolve_circle_outline
     from utils.toon_customizations_manager import ToonCustomizationsManager
 
     mgr = ToonCustomizationsManager()
@@ -220,27 +229,15 @@ def test_toon_portrait_widget_draws_circle_outline_when_set(qt_app, monkeypatch,
             "outline": {"color": "#ffd84a", "width": "thick"},
         },
     })
+    assert resolve_circle_outline(mgr.get("ttr", "Flossbud")) is not None   # still stored
     w = ToonPortraitWidget(1)
-    # Use the widget's actual size (64x64 - hard-capped).
     w.set_customizations_manager(mgr)
     w.set_game("ttr")
     w.set_toon_name("Flossbud")
-    pm = w.grab()
-    img = pm.toImage()
-    # Walk inward at vertical center looking for the FIRST YELLOW pixel.
-    # The widget background may paint solid pixels in the corners, so we
-    # filter for the outline color specifically rather than any opaque pixel.
-    cy = 32  # 64 / 2
-    found_yellow = False
-    for x in range(0, 10):
-        px = img.pixelColor(x, cy)
-        if px.red() > 200 and px.green() > 180 and px.blue() < 120:
-            found_yellow = True
-            break
-    assert found_yellow, (
-        f"never saw a yellow outline pixel walking inward from x=0..9 at y={cy}. "
-        f"sampled colors: {[img.pixelColor(x, cy).name() for x in range(0, 10)]}"
-    )
+    img = w.grab().toImage()
+    assert not _yellow_from_the_left(img), (
+        [img.pixelColor(x, 32).name() for x in range(0, 10)])
+    assert img.pixelColor(5, 32).name() == "#000000"      # the saved fill still paints
 
 
 def test_toon_portrait_invokes_silhouette_builders_when_set(qt_app, monkeypatch, tmp_path):
@@ -314,9 +311,9 @@ def test_toon_portrait_silhouette_cache_hits_on_unchanged_repaint(qt_app, monkey
     assert len(calls) == n  # cached
 
 
-def test_cc_portrait_draws_circle_outline_when_set(qt_app, monkeypatch, tmp_path):
-    """CC mode renders via paint_cc_badge. The badge function must accept
-    the new circle_outline kwarg and draw the ring on top."""
+def test_cc_portrait_draws_no_saved_circle_outline(qt_app, monkeypatch, tmp_path):
+    """CC mode paints through paint_cc_badge, which keeps an unused
+    circle_outline parameter; the widget no longer passes one."""
     monkeypatch.setenv("TTMT_CONFIG_DIR", str(tmp_path))
     from PySide6.QtGui import QColor
     from tabs.multitoon._tab import ToonPortraitWidget
@@ -330,24 +327,11 @@ def test_cc_portrait_draws_circle_outline_when_set(qt_app, monkeypatch, tmp_path
     w.set_customizations_manager(mgr)
     w.set_game("cc")
     w.set_toon_name("CCToon")
-    # CC mode requires _cc_mode + _cc_skin to engage the CC paint path.
     w._cc_mode = True
     w._cc_skin = QColor("#d9a04e")
-    pm = w.grab()
-    img = pm.toImage()
-    # Widget is 64x64 (hard-capped). Walk inward at vertical center
-    # looking for the FIRST YELLOW pixel.
-    cy = 32
-    found_yellow = False
-    for x in range(0, 10):
-        px = img.pixelColor(x, cy)
-        if px.red() > 200 and px.green() > 180 and px.blue() < 120:
-            found_yellow = True
-            break
-    assert found_yellow, (
-        f"never saw a yellow outline pixel walking inward at y={cy}. "
-        f"sampled: {[img.pixelColor(x, cy).name() for x in range(0, 10)]}"
-    )
+    img = w.grab().toImage()
+    assert not _yellow_from_the_left(img), (
+        [img.pixelColor(x, 32).name() for x in range(0, 10)])
 
 
 def test_cc_portrait_invokes_silhouette_builders_when_set(qt_app, monkeypatch, tmp_path):

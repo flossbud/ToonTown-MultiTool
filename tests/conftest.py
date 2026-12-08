@@ -2,6 +2,10 @@ import sys
 import os
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# Qt's offscreen platform unless the run asks for another. A file that makes
+# its QApplication without saying so otherwise aborts when it runs first on
+# a machine with no display (it only ever passed after a file that set it).
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtWidgets import QApplication
