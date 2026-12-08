@@ -22,7 +22,7 @@ KEYRING_WARNING_COPY = CredentialCopy(
     header="⚠  Credential Storage Unavailable",
     body=(
         "No system wallet service was detected. Your account usernames are saved,\n"
-        "but passwords will not be remembered between sessions - you'll need to\n"
+        "but passwords will not be remembered between sessions. You'll need to\n"
         "re-enter them each time you launch TTMT."
     ),
     strip="Passwords will not be remembered this session.",

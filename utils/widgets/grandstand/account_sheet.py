@@ -50,7 +50,7 @@ GAME_NAMES = {"ttr": "Toontown Rewritten", "cc": "Corporate Clash"}
 # Copy, verbatim from handoff §4.4 / §4.5 unless noted.
 CAPTION = "Live preview · launcher card"
 LABEL_FIELD = "Label (optional)"
-LABEL_PLACEHOLDER = "e.g. Gag grind alt"
+LABEL_PLACEHOLDER = "e.g. soundless alt"
 USERNAME_FIELD = "Username"
 PASSWORD_FIELD = "Password"
 FROW_FIELD = "Toon this account shows"

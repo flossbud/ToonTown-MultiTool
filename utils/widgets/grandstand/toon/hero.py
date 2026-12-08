@@ -179,8 +179,8 @@ class ToonHeroStage(HeroStage):
         if self._playing:
             n = self._playing
             return (f"{n} toon is" if n == 1 else f"{n} toons are") \
-                + " playing. Pick more below to launch alongside."
-        return super()._hint()
+                + " playing."
+        return "Choose one or more toons below."
 
     def face_h(self) -> int:
         return max(0, self.height() - LIP)

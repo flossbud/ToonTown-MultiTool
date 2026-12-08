@@ -111,7 +111,8 @@ def test_the_sheet_registers_its_look_and_is_a_toon_sheet(sheet):
     assert "appearance" in look.surfaces()
     assert isinstance(sheet, SheetFrame)
     assert sheet.page_.plate.text() == "Flossbud"
-    assert sheet.side.caption.text() == "ON THE LAUNCHER"
+    assert sheet.page_.description() == "Customize your Toon Card."
+    assert not hasattr(sheet.side, "caption")           # the card needs no label
 
 
 def test_a_visit_opens_with_nothing_to_undo(sheet):
@@ -288,8 +289,13 @@ def test_accent_game_or_custom(sheet):
     assert sheet.draft().accent is None
 
 
-def test_the_accent_row_says_where_the_accent_shows(sheet):
-    assert sheet.accent_row.description() == at.ACCENT_HELP
+def test_the_sections_are_titles_alone(sheet):
+    """The toon's accent is the Color row. Looks, Color and Pose carry no
+    helper line: the controls say what they are."""
+    assert sheet.accent_row.title() == "Color"
+    assert sheet.accent_seg.accessibleName() == "Color"
+    for row in (sheet.looks_row, sheet.accent_row, sheet.pose_row):
+        assert not row.description()
 
 
 # ── Pose and Framing ────────────────────────────────────────────────────

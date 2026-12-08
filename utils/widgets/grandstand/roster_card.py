@@ -79,8 +79,7 @@ FOOTER_PX = 11
 
 PENCIL_TOOLTIP = "Customize appearance"
 GEAR_TOOLTIP = "Account settings"
-PENCIL_NO_TOON_TOOLTIP = (
-    "Launch this account and play a toon once, then you can customize its look")
+PENCIL_NO_TOON_TOOLTIP = ""     # a dimmed pencil says nothing
 
 # How a pose sits in the art area. Renders are square, with the head near the
 # top. The square's side is the smaller of (art width x across) and (art

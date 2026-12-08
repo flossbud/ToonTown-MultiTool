@@ -98,7 +98,7 @@ def test_pages_carry_the_handoff_titles_and_descriptions(qapp, quiet):
     assert {k: (p.title(), p.description()) for k, p in s.pages().items()} == {
         key: (label, description) for key, label, description in st.TABS}
     assert s.pages()["features"].description() == \
-        "Extras that run while you play. All optional."
+        "Extras that run with TTMT. All optional."
 
 
 def test_tabs_switch_pages_and_report_once(qapp, quiet):
@@ -129,8 +129,8 @@ def test_features_rows_in_order_with_the_handoff_copy(qapp, quiet):
         "  Ghost cursors can use card controls", "Instant action", "Chat handling",
         "Hotkeys"]
     assert s.keep_alive_row().description() == (
-        "Presses a key on idle toons so they stay in the game. Against TTR and CC ToS, "
-        "so it is off by default. Use at your own risk.")
+        "Presses a key on idle toons so they don't automatically log off. Against TTR "
+        "and CC ToS, so it is off by default. Use at your own risk.")
     rows = {w.title(): w for w in s.features_page.rows.items() if isinstance(w, tk.Row)}
     assert rows["Click Sync"].description() == (
         "Mirrors your clicks to your other toons. Works when the windows have matching "

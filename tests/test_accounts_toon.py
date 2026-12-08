@@ -109,7 +109,7 @@ def test_a_rows_status_and_keys(stage):
     assert row["t5"].status() == ("Sign-in failed", "bad")
     assert row["t1"].status() == ("", "")
     assert not row["t4"].pencil.isEnabled()                  # no toon seen yet
-    assert row["t4"].pencil.toolTip() == "Play once to discover a toon"
+    assert row["t4"].pencil.toolTip() == ""                  # dimmed, and says nothing
     running = stage.sheet.row("c2")
     assert running.status() == ("Running", "run")
     assert not running.trash.isEnabled()
@@ -303,9 +303,9 @@ def test_the_toons_strip_shows_only_when_there_is_a_choice(stage):
     assert stage.calls("set_primary") == [("set_primary", "t1", "Sir Hopper")]
     sheet.open_account("t5")                                 # one toon: nothing to pick
     assert not stage.editor().shows_toons()
-    sheet.open_account("t4")                                 # none yet: the note
+    sheet.open_account("t4")                                 # none yet: no strip either
     editor = stage.editor()
-    assert editor.picks == [] and editor._toons_note == m.NO_TOONS_NOTE
+    assert editor.picks == [] and not editor.shows_toons()
 
 
 def test_forget_password_asks_in_the_foot_first(stage):

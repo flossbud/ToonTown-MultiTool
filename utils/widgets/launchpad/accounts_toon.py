@@ -2,10 +2,10 @@
 sheet"; demo-ui.js RA() and demo-sheets.css .k-row / .k-edit / .a-*).
 
 One page per game behind the TTR / CC tabs: the game's name on the plate,
-"Toons launch top to bottom. Drag a row to change the order.", the count,
+"Select your Toons to play.", the count,
 then a row per account (grip, launch number, the toon's disc, name and
-username, status, then the gear, pencil and trash keys), "+ Add account"
-and the footnote. The gear opens the account's editor under its row: label,
+username, status, then the gear, pencil and trash keys) and "+ Add
+account". The gear opens the account's editor under its row: label,
 username, password with its eye, the account's toons, and a foot with the
 "Save password" switch and Done. Everything today's one-account page did
 lives in that editor (the B3 mapping note): the failed sign-in's words,
@@ -38,21 +38,19 @@ from utils.widgets.launchpad import accounts_model as m
 look.register("accounts")
 
 TITLE = "Accounts"
-PAGE_COPY = "Toons launch top to bottom. Drag a row to change the order."
-NOTE = "The pencil changes a toon’s backdrop and pose. The gear edits the sign-in."
+PAGE_COPY = "Select your Toons to play."
 EMPTY_TITLE = "No {game} accounts yet"
-EMPTY_BODY = "Add one to see its toons on the launcher."
 ADD_TEXT = "Add account"
 MOVE_KEYS_HINT = "Alt + Up or Alt + Down changes its place."
-FULL_TOOLTIP = f"{m.MAX_ACCOUNTS_PER_GAME} accounts is the most a game can hold"
+FULL_TOOLTIP = f"Maximum: {m.MAX_ACCOUNTS_PER_GAME} accounts"
 DROPPED_TOAST = "An account without a username was not added."
 NO_USERNAME = "no username yet"
 
-FOOT_SAVED = "Saved as you type. Passwords are kept in your system keyring."
+FOOT_SAVED = "Passwords are secured in your system keyring."
 FOOT_ONCE_LAUNCH = "The password is used for this launch and not saved."
 FOOT_ONCE = "The password is not saved. You will be asked for it at launch."
 FOOT_NO_KEYRING = m.KEYRING_UNAVAILABLE
-FOOT_SAVED_LAUNCH = "The password is kept in your system keyring."
+FOOT_SAVED_LAUNCH = "The password is secured in your system keyring."
 LAUNCH_PROMPT = "Enter the password to launch {name}."
 NEW_ACCOUNT = "New account"
 SAVE_PASSWORD = "Save password"
@@ -63,7 +61,7 @@ FORGET_ASK = "Forget the saved password?"
 REMOVE_TITLE = "Remove this account?"
 REMOVE_BODY = m.REMOVE_DETAIL
 TOONS_LABEL = "Toons"
-TOONS_HELP = "Click a toon to show it on this account’s card."
+TOONS_HELP = "Set this account's Primary Toon."
 
 GAME_LOGO = {"ttr": "ttr.png", "cc": "cc.png"}
 ACCENT = "#0070f0"                  # --k: the numbers and the editor
@@ -224,8 +222,7 @@ class AccountRow(tk.ToonWidget):
         name = self.title()
         has_toon = account.primary is not None
         self.pencil.setEnabled(has_toon)
-        self.pencil.setToolTip("Change backdrop and pose" if has_toon
-                               else "Play once to discover a toon")
+        self.pencil.setToolTip("Change backdrop and pose" if has_toon else "")
         self.trash.setEnabled(not account.running)
         self.trash.setToolTip("Stop the game before removing" if account.running
                               else "Remove account")
@@ -647,7 +644,7 @@ class _EmptyBlock(tk.ToonWidget):
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
 
     def height_for(self, _width: int) -> int:
-        return RULE + EMPTY_PAD[0] + 23 + 3 + 17 + EMPTY_PAD[1]
+        return RULE + EMPTY_PAD[0] + 23 + EMPTY_PAD[1]
 
     def sizeHint(self) -> QSize:                       # noqa: N802
         return QSize(480, self.height_for(0))
@@ -661,8 +658,6 @@ class _EmptyBlock(tk.ToonWidget):
         name = m.GAME_NAMES.get(self.game, self.game)
         tk.paint.text_line(p, QRectF(0, y, w, 23), EMPTY_TITLE.format(game=name),
                            tk.fonts.display(18, 600), t.tx, Qt.AlignCenter)
-        tk.paint.text_line(p, QRectF(0, y + 26, w, 17), EMPTY_BODY, tk.fonts.ui(12.5),
-                           t.tx2, Qt.AlignCenter)
         p.end()
 
 
@@ -682,8 +677,8 @@ class _Gap(QWidget):
 
 
 class AccountList(tk.RowStack):
-    """A game's rows, the open editor under its row, "+ Add account" and the
-    footnote (or the empty block), on the kit's RowStack: its drag (the row
+    """A game's rows, the open editor under its row, "+ Add account" (or
+    the empty block), on the kit's RowStack: its drag (the row
     follows the pointer, the others make room; the same drag as Keysets'
     and, sideways, the launcher's cards), its rowNew / rowOut."""
 
@@ -698,7 +693,6 @@ class AccountList(tk.RowStack):
         self.empty = _EmptyBlock(game, self, is_dark=is_dark)
         self.add_key = tk.AddKey(ADD_TEXT, height=ADD_H, parent=self)
         self.add_key.setAccessibleName("Add account")
-        self.note = tk.Note(NOTE, rule=True, parent=self)
         self._above_add = _Gap(ADD_TOP)
         self._below_add = _Gap(ADD_BOTTOM)
         self.set_draggable(lambda: list(self.rows), lambda _row: True, self._on_row_drop,
@@ -735,7 +729,7 @@ class AccountList(tk.RowStack):
             items.append(row)
             if row is self.panel_row and self.panel is not None:
                 items.append(self.panel)
-        items += [self._above_add, self.add_key, self._below_add, self.note]
+        items += [self._above_add, self.add_key, self._below_add]
         self.empty.setVisible(not self.rows)
         if self.panel is not None and self.panel not in items:
             self.panel.hide()                  # its row went (a dropped draft)
@@ -1146,7 +1140,7 @@ class ToonAccountsSheet(tk.SheetFrame):
             return
         looks = {t.name: self._backend.look_entry(info.game, t.name) for t in toons}
         primary = info.primary
-        note = TOONS_HELP if toons else m.NO_TOONS_NOTE
+        note = TOONS_HELP if toons else ""       # no toons yet: no strip
         editor.set_toons(toons, primary.name if primary is not None else None, looks, note,
                          self._on_pick_toon)
 

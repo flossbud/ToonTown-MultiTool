@@ -1,7 +1,7 @@
 """Page: a white paper page with a 6 px lip, a tilted plate, a description
 and rows that scroll.
 
-    page = Page("Features", "Extras that run while you play. All optional.")
+    page = Page("Features", "Extras that run with TTMT. All optional.")
     page.add(Row(...)); page.add(SubRows()); page.add(Note(...))
     page.play_in()          plate pops, description fades up, rows slide in
 
