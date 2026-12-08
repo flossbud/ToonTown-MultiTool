@@ -402,3 +402,37 @@ def test_a_question_the_app_raises_waits_for_the_open_popup(qapp, win):
     assert order == ["at once", "after"]
     popups.when_free(QWidget(), lambda: order.append("no host"))
     assert order[-1] == "no host"
+
+
+def test_a_real_click_on_a_guarded_switch_asks_on_the_card(qapp, win):
+    """End to end: the click opens the card from inside the switch's own
+    mouse release, the card's key is clicked with the mouse, and only then
+    does the switch move."""
+    from PySide6.QtTest import QTest
+    sw = tk.Switch(False, parent=win)
+    sw.move(20, 20)
+    sw.resize(sw.sizeHint())
+    sw.show()
+    sw.set_guard(lambda on: (not on) or popups.ask_keep_alive(win))
+    moved = []
+    sw.toggled.connect(moved.append)
+
+    def click(value):
+        def go():
+            card = win.toon_popup_host.current()
+            try:
+                assert card is not None and not sw.isChecked() and moved == []
+                QTest.mouseClick(card.key(value), Qt.LeftButton)
+            except BaseException as e:  # noqa: BLE001
+                win.errors.append(e)
+                win.toon_popup_host.abort()
+        QTimer.singleShot(0, go)
+
+    click("")
+    QTest.mouseClick(sw, Qt.LeftButton)
+    assert moved == [] and not sw.isChecked() and not win.toon_popup_host.is_open()
+    click("ok")
+    QTest.mouseClick(sw, Qt.LeftButton)
+    assert moved == [True] and sw.isChecked()
+    QTest.mouseClick(sw, Qt.LeftButton)                 # off: no question
+    assert moved == [True, False]
