@@ -728,6 +728,19 @@ def hold_report(mode, r):
                      f"{sum(1 for e in game if not e[3])} native "
                      f"(driver: {sum(1 for m in marks if m[1] == 'press')} presses, "
                      f"{len(real_up)} releases)")
+        # each real release should reach the game once, within 100 ms; any
+        # other release there arrived while the key was held: a stutter
+        game_ups = [e for e in game if e[1] == "release"]
+        matched, once = set(), 0
+        for m, n in real_up:
+            kc = kc_by_name.get(n)
+            hits = [i for i, e in enumerate(game_ups)
+                    if e[2] == kc and 0 <= e[0] - m < 100e6]
+            matched.update(hits)
+            once += (len(hits) == 1)
+        lines.append(f"    {once} of {len(real_up)} real releases reached the game exactly "
+                     f"once; {len(game_ups) - len(matched)} releases reached it while the "
+                     f"key was held (stutters)")
         # per two-key sequence: what reached the queue and the game for the first key
         lines.append("  two keys held (first key held, second pressed over it, released):")
         seq_starts = [i for i, m in enumerate(marks)
