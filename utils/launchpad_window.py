@@ -294,6 +294,7 @@ class LaunchpadWindow(QMainWindow):
         # tk.popup.host_for() finds this host from any widget inside.
         from utils.toonkit import PopupHost, art
         from utils.widgets.launchpad import popups  # noqa: F401  (registers "popups")
+        from utils.widgets.launchpad import keysets_toon  # noqa: F401  (registers "keysets")
         self.toon_popup_host = PopupHost(self.container, is_dark=self._is_dark())
         self.toon_popup_host.set_heads(lambda: art.own_heads(self.settings_manager))
 
@@ -882,9 +883,9 @@ class LaunchpadWindow(QMainWindow):
 
     def _build_sheet(self, name: str) -> QWidget:
         if name == SHEET_KEYSETS:
-            from utils.widgets.launchpad.keysets_sheet import KeysetsSheet
-            return KeysetsSheet(self.keymap_manager, self.settings_manager,
-                                game=self._launcher_game(), is_dark=self._is_dark())
+            from utils.widgets.launchpad.keysets_toon import ToonKeysetsSheet
+            return ToonKeysetsSheet(self.keymap_manager, self.settings_manager,
+                                    game=self._launcher_game(), is_dark=self._is_dark())
         placeholder = _SheetPlaceholder(SHEET_TITLES[name][0])
         placeholder.apply_theme(self._is_dark())
         return placeholder
@@ -931,6 +932,9 @@ class LaunchpadWindow(QMainWindow):
         content = self._sheet_content(name)
         if self._is_toon_sheet(content):
             self.sheet_host.close()             # one sheet at a time
+            if name == SHEET_KEYSETS and self.open_sheet_name() != name:
+                content.set_game(self._launcher_game())     # the game the launcher shows
+                content.refresh_art()
             self.toon_sheet_host.open(content)
             return
         # The slide-over takes its place; the focus goes with it.

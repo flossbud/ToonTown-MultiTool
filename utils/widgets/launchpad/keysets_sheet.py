@@ -25,7 +25,7 @@ from __future__ import annotations
 import weakref
 from typing import Callable
 
-from PySide6.QtCore import QPoint, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QPoint, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
     QFrame, QGridLayout, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget,
@@ -40,48 +40,25 @@ from utils.strips import tokens as strip_tokens
 from utils.strips.paint import paint_number_block
 from utils.theme_manager import get_theme_colors, is_dark_palette
 from utils.widgets.keysets.game_meta import GAME_META
-from utils.widgets.keysets.movement_key_field import DISPLAY_NAMES, MovementKeyField
+from utils.widgets.keysets.movement_key_field import MovementKeyField
 from utils.widgets.keysets.palette import conflict_banner_css, field_value
 from utils.widgets.keysets.rules import CONFLICT_TEXT as _CONFLICT_TEXT
-from utils.widgets.keysets import detect
+from utils.widgets.keysets import detect  # noqa: F401  (the model calls it; tests reach it here)
+from utils.widgets.launchpad import keysets_model as model
+from utils.widgets.launchpad.keysets_model import (  # noqa: F401  (this module's names)
+    FOOTER, GAMES, ROW_CAPS, SUB, TITLE, cap_text,
+)
 from utils.widgets.launchpad.material import (
     AddRow, GroupCard, IconButton, ROW_MIN_H, ROW_RADIUS, SecondaryButton,
     SheetSegmented, footer_label, note_label, qcolor, sheet_palette, sheet_stack,
 )
 
 IDENTITY = "#DAA520"
-TITLE = "Keysets"
-SUB = "Numbered movement-key layouts. Each toon picks one from its strip."
-FOOTER = ("Bindings can also be changed from any strip: right-click a keyset "
-          "number, then Edit keyset.")
-ROW_CAPS = ("forward", "left", "reverse", "right", "jump")
 NUMBER = 28
-GAMES = ("ttr", "cc")
 MONO_QSS = '"JetBrains Mono", Consolas, Menlo, "DejaVu Sans Mono", monospace'
 WARN_DARK, WARN_LIGHT = "#ffcc99", "#b45309"
 
-_SHORT = {
-    "Up": "↑", "Down": "↓", "Left": "←", "Right": "→",
-    "space": "Space", "Escape": "Esc", "Delete": "Del", "Return": "Enter",
-    "Control_L": "Ctrl", "Control_R": "R Ctrl", "Shift_L": "Shift",
-    "Shift_R": "R Shift", "Alt_L": "Alt", "Alt_R": "R Alt", "BackSpace": "Bksp",
-    "Prior": "PgUp", "Next": "PgDn",
-}
-
-
-def cap_text(key: str | None) -> str:
-    """Short keycap label for a stored key name."""
-    if not key:
-        return "–"
-    if key in _SHORT:
-        return _SHORT[key]
-    if len(key) == 1:
-        return key.upper()
-    return DISPLAY_NAMES.get(key, key)
-
-
-def _action_label(action: str) -> str:
-    return logical_actions.ACTION_LABELS.get(action, action.replace("_", " ").title())
+_action_label = model.action_label
 
 
 def _cap_colors(is_dark: bool, conflict: bool = False, warn: bool = False,
@@ -586,45 +563,23 @@ class KeysetsSheet(QWidget):
         sets = self._km.get_sets(game)
         ids = [s.get("id") for s in sets]
         self._expanded &= set(ids)
-        visible = sum(1 for s in sets if s.get("hidden") is not True)
-        hidden = len(sets) - visible
-        line = f"{visible} shown on strips"
-        if hidden:
-            line += f" · {hidden} hidden"
-        line += f" · {len(sets)} of {self._km.MAX_SETS_PER_GAME} used"
-        self.count_label.setText(line)
+        self.count_label.setText(model.count_line(sets, self._km.MAX_SETS_PER_GAME))
         self.add_button.setEnabled(len(sets) < self._km.MAX_SETS_PER_GAME)
-
-        cross = self._km.cross_set_conflicts(game)
-        try:
-            locked0 = bool(self._default_locked(game))
-        except Exception:
-            locked0 = False
+        views = model.views(self._km, game, self._default_locked)
 
         for row in self._rows:
             self._rows_layout.removeWidget(row)
             row.hide()
             row.deleteLater()
         self._rows = []
-        for i, s in enumerate(sets):
-            _, pairs = self._km.has_conflicts(game, i)
-            conflicts = {s.get(a) for pair in pairs for a in pair if s.get(a)}
-            warn, notes = set(), []
-            for a_i, a_act, b_i, b_act, key in cross:
-                if i not in (a_i, b_i):
-                    continue
-                here, other_i, other_act = ((a_act, b_i, b_act) if a_i == i
-                                            else (b_act, a_i, a_act))
-                warn.add(key)
-                notes.append(f"{cap_text(key)} is {_action_label(here)} here and "
-                             f"{_action_label(other_act)} in keyset {other_i + 1}.")
-            is_hidden = s.get("hidden") is True
+        for v in views:
+            s, i = v.keys, v.index
             row = KeysetRow(
-                set_id=s["id"], number=i + 1, game=game, keys=s, hidden=is_hidden,
-                can_hide=is_hidden or visible > 1, can_delete=i > 0, can_drag=i > 0,
-                expanded=s["id"] in self._expanded, locked=locked0 and i == 0,
-                conflicts=conflicts, warn_values=warn, cross_notes=notes,
-                can_detect=i == 0,
+                set_id=v.id, number=v.number, game=game, keys=v.keys, hidden=v.hidden,
+                can_hide=v.can_hide, can_delete=v.can_delete, can_drag=v.can_drag,
+                expanded=v.id in self._expanded, locked=v.locked,
+                conflicts=v.conflicts, warn_values=v.warn, cross_notes=v.notes,
+                can_detect=v.can_detect,
                 detect_note=(self._detect_note[1] if i == 0 and self._detect_note
                              and self._detect_note[0] == game else ""),
                 is_dark=self._is_dark, parent=self.rows_box)
@@ -667,16 +622,7 @@ class KeysetsSheet(QWidget):
         """Same call as the Settings Keysets page; the refresh that follows
         re-reads the lock rule, so a newly found settings file locks keyset 1."""
         game = self._game
-        try:
-            updates = detect.detect_settings_for_game(game, self._km, self._sm)
-        except Exception as e:
-            print(f"[Keysets] detect failed: {type(e).__name__}: {e}")
-            updates = 0
-        short = GAME_META[game].short
-        if updates:
-            text = f"Updated {updates} key{'s' if updates != 1 else ''} from {short}'s settings."
-        else:
-            text = f"No changes found in {short}'s settings."
+        text = model.detect(self._km, self._sm, game, GAME_META[game].short)
         self._detect_note = (game, text)
         self.refresh()
 
@@ -698,8 +644,8 @@ class KeysetsSheet(QWidget):
         if self._drag is None:
             return -1
         others = [r for r in self._rows if r.set_id != self._drag["id"]]
-        pos = sum(1 for r in others if r.geometry().center().y() < y)
-        return max(1, min(pos, len(self._rows) - 1))
+        return model.drop_index([r.geometry().center().y() for r in others], y,
+                                len(self._rows))
 
     def _drag_move(self, global_pos: QPoint) -> None:
         if self._drag is None:
