@@ -604,6 +604,7 @@ class Stage:
             self.remove_account(aid)
         for aid, *_rest in TTR_ACCOUNTS:
             self.tab.cred_manager.set_login_failed(aid, False)
+        self.tab._render_current_view("ttr")     # the cards read it at render time
         self.show_game("ttr")
         for game in ("ttr", "cc"):
             for aid, slot in self.tab._slots[game].items():
