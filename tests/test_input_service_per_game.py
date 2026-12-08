@@ -74,7 +74,8 @@ class TestResolveLogicalAction:
                                 windows=["ttr-1"])
         monkeypatch.setattr(GameRegistry.instance(), "get_game_for_window",
                             lambda wid: "ttr")
-        assert svc._resolve_logical_action("w") == "forward"
+        # TTR's default keyset is the arrow keys, as TTR ships (21cd5100).
+        assert svc._resolve_logical_action("Up") == "forward"
         assert svc._resolve_logical_action("space") == "jump"
         assert svc._resolve_logical_action("nonexistent") is None
 
@@ -111,15 +112,19 @@ class TestSendLogicalActionKm:
             sent.append((action, win, keysym, modifiers))
         return svc, km, sent
 
-    def test_press_w_with_ttr_fg_forwards_to_both_games(self, monkeypatch, tmp_path):
+    def test_each_toon_answers_only_its_own_sets_keys(self, monkeypatch, tmp_path):
+        """Strict per-toon routing (5aab61a): with TTR focused, TTR's
+        forward (Up, its arrow default) moves only the TTR toon, and CC's
+        forward (w) moves only the CC toon. No cross-game fallback."""
         svc, km, sent = self._setup_with_two_toons(monkeypatch, tmp_path,
                                                    toon0_game="ttr", toon1_game="cc",
                                                    fg_game="ttr")
         enabled = [True, True]
+        svc._send_logical_action_km("keydown", "Up", enabled, [0, 0])
+        assert {(s[0], s[1], s[2]) for s in sent} == {("keydown", "bg-0", "Up")}
+        sent.clear()
         svc._send_logical_action_km("keydown", "w", enabled, [0, 0])
-        sent_to = {(s[0], s[1], s[2]) for s in sent}
-        assert ("keydown", "bg-0", "w") in sent_to  # TTR Default forward=w
-        assert ("keydown", "bg-1", "w") in sent_to  # CC Default forward=w
+        assert {(s[0], s[1], s[2]) for s in sent} == {("keydown", "bg-1", "w")}
 
     def test_press_action_key_routes_per_toons_own_set(self, monkeypatch, tmp_path):
         """Strict per-toon: each background toon evaluates Shift_L against
@@ -141,16 +146,20 @@ class TestSendLogicalActionKm:
         svc._send_logical_action_km("keydown", "j", [True, True], [0, 0])
         assert sent == []
 
-    def test_press_w_with_ttr_fg_translates_for_bg_alt_set(self, monkeypatch, tmp_path):
+    def test_a_toon_on_another_set_gets_the_games_own_key(self, monkeypatch, tmp_path):
+        """A toon on a WASD set answers w and receives TTR's native forward
+        (outbound comes from set 0, the game's own binding); the toon on
+        the default arrows set does not answer w, and the other way round."""
         svc, km, sent = self._setup_with_two_toons(monkeypatch, tmp_path,
                                                    toon0_game="ttr", toon1_game="ttr",
                                                    fg_game="ttr")
-        km.add_set("ttr", name="Arrows")
-        km.update_set_key("ttr", 1, "forward", "Up")
+        km.add_set("ttr", name="WASD")
+        km.update_set_key("ttr", 1, "forward", "w")
         svc._send_logical_action_km("keydown", "w", [True, True], [0, 1])
-        sent_payload = {(s[1], s[2]) for s in sent}
-        assert ("bg-0", "w") in sent_payload
-        assert ("bg-1", "Up") in sent_payload
+        assert {(s[1], s[2]) for s in sent} == {("bg-1", "Up")}
+        sent.clear()
+        svc._send_logical_action_km("keydown", "Up", [True, True], [0, 1])
+        assert {(s[1], s[2]) for s in sent} == {("bg-0", "Up")}
 
     def test_chat_active_suppresses_movement(self, monkeypatch, tmp_path):
         svc, km, sent = self._setup_with_two_toons(monkeypatch, tmp_path,
@@ -163,8 +172,9 @@ class TestSendLogicalActionKm:
         svc, km, sent = self._setup_with_two_toons(monkeypatch, tmp_path,
                                                    toon0_game=None, toon1_game="ttr",
                                                    fg_game="ttr")
-        # Toon 0's window is unclassified; should still receive input as if TTR.
-        svc._send_logical_action_km("keydown", "w", [True, True], [0, 0])
+        # Toon 0's window is unclassified; should still receive input as if
+        # TTR (forward = Up under TTR's arrow default).
+        svc._send_logical_action_km("keydown", "Up", [True, True], [0, 0])
         sent_wids = {s[1] for s in sent}
         assert "bg-0" in sent_wids
         assert "bg-1" in sent_wids
