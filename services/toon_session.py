@@ -1215,10 +1215,11 @@ class ToonSession(QObject):
         cc_wids = [w for w in wids if self._toons[w].game == GAME_CC]
 
         def _run():
+            ttr_answer = None
             try:
                 if ttr_wids and ttr_on:
-                    result = get_toon_names_by_slot(len(ttr_wids), ttr_wids)
-                    self._ttr_data_ready.emit((gen, list(ttr_wids), result))
+                    ttr_answer = (gen, list(ttr_wids),
+                                  get_toon_names_by_slot(len(ttr_wids), ttr_wids))
                 if cc_wids and cc_on:
                     cc_api.get_toon_data_threaded(
                         len(cc_wids), cc_wids,
@@ -1227,7 +1228,13 @@ class ToonSession(QObject):
             except Exception as e:  # noqa: BLE001
                 print(f"[ToonSession] toon data fetch failed: {e}")
             finally:
+                # Out of flight BEFORE the answer is sent: once the GUI
+                # thread has applied it, a fetch asked for then (the next
+                # poll, a window that came up) must not be taken for this
+                # one and dropped.
                 self._fetch_inflight.discard(request_key)
+            if ttr_answer is not None:
+                self._ttr_data_ready.emit(ttr_answer)
 
         threading.Thread(target=_run, daemon=True).start()
 
