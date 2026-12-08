@@ -318,7 +318,6 @@ def test_a_header_button_opens_its_sheet_and_lights_up(window, qapp):
     assert window.header.open_sheet() == SHEET_KEYSETS
     assert window.toon_sheet_host.is_open()             # Keysets is in the toon look
     assert window.toon_sheet_host.isVisible()
-    assert not window.sheet_host.is_open()
 
 
 def test_settings_opens_in_the_toon_host_and_lights_up(window, qapp):
@@ -327,7 +326,6 @@ def test_settings_opens_in_the_toon_host_and_lights_up(window, qapp):
     assert window.open_sheet_name() == SHEET_SETTINGS
     assert window.header.open_sheet() == SHEET_SETTINGS
     assert window.toon_sheet_host.is_open() and window.toon_sheet_host.isVisible()
-    assert not window.sheet_host.is_open()
     window.header.buttons.buttons[SHEET_SETTINGS].click()   # the lit button closes it
     assert window.open_sheet_name() is None and window.header.open_sheet() is None
     assert not window.toon_sheet_host.is_open()
@@ -339,7 +337,7 @@ def test_pressing_the_lit_button_closes_its_sheet(window, qapp):
     button.click()
     assert window.open_sheet_name() is None
     assert window.header.open_sheet() is None
-    assert not window.sheet_host.is_open()
+    assert not window.toon_sheet_host.is_open()
 
 
 def test_pressing_another_button_swaps_sheets(window, qapp):
@@ -347,7 +345,7 @@ def test_pressing_another_button_swaps_sheets(window, qapp):
     window.header.buttons.buttons[SHEET_KEYSETS].click()
     assert window.open_sheet_name() == SHEET_KEYSETS
     assert window.header.open_sheet() == SHEET_KEYSETS
-    assert window.toon_sheet_host.is_open() and not window.sheet_host.is_open()
+    assert window.toon_sheet_host.is_open()
     window.header.buttons.buttons[SHEET_SETTINGS].click()   # toon to toon: same host
     assert window.open_sheet_name() == SHEET_SETTINGS
     assert window.toon_sheet_host.current() is window.settings_sheet
@@ -355,17 +353,17 @@ def test_pressing_another_button_swaps_sheets(window, qapp):
 
 def test_every_sheet_opens_in_the_toon_host_one_at_a_time(window, qapp):
     """Accounts, Keysets and Settings are all toon sheets: they share the
-    centred host, one at a time, and the old slide-over shows none of them."""
+    centred host, one at a time."""
     for name in (SHEET_ACCOUNTS, SHEET_SETTINGS, SHEET_ACCOUNTS, SHEET_KEYSETS):
         window.open_sheet(name)
-        assert window.toon_sheet_host.is_open() and not window.sheet_host.is_open()
+        assert window.toon_sheet_host.is_open()
         assert window.open_sheet_name() == name
         _settle(qapp)
         assert window.header.open_sheet() == name
     window.open_sheet(SHEET_SETTINGS)
     window.open_sheet(None)
     assert window.open_sheet_name() is None and window.header.open_sheet() is None
-    assert not window.sheet_host.is_open() and not window.toon_sheet_host.is_open()
+    assert not window.toon_sheet_host.is_open()
 
 
 def test_closing_from_the_sheet_itself_unlights_the_button(window, qapp):
@@ -414,16 +412,13 @@ def test_escape_closes_the_toon_sheet_and_focus_returns(window, qapp):
         assert qapp.focusWidget() is button
 
 
-def test_the_sheet_sits_under_the_header_over_the_launcher(window, qapp):
+def test_there_is_one_sheet_host_and_it_covers_the_window(window, qapp):
     window.open_sheet(SHEET_KEYSETS)
     _settle(qapp)
-    host = window.sheet_host.geometry()
-    assert host.top() >= window.header.geometry().bottom()
-    assert window.sheet_host.parent() is window.container
-    panel = window.sheet_host.panel
-    assert panel.width() == 664
-    assert panel.mapTo(window.container, panel.rect().topRight()).x() >= \
-        window.container.width() - 3
+    host = window.toon_sheet_host
+    assert host.parent() is window.container
+    assert host.geometry() == window.container.rect()
+    assert not hasattr(window, "sheet_host")            # the slide-over is gone
 
 
 def test_keysets_button_opens_the_real_keysets_sheet(window, qapp):
@@ -454,18 +449,21 @@ def test_keysets_sheet_opens_on_the_game_the_launcher_shows(window, qapp):
     assert window.toon_sheet_host.current().game() == "ttr"
 
 
-def test_a_registered_sheet_replaces_the_placeholder(window, qapp):
+def test_a_registered_sheet_replaces_the_one_that_is_open(window, qapp):
     from PySide6.QtWidgets import QWidget
+    from utils import toonkit as tk
     window.open_sheet(SHEET_ACCOUNTS)
-    placeholder = window.sheet_host.current_content()
-    real = QWidget()
-    real.TITLE, real.SUB, real.IDENTITY = "Accounts", "Sub line", "#0077ff"
+    before = window.toon_sheet_host.current()
+    real = tk.SheetFrame("Accounts")
     window.register_sheet(SHEET_ACCOUNTS, real)
-    assert window.sheet_host.current_content() is real      # swapped while open
-    assert window.sheet_host.current_content() is not placeholder
+    assert window.toon_sheet_host.current() is real         # swapped while open
+    assert before is not real
     assert window.header.open_sheet() == SHEET_ACCOUNTS
     with pytest.raises(ValueError):
-        window.register_sheet("nope", QWidget())
+        window.register_sheet("nope", tk.SheetFrame("Nope"))
+    with pytest.raises(TypeError):                          # only toon sheets
+        window.register_sheet(SHEET_KEYSETS, QWidget())
+    window.register_sheet(SHEET_ACCOUNTS, window.accounts_sheet)
 
 
 # ── Wiring ─────────────────────────────────────────────────────────────────
@@ -556,10 +554,10 @@ def test_a_theme_change_restyles_header_and_sheets(window, qapp):
     window.settings_manager.set("theme", "light")
     assert window._is_dark() is False
     assert window.header._dark is False
-    assert window.sheet_host._is_dark is False
+    assert window.toon_sheet_host._dark is False and window.settings_sheet._dark is False
     window.settings_manager.set("theme", "dark")
     assert window.header._dark is True
-    assert window.sheet_host._is_dark is True
+    assert window.toon_sheet_host._dark is True and window.settings_sheet._dark is True
 
 
 def test_the_logging_setting_reaches_the_router_live(window):
@@ -759,17 +757,6 @@ def test_settings_button_opens_the_real_settings_sheet(window, qapp):
     assert sheet.isVisible() and sheet.features_page.isVisible()
 
 
-def test_settings_tabs_do_not_touch_the_slide_over(window, qapp):
-    sheet = window.settings_sheet
-    header = window.sheet_host.panel.header
-    window.open_sheet(SHEET_KEYSETS)
-    before = (header.title_label.text(), header.sub_label.text())
-    sheet.set_tab("logs")
-    assert (header.title_label.text(), header.sub_label.text()) == before
-    assert window.open_sheet_name() == SHEET_KEYSETS
-    sheet.set_tab("features")
-
-
 def test_the_theme_reaches_the_toon_sheet_open_or_closed(window, qapp):
     sheet = window.settings_sheet
     window.settings_sheet.rows._on_theme_changed(1)       # light
@@ -844,14 +831,14 @@ def test_hotkey_registration_failures_reach_the_settings_rows(window, monkeypatc
 
 def test_the_sheet_follows_the_cards_rounded_corners(window):
     """The blue sheet is the window: rounded 16, square when maximized; the
-    slide sheet follows its bottom corners."""
+    sheet host follows its bottom corners."""
     from utils.widgets.window_chrome_style import RADIUS_NORMAL
-    host = window.sheet_host
+    host = window.toon_sheet_host
     assert window.container.corner_radius() == RADIUS_NORMAL
-    assert (host._inset, host._bottom_radius) == (0, RADIUS_NORMAL)
+    assert (host._inset, host._radius) == (0, RADIUS_NORMAL)
     window._apply_window_corner_state(True, force=True)      # maximized: square
     assert window.container.corner_radius() == 0
-    assert (host._inset, host._bottom_radius) == (0, 0)
+    assert (host._inset, host._radius) == (0, 0)
     window._apply_window_corner_state(False, force=True)
     assert window.container.corner_radius() == RADIUS_NORMAL
 

@@ -19,7 +19,7 @@ import sys
 from PySide6.QtCore import QEvent, QRect, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
-    QApplication, QLabel, QMainWindow, QVBoxLayout, QWidget,
+    QApplication, QMainWindow, QVBoxLayout, QWidget,
 )
 
 import utils.ttr_api as ttr_api
@@ -35,10 +35,9 @@ from utils.theme_manager import (
     SystemThemeWatcher, apply_theme, get_theme_colors, resolve_theme,
 )
 from utils.widgets.launchpad.header import (
-    HEADER_H, SHEET_ACCOUNTS, SHEET_BUTTONS, SHEET_KEYSETS, SHEET_SETTINGS,
+    SHEET_ACCOUNTS, SHEET_KEYSETS, SHEET_SETTINGS,
     LaunchpadHeader, next_open_sheet,
 )
-from utils.toonkit.tokens import NAV
 from utils.widgets.window_chrome_style import RADIUS_MAXIMIZED, RADIUS_NORMAL
 from utils.window_corner_state import corner_state_signature, should_skip_restyle
 from utils.settings_keys import (
@@ -55,13 +54,7 @@ _OPAQUE_MASK_CHROME = (
     sys.platform == "darwin" and os.environ.get("TTMT_OPAQUE_MASK_CHROME") == "1"
 )
 
-SHEET_TITLES = {
-    SHEET_ACCOUNTS: ("Accounts", "Saved logins and the toons seen on each."),
-    SHEET_KEYSETS: ("Keysets", "Numbered movement-key layouts. Each toon picks "
-                               "one from its strip."),
-    SHEET_SETTINGS: ("Settings", ""),
-}
-SHEET_IDENTITY = {name: NAV[name] for name, _label, _icon in SHEET_BUTTONS}
+SHEET_NAMES = (SHEET_ACCOUNTS, SHEET_KEYSETS, SHEET_SETTINGS)
 
 # The toon look's window (toon redesign handoff, "Window shell"): 852 x 830,
 # the area under the title band padded 0 16 22 on the sheet. The roster
@@ -97,26 +90,6 @@ def _quit_app() -> None:
     app = QApplication.instance()
     if app is not None:
         app.quit()
-
-
-class _SheetPlaceholder(QWidget):
-    """Stands in for a sheet whose content has not been mounted yet."""
-
-    def __init__(self, title: str, parent: QWidget | None = None):
-        super().__init__(parent)
-        self.setObjectName("sheet_placeholder")
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 18, 12, 18)
-        self._label = QLabel(f"{title} will appear here.", self)
-        self._label.setWordWrap(True)
-        layout.addWidget(self._label)
-        layout.addStretch(1)
-        self.apply_theme(True)
-
-    def apply_theme(self, is_dark: bool) -> None:
-        color = "#b0b0b0" if is_dark else "#555555"
-        self._label.setStyleSheet(
-            f"background: transparent; color: {color}; font-size: 13px;")
 
 
 class LaunchpadWindow(QMainWindow):
@@ -275,17 +248,9 @@ class LaunchpadWindow(QMainWindow):
         self.container.setLayout(root)
         self.setCentralWidget(self.container)
 
-        # Sheets slide over everything below the header.
-        from utils.widgets.launchpad.slide_sheet import SlideSheetHost
-        self.sheet_host = SlideSheetHost(self.container, top=HEADER_H,
-                                         is_dark=self._is_dark())
-        self.sheet_host.content_changed.connect(self._on_sheet_content_changed)
-        self.sheet_host.closed.connect(self._on_sheet_closed)
+        # Sheets open centred over the whole window, one at a time.
         self._sheets: dict[str, QWidget] = {}
         self._sheet_names: dict[int, str] = {}
-        # Sheets in the toon look open centred over the whole window, in
-        # their own host. The slide-over above stays for the sheets not yet
-        # converted; one sheet is open at a time across the two.
         from utils.toonkit import SheetHost
         self.toon_sheet_host = SheetHost(self.container, is_dark=self._is_dark())
         self.toon_sheet_host.opened.connect(self._on_toon_sheet_opened)
@@ -857,7 +822,6 @@ class LaunchpadWindow(QMainWindow):
             print("[Extras] appearance not opened: the chooser is up")
             self._return_to_account = None
             return
-        self.sheet_host.close()                 # one sheet at a time
         self.appearance_sheet.load(draft)
         self.toon_sheet_host.open(self.appearance_sheet)
 
@@ -894,13 +858,16 @@ class LaunchpadWindow(QMainWindow):
     def register_sheet(self, name: str, content: QWidget) -> None:
         """Mount ``content`` as the sheet behind the header button ``name``
         (one of SHEET_ACCOUNTS / SHEET_KEYSETS / SHEET_SETTINGS)."""
-        if name not in SHEET_TITLES:
+        from utils.toonkit import SheetFrame
+        if name not in SHEET_NAMES:
             raise ValueError(f"unknown sheet {name!r}")
+        if not isinstance(content, SheetFrame):
+            raise TypeError(f"the {name} sheet must be a toon sheet (tk.SheetFrame)")
         was_open = self.open_sheet_name() == name
         if content.parent() is None:
             # Owned by the window from the start (the host adopts it when it
             # is first opened), so it goes when the window goes.
-            content.setParent(self._host_for(content))
+            content.setParent(self.toon_sheet_host)
             content.hide()
         self._sheets[name] = content
         self._sheet_names = {id(widget): key for key, widget in self._sheets.items()}
@@ -917,41 +884,30 @@ class LaunchpadWindow(QMainWindow):
         return game if game in ("ttr", "cc") else "ttr"
 
     def _build_sheet(self, name: str) -> QWidget:
-        if name == SHEET_KEYSETS:
-            from utils.widgets.launchpad.keysets_toon import ToonKeysetsSheet
-            return ToonKeysetsSheet(self.keymap_manager, self.settings_manager,
-                                    game=self._launcher_game(), is_dark=self._is_dark())
-        placeholder = _SheetPlaceholder(SHEET_TITLES[name][0])
-        placeholder.apply_theme(self._is_dark())
-        return placeholder
+        """Keysets is built the first time it opens; Accounts and Settings
+        are built with the window (register_sheet)."""
+        if name != SHEET_KEYSETS:
+            raise LookupError(f"no {name} sheet was registered")
+        from utils.widgets.launchpad.keysets_toon import ToonKeysetsSheet
+        return ToonKeysetsSheet(self.keymap_manager, self.settings_manager,
+                                game=self._launcher_game(), is_dark=self._is_dark())
 
     def _sheet_content(self, name: str) -> QWidget:
         content = self._sheets.get(name)
         if content is None:
             content = self._build_sheet(name)
             if content.parent() is None:
-                content.setParent(self._host_for(content))
+                content.setParent(self.toon_sheet_host)
                 content.hide()
             self._sheets[name] = content
             self._sheet_names[id(content)] = name
         return content
 
-    def _is_toon_sheet(self, content) -> bool:
-        from utils.toonkit import SheetFrame
-        return isinstance(content, SheetFrame)
-
-    def _host_for(self, content) -> QWidget:
-        """The host a sheet opens in: the centred one for a sheet in the toon
-        look, the slide-over for the rest."""
-        return self.toon_sheet_host if self._is_toon_sheet(content) else self.sheet_host
-
     def open_sheet_name(self) -> str | None:
         """The sheet that is showing, or None."""
-        if self.toon_sheet_host.is_open():
-            return self._sheet_names.get(id(self.toon_sheet_host.current()))
-        if not self.sheet_host.is_open():
+        if not self.toon_sheet_host.is_open():
             return None
-        return self._sheet_names.get(id(self.sheet_host.current_content()))
+        return self._sheet_names.get(id(self.toon_sheet_host.current()))
 
     def open_sheet(self, name: str | None) -> None:
         """Show sheet ``name``; None closes whatever is open. No sheet opens
@@ -959,50 +915,21 @@ class LaunchpadWindow(QMainWindow):
         behind its tiles would be overwritten by Continue."""
         if name is None:
             self.toon_sheet_host.close()
-            self.sheet_host.close()
             return
         if self.extras.active():
             print(f"[Extras] sheet {name!r} not opened: the chooser is up")
             return
         content = self._sheet_content(name)
-        if self._is_toon_sheet(content):
-            self.sheet_host.close()             # one sheet at a time
-            if name == SHEET_KEYSETS and self.open_sheet_name() != name:
-                content.set_game(self._launcher_game())     # the game the launcher shows
-                content.refresh_art()
-            self.toon_sheet_host.open(content)
-            return
-        # The slide-over takes its place; the focus goes with it.
-        self.toon_sheet_host.close(restore_focus=False)
-        if name == SHEET_KEYSETS and self.open_sheet_name() != name \
-                and hasattr(content, "set_game"):
-            # Opens on the game the launcher is showing.
-            content.set_game(self._launcher_game())
-        title, sub = SHEET_TITLES[name]
-        sub_of = getattr(content, "sub", None)
-        title_of = getattr(content, "title", None)
-        self.sheet_host.open(
-            content,
-            getattr(content, "IDENTITY", SHEET_IDENTITY[name]),
-            title_of() if callable(title_of) else getattr(content, "TITLE", title),
-            sub_of() if callable(sub_of) else getattr(content, "SUB", sub))
-        attach = getattr(content, "attach_host", None)
-        if callable(attach):
-            # The sheet drives its own header and back button from here on.
-            attach(self.sheet_host)
-        else:
-            self.sheet_host.set_back(None)
+        if name == SHEET_KEYSETS and self.open_sheet_name() != name:
+            content.set_game(self._launcher_game())     # the game the launcher shows
+            content.refresh_art()
+        self.toon_sheet_host.open(content)
 
     def _on_sheet_button(self, name: str) -> None:
         target = next_open_sheet(self.open_sheet_name(), name)
         if target == SHEET_ACCOUNTS and hasattr(self, "accounts_sheet"):
             self.accounts_sheet.show_list()     # the button opens the list
         self.open_sheet(target)
-
-    def _on_sheet_content_changed(self, content) -> None:
-        # The lit button is the one whose sheet is open.
-        self.header.set_open_sheet(
-            self._sheet_names.get(id(content)) if content is not None else None)
 
     def _on_toon_sheet_opened(self, frame) -> None:
         self.header.set_open_sheet(self._sheet_names.get(id(frame)))
@@ -1012,8 +939,7 @@ class LaunchpadWindow(QMainWindow):
             self._return_to_account = None
 
     def _on_toon_sheet_closed(self, frame) -> None:
-        if not self.sheet_host.is_open():
-            self.header.set_open_sheet(None)
+        self.header.set_open_sheet(None)
         if frame is getattr(self, "appearance_sheet", None):
             self._on_appearance_closed()
             return
@@ -1021,14 +947,6 @@ class LaunchpadWindow(QMainWindow):
         if frame is sheet and sheet is not None and sheet.launch_login_account() is not None:
             # Closing the sheet on a launch question is that account's
             # Cancel; the next account waiting is asked after it.
-            sheet.cancel_launch_login()
-
-    def _on_sheet_closed(self) -> None:
-        if not self.toon_sheet_host.is_open():  # else a toon sheet took its place
-            self.header.set_open_sheet(None)
-        sheet = getattr(self, "accounts_sheet", None)
-        if sheet is not None and sheet.launch_login_account() is not None:
-            # Closing the sheet on a launch question is a Cancel.
             sheet.cancel_launch_login()
 
     # ── Header state ───────────────────────────────────────────────────────
@@ -1068,11 +986,10 @@ class LaunchpadWindow(QMainWindow):
         extras = getattr(self, "extras", None)
         if extras is not None:
             extras.set_dark(is_dark)
-        self.sheet_host.apply_theme(is_dark)
         self.toon_sheet_host.apply_theme(is_dark)
         self.toon_popup_host.apply_theme(is_dark)
         for content in self._sheets.values():
-            if content is not self.sheet_host.current_content() \
+            if content is not self.toon_sheet_host.current() \
                     and hasattr(content, "apply_theme"):
                 content.apply_theme(is_dark)
 
@@ -1164,9 +1081,6 @@ class LaunchpadWindow(QMainWindow):
 
     def _frame_sheet_host(self, inset: int, bottom_radius: int) -> None:
         """The sheet and its scrim follow the card's rounded bottom corners."""
-        host = getattr(self, "sheet_host", None)
-        if host is not None and hasattr(host, "set_frame"):
-            host.set_frame(inset, bottom_radius)
         toon_host = getattr(self, "toon_sheet_host", None)
         if toon_host is not None:
             toon_host.set_frame(inset, bottom_radius)
@@ -1353,7 +1267,6 @@ class LaunchpadWindow(QMainWindow):
 
     def _on_update_sheet_requested(self, show: bool) -> None:
         if show:
-            self.sheet_host.close()             # one sheet at a time
             self.update_sheet.show_update()
         else:
             self.update_sheet.hide_sheet()
@@ -1396,7 +1309,6 @@ class LaunchpadWindow(QMainWindow):
         if notes is None:
             return
         self._whats_new_notes = notes
-        self.sheet_host.close()                 # one sheet at a time
         self.update_sheet.show_whats_new(
             notes, f"{_RELEASES_URL}/tag/{self.update_flow.local_tag}")
 

@@ -185,14 +185,14 @@ def test_the_button_always_opens_the_list_even_after_an_account_editor(stage):
     assert stage.accounts_sheet.account_id() is None
 
 
-def test_keysets_over_an_open_account_closes_the_slide_over(stage):
+def test_keysets_over_an_open_account_takes_its_place(stage):
     """Keysets opens in the toon host, as Settings does: the account editor
     does not stay open under it."""
     account_id = add(stage, "ttr", "flossbud")
     stage.open_account(account_id)
     stage.open_sheet(SHEET_KEYSETS)
     assert stage.open_sheet_name() == SHEET_KEYSETS
-    assert not stage.sheet_host.is_open() and stage.toon_sheet_host.is_open()
+    assert stage.toon_sheet_host.is_open()
     assert stage.toon_sheet_host.current().title() == "Keysets"
 
 

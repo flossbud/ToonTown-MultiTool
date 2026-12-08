@@ -162,10 +162,6 @@ def test_features_controls_are_kit_widgets_in_their_accents(qapp, quiet):
     assert r._ka_delay_segment.options() == [
         "Rapid Fire", "1 sec", "5 sec", "10 sec", "30 sec", "1 min", "3 min", "5 min"]
     assert isinstance(r._chat_handling_tiles, tk.OptionPicker)
-    # Nothing on Features is the old material.
-    from utils.widgets.launchpad.material import SheetRow, SheetSegmented, SheetToggle
-    for old in (SheetRow, SheetToggle, SheetSegmented):
-        assert s.features_page.findChildren(old) == []
 
 
 def test_interval_takes_a_line_of_its_own_and_action_shares_one(qapp, quiet):
@@ -465,18 +461,13 @@ def test_every_shared_row_is_on_some_page(qapp, quiet):
     assert missing == []
 
 
-def test_no_page_holds_the_old_material(qapp, quiet, panels):
-    """Every page is the kit: no group card, sheet row, toggle, segment,
-    slider or button of the sheet it replaces, and no styled Qt label."""
+def test_no_page_holds_a_styled_qt_label_or_button(qapp, quiet, panels):
+    """Every page is the kit: no styled Qt label, and no Qt push button but
+    the hotkey chord keys."""
     from PySide6.QtWidgets import QLabel, QPushButton
-    from utils.widgets.launchpad import material as m
     s = _sheet(web_panels=panels(), arranger=_Arranger([DP4, DP5]),
                logs_widget=_LogsCard())
-    old = (m.GroupCard, m.PlainCard, m.SheetRow, m.SheetToggle, m.SheetSegmented,
-           m.SheetSlider, m.SecondaryButton)
     for key, page in s.pages().items():
-        for kind in old:
-            assert page.findChildren(kind) == [], (key, kind.__name__)
         labels = [w for w in page.findChildren(QLabel) if key != "logs"]
         assert labels == [], key
         buttons = [w for w in page.findChildren(QPushButton) if not isinstance(w, ChordKey)]

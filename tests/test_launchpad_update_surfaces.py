@@ -369,10 +369,10 @@ def test_the_update_sheet_is_a_toon_sheet_that_follows_the_flow(launchpad, qapp)
     sheets.show_update()                                # and it takes Settings' place
     assert sheets.mode() == "update" and window.open_sheet_name() is None
     assert window.header.open_sheet() is None
-    window.open_sheet(SHEET_ACCOUNTS)                   # the slide-over closes it too
+    window.open_sheet(SHEET_ACCOUNTS)                   # Accounts closes it too
     assert not sheets.is_open() and seen == ["update", "update"]
     window.update_flow.sheet_requested.emit(True)
-    assert sheets.is_open() and not window.sheet_host.is_open()     # one sheet at a time
+    assert sheets.is_open() and window.open_sheet_name() is None    # one sheet at a time
     frame.actions.keys()[1].click()                     # Later
     assert not sheets.is_open()
 
