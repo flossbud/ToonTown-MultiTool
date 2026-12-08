@@ -279,46 +279,87 @@ def test_a_cross_set_conflict_is_listed(qapp, km):
 
 
 # ── drag to renumber ─────────────────────────────────────────────────────
-def test_drag_renumbers_through_move_set_and_pops_the_numbers(qapp, km, monkeypatch):
+def _mouse(widget, kind, glob, buttons=Qt.LeftButton, button=Qt.LeftButton):
+    """A mouse event at a SCREEN point, as the pointer is: the row moves
+    under it while it is dragged."""
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtWidgets import QApplication
+    glob = QPointF(glob)
+    ev = QMouseEvent(kind, QPointF(widget.mapFromGlobal(glob.toPoint())), glob,
+                     Qt.NoButton if kind == QEvent.MouseMove else button,
+                     buttons, Qt.NoModifier)
+    QApplication.sendEvent(widget, ev)
+
+
+def _drag(widget, start, end, steps=6, release=True):
+    _mouse(widget, QEvent.MouseButtonPress, start)
+    for i in range(1, steps + 1):
+        _mouse(widget, QEvent.MouseMove, start + (end - start) * i / steps,
+               button=Qt.NoButton)
+    if release:
+        _mouse(widget, QEvent.MouseButtonRelease, end, buttons=Qt.NoButton)
+
+
+def test_a_dragged_row_follows_the_pointer_and_drops_through_move_set(qapp, km, monkeypatch):
     a = km.add_set("ttr")
     b = km.add_set("ttr")
     c = km.add_set("ttr")
     win, host, s = _mounted(qapp, km)
     rows = s.rows()
-    grip = rows[1].grip
-    start = grip.mapToGlobal(grip.rect().center())
-    below_last = rows[3].mapToGlobal(QPoint(10, rows[3].height() - 2))
+    slots = [r.y() for r in rows]
+    stack = s.game_page().rows
+    cap = rows[1].caps[0]                                # a cap is not a key: the row drags
+    start = cap.mapToGlobal(cap.rect().center())
+    below_last = start + QPoint(0, rows[3].y() - rows[1].y() + 4)
     popped = []
     monkeypatch.setattr(tk.NumKey, "pop", lambda self, delay=0: popped.append(self.number()))
-    s._drag_start(a, start)
-    assert rows[1]._dim == T.DRAG_DIM
-    s._drag_move(below_last)
-    assert s._drag["to"] == 3 and s.game_page().drop_line.isVisible()
-    s._drag_end(below_last)
+    _drag(cap, start, below_last, release=False)
+    assert stack.is_dragging() and stack.dragged() is rows[1]
+    assert rows[1].y() == slots[3]                       # with the pointer, kept in the list
+    assert not hasattr(s.game_page(), "drop_line")       # the gap is the target
+    _mouse(cap, QEvent.MouseButtonRelease, below_last, buttons=Qt.NoButton)
     _flush(qapp)
     assert km.get_set_ids("ttr")[1:] == [b, c, a]
-    assert not s.game_page().drop_line.isVisible()
     assert [r.set_id for r in s.rows()][1:] == [b, c, a]
     assert sorted(popped) == ["2", "3", "4"]            # every number that changed
+    assert not stack.is_dragging()
     win.close()
 
 
-def test_drag_never_reaches_index_zero_and_the_base_set_does_not_drag(qapp, km):
+def test_the_base_set_never_moves_and_nothing_lands_above_it(qapp, km):
     a = km.add_set("ttr")
     b = km.add_set("ttr")
     win, host, s = _mounted(qapp, km)
+    stack = s.game_page().rows
+    slots = [r.y() for r in s.rows()]
     top = s.rows()[0].mapToGlobal(QPoint(5, 1))
-    s._drag_start(b, s.rows()[2].grip.mapToGlobal(QPoint(3, 3)))
-    s._drag_move(top)
-    assert s._drag["to"] == 1
-    s._drag_end(top)
+    grip = s.rows()[2].grip
+    start = grip.mapToGlobal(grip.rect().center())
+    _mouse(grip, QEvent.MouseButtonPress, start)
+    assert stack.is_dragging()                           # the grip lifts at once
+    _mouse(grip, QEvent.MouseMove, top - QPoint(0, 200), button=Qt.NoButton)
+    assert s.rows()[2].y() == slots[1] and s.rows()[0].y() == slots[0]   # stops under set 1
+    _mouse(grip, QEvent.MouseButtonRelease, top - QPoint(0, 200), buttons=Qt.NoButton)
+    _flush(qapp)
+    assert km.get_set_ids("ttr")[1:] == [b, a]           # index 1, not 0
+
+    base = s.rows()[0]
+    assert not base.grip.is_active()
+    cap = base.caps[0]
+    start = cap.mapToGlobal(cap.rect().center())
+    _drag(cap, start, start + QPoint(0, 120), release=False)
+    assert not stack.is_dragging()
+    _mouse(cap, QEvent.MouseButtonRelease, start + QPoint(0, 120), buttons=Qt.NoButton)
+    _mouse(base.grip, QEvent.MouseButtonPress, base.grip.mapToGlobal(QPoint(3, 3)))
+    assert not stack.is_dragging()
+    _mouse(base.grip, QEvent.MouseButtonRelease, base.grip.mapToGlobal(QPoint(3, 3)),
+           buttons=Qt.NoButton)
+    cap = s.rows()[2].caps[0]                            # lifted and put back: nothing
+    start = cap.mapToGlobal(cap.rect().center())
+    _drag(cap, start, start + QPoint(0, 10))
     _flush(qapp)
     assert km.get_set_ids("ttr")[1:] == [b, a]
-    s._drag_start(km.id_at("ttr", 0), QPoint(0, 0))
-    assert s._drag is None
-    s._drag_start(a, s.rows()[2].grip.mapToGlobal(QPoint(3, 3)))    # dropped where it was
-    s._drag_end(QPoint(0, 0))
-    assert s.rows()[2]._dim == 1.0 and km.get_set_ids("ttr")[1:] == [b, a]
     win.close()
 
 
@@ -334,6 +375,66 @@ def test_a_real_drag_by_the_grip(qapp, km):
     QTest.mouseRelease(grip, Qt.LeftButton, pos=end)
     _flush(qapp)
     assert km.get_set_ids("ttr")[1:] == [b, a]
+    win.close()
+
+
+def test_a_real_drag_by_the_row(qapp, km):
+    """Pressed on a cap (not a key), through the window as a pointer is:
+    the press is the row's, past 6 px it lifts."""
+    a = km.add_set("ttr")
+    b = km.add_set("ttr")
+    win, host, s = _mounted(qapp, km)
+    cap = s.rows()[1].caps[2]
+    at = cap.mapToGlobal(cap.rect().center())            # screen points: the cap moves
+    pitch = s.rows()[2].y() - s.rows()[1].y()
+    QTest.mousePress(cap, Qt.LeftButton, pos=cap.rect().center())
+    for dy in (4, 12, pitch + 6):
+        QTest.mouseMove(cap, cap.mapFromGlobal(at + QPoint(0, dy)))
+    assert s.game_page().rows.is_dragging()
+    QTest.mouseRelease(cap, Qt.LeftButton, pos=cap.mapFromGlobal(at + QPoint(0, pitch + 6)))
+    _flush(qapp)
+    assert km.get_set_ids("ttr")[1:] == [b, a]
+    win.close()
+
+
+def test_a_drag_closes_the_open_editor_first(qapp, km):
+    a = km.add_set("ttr")
+    b = km.add_set("ttr")
+    win, host, s = _mounted(qapp, km)
+    s.expand_index(1)
+    _flush(qapp)
+    assert s.is_expanded(a) and s.game_page().panel is not None
+    dragged = s.rows()[2]
+    cap = dragged.caps[0]
+    start = cap.mapToGlobal(cap.rect().center())
+    _drag(cap, start, start - QPoint(0, 20), release=False)
+    stack = s.game_page().rows
+    assert stack.is_dragging() and stack.dragged() is dragged      # the same row
+    assert s.game_page().panel is None and not s.is_expanded(a)
+    assert not any(r.is_open() for r in s.rows())
+    _mouse(cap, QEvent.MouseButtonRelease, start - QPoint(0, 20), buttons=Qt.NoButton)
+    _flush(qapp)
+    win.close()
+
+
+def test_alt_up_and_down_move_a_set_but_never_above_keyset_1(qapp, km):
+    a = km.add_set("ttr")
+    b = km.add_set("ttr")
+    win, host, s = _mounted(qapp, km)
+    key = s.rows()[1].hide_key
+    key.setFocus()
+    QTest.keyClick(key, Qt.Key_Down, Qt.AltModifier)
+    _flush(qapp)
+    assert km.get_set_ids("ttr")[1:] == [b, a]
+    moved = s.game_page().row(a)
+    assert moved.number == 3 and moved.hide_key.hasFocus()      # the focus came along
+    QTest.keyClick(moved.hide_key, Qt.Key_Up, Qt.AltModifier)
+    _flush(qapp)
+    assert km.get_set_ids("ttr")[1:] == [a, b]
+    first = s.game_page().row(a)
+    QTest.keyClick(first.hide_key, Qt.Key_Up, Qt.AltModifier)     # keyset 1 stays first
+    _flush(qapp)
+    assert km.get_set_ids("ttr")[1:] == [a, b]
     win.close()
 
 
@@ -432,9 +533,7 @@ def test_a_keymap_callback_after_the_sheet_is_gone_is_harmless(qapp, km):
     km.add_set("ttr")                                   # no error
 
 
-def test_the_models_drop_and_cap_rules():
-    assert model.drop_index([10, 60, 110], 0, 4) == 1   # never above keyset 1
-    assert model.drop_index([10, 60, 110], 200, 4) == 3
+def test_the_models_cap_rules():
     assert model.cap_text("w") == "W"
     assert model.cap_text("Up") == "\u2191"
     assert model.cap_text("Control_R") == "R Ctrl"

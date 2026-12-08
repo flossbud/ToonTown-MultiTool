@@ -175,7 +175,6 @@ KEY_POP_SCALE = 1.1                 # the swell of a key that was just bound
 GRIP = 16                           # the six-dot drag handle
 ROW_OUT = (24.0, 0.96)              # a removed row leaves 24 px right at 96 %
 ROW_NEW = (-12.0, 0.96)             # a new row drops in from 12 px up at 96 %
-DRAG_DIM = 0.45                     # the row being dragged
 DRAG_THRESHOLD = 6                  # a press that moves this far is a drag (rows, cards)
 EDGE_ZONE = 48                      # a drag this near a scrolling edge scrolls it,
 EDGE_STEP = 14                      # up to this many px a tick at the very edge,

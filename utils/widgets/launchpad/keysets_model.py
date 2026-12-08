@@ -123,14 +123,6 @@ def tone_of(view: SetView, action: str) -> str:
     return "plain"
 
 
-def drop_index(other_centres: list[int], y: int, count: int) -> int:
-    """Where a dragged set lands for a pointer at `y`: `other_centres` are
-    the centre lines of the other rows, top to bottom, and `count` is how
-    many sets there are. Never 0: keyset 1 stays first."""
-    pos = sum(1 for c in other_centres if c < y)
-    return max(1, min(pos, count - 1))
-
-
 def detect(km, settings_manager, game: str, short: str) -> str:
     """Read the game's own settings file onto keyset 1 (the Settings Keysets
     page's Detect action). Returns the sentence to show."""
