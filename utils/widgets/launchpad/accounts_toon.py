@@ -101,8 +101,6 @@ ADD_TOP = 4
 ADD_BOTTOM = 14
 EMPTY_PAD = (30, 22)
 
-DRAG_THRESHOLD = 6
-MS_SLIDE = 200
 TYPE_DELAY_MS = 300                 # a label or username is written this long after typing
 
 
@@ -177,42 +175,6 @@ def _renders_landed(widget: QWidget) -> None:
 
 # ── a row's own moves (rowNew, rowOut) ───────────────────────────────────────
 
-ROW_NEW_DY = -12.0
-ROW_OUT_DX = 24.0
-ROW_SCALE = 0.96
-
-
-def row_new(row: QWidget) -> bool:
-    """rowNew: a new row drops in from 12 px up at 96 %, fading in."""
-    from utils.widgets.grandstand.toon import motion as fx
-    curve = T.ease_plate()
-
-    def frame(layer, _v, t):
-        eased = curve.valueForProgress(t)
-        layer.alpha = min(1.0, max(0.0, t * 1.6))
-        layer.dy = ROW_NEW_DY * (1.0 - eased)
-        layer.sx = layer.sy = ROW_SCALE + (1.0 - ROW_SCALE) * eased
-
-    return fx.play(row, "row", T.MS_ROW_NEW, None, None, frame)
-
-
-def row_out(row: QWidget, on_done: Callable[[], None]) -> None:
-    """rowOut: the row slides 24 px right to 96 % and fades, then on_done.
-    At once under reduced motion."""
-    from utils.widgets.grandstand.toon import motion as fx
-    curve = T.ease_css_in()
-    row.setEnabled(False)
-
-    def frame(layer, _v, t):
-        eased = curve.valueForProgress(t)
-        layer.alpha = 1.0 - eased
-        layer.dx = ROW_OUT_DX * eased
-        layer.sx = layer.sy = 1.0 - (1.0 - ROW_SCALE) * eased
-
-    if not fx.play(row, "row", T.MS_ROW_OUT, None, None, frame, on_done=on_done):
-        on_done()
-
-
 # ── the row ─────────────────────────────────────────────────────────────────
 
 class AccountRow(tk.ToonWidget):
@@ -230,6 +192,8 @@ class AccountRow(tk.ToonWidget):
         self.account = account
         self.look_entry = dict(look_entry or {})
         self._open = False
+        self.grip = tk.Grip(True, "Drag to change the launch order", parent=self,
+                            is_dark=is_dark)
         self.num = tk.NumKey(number, ACCENT, parent=self, is_dark=is_dark)
         self.gear = tk.IconKey("gear", tooltip="Edit sign-in", parent=self)
         self.pencil = tk.IconKey("pencil", tooltip="Change backdrop and pose", parent=self)
@@ -341,6 +305,7 @@ class AccountRow(tk.ToonWidget):
 
     def _place(self) -> None:
         cy = self._centre()
+        self.grip.setGeometry(0, round(cy - T.H_KEY / 2), GRIP, T.H_KEY)
         self.num.move(GRIP + GAP, round(cy - NUM / 2))
         x = self.width()
         for key in (self.trash, self.pencil, self.gear):
@@ -375,8 +340,6 @@ class AccountRow(tk.ToonWidget):
         p = self.painter()
         tk.paint.dashed_rule(p, 0, self.width(), RULE / 2, t.ln, width=RULE)
         cy = self._centre()
-        grip = t.tx2 if t.is_dark else t.offd
-        tk.icons.paint(p, "grip", QRectF(0, cy - GRIP / 2, GRIP, GRIP), grip)
         ring = t.edge if t.is_dark else t.kbd
         paint_disc(p, self.disc_rect(), self.account.primary, self.look_entry, t, ring)
         text = self._text_rect()
@@ -653,209 +616,21 @@ class AccountEditor(tk.ToonWidget):
 
 # ── a game's list ───────────────────────────────────────────────────────────
 
-class AccountList(tk.ToonWidget):
-    """A game's rows, the open editor under its row, "+ Add account" and the
-    footnote (or the empty block). Lays itself out; drag a row to reorder."""
-
-    reordered = Signal(str, list)            # game, ids in the new order
+class _EmptyBlock(tk.ToonWidget):
+    """.a-empty: a game with no accounts yet."""
 
     def __init__(self, game: str, parent=None, is_dark: bool | None = None):
         super().__init__(parent, is_dark)
         self.game = game
-        self.rows: list[AccountRow] = []
-        self.panel: QWidget | None = None
-        self.panel_row: AccountRow | None = None
-        self.add_key = tk.AddKey(ADD_TEXT, height=ADD_H, parent=self)
-        self.add_key.setAccessibleName("Add account")
-        self.note = tk.Note(NOTE, rule=True, parent=self)
-        self._press: tuple | None = None     # (row, start global y, start row y)
-        self._drag: AccountRow | None = None
-        self._slot = 0
-        self._slots: dict = {}                # row -> its y in the current layout
-        self._empty = True
-        self.setSizePolicy(self.sizePolicy().horizontalPolicy(),
-                           self.sizePolicy().verticalPolicy())
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
 
-    # ── content ─────────────────────────────────────────────────────────
-    def set_rows(self, rows: list[AccountRow]) -> None:
-        for row in self.rows:
-            if row not in rows:
-                row.removeEventFilter(self)
-        kept = set(self.rows)
-        self.rows = list(rows)
-        for row in self.rows:
-            if row.parentWidget() is not self:
-                row.setParent(self)        # (re-parenting hides a row and drops its focus)
-            if row not in kept:
-                row.installEventFilter(self)
-            if row.isHidden():
-                row.show()
-        self._empty = not self.rows
-        self.relayout()
-
-    def set_panel(self, row: AccountRow | None, panel: QWidget | None) -> None:
-        self.panel_row = row
-        self.panel = panel
-        if panel is not None:
-            panel.setParent(self)
-            panel.show()
-        self.relayout()
-
-    def order(self) -> list[str]:
-        return [r.account_id() for r in self.rows]
-
-    # ── layout ──────────────────────────────────────────────────────────
-    def _panel_h(self, width: int) -> int:
-        panel = self.panel
-        if panel is None:
-            return 0
-        getter = getattr(panel, "height_for", None)
-        return getter(width) if getter is not None else panel.sizeHint().height()
-
-    def _empty_h(self, width: int) -> int:
+    def height_for(self, _width: int) -> int:
         return RULE + EMPTY_PAD[0] + 23 + 3 + 17 + EMPTY_PAD[1]
 
-    def _layout(self, width: int) -> dict:
-        """Every piece's y (and the total height) at `width`."""
-        y = 0
-        out: dict = {"rows": {}}
-        if self._empty:
-            out["empty"] = y
-            y += self._empty_h(width)
-        for row in self.rows:
-            out["rows"][row] = y
-            y += ROW_H
-            if row is self.panel_row and self.panel is not None:
-                # The widget is the pointer's height taller on top and the
-                # lip's at the bottom: the pointer stands in the row's
-                # padding, the lip in the margin under it (.k-edit).
-                out["panel"] = y + PANEL_TOP - T.EDIT_POINTER_H
-                y += PANEL_TOP + self._panel_h(width) - T.EDIT_POINTER_H \
-                    - tk.EditPanel.lip + PANEL_BOTTOM
-        out["add"] = y + ADD_TOP
-        y += ADD_TOP + ADD_H + ADD_BOTTOM
-        out["note"] = y
-        y += self.note.height_for(width)
-        out["height"] = y
-        return out
+    def sizeHint(self) -> QSize:                       # noqa: N802
+        return QSize(480, self.height_for(0))
 
-    def height_for(self, width: int) -> int:
-        return self._layout(width)["height"]
-
-    def relayout(self) -> None:
-        w = self.width()
-        if w <= 0:
-            self.updateGeometry()
-            return
-        lay = self._layout(w)
-        self._slots = dict(lay["rows"])
-        for row, y in lay["rows"].items():
-            if row is not self._drag:
-                tk.motion.stop(row, "slide")
-                row.setGeometry(0, y, w, ROW_H)
-        if self.panel is not None and "panel" in lay:
-            self.panel.setGeometry(0, lay["panel"], w, self._panel_h(w))
-            self.panel.raise_()
-        elif self.panel is not None:
-            self.panel.hide()                  # its row went (a dropped draft)
-        self.add_key.setGeometry(0, lay["add"], w, ADD_H)
-        self.note.setGeometry(0, lay["note"], w, self.note.height_for(w))
-        if self.height() != lay["height"]:
-            self.setFixedHeight(lay["height"])
-            stack = self.parentWidget()
-            relayout = getattr(stack, "relayout", None)
-            if relayout is not None:
-                relayout()
-        self.update()
-
-    def resizeEvent(self, e) -> None:
-        super().resizeEvent(e)
-        if e.oldSize().width() != e.size().width():
-            self.relayout()
-
-    # ── drag to reorder ─────────────────────────────────────────────────
-    def eventFilter(self, obj, event) -> bool:
-        if not isinstance(obj, AccountRow) or obj not in self.rows:
-            return False
-        kind = event.type()
-        if kind == event.Type.MouseButtonPress and event.button() == Qt.LeftButton:
-            self._press = (obj, event.globalPosition().y(), obj.y())
-            return False
-        if kind == event.Type.MouseMove and self._press is not None:
-            row, gy, ry = self._press
-            dy = event.globalPosition().y() - gy
-            if self._drag is None:
-                if abs(dy) < DRAG_THRESHOLD or len(self.rows) < 2:
-                    return False
-                self._start_drag(row)
-                if self._drag is None:
-                    self._press = None
-                    return False
-            self._follow(ry + dy)
-            return True
-        if kind == event.Type.MouseButtonRelease and self._press is not None:
-            self._press = None
-            if self._drag is not None:
-                self._drop()
-                return True
-        return False
-
-    def _start_drag(self, row: AccountRow) -> None:
-        sheet = self._sheet()
-        if sheet is not None and not sheet.close_editor():
-            return                           # a draft that cannot close yet
-        self._drag = row
-        self._slot = self.rows.index(row)
-        row.setCursor(Qt.ClosedHandCursor)
-        row.raise_()
-
-    def _sheet(self):
-        w = self.parentWidget()
-        while w is not None and not isinstance(w, ToonAccountsSheet):
-            w = w.parentWidget()
-        return w
-
-    def _follow(self, y: float) -> None:
-        row = self._drag
-        top = 0
-        bottom = (len(self.rows) - 1) * ROW_H
-        y = max(top, min(bottom, y))
-        row.move(0, round(y))
-        slot = max(0, min(len(self.rows) - 1, round(y / ROW_H)))
-        if slot != self._slot:
-            self._slot = slot
-            others = [r for r in self.rows if r is not row]
-            others.insert(slot, row)
-            for index, other in enumerate(others):
-                if other is not row:
-                    self._slide(other, index * ROW_H)
-
-    def _slide(self, row: AccountRow, y: int) -> None:
-        start = row.y()
-        if start == y:
-            return
-        tk.motion.run(row, "slide", MS_SLIDE, T.ease_slide(),
-                      lambda v, r=row: r.move(0, round(v)), start=start, end=y)
-
-    def _drop(self) -> None:
-        row = self._drag
-        self._drag = None
-        row.setCursor(Qt.OpenHandCursor)
-        new = [r for r in self.rows if r is not row]
-        new.insert(self._slot, row)
-        changed = new != self.rows
-        self.rows = new
-        self._slide(row, self._slot * ROW_H)
-        if changed:
-            self.reordered.emit(self.game, self.order())
-
-    def is_dragging(self) -> bool:
-        return self._drag is not None
-
-    # ── paint ───────────────────────────────────────────────────────────
     def paintEvent(self, _e) -> None:
-        if not self._empty:
-            return
         t = self.t
         p = self.painter()
         w = self.width()
@@ -867,6 +642,121 @@ class AccountList(tk.ToonWidget):
         tk.paint.text_line(p, QRectF(0, y + 26, w, 17), EMPTY_BODY, tk.fonts.ui(12.5),
                            t.tx2, Qt.AlignCenter)
         p.end()
+
+
+class _Gap(QWidget):
+    """Fixed room between two pieces of the list."""
+
+    def __init__(self, height: int):
+        super().__init__()
+        self._h = int(height)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+
+    def height_for(self, _width: int) -> int:
+        return self._h
+
+    def sizeHint(self) -> QSize:                       # noqa: N802
+        return QSize(0, self._h)
+
+
+class AccountList(tk.RowStack):
+    """A game's rows, the open editor under its row, "+ Add account" and the
+    footnote (or the empty block), on the kit's RowStack: its drag (the row
+    follows the pointer, the others make room; the same drag as Keysets'
+    and, sideways, the launcher's cards), its rowNew / rowOut."""
+
+    reordered = Signal(str, list)            # game, ids in the new order
+
+    def __init__(self, game: str, parent=None, is_dark: bool | None = None):
+        super().__init__(0, parent, is_dark)
+        self.game = game
+        self.rows: list[AccountRow] = []
+        self.panel: QWidget | None = None
+        self.panel_row: AccountRow | None = None
+        self.empty = _EmptyBlock(game, self, is_dark=is_dark)
+        self.add_key = tk.AddKey(ADD_TEXT, height=ADD_H, parent=self)
+        self.add_key.setAccessibleName("Add account")
+        self.note = tk.Note(NOTE, rule=True, parent=self)
+        self._above_add = _Gap(ADD_TOP)
+        self._below_add = _Gap(ADD_BOTTOM)
+        self.set_draggable(lambda: list(self.rows), lambda _row: True, self._on_row_drop,
+                           self._before_drag)
+        self._compose()
+
+    # ── content ─────────────────────────────────────────────────────────
+    def set_rows(self, rows: list[AccountRow]) -> None:
+        self.rows = list(rows)
+        self._compose()
+
+    def set_panel(self, row: AccountRow | None, panel: QWidget | None) -> None:
+        if self.panel is not None and self.panel is not panel:
+            self.remove(self.panel)
+        self.panel_row = row
+        self.panel = panel
+        if panel is not None:
+            # The widget is the pointer's height taller on top and the lip's
+            # at the bottom: the pointer stands in the row's padding, the lip
+            # in the margin under it (.k-edit, margin 2 0 14).
+            panel.PULL_UP = T.EDIT_POINTER_H - PANEL_TOP
+            panel.GAP_BELOW = PANEL_BOTTOM - tk.EditPanel.lip
+        self._compose()
+
+    def order(self) -> list[str]:
+        return [r.account_id() for r in self.rows]
+
+    def is_empty(self) -> bool:
+        return not self.rows
+
+    def _compose(self) -> None:
+        items: list[QWidget] = [] if self.rows else [self.empty]
+        for row in self.rows:
+            items.append(row)
+            if row is self.panel_row and self.panel is not None:
+                items.append(self.panel)
+        items += [self._above_add, self.add_key, self._below_add, self.note]
+        self.empty.setVisible(not self.rows)
+        if self.panel is not None and self.panel not in items:
+            self.panel.hide()                  # its row went (a dropped draft)
+        self.set_items(items)
+        if self.panel is not None and self.panel in items:
+            self.panel.show()
+            self.panel.raise_()                # its pointer stands over the row above
+
+    # ── layout ──────────────────────────────────────────────────────────
+    def relayout(self) -> None:
+        before = self.minimumHeight()
+        super().relayout()
+        if self.minimumHeight() != before:
+            holder = self.parentWidget()       # the page's rows: room at once, not next turn
+            if isinstance(holder, tk.RowStack):
+                holder.relayout()
+
+    # ── drag to reorder ─────────────────────────────────────────────────
+    def _sheet(self):
+        w = self.parentWidget()
+        while w is not None and not isinstance(w, ToonAccountsSheet):
+            w = w.parentWidget()
+        return w
+
+    def _before_drag(self) -> bool:
+        """A drag closes the open editor first, at once; a draft that cannot
+        close yet, or a launch question, keeps the list still."""
+        sheet = self._sheet()
+        if sheet is not None and not sheet.close_editor():
+            return False
+        if self.panel is not None:             # still shrinking away: gone now
+            panel = self.panel
+            self.set_panel(None, None)
+            panel.hide()
+        return True
+
+    def _on_row_drop(self, row: AccountRow, index: int) -> None:
+        self.rows.remove(row)
+        self.rows.insert(index, row)
+        self._compose()
+        for number, other in enumerate(self.rows, start=1):
+            other.set_number(number, pop=True)
+        self.reordered.emit(self.game, self.order())
 
 
 class _CountLine(tk.ToonWidget):
@@ -985,7 +875,7 @@ class ToonAccountsSheet(tk.SheetFrame):
             return False
         row = self.row(self._draft.id)
         if row is not None:
-            row_new(row)
+            self.lists[game].drop_in(row)
         return True
 
     def open_launch_login(self, account_id: str) -> bool:
@@ -1428,14 +1318,14 @@ class ToonAccountsSheet(tk.SheetFrame):
         if info is None or info.running:
             return
 
-        def remove(aid=account_id) -> None:
+        def remove(aid=account_id, game=info.game) -> None:
             if self._open is not None and self._open[1] == aid:
                 self._drop_editor()
             row = self.row(aid)
             if row is None:
                 self._backend.remove_account(aid)
                 return
-            row_out(row, lambda: self._backend.remove_account(aid))
+            self.lists[game].send_out(row, lambda: self._backend.remove_account(aid))
 
         _confirm(self, REMOVE_TITLE, REMOVE_BODY, "Remove", remove)
 

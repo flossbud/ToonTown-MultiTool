@@ -97,7 +97,7 @@ def test_an_empty_game_says_so(qapp, still):
     s = _stage(qapp, backend)
     try:
         assert s.sheet.counts["cc"].text() == "No accounts yet"
-        assert s.sheet.lists["cc"]._empty and s.rows("cc") == []
+        assert s.sheet.lists["cc"].is_empty() and s.rows("cc") == []
         assert at.EMPTY_TITLE.format(game="Corporate Clash") == \
             "No Corporate Clash accounts yet"
     finally:
@@ -391,9 +391,9 @@ def test_dragging_a_row_reorders_and_a_wobble_does_not(stage, qapp):
     row = stage.sheet.row("t1")
     start = row.mapToGlobal(QPoint(200, 30))
     _mouse(row, QEvent.MouseButtonPress, start)
-    _mouse(row, QEvent.MouseMove, start + QPoint(0, at.DRAG_THRESHOLD - 1))
+    _mouse(row, QEvent.MouseMove, start + QPoint(0, tk.T.DRAG_THRESHOLD - 1))
     assert not lst.is_dragging()
-    _mouse(row, QEvent.MouseButtonRelease, start + QPoint(0, at.DRAG_THRESHOLD - 1))
+    _mouse(row, QEvent.MouseButtonRelease, start + QPoint(0, tk.T.DRAG_THRESHOLD - 1))
     assert stage.calls("reorder_accounts") == []
 
     _mouse(row, QEvent.MouseButtonPress, start)
@@ -408,6 +408,43 @@ def test_dragging_a_row_reorders_and_a_wobble_does_not(stage, qapp):
     assert stage.sheet.row("t1").number() == 3
 
 
+def test_the_dragged_row_follows_the_pointer_on_paper_and_numbers_pop(stage, qapp, monkeypatch):
+    lst = stage.sheet.lists["ttr"]
+    rows = list(stage.rows())
+    slots = [r.y() for r in rows]
+    popped = []
+    monkeypatch.setattr(tk.NumKey, "pop", lambda self, delay=0: popped.append(self.number()))
+    row = rows[0]
+    start = row.mapToGlobal(QPoint(200, 30))
+    _mouse(row, QEvent.MouseButtonPress, start)
+    for dy in (8, 40, 90):
+        _mouse(row, QEvent.MouseMove, start + QPoint(0, dy))
+    assert lst.is_dragging() and lst.dragged() is row
+    assert row.y() == slots[0] + 90                       # under the pointer
+    assert rows[1].y() == slots[0]                        # made room (reduced motion: at once)
+    backing = lst._backing
+    assert backing is not None and backing.isVisible() and backing.geometry() == row.geometry()
+    _mouse(row, QEvent.MouseButtonRelease, start + QPoint(0, 90))
+    qapp.processEvents()
+    assert not backing.isVisible()
+    assert [r.account_id() for r in stage.rows()][:2] == ["t2", "t1"]
+    assert sorted(popped) == ["1", "2"]                   # the two numbers that changed
+
+
+def test_the_grip_lifts_a_row_at_once(stage):
+    lst = stage.sheet.lists["ttr"]
+    row = stage.sheet.row("t3")
+    grip = row.grip
+    assert grip.is_active() and grip.toolTip()
+    start = grip.mapToGlobal(grip.rect().center())
+    _mouse(grip, QEvent.MouseButtonPress, start)
+    assert lst.is_dragging() and lst.dragged() is row     # no threshold on the grip
+    _mouse(grip, QEvent.MouseMove, start - QPoint(0, 2 * at.ROW_H))
+    _mouse(grip, QEvent.MouseButtonRelease, start - QPoint(0, 2 * at.ROW_H))
+    assert stage.calls("reorder_accounts") == [
+        ("reorder_accounts", "ttr", ["t3", "t1", "t2", "t4", "t5"])]
+
+
 def test_a_drag_closes_the_open_editor_first(stage):
     sheet = stage.sheet
     sheet.open_account("t2")
@@ -418,6 +455,11 @@ def test_a_drag_closes_the_open_editor_first(stage):
     _mouse(row, QEvent.MouseMove, start + QPoint(0, -20))
     assert sheet.open_mode() is None
     assert stage.calls("set_label") == [("set_label", "t2", "Kept")]
+    lst = sheet.lists["ttr"]
+    assert lst.is_dragging() and lst.dragged() is row and lst.panel is None
+    # It starts from its place with the panel gone, not where it was pressed.
+    assert row.y() == 3 * at.ROW_H - 20
+    assert [r.y() for r in stage.rows() if r is not row] == [i * at.ROW_H for i in (0, 1, 2, 4)]
     _mouse(row, QEvent.MouseButtonRelease, start + QPoint(0, -20))
 
 
@@ -495,7 +537,7 @@ def test_the_editor_lands_with_motion_on_too(qapp, monkeypatch):
 
 def test_a_removed_row_slides_out_before_it_goes_and_a_new_one_drops_in(qapp, monkeypatch):
     import utils.motion as app_motion
-    from utils.widgets.grandstand.toon import motion as fx
+    fx = tk.fx                                       # the stack's rowNew / rowOut
     monkeypatch.setattr(app_motion, "is_reduced", lambda: False)
     s = _stage(qapp, FakeAccountsBackend.demo())
     try:
