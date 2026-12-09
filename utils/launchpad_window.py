@@ -490,7 +490,6 @@ class LaunchpadWindow(QMainWindow):
         except Exception as e:  # noqa: BLE001
             print(f"[NextUI] float strips unavailable: {e!r}")
             return None
-        strips.appearance_requested.connect(self._on_strip_appearance)
         strips.open_window_requested.connect(self._on_strip_open_window)
         quit_requested = getattr(strips, "quit_requested", None)
         if quit_requested is not None:
@@ -517,13 +516,6 @@ class LaunchpadWindow(QMainWindow):
             self.show_for(lifecycle.LAUNCHER)
         else:                                   # "main": as it was left
             self.show_for(lifecycle.CURRENT)
-
-    def _on_strip_appearance(self, game: str, toon_name: str) -> None:
-        """A strip's "Change color": this window, on that toon's look."""
-        self.show_for(lifecycle.LAUNCHER)
-        if not self.launch_tab.open_appearance_for_toon(game, toon_name):
-            self.log(f"[NextUI] no saved account has {toon_name}: "
-                     "its look opens once it has been seen on an account")
 
     def quit_app(self) -> None:
         """Quit for good, whatever the lifecycle would do with a close: the

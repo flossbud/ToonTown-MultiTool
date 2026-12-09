@@ -216,10 +216,8 @@ _size_stamped = False
 
 class StripController(QObject):
     # What a strip cannot do alone: the shell connects these.
-    appearance_requested = Signal(str, str)     # game, toon name: open the looks editor
     open_window_requested = Signal(str)         # WINDOW_MAIN | _SETTINGS | _LAUNCHER
     quit_requested = Signal()                   # the home menu's Quit MultiTool
-    home_moved = Signal(str)                    # window id now carrying the home block
     user_hidden_changed = Signal(bool)
     _keymaps_changed = Signal()
     _style_changed = Signal(str)
@@ -300,8 +298,7 @@ class StripController(QObject):
         self._connect(self._keymaps_changed, self._refresh_editors)
         self._wired: set[str] = set()
         self._editor_targets: dict[str, str] = {}
-        self._home_wid: str | None = None
-        self._home_open = False
+        self._home_open: set[str] = set()       # strips whose quick menu is open
         self._started = False
         self._user_hidden = False
 
@@ -332,6 +329,8 @@ class StripController(QObject):
                 self._connect(app.primaryScreenChanged,
                               lambda _screen: self._size_setting_changed())
             self._stamp_size()
+        print("[Strips] home block on every strip; toon menu: start/stop only",
+              flush=True)
 
     # -- lifecycle ----------------------------------------------------------
 
@@ -407,7 +406,7 @@ class StripController(QObject):
         self._connections.clear()
         self._wired.clear()
         self._editor_targets.clear()
-        self._home_wid = None
+        self._home_open.clear()
 
     def user_hidden(self) -> bool:
         return self._user_hidden
@@ -660,15 +659,15 @@ class StripController(QObject):
         else:
             self._settings.set(settings_keys.FLOAT_STRIP_SIZE_CUSTOM, None)
 
-    def set_home_open(self, is_open: bool) -> None:
-        """The quick menu opened or closed: the home block shows its ring."""
-        if bool(is_open) != self._home_open:
-            self._home_open = bool(is_open)
-            if self._home_wid is not None:
-                self._refresh_one(self._home_wid)
-
-    def home_window(self) -> str | None:
-        return self._home_wid
+    def _set_home_open(self, wid: str, is_open: bool) -> None:
+        """A strip's quick menu opened or closed: its home block shows the
+        ring."""
+        if bool(is_open) != (wid in self._home_open):
+            if is_open:
+                self._home_open.add(wid)
+            else:
+                self._home_open.discard(wid)
+            self._refresh_one(wid)
 
     def window_for_slot(self, slot: int) -> str | None:
         """The window id of the toon in a session slot, if it has a strip."""
@@ -691,6 +690,7 @@ class StripController(QObject):
                 self._popovers.detach_strip(wid)
                 self._follower.remove(wid)
                 self._wired.discard(wid)
+                self._home_open.discard(wid)
                 if self._web is not None:
                     self._web.strip_removed(wid)      # its game window closed
         for toon in toons:
@@ -706,13 +706,6 @@ class StripController(QObject):
             if toon.window_id not in self._wired:
                 self._wired.add(toon.window_id)
                 self._wire(toon.window_id, surface)
-        # Toon 1 is the lowest slot with a live window: it carries the home
-        # block, and hands it on when its window closes.
-        home = toons[0].window_id if toons else None
-        if home != self._home_wid:
-            self._home_wid = home
-            if home is not None:
-                self.home_moved.emit(home)
         self._refresh_all()
         if self._web is not None:
             self._web.strips_changed()               # a game started: preload
@@ -757,14 +750,14 @@ class StripController(QObject):
             click_sync_error=error,
             portrait_frame=(self._portraits.frame(toon) if self._portraits is not None
                             else (1.0, 0.0, 0.0, 0.0)),
-            home=window_id == self._home_wid,
+            home=True,                                  # every strip has it
             running=self._session.is_running(),
             keep_alive_available=self._session.keep_alive_available(),
             click_sync_available=self._session.click_sync_available(),
             instant_action_available=_instant_action_available(self._session),
             keysets=self._keysets,
             portrait=portrait,
-            home_open=self._home_open,
+            home_open=window_id in self._home_open,
             web=self._web_buttons(toon.game, window_id),
         )
 
@@ -931,26 +924,32 @@ class StripController(QObject):
             print(f"[Strips] launch of account {account_id} failed: {exc}")
         self._refresh_home_panel()
 
-    def _home_panel(self) -> HomePanel | None:
-        if self._home_wid is None or self._popovers.open_tag(self._home_wid) != "home":
-            return None
-        panel = self._popovers.open_content(self._home_wid)
-        return panel if isinstance(panel, HomePanel) else None
+    def _home_panels(self) -> list[tuple[str, HomePanel]]:
+        """Every strip's open quick menu."""
+        found = []
+        for wid in sorted(self._home_open):
+            if self._popovers.open_tag(wid) != "home":
+                continue
+            panel = self._popovers.open_content(wid)
+            if isinstance(panel, HomePanel):
+                found.append((wid, panel))
+        return found
 
     def _refresh_home_panel(self) -> None:
-        """Accounts or the service changed while the panel is open."""
-        panel = self._home_panel()
-        if panel is None:
-            return
-        before = panel.sizeHint()
-        panel.set_running(self._session.is_running())
-        panel.set_accounts(read_accounts(self._launcher))
-        if panel.sizeHint() != before:
-            self._popovers.refit(self._home_wid)
+        """Accounts or the service changed while a panel is open."""
+        accounts = None
+        for wid, panel in self._home_panels():
+            if accounts is None:
+                accounts = read_accounts(self._launcher)
+            before = panel.sizeHint()
+            panel.set_running(self._session.is_running())
+            panel.set_accounts(accounts)
+            if panel.sizeHint() != before:
+                self._popovers.refit(wid)
 
     def _popover_opened(self, wid: str, tag: str) -> None:
         if tag == "home":
-            self.set_home_open(True)
+            self._set_home_open(wid, True)
         if self._web is not None:
             # One open popover per strip: a menu, editor or panel opening
             # here closes a web window docked here.
@@ -960,7 +959,7 @@ class StripController(QObject):
         if tag.startswith("edit:"):
             self._editor_targets.pop(wid, None)
         if tag == "home":
-            self.set_home_open(False)
+            self._set_home_open(wid, False)
 
     # -- menus ----------------------------------------------------------------
 
@@ -981,10 +980,7 @@ class StripController(QObject):
         elif kind in (L.PORTRAIT, L.NAME):
             running = self._session.is_running()
             items = [
-                MenuItem("lock", "Lock counters", checked=bool(toon.counters_locked)),
-                MenuItem("color", "Change color\u2026", disabled=not toon.name),
                 MenuItem("stop", "Stop all toons" if running else "Start all toons"),
-                MenuItem("open", "Open MultiTool"),
             ]
             self._popovers.toggle_menu(wid, "toon", IDENTITY, 0, toon.accent, items)
 
@@ -994,15 +990,8 @@ class StripController(QObject):
             return
         km = self._keymap_manager
         if tag == "toon":
-            if key == "lock":
-                self._toggle_lock(wid)
-            elif key == "color":
-                if toon.name:
-                    self.appearance_requested.emit(toon.game, toon.name)
-            elif key == "stop":
+            if key == "stop":
                 self._toggle_running()
-            elif key == "open":
-                self.open_window_requested.emit(WINDOW_MAIN)
         elif tag.startswith("set:"):
             number = int(tag.split(":", 1)[1])
             if key == "edit":

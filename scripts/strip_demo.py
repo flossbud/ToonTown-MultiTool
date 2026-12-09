@@ -35,8 +35,8 @@ Things to try in the playground, and what should happen:
      pointer leaves.
   4. Right-click a keyset: Edit keyset, Hide keyset. Hide one: a dot appears
      on the +, and the + lists it for restoring.
-  5. Right-click a portrait or name: Lock counters, Change color..., Stop all
-     toons (every strip dims, each Enable keeps its own state), Open MultiTool.
+  5. Right-click a portrait or name: Stop all toons (every strip dims, each
+     Enable keeps its own state); again: Start all toons.
   6. With a menu open press Esc: it closes and NO `GAME key` line for Esc
      appears. Click anywhere else: it closes and the click still lands
      (GAME click).
@@ -89,7 +89,7 @@ GONE_AFTER = 3      # consecutive missing samples before a window counts as clos
 # on Windows the app adopts any window whose title contains "Toontown
 # Rewritten" or "Corporate Clash" as a game window.
 PLAY_WINDOWS = (
-    "game1:120,120,760,420:Stand-in 1 (TTR toon, has the home block)",
+    "game1:120,120,760,420:Stand-in 1 (TTR toon)",
     "game2:920,120,760,420:Stand-in 2 (TTR toon)",
     "game3:120,640,760,420:Stand-in 3 (Clash toon, no Click Sync)",
     "game4:920,640,330,420:Stand-in 4 (narrow)",
@@ -329,15 +329,9 @@ def main() -> int:
                 QTimer.singleShot(300, app.quit)
 
         controller.quit_requested.connect(asked_to_quit)
-        controller.appearance_requested.connect(
-            lambda game, name: (act(f"looks editor asked for {name} ({game})"),
-                                say("STRIP wants-appearance", game, name)))
         controller.open_window_requested.connect(
             lambda target: (act(f"open window asked: {target}"),
                             say("STRIP wants-window", target)))
-        controller.home_moved.connect(
-            lambda wid: (act(f"home block is on {session.toon(wid).name}'s strip"),
-                         say("STRIP home", wid)))
 
         def report_blocks(wid: str) -> None:
             """Block rectangles local to the strip window, plus the pixel

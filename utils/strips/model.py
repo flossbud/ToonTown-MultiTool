@@ -46,7 +46,7 @@ class StripModel:
     passthru: bool = False
     show_add: bool = True               # False at the maximum with none hidden
     hidden_sets: bool = False           # dot on the + when sets are hidden
-    home: bool = False                  # toon 1's strip carries the home block
+    home: bool = False                  # the home block, first on every strip
     home_open: bool = False
     # The web panel group, in strip order; empty: no group, no separator.
     # App-level, like the home block: it never dims with the toon.

@@ -141,8 +141,12 @@ All platforms
 - [ ] Keep-Alive (stopwatch), Click Sync and ghost cursors work from the strip.
 - [ ] Instant action (teal bolt): with it on, the keyset's Perform Action key
   reaches that toon as one quick tap. Holding the key sends nothing more.
-- [ ] "Change color" opens Appearance for that toon, bringing the window back
-  if it was hidden.
+- [ ] The log has `[Strips] home block on every strip; toon menu: start/stop
+  only`. Every strip starts with the MultiTool emblem; each opens the same
+  menu under its own strip, and only that emblem gets the ring. Closing toon
+  1's game leaves the other strips as they were.
+- [ ] Right-click a portrait or name: the menu has only Stop all toons
+  (Start all toons once stopped). The counters' padlock still locks them.
 - [ ] Settings > Float strips > "Hide this window once toons are up": the
   window hides when the toons are up.
 
