@@ -148,14 +148,23 @@ All platforms
 
 ## Sites: ToonHQ, TTR Tracker and Big Brain Town
 
-- [ ] The log has `[WebPanels] engine=... sites=toonhq,ttrtracker,bigbraintown`.
+- [ ] The log has `[WebPanels] engine=... sites=toonhq,ttrtracker,bigbraintown`
+  and `[WebPanels] window=docked=... centred size=53x58% expand popped=...`.
 - [ ] Settings > Sites: Connect opens the site in its own window. The switch
   shows or hides the site's button on the strips.
 - [ ] Big Brain Town's row has no Connect key, only its switch (off until you
-  choose it). Its button opens the gag calculator at once: all seven gag
-  columns show without scrolling, and clicking gags adds up damage.
-- [ ] The strip's site button opens the site docked beside the strip. Pop out
-  and Dock move it between a docked card and its own window.
+  choose it). Its button opens the gag calculator at once, and clicking gags
+  adds up damage. Expanded, all seven gag columns show.
+- [ ] A site button on a strip opens the site under the strip, centred on
+  it. All three buttons open it in the same place at the same size, with its
+  arrow at the button pressed. It is about half the game window wide (never
+  narrower than the strip) and a bit over half as tall; resize the game
+  window and it follows. Pop out and Dock move it between there and its own
+  window.
+- [ ] Expand (the two arrows in its bar) covers the whole game window, an
+  ultrawide one edge to edge. Shrink, in the same place, or Esc puts it back
+  under the strip; Esc again closes it. Pop out from there opens the window
+  where the small card was.
 - [ ] Click into the page and type: the app keeps running.
 - [ ] Back (the arrow, the mouse's Back button, Alt+Left or Cmd+[) goes to
   the page before. On the first page it is dimmed.

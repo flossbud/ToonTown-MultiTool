@@ -68,6 +68,14 @@ def test_taller_than_the_window_it_is_kept_on_the_screen():
     assert spot.pos.y() == 1080 - 4 - 400
 
 
+def test_centred_down_its_whole_column_the_caret_still_at_the_block():
+    a = QRect(110, 300, 38, 38)
+    column = QRect(110, 250, 38, 300)
+    spot = place_beside(a, QSize(200, 360), SCREEN, gap=5, within=CLIENT, centre_on=column)
+    assert spot.side == RIGHT_OF and spot.pos == QPoint(153, 250 + 150 - 180)
+    assert spot.caret_y == 300 + 19 - spot.pos.y()
+
+
 def test_too_wide_for_the_window_it_still_opens_inward_on_the_screen():
     narrow = QRect(100, 100, 300, 800)
     a = QRect(110, 400, 38, 38)
@@ -208,19 +216,6 @@ def test_the_counters_beside_have_their_hover_gap_facing_the_portrait(qapp):
     assert area.right() >= v.sizeHint().width() - 1 and pill.right() < v.sizeHint().width() - 1
     v.set_side(BELOW)
     assert v.input_rects()[0] == below
-
-
-def test_a_docked_card_on_the_left_of_its_emblem_grows_leftward_from_a_left_grip(qapp):
-    card = docked()
-    card.set_side(LEFT_OF)
-    assert card.grip.is_mirrored()
-    assert card.grip.x() < card.card_rect().center().x()
-    asked = []
-    card.resize_dragged.connect(lambda w, h: asked.append((w, h)))
-    card.grip.dragged.emit(QPoint(-40, 30))
-    assert asked[-1] == (380 + 40, 420 + 30)
-    card.set_side(RIGHT_OF)
-    assert not card.grip.is_mirrored() and card.grip.x() > card.card_rect().center().x()
 
 
 # -- on the strips --------------------------------------------------------------------------
@@ -401,29 +396,15 @@ def test_the_docked_web_window_docks_beside_a_column(web_rig, wid, fx, side):
     assert s.client_logical().contains(card)
     caret_y = d.surface.mapToGlobal(QPoint(0, int(d.card.caret_at()))).y()
     assert abs(caret_y - anchor.center().y()) <= 1
-    # Room below: the header is level with the emblem.
-    header_y = d.surface.mapToGlobal(QPoint(0, int(d.card.header_middle()))).y()
-    assert abs(header_y - anchor.center().y()) <= 1
-    assert d.card.grip.is_mirrored() == (side == LEFT_OF)
+    # Centred down the column (kept inside), at least as tall as it.
+    box, client = s.box_rect(), s.client_logical()
+    assert card.height() >= box.height()
+    want = max(client.top(), min(box.center().y() - card.height() // 2,
+                                 client.bottom() + 1 - card.height()))
+    assert abs(card.top() - want) <= 1
     # A press on the side caret is in the window, not away from it.
     tip = QPoint(card.left() - 3, caret_y) if side == RIGHT_OF else QPoint(card.right() + 3, caret_y)
     assert pres._inside(tip)
-
-
-def test_a_docked_card_left_of_its_emblem_keeps_its_edge_there_while_resized(web_rig):
-    controller, web, pres = web_rig
-    make_column(controller, "102", 1.0, 0.2)
-    web.toggle("toonhq", "102")
-    settle()
-    d = pres.docked("102")
-    before, w0 = card_global(d), d.card.page_size()[0]
-    d.card.grip.dragged.emit(QPoint(-60, 40))
-    settle()
-    after = card_global(d)
-    assert d.card.page_size()[0] == w0 + 60
-    assert after.right() == before.right() and after.left() == before.left() - 60
-    assert after.top() == before.top()               # it grows down from the header
-    d.card.grip.released.emit()
 
 
 def test_the_docked_card_goes_back_under_the_emblem_when_the_column_turns_back(web_rig):

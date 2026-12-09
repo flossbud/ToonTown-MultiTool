@@ -2,11 +2,13 @@
 
 DockedCard is what the docked window shows: the strip card recipe in brand
 blue (as the home panel), with a caret at the emblem, a header (emblem,
-name, address, Back / Pop out / Open in browser / Close), the page area and
-a resize grip. PoppedWindow is the popped-out window on the app's frameless
-shell. Both hold a PageHost: the site's page (the engine's widget) or one
-of MultiTool's cards in its place (Connect, Loading, Can't load, Allow in
-game).
+name, address, Back / Expand / Pop out / Open in browser / Close) and the
+page area. Its size is the presenter's (it follows the game window).
+Expanded, it is the game window's whole client area: no caret, no halo,
+square corners, and Expand turns into Shrink. PoppedWindow is the
+popped-out window on the app's frameless shell. Both hold a PageHost: the
+site's page (the engine's widget) or one of MultiTool's cards in its place
+(Connect, Loading, Can't load, Allow in game).
 
 Back is on every surface that shows a site's page (these two and the extras
 setup step): BackButton in the header, the mouse's Back button over the page
@@ -20,11 +22,10 @@ from __future__ import annotations
 
 import sys
 
-from PySide6.QtCore import (QAbstractAnimation, QEvent, QKeyCombination, QPoint, QPointF,
-                            QRect, QRectF, QSize, Qt, QTimer, QUrl, QVariantAnimation,
-                            Signal)
+from PySide6.QtCore import (QAbstractAnimation, QEvent, QKeyCombination, QRect, QRectF,
+                            QSize, Qt, QTimer, QUrl, QVariantAnimation, Signal)
 from PySide6.QtGui import (QBrush, QColor, QFontMetrics, QIcon, QKeySequence, QPainter,
-                           QPainterPath, QPen, QPixmap, QPolygonF, QShortcut)
+                           QPainterPath, QPen, QPixmap, QRegion, QShortcut)
 from PySide6.QtWidgets import (QAbstractButton, QHBoxLayout, QLabel,
                                QSizePolicy, QStackedLayout, QVBoxLayout, QWidget)
 
@@ -54,7 +55,6 @@ BORDER = 2.0
 HEADER_H = 34.0
 PAGE_PAD = 4.0                  # page area margin: 0 4px 4px
 BELOW_EMBLEM = 11.0             # the card's top edge under the emblem's bottom
-GRIP = 14.0
 
 # The popped-out window.
 POP_TITLE_H = 38
@@ -169,6 +169,17 @@ class IconButton(QAbstractButton):
         self.setFixedSize(24, 24)
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.NoFocus)
+        self.set_tip(tip)
+
+    def glyph(self) -> str:
+        return self._paths
+
+    def set_glyph(self, paths: str) -> None:
+        if paths != self._paths:
+            self._paths = paths
+            self.update()
+
+    def set_tip(self, tip: str) -> None:
         self.setToolTip(tip)
         self.setAccessibleName(tip)
 
@@ -654,85 +665,33 @@ def _alive(obj) -> bool:
 
 # -- the docked window's card -----------------------------------------------------
 
-class Grip(QWidget):
-    """14 x 14 at the card's bottom-right: two diagonal strokes; drag to
-    resize."""
-
-    dragged = Signal(QPoint)        # the pointer's travel since the press
-    released = Signal()
-
-    def __init__(self, parent=None) -> None:
-        super().__init__(parent)
-        self.setFixedSize(int(GRIP), int(GRIP))
-        self.setCursor(Qt.SizeFDiagCursor)
-        self.setToolTip("Drag to resize")
-        self._start: QPoint | None = None
-        self._mirrored = False
-
-    def set_mirrored(self, mirrored: bool) -> None:
-        """At the bottom-left corner: strokes and cursor the other way."""
-        if bool(mirrored) != self._mirrored:
-            self._mirrored = bool(mirrored)
-            self.setCursor(Qt.SizeBDiagCursor if mirrored else Qt.SizeFDiagCursor)
-            self.update()
-
-    def is_mirrored(self) -> bool:
-        return self._mirrored
-
-    def mousePressEvent(self, event) -> None:
-        if event.button() == Qt.LeftButton:
-            self._start = event.globalPosition().toPoint()
-            event.accept()
-
-    def mouseMoveEvent(self, event) -> None:
-        if self._start is not None:
-            self.dragged.emit(event.globalPosition().toPoint() - self._start)
-            event.accept()
-
-    def mouseReleaseEvent(self, event) -> None:
-        if self._start is not None and event.button() == Qt.LeftButton:
-            self._start = None
-            self.released.emit()
-            event.accept()
-
-    def paintEvent(self, _event) -> None:
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing, True)
-        pen = QPen(QColor(ADDRESS), 1.6)
-        pen.setCapStyle(Qt.RoundCap)
-        p.setPen(pen)
-        if self._mirrored:
-            p.drawLine(QPointF(GRIP - 12, 5), QPointF(GRIP - 5, 12))
-            p.drawLine(QPointF(GRIP - 12, 9.5), QPointF(GRIP - 9.5, 12))
-        else:
-            p.drawLine(QPointF(12, 5), QPointF(5, 12))
-            p.drawLine(QPointF(12, 9.5), QPointF(9.5, 12))
-        p.end()
-
-
 class DockedCard(QWidget):
     """The docked window's content, in widget px (logical)."""
 
     pop_out_clicked = Signal()
     browser_clicked = Signal()
     close_clicked = Signal()
+    expand_clicked = Signal()           # Expand, or Shrink while expanded
     back_clicked = Signal()             # its Back button, or the mouse's over the page
-    resize_dragged = Signal(int, int)   # the size asked for: width, page height
-    resize_released = Signal()
 
     # Read by the presenter: the window's top edge sits this far under the
     # emblem, so the card's sits BELOW_EMBLEM under it.
     ANCHOR_GAP = BELOW_EMBLEM - CARET_RISE
+    # The card's header, border and page margin: what it has besides the page.
+    CHROME_H = 2 * BORDER + HEADER_H + PAGE_PAD
 
-    def __init__(self, site, style_name: str = tokens.NEON,
-                 page_size=S.PANEL_SIZE_DEFAULT, parent=None) -> None:
+    EXPAND_TIP = "Expand over the whole game window"
+    SHRINK_TIP = "Shrink back under the strip (Esc)"
+
+    def __init__(self, site, style_name: str = tokens.NEON, card_size=None,
+                 parent=None) -> None:
         super().__init__(parent)
         self.site = site
         self._style = tokens.style_for(style_name)
-        self._w, self._h = S.clamp_panel_size(*page_size)
+        self._w, self._h = 0, 0                 # the card's width, the page's height
         self._side = paint.CARD_BELOW
+        self._expanded = False
         self._caret_at: float | None = None     # px along the caret's edge
-        self._drag_from: tuple[int, int] | None = None
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WA_NoSystemBackground, True)
         self.setFocusPolicy(Qt.NoFocus)
@@ -741,19 +700,19 @@ class DockedCard(QWidget):
         self.address = ElidedLabel(10, ADDRESS, self)
         self.address.set_full_text(address_line(site.start_url))
         self.back_button = BackButton(site.name, tab_stop=False, parent=self)
+        self.expand_button = IconButton(G.EXPAND, self.EXPAND_TIP, parent=self)
         self.pop_button = IconButton(G.POP, "Pop out to its own window", parent=self)
         self.browser_button = IconButton(G.GLOBE, "Open in browser", parent=self)
         self.close_button = IconButton(G.X, "Close (Esc)", parent=self)
         self.back_button.clicked.connect(self.back_clicked)
+        self.expand_button.clicked.connect(self.expand_clicked)
         self.pop_button.clicked.connect(self.pop_out_clicked)
         self.browser_button.clicked.connect(self.browser_clicked)
         self.close_button.clicked.connect(self.close_clicked)
         self.host = PageHost(site, self._style.is_neon, self)
         self.host.back_requested.connect(self.back_clicked)
-        self.grip = Grip(self)
-        self.grip.dragged.connect(self._grip_dragged)
-        self.grip.released.connect(self._grip_released)
-        self._relayout()
+        w, h = card_size if card_size is not None else S.docked_card_size(1280, 720)
+        self.set_card_size(w, h)
 
     # -- state ---------------------------------------------------------------
 
@@ -768,13 +727,34 @@ class DockedCard(QWidget):
             self.update()
 
     def page_size(self) -> tuple[int, int]:
+        """The card's width and the page's height."""
         return self._w, self._h
 
-    def set_page_size(self, width: int, height: int) -> None:
-        w, h = S.clamp_panel_size(width, height)
+    def card_size(self) -> tuple[int, int]:
+        return self._w, int(round(self._h + self.CHROME_H))
+
+    def set_card_size(self, width: int, height: int) -> None:
+        """The whole card, header and border in (logical px)."""
+        w = max(int(self.CHROME_H) * 2, int(width))
+        h = max(0, int(round(int(height) - self.CHROME_H)))
         if (w, h) != (self._w, self._h):
             self._w, self._h = w, h
             self._relayout()
+
+    def is_expanded(self) -> bool:
+        return self._expanded
+
+    def set_expanded(self, expanded: bool) -> None:
+        """Over the whole game window (the presenter sizes and places it),
+        or back under the strip. Shrink takes Expand's place, and Esc
+        shrinks it before it closes it."""
+        if bool(expanded) == self._expanded:
+            return
+        self._expanded = bool(expanded)
+        self.expand_button.set_glyph(G.SHRINK if expanded else G.EXPAND)
+        self.expand_button.set_tip(self.SHRINK_TIP if expanded else self.EXPAND_TIP)
+        self.close_button.set_tip("Close" if expanded else "Close (Esc)")
+        self._relayout()
 
     def is_flipped(self) -> bool:
         return self._side == paint.CARD_ABOVE
@@ -787,8 +767,7 @@ class DockedCard(QWidget):
 
     def set_side(self, side: str) -> None:
         """BELOW, ABOVE, RIGHT_OF or LEFT_OF the emblem (a strip turned into
-        a column docks it beside): the caret is on the edge facing it, and
-        the resize grip on the far bottom corner."""
+        a column docks it beside): the caret is on the edge facing it."""
         if side != self._side:
             self._side = side
             self._relayout()
@@ -806,11 +785,6 @@ class DockedCard(QWidget):
 
     caret_at = caret_x
 
-    def header_middle(self) -> float:
-        """The header's middle line, from the widget's top: a card beside
-        the emblem lines it up with the emblem."""
-        return self._card.top() + BORDER + HEADER_H / 2.0
-
     def set_address(self, text: str) -> None:
         self.address.set_full_text(text)
 
@@ -821,6 +795,8 @@ class DockedCard(QWidget):
     # -- geometry ------------------------------------------------------------
 
     def _radius(self) -> float:
+        if self._expanded:
+            return 0.0
         return 10.0 if self._style.is_neon else 5.0
 
     def card_rect(self) -> QRectF:
@@ -835,7 +811,8 @@ class DockedCard(QWidget):
         return self._size
 
     def _relayout(self) -> None:
-        left, top, right, bottom = paint.card_pads(self._side, MARGIN, CARET_RISE)
+        left, top, right, bottom = ((0.0, 0.0, 0.0, 0.0) if self._expanded
+                                    else paint.card_pads(self._side, MARGIN, CARET_RISE))
         card_h = BORDER + HEADER_H + self._h + PAGE_PAD + BORDER
         self._card = QRectF(left, top, float(self._w), card_h)
         self._size = QSize(int(round(left + self._w + right)), int(round(top + card_h + bottom)))
@@ -848,20 +825,14 @@ class DockedCard(QWidget):
         self.name.setGeometry(int(x), int(round(cy - 9)), name_w, 18)
         x += name_w + 7
         right = c.right() - BORDER - 5.0
-        buttons = (self.close_button, self.browser_button, self.pop_button, self.back_button)
+        buttons = (self.close_button, self.browser_button, self.pop_button,
+                   self.expand_button, self.back_button)
         for button in buttons:
             right -= 24
             button.move(int(round(right)), int(round(cy - 12)))
             right -= 7
         self.address.setGeometry(int(x), int(round(cy - 8)), max(0, int(right - x)), 16)
         self.host.setGeometry(self.page_rect().toRect())
-        # The far bottom corner: the right one, but the left one on a card
-        # docked to the left of its emblem (it grows away from the strip).
-        mirrored = self._side == paint.CARD_LEFT_OF
-        self.grip.set_mirrored(mirrored)
-        gx = c.left() + BORDER + 1 if mirrored else c.right() - BORDER - 1 - GRIP
-        self.grip.move(int(gx), int(c.bottom() - BORDER - 1 - GRIP))
-        self.grip.raise_()
         self.resize(self._size)
         self.updateGeometry()
         self.update()
@@ -872,6 +843,8 @@ class DockedCard(QWidget):
     def shape_region(self):
         """The card and its caret, for a window shape (no compositor)."""
         radius = self._radius()
+        if self._expanded:
+            return QRegion(self._card.toAlignedRect())
         region = paint.path_region(paint.rounded(self._card, radius))
         caret = QPainterPath()
         caret.addPolygon(paint.caret_triangle(self._card, self.caret_x(), CARET * 0.7071,
@@ -882,30 +855,21 @@ class DockedCard(QWidget):
     def set_backed(self, _backed: bool) -> None:
         """Shaped windows: the card is opaque already."""
 
-    # -- resizing --------------------------------------------------------------
-
-    def _grip_dragged(self, travel: QPoint) -> None:
-        if self._drag_from is None:
-            self._drag_from = (self._w, self._h)
-        w0, h0 = self._drag_from
-        # Opened above the strip, the card grows upward: the grip still
-        # follows the pointer, so its height goes the same way. Docked to
-        # the left of its emblem, it grows leftward from the grip there.
-        dh = -travel.y() if self._side == paint.CARD_ABOVE else travel.y()
-        dw = -travel.x() if self._side == paint.CARD_LEFT_OF else travel.x()
-        w, h = S.clamp_panel_size(w0 + dw, h0 + dh)
-        self.resize_dragged.emit(w, h)
-
-    def _grip_released(self) -> None:
-        self._drag_from = None
-        self.resize_released.emit()
-
     # -- painting --------------------------------------------------------------
 
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
         card, radius = self._card, self._radius()
+        if self._expanded:
+            # The game window's whole client area: no room for a halo, and
+            # nothing for a caret to point at.
+            fill = (QBrush(tokens.css_gradient(card, tokens.BODY_ANGLE, dk(BLUE, 24), dk(BLUE, 11)))
+                    if self._style.is_neon else QBrush(QColor(tokens.POPOVER_BASE)))
+            p.fillRect(card, fill)
+            paint._border(p, paint.rounded, card, radius, BORDER, QColor(BLUE))
+            p.end()
+            return
         if self._style.is_neon:
             paint.paint_glow(p, card.translated(0, 8), radius, tokens.rgba(0, 0, 0, 0.4), 22.0)
             paint.paint_glow(p, card, radius, tr(BLUE, 42), 16.0)

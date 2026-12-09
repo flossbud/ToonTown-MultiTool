@@ -13,6 +13,10 @@ A strip turned into a column has its popovers BESIDE their block instead
 (`place_beside`): on the side facing the middle of the game window,
 vertically centred on the block and kept inside, the caret on the card's
 side edge.
+
+Either can be centred on something wider than its anchor (`centre_on`, the
+whole strip for a docked web window) while its caret still points at the
+anchor.
 """
 from __future__ import annotations
 
@@ -44,16 +48,20 @@ class Placement:
 
 def place_popover(anchor: QRect, size: QSize, screen: QRect, gap: int = 0,
                   align: str = CENTER, margin: int = SCREEN_MARGIN,
-                  within: QRect | None = None) -> Placement:
+                  within: QRect | None = None, centre_on: QRect | None = None,
+                  halo: int = 0) -> Placement:
     """`anchor` is the block (or group) the popover belongs to, `gap` the
     distance between the two, `screen` the usable screen rectangle, and
     `within` (optional) the game window's client area the popover would
-    rather stay inside, vertically."""
+    rather stay inside, vertically. With `centre_on` it is centred across
+    that instead of the anchor and also kept inside `within` across when it
+    fits, its card (`halo` px in from each side) rather than its halo."""
     w, h = size.width(), size.height()
     if align == LEFT:
         x = anchor.left()
     else:
-        x = anchor.left() + (anchor.width() - w) // 2
+        span = centre_on if centre_on is not None else anchor
+        x = span.left() + (span.width() - w) // 2
     y = anchor.top() + anchor.height() + gap
     above = anchor.top() - gap - h
     flipped = False
@@ -72,6 +80,10 @@ def place_popover(anchor: QRect, size: QSize, screen: QRect, gap: int = 0,
             y, flipped = above, True
         else:
             y = max(ceiling, floor - h)
+    if centre_on is not None and within is not None and not within.isEmpty():
+        lo, hi = within.left() - halo, within.left() + within.width() + halo - w
+        if hi >= lo:
+            x = max(lo, min(x, hi))
     left = screen.left() + margin
     right = screen.left() + screen.width() - margin - w
     x = max(left, min(x, right)) if right >= left else left
@@ -90,7 +102,8 @@ def inward_side(anchor: QRect, within: QRect | None, screen: QRect) -> str:
 def place_beside(anchor: QRect, size: QSize, screen: QRect, gap: int = 0,
                  margin: int = SCREEN_MARGIN, within: QRect | None = None,
                  align: str = CENTER, start: int = 0,
-                 halo: tuple[int, int] = (0, 0)) -> Placement:
+                 halo: tuple[int, int] = (0, 0),
+                 centre_on: QRect | None = None) -> Placement:
     """Beside `anchor`, `gap` away, on the side facing the middle of
     `within` when it fits inside it there, else on the other side if that
     fits, else on whichever side fits on the screen (the inward one first),
@@ -99,7 +112,9 @@ def place_beside(anchor: QRect, size: QSize, screen: QRect, gap: int = 0,
     anchor's centre), then kept inside `within` when it fits there, else on
     the screen. `halo` is the clear room (above, below) around the card in
     the popover: inside `within` it is the CARD that is kept in, so a card
-    can reach the top of the game window with its halo hanging past it."""
+    can reach the top of the game window with its halo hanging past it.
+    With `centre_on` (align CENTER) it is centred down that instead of the
+    anchor; the caret still points at the anchor."""
     w, h = size.width(), size.height()
     prefer = inward_side(anchor, within, screen)
     other = LEFT_OF if prefer == RIGHT_OF else RIGHT_OF
@@ -127,7 +142,8 @@ def place_beside(anchor: QRect, size: QSize, screen: QRect, gap: int = 0,
         x = max(s_left, min(x_for(prefer), s_right - w)) if s_right - w >= s_left else s_left
 
     centre = anchor.top() + anchor.height() // 2
-    y = centre - start if align == START else anchor.top() + (anchor.height() - h) // 2
+    span = centre_on if centre_on is not None else anchor
+    y = centre - start if align == START else span.top() + (span.height() - h) // 2
     top, bottom = screen.top() + margin, screen.top() + screen.height() - margin
     if has_within:
         above, below = halo
