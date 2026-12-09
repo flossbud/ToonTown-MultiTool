@@ -122,7 +122,6 @@ class ToonState:
     species: str | None
     dna: str | None           # TTR only
     accent: str               # resolved toon colour "#rrggbb" (customization, else default)
-    enabled: bool             # broadcast enable for this toon
     keep_alive: bool
     click_sync: bool
     click_sync_supported: bool  # False where click sync cannot run (Corporate Clash today)
@@ -210,7 +209,7 @@ class _Toon:
 
     __slots__ = (
         "window_id", "slot", "game", "name", "named_as", "species", "dna", "color",
-        "enabled", "chat", "keep_alive", "rapid_fire", "click_sync",
+        "keep_alive", "rapid_fire", "click_sync",
         "instant_action", "keyset_id", "passthru", "keyset_chosen", "counters_locked",
         "counters_chosen",
         "beans", "bank", "tokens", "laff", "max_laff", "state",
@@ -225,8 +224,6 @@ class _Toon:
         self.species = None
         self.dna = None
         self.color = None            # colour the game reports for the toon
-        self.enabled = True
-        self.chat = True             # raw per-toon chat flag (per_toon mode)
         self.keep_alive = False
         self.rapid_fire = False
         self.click_sync = False
@@ -487,18 +484,6 @@ class ToonSession(QObject):
 
     # ── Per-toon setters ───────────────────────────────────────────────────
 
-    def set_enabled(self, window_id: str, on: bool) -> None:
-        toon = self._toons.get(window_id)
-        on = bool(on)
-        if toon is None or toon.enabled == on:
-            return
-        toon.enabled = on
-        toon.chat = on               # the raw chat flag follows the toon
-        self._log(f"[Input] {self._label(toon)}: input "
-                  f"{'enabled' if on else 'disabled'}")
-        self._publish()
-        self._autosave_active_profile()
-
     def set_keep_alive(self, window_id: str, on: bool) -> None:
         toon = self._toons.get(window_id)
         on = bool(on)
@@ -514,7 +499,7 @@ class ToonSession(QObject):
             # starts from the normal interval.
             toon.rapid_fire = False
         self._publish()
-        # A save point, like the enabled toggle: under a profile a window
+        # A save point, like a keyset choice: under a profile a window
         # that reappears (a refresh re-detects them all) takes the profile's
         # keep-alive, and what the user switched off must not come back on.
         self._autosave_active_profile()
@@ -706,17 +691,15 @@ class ToonSession(QObject):
             return None
 
     def _apply_profile_slot(self, toon: _Toon, profile) -> None:
-        """Give a toon what ``profile`` holds for its slot: enabled, keyset
-        (profiles name sets, and only a name the toon's game has applies),
-        keep-alive and rapid fire."""
+        """Give a toon what ``profile`` holds for its slot: keyset (profiles
+        name sets, and only a name the toon's game has applies), passthru,
+        keep-alive and rapid fire. A seat a profile kept switched off is no
+        longer read: no toon is ever off, passthru is the way to leave one
+        out."""
         slot = toon.slot
-        enabled = profile.enabled_toons or []
         modes = profile.movement_modes or []
         keep_alive = profile.keep_alive or []
         rapid_fire = profile.rapid_fire or []
-        state = bool(enabled[slot]) if slot < len(enabled) else False
-        toon.enabled = state
-        toon.chat = state
         mode = modes[slot] if slot < len(modes) else "Default"
         keyset_id = self._keysets.id_for_name(toon.game, mode)
         passthru = slot_flags(getattr(profile, "passthru", None))[slot]
@@ -827,7 +810,7 @@ class ToonSession(QObject):
         return ToonState(
             window_id=toon.window_id, slot=toon.slot, game=toon.game,
             name=toon.name, species=toon.species, dna=toon.dna,
-            accent=self._accent(toon), enabled=toon.enabled,
+            accent=self._accent(toon),
             keep_alive=toon.keep_alive, click_sync=toon.click_sync,
             click_sync_supported=(self.click_sync_service is not None
                                   and click_sync_supports_game(toon.game)),
@@ -940,9 +923,9 @@ class ToonSession(QObject):
             # A toon on passthru takes nothing routed: it reads as not
             # enabled to the router (keys and chat), and its own window
             # gets its keys natively (InputService, _routing_decision).
-            enabled[slot] = self._running and toon.enabled and not toon.passthru
+            enabled[slot] = self._running and not toon.passthru
             passthru[slot] = toon.passthru
-            chat[slot] = toon.chat
+            chat[slot] = not toon.passthru         # the per_toon mode's raw flag
             assignments[slot] = self._keysets.index(toon.game, toon.keyset_id)
             modes[slot] = self._keysets.name(toon.game, toon.keyset_id)
             keep_alive[slot] = toon.keep_alive
@@ -1432,7 +1415,7 @@ class ToonSession(QObject):
         passthru = slot_flags(getattr(stored, "passthru", None))
         for wid in self._order:
             slot = self._toons[wid].slot
-            enabled[slot] = self._toons[wid].enabled
+            enabled[slot] = True       # every toon is on; the field stays for older versions
             modes[slot] = self._slot_modes[slot]
             keep_alive[slot] = self._slot_keep_alive[slot]
             rapid_fire[slot] = self._slot_rapid_fire[slot]

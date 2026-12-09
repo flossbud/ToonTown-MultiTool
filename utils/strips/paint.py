@@ -501,8 +501,6 @@ class StripPainter:
             glyphs.paint_mouse(p, glyphs.centred_square(rect, s.glyph_mouse), colour)
         elif kind == "instant_action":
             glyphs.paint_bolt(p, glyphs.centred_square(rect, s.glyph_bolt), colour)
-        elif kind == "enable":
-            glyphs.paint_power(p, glyphs.centred_square(rect, s.glyph_power), colour)
         elif kind == "add":
             glyphs.paint_plus(p, glyphs.centred_square(rect, s.glyph_plus), colour)
 
@@ -685,14 +683,12 @@ class StripPainter:
         p.drawLine(at(19, 5), at(6, 18))
 
     @staticmethod
-    def tool_colour(kind: str, on: bool) -> str:
+    def tool_colour(kind: str) -> str:
         if kind == "keep_alive":
             return tokens.KEEP_ALIVE
         if kind == "click_sync":
             return tokens.CLICK_SYNC
-        if kind == "instant_action":
-            return tokens.INSTANT_ACTION
-        return tokens.ENABLE_ON if on else tokens.ENABLE_OFF
+        return tokens.INSTANT_ACTION
 
 
 class NeonPainter(StripPainter):
@@ -749,7 +745,7 @@ class NeonPainter(StripPainter):
         return tone(QColor(lt(c, 55)))
 
     def tool(self, p, rect, kind, on, tone=identity, hover=False):
-        ink = self._sign(p, rect, self.tool_colour(kind, on), on, tone)
+        ink = self._sign(p, rect, self.tool_colour(kind), on, tone)
         self._veil(p, rounded(rect, self.style.radius), hover)
         self._glyph(p, rect, kind, ink)
 
@@ -859,7 +855,7 @@ class FlatPainter(StripPainter):
         p.drawEllipse(rect.adjusted(-1.0, -1.0, 1.0, 1.0))
 
     def tool(self, p, rect, kind, on, tone=identity, hover=False):
-        c = self.tool_colour(kind, on)
+        c = self.tool_colour(kind)
         path = rounded(rect, self.style.radius)
         p.setRenderHint(QPainter.Antialiasing, True)
         p.fillPath(path, QColor(c if on else dk(c, 30)))

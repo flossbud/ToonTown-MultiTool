@@ -27,7 +27,7 @@ DEMO_KEYSET_IDS = {
 }
 
 # Fields a profile may carry in the fake, in the order the real one applies them.
-_PROFILE_FIELDS = ("enabled", "keep_alive", "keyset_id")
+_PROFILE_FIELDS = ("keep_alive", "keyset_id", "passthru")
 
 
 class FakeToonSession(QObject):
@@ -94,30 +94,30 @@ class FakeToonSession(QObject):
             ToonState(
                 window_id=str(ids[0]), slot=0, game=GAME_TTR, name="Flossbud",
                 species="rabbit", dna=None, accent="#4a8fe7",
-                enabled=True, keep_alive=True, click_sync=True,
+                keep_alive=True, click_sync=True,
                 click_sync_supported=True,
                 keyset_id=keyset(GAME_TTR, 1), counters_locked=True,
                 beans=456, bank=12840, tokens=310, laff=137, max_laff=137),
             ToonState(
                 window_id=str(ids[1]), slot=1, game=GAME_TTR, name="Hector",
                 species="dog", dna=None, accent="#e74a4a",
-                enabled=True, keep_alive=True, click_sync=False,
+                keep_alive=True, click_sync=False,
                 click_sync_supported=True,
                 keyset_id=keyset(GAME_TTR, 2), counters_locked=False,
                 beans=87, bank=9200, tokens=42, laff=98, max_laff=112),
             ToonState(
                 window_id=str(ids[2]), slot=2, game=GAME_CC, name="Moe",
                 species="cat", dna=None, accent="#e7894a",
-                enabled=True, keep_alive=False, click_sync=False,
+                keep_alive=False, click_sync=False,
                 click_sync_supported=False,
                 keyset_id=keyset(GAME_CC, 2), counters_locked=False,
                 beans=1204, bank=30000, tokens=None, laff=64, max_laff=120),
             ToonState(
                 window_id=str(ids[3]), slot=3, game=GAME_TTR, name="Linux",
                 species="duck", dna=None, accent="#56c856",
-                enabled=False, keep_alive=False, click_sync=False,
+                keep_alive=False, click_sync=False,
                 click_sync_supported=True,
-                keyset_id=keyset(GAME_TTR, 1), counters_locked=False,
+                keyset_id=keyset(GAME_TTR, 1), passthru=True, counters_locked=False,
                 beans=250, bank=6979, tokens=0, laff=15, max_laff=15),
         ]
         return cls(toons, running=True, parent=parent)
@@ -165,9 +165,6 @@ class FakeToonSession(QObject):
                 tuple(self.click_sync_state(wid) for wid in self._toons))
 
     # ── Per-toon setters ───────────────────────────────────────────────────
-
-    def set_enabled(self, window_id: str, on: bool) -> None:
-        self._set_field(window_id, "enabled", bool(on))
 
     def set_keep_alive(self, window_id: str, on: bool) -> None:
         # Turning it on needs the feature; turning it off is always allowed.
@@ -331,7 +328,7 @@ class FakeToonSession(QObject):
 
     def set_profile(self, index: int, by_slot: dict[int, dict]) -> None:
         """Register what ``load_profile(index)`` applies: ``{slot: {field: value}}``
-        with fields from ``enabled``, ``keep_alive``, ``keyset_id``."""
+        with fields from ``keep_alive``, ``keyset_id``, ``passthru``."""
         self._profiles[index] = {int(s): dict(f) for s, f in by_slot.items()}
 
     # ── Internals ──────────────────────────────────────────────────────────

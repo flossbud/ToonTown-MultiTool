@@ -44,15 +44,14 @@ def test_the_group_adds_the_handoffs_widths(style, added, cc_less):
     assert both - hq == pytest.approx(cc_less)
 
 
-def test_a_three_keyset_neon_strip_grows_from_373_to_451():
-    assert lay(TOON).width == pytest.approx(373.0)
-    assert lay(TOON.with_(web=BOTH)).width == pytest.approx(451.0)
+def test_a_three_keyset_neon_strip_grows_from_329_to_407():
+    assert lay(TOON).width == pytest.approx(329.0)
+    assert lay(TOON.with_(web=BOTH)).width == pytest.approx(407.0)
 
 
-def test_the_group_sits_between_the_keysets_and_enable_with_its_own_separator():
+def test_the_group_ends_the_row_after_its_own_separator():
     layout = lay(TOON.with_(web=BOTH))
-    assert kinds(layout)[-6:] == [L.ADD, L.SEPARATOR, "web:toonhq", "web:ttrtracker",
-                                  L.SEPARATOR, L.ENABLE]
+    assert kinds(layout)[-4:] == [L.ADD, L.SEPARATOR, "web:toonhq", "web:ttrtracker"]
     hq, tk = layout.find("web:toonhq"), layout.find("web:ttrtracker")
     style = tokens.NEON_STYLE
     assert hq.rect.width() == tk.rect.width() == style.block == 28
@@ -63,8 +62,8 @@ def test_the_group_sits_between_the_keysets_and_enable_with_its_own_separator():
 def test_a_third_site_joins_the_group_one_emblem_wider():
     three = BOTH + (WebEmblem("bigbraintown"),)
     layout = lay(TOON.with_(web=three))
-    assert kinds(layout)[-7:] == [L.ADD, L.SEPARATOR, "web:toonhq", "web:ttrtracker",
-                                  "web:bigbraintown", L.SEPARATOR, L.ENABLE]
+    assert kinds(layout)[-5:] == [L.ADD, L.SEPARATOR, "web:toonhq", "web:ttrtracker",
+                                  "web:bigbraintown"]
     style = tokens.NEON_STYLE
     tk, bb = layout.find("web:ttrtracker"), layout.find("web:bigbraintown")
     assert bb.rect.width() == style.block
@@ -75,7 +74,7 @@ def test_a_third_site_joins_the_group_one_emblem_wider():
 
 def test_with_nothing_to_draw_the_group_and_its_separator_are_left_out():
     assert kinds(lay(TOON.with_(web=()))) == kinds(lay(TOON))
-    assert kinds(lay(TOON)).count(L.SEPARATOR) == 2
+    assert kinds(lay(TOON)).count(L.SEPARATOR) == 1          # after the tools
 
 
 def test_emblems_take_the_pointer():
@@ -105,7 +104,7 @@ def test_narrow_windows_drop_the_name_then_the_group_then_the_keysets():
     step = fit(no_name + margin - 1)
     assert step.collapse == L.NO_WEB and step.find("web:toonhq") is None
     assert [b.number for b in step.blocks if b.kind == L.KEYSET] == [1, 2, 3]
-    assert kinds(step).count(L.SEPARATOR) == 2
+    assert kinds(step).count(L.SEPARATOR) == 1
     step = fit(no_web + margin - 1)
     assert step.collapse == L.ACTIVE_SET_ONLY
     assert [b.number for b in step.blocks if b.kind == L.KEYSET] == [1]
@@ -174,11 +173,11 @@ def emblem_samples(image, strip, kind="web:toonhq"):
     return [px(image, strip, r.x() + r.width() * f, cy) for f in (0.3, 0.5, 0.7)]
 
 
-def model_with(state, enabled=True, open_=False, grey=None):
+def model_with(state, running=True, open_=False, grey=None):
     if state == "open":                      # the docked window hangs under it
         state, open_ = "ready", True
     grey = (state == "not_connected") if grey is None else grey
-    return TOON.with_(enabled=enabled, web=(WebEmblem("toonhq", state, open_, grey),
+    return TOON.with_(running=running, web=(WebEmblem("toonhq", state, open_, grey),
                                             WebEmblem("ttrtracker")))
 
 
@@ -275,10 +274,10 @@ def test_popped_out_is_a_blue_badge_with_an_arrow(mount, look):
 @pytest.mark.parametrize("look", ["neon", "flat"])
 @pytest.mark.parametrize("state", ["ready", "open", "not_connected", "needs_you",
                                    "loading", "popped_out"])
-def test_a_disabled_toon_never_dims_the_group(mount, look, state):
+def test_a_stopped_service_never_dims_the_group(mount, look, state):
     host, strip = mount(model_with(state), look)
     on = grab(host)
-    strip.set_model(model_with(state, enabled=False))
+    strip.set_model(model_with(state, running=False))
     off = grab(host)
     for kind in ("web:toonhq", "web:ttrtracker"):
         r = strip.block_rect(kind).toAlignedRect().adjusted(-5, -5, 5, 5)
@@ -515,7 +514,7 @@ def test_switching_sites_off_removes_them_and_then_the_group(rig):
     settle()
     layout = controller.follower.surface("101").strip.strip_layout()
     assert web_of(controller, "101") == ()
-    assert [b.kind for b in layout.blocks].count(L.SEPARATOR) == 2
+    assert [b.kind for b in layout.blocks].count(L.SEPARATOR) == 1
 
 
 def test_a_closed_game_window_closes_the_window_docked_on_it(rig):

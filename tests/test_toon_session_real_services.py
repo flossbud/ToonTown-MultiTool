@@ -47,7 +47,7 @@ SCRIPT = textwrap.dedent('''
                     for t in session.toons()]
     out["keysets_known"] = all(
         t.keyset_id in KeymapManager().get_set_ids(t.game) for t in session.toons())
-    session.set_enabled("102", False)
+    session.set_passthru("102", True)
     out["enabled_by_slot"] = list(session.input_service.get_enabled_toons())
     session.stop()
     out["stopped"] = list(session.input_service.get_enabled_toons())

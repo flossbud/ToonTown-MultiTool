@@ -49,7 +49,7 @@ def test_follower_builds_every_strip_at_its_size(qapp, size, factor):
     assert follower.size() == size and follower.scale() == factor
     surface = follower.add("7")
     assert surface.strip.scale() == factor
-    assert surface.strip.block_rect(L.ENABLE).width() == pytest.approx(28 * factor)
+    assert surface.strip.block_rect(L.ADD).width() == pytest.approx(28 * factor)
     follower.shutdown()
 
 
@@ -256,7 +256,7 @@ def test_at_scale_one_the_layout_is_the_design(qapp):
     strip = StripWidget()
     strip.set_model(FLOSSBUD)
     assert tokens.snapped_style(tokens.NEON_STYLE, 1.0) == tokens.NEON_STYLE
-    assert strip.block_rect(L.ENABLE).size().toSize().width() == 28
+    assert strip.block_rect(L.ADD).size().toSize().width() == 28
     assert strip.row_offset().x() == MARGIN
 
 
@@ -373,7 +373,7 @@ def test_the_shadow_is_under_the_halo_and_never_under_the_block(qapp, monkeypatc
     def render(style, shadows):
         strip = StripWidget()
         strip.set_style(style)
-        strip.set_model(model.with_(enabled=style == "neon"))
+        strip.set_model(model.with_(running=style == "neon"))
         if not shadows:
             monkeypatch.setattr(paint.StripPainter, "shadow", lambda *a, **k: None)
         image = _render(strip, 1.0)
@@ -403,7 +403,7 @@ def test_the_shadow_is_under_the_halo_and_never_under_the_block(qapp, monkeypatc
     assert halo.green() > 20                               # orange, not grey
 
 
-def test_a_disabled_toons_blocks_keep_a_weaker_shadow(qapp):
+def test_a_stopped_services_blocks_keep_a_weaker_shadow(qapp):
     def below(model, kind, number=0):
         strip = StripWidget()
         strip.set_style("flat")
@@ -413,12 +413,13 @@ def test_a_disabled_toons_blocks_keep_a_weaker_shadow(qapp):
         return _dark(image.pixelColor(int(r.center().x()), int(r.bottom() + 3)))
 
     on = below(FLOSSBUD, L.KEYSET, 2)
-    off = below(FLOSSBUD.with_(enabled=False), L.KEYSET, 2)
+    off = below(FLOSSBUD.with_(running=False), L.KEYSET, 2)
     assert 0 < off < on
     assert off == pytest.approx(on * paint.SHADOW_DIMMED, abs=3)
-    # The enable block itself never dims, nor does its shadow.
-    assert below(FLOSSBUD.with_(enabled=False), L.ENABLE) == pytest.approx(
-        below(FLOSSBUD, L.ENABLE), abs=1)
+    # The home block never dims, nor does its shadow.
+    home = FLOSSBUD.with_(home=True)
+    assert below(home.with_(running=False), L.HOME) == pytest.approx(
+        below(home, L.HOME), abs=1)
 
 
 def test_a_click_on_a_shadow_goes_to_the_game(qapp):
@@ -440,7 +441,7 @@ def test_a_click_on_a_shadow_goes_to_the_game(qapp):
     surface = StripSurface(Strategy(), Backend(), 1.25)
     surface.set_model(FLOSSBUD)
     region = surface.input_region()
-    r = surface.strip.block_rect(L.ENABLE).toAlignedRect()
+    r = surface.strip.block_rect(L.ADD).toAlignedRect()
     assert region.contains(r.center())
     assert not region.contains(QPoint(r.center().x(), r.bottom() + 4))
     surface.deleteLater()

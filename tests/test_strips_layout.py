@@ -20,16 +20,17 @@ def test_block_order():
     lay = L.layout_strip(StripModel(home=True), NEON, short)
     assert kinds(lay) == [
         L.HOME, L.PORTRAIT, L.NAME, L.KEEP_ALIVE, L.CLICK_SYNC, L.SEPARATOR,
-        L.KEYSET, L.KEYSET, L.KEYSET, L.ADD, L.SEPARATOR, L.ENABLE]
+        L.KEYSET, L.KEYSET, L.KEYSET, L.ADD]                # no power block
     xs = [b.rect.x() for b in lay.blocks if b.kind != L.NAME]
     assert xs == sorted(xs)
 
 
 def test_natural_width_matches_the_handoff():
-    """Neon, three keysets plus add: about 373 px; the home block adds its
-    circle, its 3 px margin and one gap."""
+    """Neon, three keysets plus add: about 329 px (373 with the power block
+    and its separator); the home block adds its circle, its 3 px margin and
+    one gap."""
     lay = L.layout_strip(StripModel(), NEON, short)
-    assert lay.width == pytest.approx(373.0)
+    assert lay.width == pytest.approx(329.0)
     assert lay.height == 38
     home = L.layout_strip(StripModel(home=True), NEON, short)
     assert home.width - lay.width == pytest.approx(28 + 3 + 6)
@@ -37,8 +38,8 @@ def test_natural_width_matches_the_handoff():
 
 def test_flat_is_tighter():
     lay = L.layout_strip(StripModel(), FLAT, short)
-    # 36 + (86 - 11) + 5 + (26+5+26) + 5 + 2 + 5 + (4*26 + 3*5) + 5 + 2 + 5 + 26
-    assert lay.width == pytest.approx(342.0)
+    # 36 + (86 - 11) + 5 + (26+5+26) + 5 + 2 + 5 + (4*26 + 3*5)
+    assert lay.width == pytest.approx(304.0)
     assert lay.height == 36
 
 
@@ -68,9 +69,9 @@ def test_a_feature_that_is_off_app_wide_omits_its_block():
     assert full.width - lay.width == pytest.approx(28 + 6)
 
 
-def test_no_tools_means_no_first_separator():
+def test_no_tools_and_no_sites_means_no_separator():
     lay = L.layout_strip(StripModel(keep_alive=None, click_sync=None), NEON, short)
-    assert kinds(lay).count(L.SEPARATOR) == 1
+    assert kinds(lay).count(L.SEPARATOR) == 0
     assert kinds(lay)[:3] == [L.PORTRAIT, L.NAME, L.KEYSET]
 
 
@@ -87,26 +88,26 @@ def test_hidden_sets_keep_their_numbers():
 
 
 def test_fits_in_full_when_there_is_room():
-    lay = L.fit_strip(StripModel(), NEON, short, 373 + 24)
+    lay = L.fit_strip(StripModel(), NEON, short, 329 + 24)
     assert lay.collapse == L.FULL
     assert L.fit_strip(StripModel(), NEON, short, None).collapse == L.FULL
 
 
 def test_narrow_window_drops_the_name_first():
-    lay = L.fit_strip(StripModel(), NEON, short, 373 + 23)
+    lay = L.fit_strip(StripModel(), NEON, short, 329 + 23)
     assert lay.collapse == L.NO_NAME
     assert L.NAME not in kinds(lay)
-    assert lay.width == pytest.approx(373 - 77)
+    assert lay.width == pytest.approx(329 - 77)
     assert lay.identity_rect() == lay.find(L.PORTRAIT).rect
 
 
 def test_narrower_still_keeps_only_the_active_keyset_and_the_add():
     m = StripModel(keysets=(1, 2, 3), active=2)
-    lay = L.fit_strip(m, NEON, short, 260)
+    lay = L.fit_strip(m, NEON, short, 216)
     assert lay.collapse == L.ACTIVE_SET_ONLY
     assert [b.number for b in lay.blocks if b.kind == L.KEYSET] == [2]
     assert L.ADD in kinds(lay)
-    assert lay.width == pytest.approx(228.0) and lay.width <= 260 - 24
+    assert lay.width == pytest.approx(184.0) and lay.width <= 216 - 24
 
 
 def test_hit_testing():
@@ -124,7 +125,6 @@ def test_hit_testing():
     assert lay.hit(plate.rect.right() - 4, 19).kind == L.NAME
 
 
-def test_dimmed_follows_enabled_and_running():
+def test_dimmed_follows_running():
     assert not StripModel().dimmed
-    assert StripModel(enabled=False).dimmed
     assert StripModel(running=False).dimmed

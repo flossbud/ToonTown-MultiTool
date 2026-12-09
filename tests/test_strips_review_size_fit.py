@@ -8,10 +8,10 @@ from utils.strips.model import StripModel
 
 
 @pytest.mark.parametrize('previous,width,expected', [
-    ('large', 436, 'large'), ('large', 435, 'medium'),
-    ('medium', 439, 'medium'), ('medium', 440, 'large'),
-    ('medium', 366, 'medium'), ('medium', 365, 'small'),
-    ('small', 369, 'small'), ('small', 370, 'medium'),
+    ('large', 369, 'large'), ('large', 368, 'medium'),
+    ('medium', 372, 'medium'), ('medium', 373, 'large'),
+    ('medium', 310, 'medium'), ('medium', 309, 'small'),
+    ('small', 313, 'small'), ('small', 314, 'medium'),
     ('small', 200, 'small'), ('small', 800, 'large'),
 ])
 def test_preset_thresholds_and_four_pixel_restoration_hysteresis(previous, width, expected):
@@ -27,9 +27,9 @@ def test_restoration_never_exceeds_configured_preset(maximum):
 
 def test_fit_accounts_for_true_size_compensation_and_device_ratio():
     model = StripModel(home=True)
-    # At 80% Qt scale, a 436-native-px row plus margins occupies 545 logical px.
-    assert L.fitted_size(model, 'neon', 'large', 'large', 545, 1.25, .8) == 'large'
-    assert L.fitted_size(model, 'neon', 'large', 'large', 544, 1.25, .8) == 'medium'
+    # At 80% Qt scale, a 369-native-px row plus margins occupies 462 logical px.
+    assert L.fitted_size(model, 'neon', 'large', 'large', 462, 1.25, .8) == 'large'
+    assert L.fitted_size(model, 'neon', 'large', 'large', 461, 1.25, .8) == 'medium'
 
 
 def test_fallback_is_per_strip_closes_capture_first_and_rescales_counters(rig):
@@ -42,14 +42,14 @@ def test_fallback_is_per_strip_closes_capture_first_and_rescales_counters(rig):
     observed = []
     first.scale_changing.connect(lambda: observed.append(
         (first.strip.scale(), chord_capture_state.is_active(), QWidget.keyboardGrabber())))
-    first.place((100, 50, 360, 600))
+    first.place((100, 50, 300, 600))
     assert observed == [(1.5, False, None)]
     assert first.strip.scale() == 1.0
     assert second.strip.scale() == 1.5
     assert controller.popovers.open_tag('101') == ''
     counters = controller.popovers.counters_surface('101')
     assert counters.content._scale == first.strip.scale()
-    assert first.strip.row_size().width() <= 360 - L.CLIENT_MARGIN
+    assert first.strip.row_size().width() <= 300 - L.CLIENT_MARGIN
     first.place((100, 50, 800, 600))
     assert first.strip.scale() == 1.5
 
@@ -64,7 +64,7 @@ def test_repeated_samples_at_boundary_do_not_flap_or_repeat_logs(rig, capsys):
     _, controller, _ = rig(keymaps=Keymaps(), size='large')
     surface = controller.follower.surface('101')
     # Toon 101 is a TTR toon: its row carries the Instant action block, one
-    # block and gap (51 px at Large) past the bare model's 436 above.
+    # block and gap (51 px at Large) past the bare model's 369 above.
     edge = _large_fits_from(surface.strip.model())
     assert edge == _large_fits_from(StripModel(home=True)) + 51
     capsys.readouterr()

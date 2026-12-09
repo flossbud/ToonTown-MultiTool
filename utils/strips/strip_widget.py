@@ -43,7 +43,7 @@ DIM_FADE_MS = 200
 SPIN_MS = 900
 
 # The move grip, at the row's right end: its pill is GRIP_W wide and a block
-# high, one gap after Enable. Its room is always part of the strip (showing
+# high, one gap after the last block. Its room is always part of the strip (showing
 # it never moves the row), but while hidden nothing is painted there and it
 # takes no input. It shows while the pointer is in the strip's REACH: the
 # row, the grip's room, and GRIP_REACH px around them, gaps between blocks
@@ -715,12 +715,10 @@ class StripWidget(QWidget):
                 pt.glow_separator(p, b.rect)
             elif b.kind in (L.KEEP_ALIVE, L.CLICK_SYNC, L.INSTANT_ACTION):
                 on = self._tool_on(b.kind)
-                pt.glow_tool(p, b.rect, pt.tool_colour(b.kind, on), on, tone)
+                pt.glow_tool(p, b.rect, pt.tool_colour(b.kind), on, tone)
             elif b.kind == L.KEYSET:
                 pt.glow_tool(p, b.rect, tokens.set_color(b.number),
                              b.number == m.lit_keyset, tone)
-            elif b.kind == L.ENABLE:
-                pt.glow_tool(p, b.rect, pt.tool_colour(b.kind, m.enabled), m.enabled)
             elif L.web_site(b.kind):
                 pt.glow_emblem(p, b.rect, self.web_open(L.web_site(b.kind)))
         pt.glow_identity(p, portrait.rect, name.rect if name else None,
@@ -742,15 +740,12 @@ class StripWidget(QWidget):
         for b in lay.blocks:
             if b.kind == L.SEPARATOR:
                 pt.separator(p, b.rect)
-            elif b.kind == L.ENABLE:
-                pt.tool(p, self._nudged(b), b.kind, m.enabled,
-                        hover=self._hover == b.key)
             elif b.kind == L.HOME:
                 size = int(round(b.rect.width() * paint._device_scale(p)))
                 pt.home(p, self._nudged(b), _home_icon(size), m.home_open,
                         not m.running)
             elif L.web_site(b.kind):
-                # App-level, like the home block: a disabled toon never dims it.
+                # App-level, like the home block: a stopped service never dims it.
                 site_id = L.web_site(b.kind)
                 emblem = self.web_emblem(site_id)
                 size = int(round(b.rect.width() * paint._device_scale(p)))
@@ -1196,8 +1191,6 @@ class StripWidget(QWidget):
         if block.kind == L.ADD:
             return ("Show a hidden keyset or add one" if m.hidden_sets
                     else "Add keyset")
-        if block.kind == L.ENABLE:
-            return "Disable toon" if m.enabled else "Enable toon"
         if block.kind == L.HOME:
             return "MultiTool"
         site_id = L.web_site(block.kind)

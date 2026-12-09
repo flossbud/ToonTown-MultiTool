@@ -33,7 +33,7 @@ def _measure(text):
 
 def _toon(game="ttr", **fields):
     base = dict(window_id="1", slot=0, game=game, name="Flossbud", species=None,
-                dna=None, accent="#4a8fe7", enabled=True, keep_alive=True,
+                dna=None, accent="#4a8fe7", keep_alive=True,
                 click_sync=True, click_sync_supported=True, keyset_id="k1",
                 counters_locked=False, beans=None, bank=None, tokens=None,
                 laff=None, max_laff=None)
@@ -169,8 +169,8 @@ def test_flat_lit_and_unlit(mount):
                  tokens.dk(TEAL, 30))
 
 
-def test_a_disabled_toon_dims_it_like_the_other_tools(mount):
-    host, strip = mount(ON.with_(enabled=False), "neon")
+def test_a_stopped_service_dims_it_like_the_other_tools(mount):
+    host, strip = mount(ON.with_(running=False), "neon")
     lit = at(grab(host), strip, strip.block_rect(L.INSTANT_ACTION), 6, 6)
     assert close(lit, tokens.css_saturate_brightness(QColor(TEAL)))
 
@@ -191,10 +191,10 @@ def test_its_glyph_is_the_bolt_and_keep_alive_is_not(mount, monkeypatch):
 
 
 def test_its_accent_is_not_any_other_strip_colour():
-    others = {tokens.KEEP_ALIVE, tokens.CLICK_SYNC, tokens.ENABLE_ON,
+    others = {tokens.KEEP_ALIVE, tokens.CLICK_SYNC, "#4fc95c",        # the old power green
               tokens.BRAND_BLUE, *tokens.SET_COLORS}
     assert tokens.INSTANT_ACTION.lower() not in {c.lower() for c in others}
-    assert paint.StripPainter.tool_colour("instant_action", True) == tokens.INSTANT_ACTION
+    assert paint.StripPainter.tool_colour("instant_action") == tokens.INSTANT_ACTION
 
 
 # ── interaction ─────────────────────────────────────────────────────────────

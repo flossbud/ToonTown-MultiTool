@@ -24,8 +24,9 @@
 
 Things to try in the playground, and what should happen:
 
-  1. Click each block. Keep-Alive, Click Sync and Enable toggle; a keyset
-     number becomes the lit one; + adds a keyset. The window underneath keeps
+  1. Click each block. Keep-Alive and Click Sync toggle; a keyset number
+     becomes the lit one, and the lit one again puts the toon on passthru
+     (none lit); + adds a keyset. The window underneath keeps
      keyboard focus the whole time (type: GAME key lines keep coming).
   2. Click between two blocks, and on the window's title bar right above the
      strip: the click reaches the window (GAME click) or drags it; the strip
@@ -36,7 +37,7 @@ Things to try in the playground, and what should happen:
   4. Right-click a keyset: Edit keyset, Hide keyset. Hide one: a dot appears
      on the +, and the + lists it for restoring.
   5. Right-click a portrait or name: Stop all toons (every strip dims, each
-     Enable keeps its own state); again: Start all toons.
+     toon keeps its own keyset or passthru); again: Start all toons.
   6. With a menu open press Esc: it closes and NO `GAME key` line for Esc
      appears. Click anywhere else: it closes and the click still lands
      (GAME click).
@@ -241,7 +242,7 @@ def log_session(session, keysets) -> None:
         if old is None:
             return
         who = new.name or wid
-        for field, text in (("enabled", "enabled"), ("keep_alive", "keep-alive"),
+        for field, text in (("passthru", "passthru"), ("keep_alive", "keep-alive"),
                             ("click_sync", "click sync"),
                             ("instant_action", "instant action"),
                             ("counters_locked", "counters locked")):

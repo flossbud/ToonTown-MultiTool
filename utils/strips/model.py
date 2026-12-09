@@ -27,8 +27,7 @@ class StripModel:
     # The saved framing of that portrait: zoom, offset x, offset y (fractions
     # of the circle), rotation in degrees.
     portrait_frame: tuple = (1.0, 0.0, 0.0, 0.0)
-    enabled: bool = True
-    running: bool = True                # broadcast service; stopped dims like disabled
+    running: bool = True                # broadcast service; stopped dims the toon's blocks
     keep_alive: bool | None = True      # None: feature off app-wide, block omitted
     click_sync: bool | None = True      # None: feature off or unsupported, block omitted
     click_sync_state: str = ""          # session's off | armed | active | error
@@ -69,8 +68,8 @@ class StripModel:
 
     @property
     def dimmed(self) -> bool:
-        """Identity, tools and keysets dim; Enable never does."""
-        return not (self.enabled and self.running)
+        """Identity, tools and keysets dim while the service is stopped."""
+        return not self.running
 
     def with_(self, **changes) -> "StripModel":
         return replace(self, **changes)

@@ -187,7 +187,7 @@ def test_strip_is_placed_in_logical_px_and_shaped_in_physical_px(qapp):
     assert abs(geo.x() + 14 + row.width() / 2 - 500) <= 1          # centred, logical
     assert geo.y() + 14 == 100 + 10                                # 10 logical px inside
     # The arbiter compares physical cursor positions: the region must be physical.
-    block = surface.strip.block_rect(L.ENABLE).toAlignedRect()
+    block = surface.strip.block_rect(L.ADD).toAlignedRect()
     centre = QPoint(round(block.center().x() * SCALE), round(block.center().y() * SCALE))
     assert backend.region.contains(centre)
     assert backend.region.boundingRect().right() > surface.width()

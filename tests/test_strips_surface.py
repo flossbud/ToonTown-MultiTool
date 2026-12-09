@@ -141,14 +141,14 @@ def test_input_region_is_exactly_the_blocks(make):
     sep = surface.strip.block_rect(L.SEPARATOR).center().toPoint()
     assert not region.contains(sep)
     assert not region.contains(QPoint(2, 2))
-    assert region.contains(surface.strip.block_rect(L.ENABLE).center().toPoint())
+    assert region.contains(surface.strip.block_rect(L.ADD).center().toPoint())
 
 
 def test_input_region_is_in_device_pixels(make):
     surface, _s, backend = make(Strategy(ratio=2.0))
     surface.place(CLIENT)
     settle()
-    r = surface.strip.block_rect(L.ENABLE).toAlignedRect()
+    r = surface.strip.block_rect(L.ADD).toAlignedRect()
     centre = QPoint(r.center().x() * 2, r.center().y() * 2)
     assert backend.last.contains(centre)
     assert backend.last.boundingRect().right() > surface.width()
@@ -210,7 +210,7 @@ def test_gate_partial_cover_masks_paint_and_input(make):
     assert surface.mask() == QRegion(QRect(half, 0, surface.width() - half,
                                            surface.height()))
     assert backend.last.boundingRect().left() >= half
-    assert backend.last.contains(surface.strip.block_rect(L.ENABLE).center().toPoint())
+    assert backend.last.contains(surface.strip.block_rect(L.ADD).center().toPoint())
     # A full-rect region is no mask at all.
     surface.set_visible_region(QRegion(surface.rect()))
     assert surface.mask().isEmpty()
@@ -238,7 +238,7 @@ def test_scale_makes_the_strip_true_size(make):
     surface, _s, _b = make(scale=1.25)
     surface.place(CLIENT)
     settle()
-    assert surface.strip.block_rect(L.ENABLE).width() == pytest.approx(35.0)
+    assert surface.strip.block_rect(L.ADD).width() == pytest.approx(35.0)
     # The row's top edge is the scaled inset inside the client area, to the
     # pixel the surface can be placed on.
     row_top = surface.geometry().y() + surface.strip.row_offset().y()

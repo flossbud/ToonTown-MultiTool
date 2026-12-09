@@ -104,12 +104,13 @@ def test_running_baseline_grabs_the_focused_window_and_redelivers(stage):
     assert {win for _action, win, _key in press_forward(stage)} == {"a", "b"}
 
 
-def test_a_grabbed_key_is_never_redelivered_to_a_toon_that_is_not_enabled(stage):
-    """Why "every toon not enabled" alone would not do: the grab stays, and
-    the focused toon's own key is dropped."""
-    stage.session.set_enabled("a", False)
+def test_a_focused_passthru_toon_is_not_grabbed_and_the_others_still_move(stage):
+    """Passthru is not "not enabled" alone, which would keep the grab and
+    drop the focused toon's own key: its window is not grabbed, so its keys
+    reach it natively, and only the other toon is sent the key."""
+    stage.session.set_passthru("a", True)
     focus(stage, "a")
-    assert stage.input._key_grabber.installed is not None
+    assert stage.input._key_grabber.installed is None
     assert {win for _action, win, _key in press_forward(stage)} == {"b"}
 
 

@@ -325,7 +325,7 @@ def test_hidden_the_grip_is_not_painted_and_takes_no_input(mount, style):
 @pytest.mark.parametrize("style", ["neon", "flat"])
 def test_hover_on_a_block_shows_the_grip_and_the_row_stays_put(mount, style):
     host, strip = mount(style)
-    blocks = [strip.block_rect(L.NAME), strip.block_rect(L.ENABLE)]
+    blocks = [strip.block_rect(L.NAME), strip.block_rect(L.ADD)]
     size = strip.size()
     mouse(strip, QEvent.MouseMove, strip.block_rect(L.NAME).center(), Qt.NoButton)
     assert strip.grip_shown() and strip.grip_opacity() == 1.0
@@ -333,20 +333,21 @@ def test_hover_on_a_block_shows_the_grip_and_the_row_stays_put(mount, style):
     assert pixel(host, strip, centre) != MAGENTA
     assert any(r.contains(centre.toPoint()) for r in strip.input_rects())
     assert strip.shape_region().contains(centre.toPoint())
-    assert [strip.block_rect(L.NAME), strip.block_rect(L.ENABLE)] == blocks
+    assert [strip.block_rect(L.NAME), strip.block_rect(L.ADD)] == blocks
     assert strip.size() == size
 
 
-def test_the_grip_is_beside_enable_one_gap_away(mount):
+def test_the_grip_is_one_gap_after_the_last_block(mount):
     _host, strip = mount("neon")
-    enable, grip = strip.block_rect(L.ENABLE), strip.grip_rect()
-    assert grip.left() - enable.right() == pytest.approx(6.0)
-    assert grip.height() == enable.height() and grip.center().y() == enable.center().y()
+    last, grip = strip.block_rect(L.ADD), strip.grip_rect()
+    assert strip.strip_layout().blocks[-1].kind == L.ADD
+    assert grip.left() - last.right() == pytest.approx(6.0)
+    assert grip.height() == last.height() and grip.center().y() == last.center().y()
 
 
 def test_a_press_moves_the_strip_only_past_three_pixels(mount):
     _host, strip = mount()
-    mouse(strip, QEvent.MouseMove, strip.block_rect(L.ENABLE).center(), Qt.NoButton)
+    mouse(strip, QEvent.MouseMove, strip.block_rect(L.ADD).center(), Qt.NoButton)
     got = {"clicked": [], "started": [], "moved": [], "finished": 0}
     strip.clicked.connect(lambda *a: got["clicked"].append(a))
     strip.drag_started.connect(got["started"].append)
@@ -367,7 +368,7 @@ def test_a_press_moves_the_strip_only_past_three_pixels(mount):
 
 def test_a_click_on_the_grip_opens_nothing(mount):
     _host, strip = mount()
-    mouse(strip, QEvent.MouseMove, strip.block_rect(L.ENABLE).center(), Qt.NoButton)
+    mouse(strip, QEvent.MouseMove, strip.block_rect(L.ADD).center(), Qt.NoButton)
     clicked, started = [], []
     strip.clicked.connect(lambda *a: clicked.append(a))
     strip.context_requested.connect(lambda *a: clicked.append(a))
@@ -380,7 +381,7 @@ def test_a_click_on_the_grip_opens_nothing(mount):
 
 def test_a_double_click_on_the_grip_asks_for_the_reset(mount):
     _host, strip = mount()
-    mouse(strip, QEvent.MouseMove, strip.block_rect(L.ENABLE).center(), Qt.NoButton)
+    mouse(strip, QEvent.MouseMove, strip.block_rect(L.ADD).center(), Qt.NoButton)
     resets, clicked = [], []
     strip.reset_requested.connect(lambda: resets.append(1))
     strip.clicked.connect(lambda *a: clicked.append(a))
@@ -394,7 +395,7 @@ def test_a_double_click_on_the_grip_asks_for_the_reset(mount):
 
 def test_open_hand_over_the_grip_and_its_hint(mount, monkeypatch):
     _host, strip = mount()
-    mouse(strip, QEvent.MouseMove, strip.block_rect(L.ENABLE).center(), Qt.NoButton)
+    mouse(strip, QEvent.MouseMove, strip.block_rect(L.ADD).center(), Qt.NoButton)
     mouse(strip, QEvent.MouseMove, strip.grip_rect().center(), Qt.NoButton)
     assert strip.cursor().shape() == Qt.OpenHandCursor
     shown = []
@@ -419,8 +420,8 @@ def test_a_ghost_press_on_the_grip_does_nothing(qapp, surface):
     g = s.mapToGlobal(s.strip.grip_rect().center().toPoint())
     assert ghosts.press(0, g) is True                     # taken: the game never gets it
     assert clicked == [] and started == [] and s.place_on_client() is None
-    enable = s.mapToGlobal(s.strip.block_rect(L.ENABLE).center().toPoint())
-    assert ghosts.press(0, enable) is True and clicked    # blocks still work
+    add = s.mapToGlobal(s.strip.block_rect(L.ADD).center().toPoint())
+    assert ghosts.press(0, add) is True and clicked       # blocks still work
 
 
 # -- what hangs off a moved strip ----------------------------------------------------

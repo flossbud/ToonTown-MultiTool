@@ -10,8 +10,6 @@ from utils.strips.tokens import body, dk, lt, tr
 TABLE = [
     ("#ff9500", "#ffbd61", "#4d2d00", "#261600", "#ffc573"),
     ("#d4548a", "#e495b6", "#401929", "#200d15", "#e7a1bf"),
-    ("#4fc95c", "#92de9a", "#183c1c", "#0c1e0e", "#9ee1a5"),
-    ("#888888", "#b5b5b5", "#292929", "#141414", "#bebebe"),
     ("#4A8FE7", "#8fbaf0", "#162b45", "#0b1523", "#9bc1f2"),
     ("#E05252", "#ec9494", "#431919", "#220c0c", "#eea0a0"),
     ("#DAA520", "#e8c775", "#41320a", "#211905", "#ebce84"),
@@ -35,7 +33,7 @@ def test_computed_table(c, lt62, dk30, dk15, lt55):
 def test_table_covers_every_block_colour():
     table = {row[0].lower() for row in TABLE}
     used = {c.lower() for c in tokens.SET_COLORS} | {
-        tokens.KEEP_ALIVE, tokens.CLICK_SYNC, tokens.ENABLE_ON, tokens.ENABLE_OFF}
+        tokens.KEEP_ALIVE, tokens.CLICK_SYNC}
     assert used == table
 
 
