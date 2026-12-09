@@ -25,6 +25,7 @@ INK = "#5b6474"
 _LINKS = {
     "toonhq": (("Groups", "/groups/"), ("Invasions", "/invasions/")),
     "ttrtracker": (("Home", "/"), ("Tracker", "/tracker/")),
+    "bigbraintown": (("Calculator", "/"), ("Help", "/help/")),
 }
 
 

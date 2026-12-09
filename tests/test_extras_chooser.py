@@ -61,30 +61,32 @@ def _close(a: QColor, b, tol=14) -> bool:
 
 # ── structure ───────────────────────────────────────────────────────────────
 
-def test_one_switch_per_extra_in_order_and_no_reminder_with_six(make):
+def test_one_switch_per_extra_in_order_and_the_reminder_fills_the_spare_cell(make):
     w = make()
     grid = w.column.grid
     assert [t.key for t in grid.tiles] == [e.key for e in C.EXTRAS]
     assert all(t.isCheckable() for t in grid.tiles)
-    assert grid.reminder is None
     assert w.values() == DEFAULTS
-
-
-def test_a_seventh_extra_takes_a_fourth_row_and_the_reminder_fills_the_spare_cell(make):
-    extra = C.Extra("next", "The next extra", "Placeholder.", colour="#666666", glyph="plus",
-                    picture="drawn:arrange")
-    w = make(_new_plan(C.EXTRAS + (extra,)))
-    grid = w.column.grid
+    assert len(grid.tiles) == 7                      # Big Brain Town is the seventh
     assert grid.rows() == 4 and grid.reminder is not None
     last = grid.tiles[-1].geometry()
     assert grid.reminder.geometry().top() == last.top()
     assert grid.reminder.geometry().left() > last.left()
 
 
+def test_an_eighth_extra_fills_the_fourth_row_and_the_reminder_goes(make):
+    extra = C.Extra("next", "The next extra", "Placeholder.", colour="#666666", glyph="plus",
+                    picture="drawn:arrange")
+    w = make(_new_plan(C.EXTRAS + (extra,)))
+    grid = w.column.grid
+    assert grid.rows() == 4 and grid.reminder is None
+
+
 def test_new_tiles_carry_a_new_tag_on_their_top_edge(make):
     w = make(_update_plan())
     grid = w.column.grid
-    assert sorted(grid._tags) == ["arrange_windows", "instant_action", "toonhq", "ttrtracker"]
+    assert sorted(grid._tags) == ["arrange_windows", "bigbraintown", "instant_action", "toonhq",
+                                  "ttrtracker"]
     tile = grid.tile("toonhq")
     tag = grid._tags["toonhq"]
     card_top = tile.geometry().top() + MARGIN

@@ -22,9 +22,12 @@ INSTANT_ACTION = "instant_action"
 ARRANGE_WINDOWS = "arrange_windows"
 TOONHQ = "toonhq"
 TTRTRACKER = "ttrtracker"
+BIGBRAINTOWN = "bigbraintown"
 
-# The sites a setup step follows Continue for, in order (section 8).
-SITES = (TOONHQ, TTRTRACKER)
+# The sites, in order: each tile is its button on the strips. A site you sign
+# in to gets a setup step after Continue (section 8); Big Brain Town has no
+# sign-in, so it never does (it is always connected: utils/webpanels/sites.py).
+SITES = (TOONHQ, TTRTRACKER, BIGBRAINTOWN)
 
 
 @dataclass(frozen=True)
@@ -72,14 +75,25 @@ EXTRAS: tuple[Extra, ...] = (
           note="Third-party site.", ttr_only=True,
           default=False, colour="#8749e0", glyph="emblem:ttrtracker.png",
           picture="drawn:site:ttrtracker.png", section=INTEGRATIONS),
+    Extra(BIGBRAINTOWN, "Big Brain Town",
+          "Opens the big.brain.town gag calculator in a small window from the strip.",
+          note="Third-party site.", ttr_only=True,
+          default=False, colour="#e8352f", glyph="emblem:bigbraintown.png",
+          picture="drawn:site:bigbraintown.png", section=INTEGRATIONS),
 )
 
 KEEP_ALIVE_CONFIRM_NOTE = ("Sends input to the game in the background. "
                            "You will be asked to confirm before it starts.")
 KEPT_NOTE = "Kept as you had it."
 
-SITE_NAMES = {TOONHQ: "ToonHQ", TTRTRACKER: "TTR Tracker"}
+SITE_NAMES = {TOONHQ: "ToonHQ", TTRTRACKER: "TTR Tracker", BIGBRAINTOWN: "Big Brain Town"}
 
 
 def by_key(key: str) -> Extra | None:
     return next((e for e in EXTRAS if e.key == key), None)
+
+
+def signs_in(key: str) -> bool:
+    """A site you sign in to (a setup step can follow Continue for it)."""
+    from utils.webpanels.sites import is_site, site
+    return is_site(key) and site(key).sign_in

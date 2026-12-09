@@ -427,7 +427,9 @@ class WebPanels(QObject):
         self.options_changed.emit()
 
     def set_show_on_strips(self, site_id: str, on: bool) -> None:
-        """The row switch: that site's button on every strip, or on none."""
+        """The row switch: that site's button on every strip, or on none.
+        For a site with no sign-in it is the whole opt-in: on, it may load
+        as a game starts; off, its pages in the background are freed."""
         if not is_site(site_id):
             return
         if not on:
@@ -435,13 +437,21 @@ class WebPanels(QObject):
                 if self._instance(key).presentation == S.DOCKED:
                     self._update(key, presentation=S.BACKGROUND, strip=None)
         self._update_site(site_id, show_on_strips=bool(on))
+        if not site(site_id).sign_in:
+            if on:
+                self._preload()
+            else:
+                for key in self.keys(site_id):
+                    if self._instance(key).presentation == S.BACKGROUND:
+                        self._unload_instance(key)
 
     def connect_site(self, site_id: str) -> None:
         """Switch the site on for every toon (the player's opt-in: the
         Connect card's button, or Settings' Connect pill, which then pops
         out lead_instance()). No page of a site loads before this. An
         instance a window shows loads now; the others as their strips
-        appear (or on their first click)."""
+        appear (or on their first click). A site with no sign-in is
+        connected already."""
         if not self.available() or not is_site(site_id):
             return
         self._update_site(site_id, connected=True)
@@ -453,8 +463,9 @@ class WebPanels(QObject):
     def disconnect_site(self, site_id: str) -> None:
         """Settings' Disconnect: every instance of the site closes and is
         cleared (signed out, its stored session deleted), and the emblems
-        are Not connected again. No confirmation."""
-        if not self.available() or not is_site(site_id):
+        are Not connected again. No confirmation. A site with no sign-in
+        has nothing to disconnect."""
+        if not self.available() or not is_site(site_id) or not site(site_id).sign_in:
             return
         for key in self.keys(site_id):
             self._update(key, presentation=S.BACKGROUND, strip=None)
@@ -774,7 +785,7 @@ class WebPanels(QObject):
             self._update(key, load=S.UNLOADED)
 
     def _preload(self) -> None:
-        """Section 4: with "Load when a game starts" on, each connected
+        """Section 4: with "Load when a game starts" on, each switched-on
         site's instance loads once its toon's strip is up, for the sites
         that toon's game draws (TTR Tracker only for Toontown Rewritten)."""
         if not (self._started and not self._closed and self.available()
@@ -782,8 +793,14 @@ class WebPanels(QObject):
             return
         for strip in self.strips():
             for s in SITES:
-                if s.shows_for(strip.game) and self._sites[s.id].connected:
+                if s.shows_for(strip.game) and self._switched_on(s.id):
                     self._load_if_needed(instance_key(s.id, strip.slot))
+
+    def _switched_on(self, site_id: str) -> bool:
+        """The player has opted in to the site: connected, and for a site
+        with no sign-in (always connected) its button on the strips."""
+        st = self._sites[site_id]
+        return st.connected and (site(site_id).sign_in or st.show_on_strips)
 
     def _update(self, key: str, **changes) -> None:
         """Change an instance (load, presentation, strip, window place). A
@@ -808,7 +825,10 @@ class WebPanels(QObject):
             self.changed.emit(key)
 
     def _update_site(self, site_id: str, **changes) -> None:
-        """Change a site's settings; every instance of it changes with it."""
+        """Change a site's settings; every instance of it changes with it.
+        A site with no sign-in stays connected, whoever asks."""
+        if not site(site_id).sign_in:
+            changes.update(connected=True, account=None)
         old = self._sites[site_id]
         new = old.with_(**changes)
         if new == old:
@@ -887,9 +907,10 @@ class FakeWebPanels(WebPanels):
     """An engine with no web view: each instance's page is a striped
     placeholder with a text field (to try keyboard focus) and two links (to
     move the address). Pages "load" in FAKE_LOAD_MS. ToonHQ starts
-    connected, TTR Tracker not connected; an instance of TTR Tracker's first
-    load ends on the Allow card, which the fake clears FAKE_LOAD_MS after a
-    window shows it (as if the player had clicked Allow in game).
+    connected, TTR Tracker not connected, Big Brain Town (no sign-in) always
+    connected; an instance of TTR Tracker's first load ends on the Allow
+    card, which the fake clears FAKE_LOAD_MS after a window shows it (as if
+    the player had clicked Allow in game).
     Connections are pretend and never saved: the fake writes only the
     switches, the panel size and the window places.
 
@@ -915,6 +936,8 @@ class FakeWebPanels(WebPanels):
             connected = sid != TTRTRACKER
             if sid in self._pins:
                 connected = _PINS[self._pins[sid]]["connected"]
+            if not site(sid).sign_in:
+                connected = True              # nothing to connect, pinned or not
             self._sites[sid] = self._sites[sid].with_(connected=connected, account=None)
             if self._pins.get(sid) == "popped_out":
                 self._instances[instance_key(sid, 0)] = self._new_instance(instance_key(sid, 0))
@@ -1089,7 +1112,8 @@ def create_web_panels(settings=None, parent: QObject | None = None,
     if pins is not None:
         panels: WebPanels = FakeWebPanels(settings, pins=pins, parent=parent)
         pinned = ",".join(f"{k}={v}" for k, v in pins.items())
-        print(f"[WebPanels] engine={panels.engine}" + (f" pins={pinned}" if pinned else ""))
+        print(f"[WebPanels] engine={panels.engine}" + (f" pins={pinned}" if pinned else "")
+              + f" {sites_stamp()}")
         return panels
     try:
         from utils.webpanels.engine_qt import create_engine
@@ -1099,8 +1123,15 @@ def create_web_panels(settings=None, parent: QObject | None = None,
         panels = None
     if panels is None:
         return _no_engine(settings, parent)
-    print(f"[WebPanels] engine={getattr(panels, 'engine_stamp', panels.engine)}")
+    print(f"[WebPanels] engine={getattr(panels, 'engine_stamp', panels.engine)}"
+          f" {sites_stamp()}")
     return panels
+
+
+def sites_stamp() -> str:
+    """"sites=toonhq,ttrtracker,bigbraintown", on the start-up line of an
+    engine that can show them: which sites this build has."""
+    return "sites=" + ",".join(SITE_IDS)
 
 
 def _switched_off(value) -> bool:

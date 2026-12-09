@@ -211,7 +211,7 @@ KEYSET_EDITOR_LAYOUT_KEYS = "keys"
 KEYSET_EDITOR_LAYOUT_VALUES = (KEYSET_EDITOR_LAYOUT_LIST, KEYSET_EDITOR_LAYOUT_KEYS)
 KEYSET_EDITOR_LAYOUT_DEFAULT = KEYSET_EDITOR_LAYOUT_LIST
 
-# Web panels (ToonHQ, TTR Tracker on the strips). Per site, keyed by site id:
+# Web panels (ToonHQ, TTR Tracker, Big Brain Town on the strips). Per site, by id:
 # {"show_on_strips", "connected", "account", "panel_size": [w, h],
 #  "window_geometry": [x, y, w, h] | None}; see utils/webpanels/state.py.
 WEB_PANELS_SITES = "web_panels_sites"
