@@ -650,33 +650,6 @@ def test_a_strip_can_open_the_window_on_settings_or_the_launcher(window, qapp):
     assert window.open_sheet_name() == SHEET_KEYSETS        # "main" leaves it be
 
 
-def test_a_strips_change_colour_opens_that_toons_look(window, monkeypatch):
-    opened = []
-    monkeypatch.setattr(window.launch_tab, "open_appearance_for_toon",
-                        lambda game, name: opened.append((game, name)) or True)
-    window.open_sheet(SHEET_SETTINGS)
-    window.hide()
-    window.strips.appearance_requested.emit("ttr", "Flossbud")
-    assert opened == [("ttr", "Flossbud")]
-    assert window.isVisible()
-    assert window.open_sheet_name() is None         # Settings gave way
-
-
-def test_a_strips_change_colour_brings_up_the_appearance_sheet(window, qapp):
-    tab = window.launch_tab
-    account = _add_account(window, "ttr", "one")
-    tab._recent_toons.record(account, "Flossbud", "ttr", dna="aa")
-    tab._render_current_view("ttr")
-    window.hide()
-    window.strips.appearance_requested.emit("ttr", "Flossbud")
-    assert window.isVisible()
-    assert window.toon_sheet_host.current() is window.appearance_sheet
-    assert window.appearance_sheet.draft().toon_name == "Flossbud"
-    window.appearance_sheet.close_key.click()
-    qapp.processEvents()
-    assert not window.toon_sheet_host.is_open() and window.open_sheet_name() is None
-
-
 def test_the_look_line_lists_appearance(window):
     from utils.toonkit import look
     assert "appearance" in look.surfaces()

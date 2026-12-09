@@ -153,37 +153,28 @@ def test_one_presented_strip_per_toon(rig):
     assert model(controller, "103").species == "cat"
 
 
-def test_home_block_is_on_toon_one_only(rig):
+def test_every_strip_has_the_home_block_first(rig):
     _session, controller, _rects = rig()
-    assert [model(controller, w).home for w in WIDS] == [True, False, False, False]
-    assert controller.home_window() == "101"
+    assert [model(controller, w).home for w in WIDS] == [True] * 4
+    for wid in WIDS:
+        strip = controller.follower.surface(wid).strip
+        assert strip.strip_layout().blocks[0].kind == L.HOME
 
 
-def test_home_block_moves_on_when_toon_ones_window_closes(rig):
+def test_a_strip_keeps_its_home_block_when_toon_ones_window_closes(rig):
     session, controller, _rects = rig()
-    moved = []
-    controller.home_moved.connect(moved.append)
     before = controller.follower.surface("102").width()
     session.remove_toon("101")
     settle()
     assert controller.follower.surface("101") is None
     assert sorted(controller.follower.surfaces()) == ["102", "103", "104"]
-    assert moved == ["102"]
-    assert [model(controller, w).home for w in WIDS[1:]] == [True, False, False]
-    # The strip grew by the home block and is still centred on its window.
+    assert [model(controller, w).home for w in WIDS[1:]] == [True] * 3
+    # Nothing moved onto it: the same width, still centred on its window.
     surface = controller.follower.surface("102")
-    assert surface.width() == before + 28 + 3 + 6
+    assert surface.width() == before
     row_centre = (surface.geometry().x() + surface.strip.row_offset().x()
                   + surface.strip.row_size().width() / 2)
     assert abs(row_centre - (1000 + 400)) <= 1
-
-
-def test_home_block_follows_the_lowest_slot_not_arrival_order(rig):
-    session, controller, _rects = rig()
-    session.update_toon("101", slot=9)        # re-slotted behind everyone
-    settle()
-    assert controller.home_window() == "102"
-    assert not model(controller, "101").home
 
 
 def test_a_new_window_gets_a_strip(rig):
@@ -455,8 +446,7 @@ def test_one_popover_per_strip_and_strips_are_independent(rig):
 
 def test_toon_menu(rig):
     session, controller, _rects = rig()
-    looks, windows = [], []
-    controller.appearance_requested.connect(lambda g, n: looks.append((g, n)))
+    windows = []
     controller.open_window_requested.connect(windows.append)
 
     def choose(key):
@@ -467,18 +457,15 @@ def test_toon_menu(rig):
         settle()
         return menu
 
-    menu = choose("lock")
-    assert [i.label for i in menu.items()] == [
-        "Lock counters", "Change color\u2026", "Stop all toons", "Open MultiTool"]
-    assert not menu.items()[0].checked
-    assert session.toon("102").counters_locked is True
-    assert choose("color").items()[0].checked          # the lock shows its check now
-    assert looks == [("ttr", "Hector")]
-    choose("stop")
+    # Start/stop only: the lock is the counters' padlock, the window is in
+    # the home block's menu.
+    menu = choose("stop")
+    assert [i.label for i in menu.items()] == ["Stop all toons"]
     assert session.is_running() is False
-    assert choose("open").items()[2].label == "Start all toons"
-    assert windows == ["main"]
-    choose("stop")
+    for gone in ("lock", "color", "open"):              # old keys do nothing
+        choose(gone)
+    assert session.toon("102").counters_locked is False and windows == []
+    assert choose("stop").items()[0].label == "Start all toons"
     assert session.is_running() is True
 
 
@@ -548,7 +535,7 @@ def test_no_token_cell_outside_cartoonival(rig):
 
 
 def test_collapsed_strip_puts_the_name_in_the_counters(rig):
-    _session, controller, _rects = rig(widths={"102": 320})
+    _session, controller, _rects = rig(widths={"102": 357})       # the home block takes 37
     assert controller.follower.surface("102").strip.strip_layout().collapse == L.NO_NAME
     assert controller.counters_for("102").name == "Hector"
     assert controller.counters_for("101").name == ""
@@ -914,11 +901,29 @@ def test_home_panel_goes_with_its_strip(home_rig):
     click(controller, "101", L.HOME)
     session.remove_toon("101")
     settle()
-    assert controller.home_window() == "102"
     assert not model(controller, "102").home_open
     click(controller, "102", L.HOME)
     assert controller.popovers.open_tag("102") == "home"
     assert model(controller, "102").home_open
+
+
+def test_each_strips_home_block_opens_its_own_menu(home_rig):
+    session, controller = home_rig(Launcher())
+    pops = controller.popovers
+    click(controller, "103", L.HOME)
+    assert pops.open_tag("103") == "home"
+    assert [model(controller, w).home_open for w in WIDS] == [False, False, True, False]
+    click(controller, "101", L.HOME)
+    assert pops.open_tag("101") == pops.open_tag("103") == "home"
+    assert [model(controller, w).home_open for w in WIDS] == [True, False, True, False]
+    # Both follow the service: the open menus both say Start once stopped.
+    session.stop()
+    settle()
+    for wid in ("101", "103"):
+        labels = [label for key, _c, label, _h in pops.open_content(wid).rows() if key]
+        assert "Start all toons" in labels
+    click(controller, "103", L.HOME)
+    assert pops.open_tag("103") == "" and not model(controller, "103").home_open
 
 
 # -- ghost cursors pressing blocks ---------------------------------------------------

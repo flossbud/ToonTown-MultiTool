@@ -283,7 +283,7 @@ def test_menus_cards_and_the_editor_open_beside_a_column(rig, real_keymaps, big_
 
 def test_the_home_panel_opens_beside_a_column(rig, big_screen):
     _session, controller, _rects = rig()
-    wid = controller.home_window()
+    wid = "101"
     make_column(controller, wid, 0.0, 0.0)            # at the top: the panel is kept inside
     assert controller.toggle_home_panel(wid) is not None
     g = check_beside(controller, wid, RIGHT_OF, controller.popovers.anchor_rect(wid, L.HOME))
