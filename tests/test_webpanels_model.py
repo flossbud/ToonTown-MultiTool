@@ -16,6 +16,9 @@ from utils.webpanels.panels import (
 )
 from utils.webpanels.sites import SITES, SITE_IDS, site
 
+# The sites you sign in to (Big Brain Town has no sign-in: its own tests below).
+SIGN_IN = tuple(s.id for s in SITES if s.sign_in)
+
 
 class Settings:
     def __init__(self, **values):
@@ -32,14 +35,20 @@ class Settings:
 
 # ── the sites ──────────────────────────────────────────────────────────────
 
-def test_the_two_sites_in_strip_order():
-    assert SITE_IDS == ("toonhq", "ttrtracker")
-    hq, tk = SITES
+def test_the_three_sites_in_strip_order():
+    assert SITE_IDS == ("toonhq", "ttrtracker", "bigbraintown")
+    assert SIGN_IN == ("toonhq", "ttrtracker")
+    hq, tk, bb = SITES
     assert (hq.name, hq.host, hq.start_url) == ("ToonHQ", "toonhq.org",
                                                 "https://toonhq.org/groups/")
     assert (tk.name, tk.host, tk.start_url) == ("TTR Tracker", "ttrtracker.com",
                                                 "https://ttrtracker.com/")
-    assert hq.games == ("ttr", "cc") and tk.games == ("ttr",)
+    assert (bb.name, bb.host, bb.start_url) == ("Big Brain Town", "big.brain.town",
+                                                "https://big.brain.town/")
+    assert hq.games == ("ttr", "cc") and tk.games == ("ttr",) and bb.games == ("ttr",)
+    assert (hq.sign_in, tk.sign_in, bb.sign_in) == (True, True, False)
+    assert (bb.about, bb.panel_size) == ("Gag calculator", (540, 648))
+    assert [s.ttr_only() for s in SITES] == [False, True, True]
     for s in SITES:
         assert os.path.isfile(asset_path(s.emblem)), s.emblem
 
@@ -133,7 +142,10 @@ def test_nothing_saved_reads_as_the_defaults():
     assert st == S.SiteState()
     assert (st.show_on_strips, st.connected, st.account, st.panel_size,
             st.window_geometry) == (True, False, None, (380, 500), None)
-    assert S.load_sites(Settings()) == {sid: S.SiteState() for sid in SITE_IDS}
+    loaded = S.load_sites(Settings())
+    assert {sid: loaded[sid] for sid in SIGN_IN} == {sid: S.SiteState() for sid in SIGN_IN}
+    assert loaded["bigbraintown"] == S.SiteState(show_on_strips=False, connected=True,
+                                                 panel_size=(540, 648))
 
 
 def test_bad_values_fall_back_one_by_one():
@@ -285,7 +297,8 @@ def test_the_fake_switch_builds_the_fake_and_stamps_it(qapp, capsys):
     assert isinstance(panels, FakeWebPanels) and panels.available()
     panels.shutdown()
     pinned = create_web_panels(Settings(), environ={"TTMT_WEB_PANELS_FAKE": "toonhq=loading"})
-    assert "[WebPanels] engine=fake pins=toonhq=loading" in capsys.readouterr().out
+    assert ("[WebPanels] engine=fake pins=toonhq=loading sites=toonhq,ttrtracker,bigbraintown"
+            in capsys.readouterr().out)
     pinned.shutdown()
 
 
@@ -312,12 +325,12 @@ def wait_for(cond, ms=2000):
     return cond()
 
 
-def buttons(panels, strip="1"):
-    return tuple(panels.button_state(s, strip) for s in SITE_IDS)
+def buttons(panels, strip="1", sites=SIGN_IN):
+    return tuple(panels.button_state(s, strip) for s in sites)
 
 
-def rings(panels, strip="1"):
-    return tuple(panels.button(s, strip).open for s in SITE_IDS)
+def rings(panels, strip="1", sites=SIGN_IN):
+    return tuple(panels.button(s, strip).open for s in sites)
 
 
 class Host:
@@ -364,7 +377,7 @@ def test_every_pin_gives_its_button_and_its_page(fake, pin, button, view):
     panels.set_strip_host(Host())
     panels.start()
     assert buttons(panels) == (button, button)
-    assert tuple(panels.page_view(s) for s in SITE_IDS) == (view, view)
+    assert tuple(panels.page_view(s) for s in SIGN_IN) == (view, view)
 
 
 def test_a_pin_holds_until_the_player_acts(fake):
@@ -878,3 +891,80 @@ def test_a_scan_runs_only_for_a_strip_with_no_port(fake):
     panels.set_strip_host(Host([("1", "ttr", 0, ""), ("2", "ttr", 1, "")]))
     panels.strips_changed()
     assert done.wait(2) and scans == [["1", "2"]]
+
+
+# ── Big Brain Town: a site with no sign-in ─────────────────────────────────
+
+BBT = "bigbraintown"
+
+
+def test_a_site_with_no_sign_in_is_always_connected_and_starts_off_the_strips():
+    assert S.from_saved(None, BBT) == S.SiteState(show_on_strips=False, connected=True,
+                                                  panel_size=(540, 648))
+    st = S.from_saved({"show_on_strips": True, "connected": False, "account": "x",
+                       "panel_size": [400, 400]}, BBT)
+    assert (st.show_on_strips, st.connected, st.account, st.panel_size) == \
+        (True, True, None, (400, 400))
+    assert S.from_saved({"show_on_strips": 1}, BBT).show_on_strips is False   # only true shows
+    # The others keep their rule: only an explicit false hides them.
+    assert S.from_saved({"show_on_strips": 1}, "toonhq").show_on_strips is True
+    assert S.from_saved(None, "toonhq").panel_size == S.PANEL_SIZE_DEFAULT
+
+
+def test_no_sign_in_never_shows_connect_or_greys_its_emblem(fake):
+    panels = fake(pins={BBT: "not_connected"})          # a pin cannot disconnect it
+    panels.set_show_on_strips(BBT, True)
+    panels.set_strip_host(Host())
+    assert panels.site_state(BBT).connected
+    assert panels.button(BBT, "1") == S.Button(S.B_READY, False, False)
+    assert panels.page_view(BBT) != S.V_CONNECT
+
+
+def test_disconnect_does_nothing_to_a_site_with_no_sign_in(fake):
+    panels = fake(pins={BBT: "ready"})
+    panels.set_show_on_strips(BBT, True)
+    panels.set_strip_host(Host())
+    panels.toggle(BBT, "1")
+    cleared = []
+    panels._clear_session = cleared.append
+    panels.disconnect_site(BBT)
+    panels._update_site(BBT, connected=False, account="x")    # nor any other path
+    assert panels.site_state(BBT).connected and panels.site_state(BBT).account is None
+    assert cleared == [] and panels.docked_all() == [("bigbraintown@0", "1")]
+
+
+def test_no_sign_in_site_draws_on_rewritten_strips_once_switched_on(fake):
+    panels = fake()
+    assert panels.strip_sites("ttr") == ("toonhq", "ttrtracker")    # off until chosen
+    panels.set_show_on_strips(BBT, True)
+    assert panels.strip_sites("ttr") == ("toonhq", "ttrtracker", BBT)
+    assert panels.strip_sites("cc") == ("toonhq",)                   # Rewritten only
+
+
+def test_no_sign_in_site_preloads_only_while_on_the_strips(fake):
+    panels = fake()
+    panels.set_strip_host(Host())
+    panels.start()
+    panels.strips_changed()
+    assert panels.state("bigbraintown@0").load == S.UNLOADED       # not chosen: no page
+    panels.set_show_on_strips(BBT, True)                           # switched on: loads
+    assert panels.state("bigbraintown@0").load == S.LOADING
+    assert panels.state("bigbraintown@1").load == S.LOADING
+    assert panels.state("bigbraintown@2").load == S.UNLOADED       # a Clash strip
+    assert wait_for(lambda: panels.state("bigbraintown@0").load == S.READY)
+    panels.pop_out("bigbraintown@1")
+    panels.set_show_on_strips(BBT, False)                          # off: pages freed
+    assert panels.state("bigbraintown@0").load == S.UNLOADED
+    assert panels.state("bigbraintown@1").presentation == S.WINDOW  # a window stays
+    assert panels.state("bigbraintown@1").load != S.UNLOADED
+
+
+def test_a_site_you_sign_in_to_still_preloads_while_hidden(fake):
+    """Unchanged for ToonHQ and TTR Tracker: connected is their opt-in."""
+    panels = fake()                                   # the fake starts ToonHQ connected
+    panels.set_show_on_strips("toonhq", False)
+    panels.set_strip_host(Host())
+    assert panels.state("toonhq@0").load == S.UNLOADED
+    panels.start()
+    panels.strips_changed()
+    assert panels.state("toonhq@0").load == S.LOADING

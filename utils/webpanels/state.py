@@ -207,19 +207,32 @@ def _geometry(value):
     return geometry if geometry and geometry[2] > 0 and geometry[3] > 0 else None
 
 
-def from_saved(raw) -> SiteState:
+def default_panel_size(site_id: str | None = None) -> tuple[int, int]:
+    """A site's page area until the player resizes it."""
+    own = site(site_id).panel_size if site_id in SITE_IDS else None
+    return clamp_panel_size(*own) if own else PANEL_SIZE_DEFAULT
+
+
+def from_saved(raw, site_id: str | None = None) -> SiteState:
     """A site's settings from what settings.json holds for it. Anything
-    missing or malformed falls back to its default."""
+    missing or malformed falls back to its default (the site's own, given
+    its id). A site with no sign-in is always connected, has no account, and
+    starts off the strips: its button there is the player's whole opt-in (a
+    site you sign in to shows its button greyed until you connect it)."""
     raw = raw if isinstance(raw, dict) else {}
     account = raw.get("account")
     account = account.strip() if isinstance(account, str) and account.strip() else None
     size = _ints(raw.get("panel_size"), 2)
     connected = raw.get("connected") is True
+    shown = raw.get("show_on_strips", True) is not False
+    if site_id in SITE_IDS and not site(site_id).sign_in:
+        connected, account = True, None
+        shown = raw.get("show_on_strips") is True
     return SiteState(
-        show_on_strips=raw.get("show_on_strips", True) is not False,
+        show_on_strips=shown,
         connected=connected,
         account=account if connected else None,
-        panel_size=clamp_panel_size(*size) if size else PANEL_SIZE_DEFAULT,
+        panel_size=clamp_panel_size(*size) if size else default_panel_size(site_id),
     )
 
 
@@ -252,7 +265,7 @@ def to_saved(state: SiteState, windows: dict | None = None) -> dict:
 def load_sites(settings) -> dict[str, SiteState]:
     raw = _get(settings, sk.WEB_PANELS_SITES, None)
     raw = raw if isinstance(raw, dict) else {}
-    return {sid: from_saved(raw.get(sid)) for sid in SITE_IDS}
+    return {sid: from_saved(raw.get(sid), sid) for sid in SITE_IDS}
 
 
 def load_windows(settings) -> dict[str, dict[int, tuple[int, int, int, int]]]:

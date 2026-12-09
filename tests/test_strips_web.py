@@ -60,6 +60,19 @@ def test_the_group_sits_between_the_keysets_and_enable_with_its_own_separator():
     assert hq.rect.center().y() == pytest.approx(layout.height / 2)
 
 
+def test_a_third_site_joins_the_group_one_emblem_wider():
+    three = BOTH + (WebEmblem("bigbraintown"),)
+    layout = lay(TOON.with_(web=three))
+    assert kinds(layout)[-7:] == [L.ADD, L.SEPARATOR, "web:toonhq", "web:ttrtracker",
+                                  "web:bigbraintown", L.SEPARATOR, L.ENABLE]
+    style = tokens.NEON_STYLE
+    tk, bb = layout.find("web:ttrtracker"), layout.find("web:bigbraintown")
+    assert bb.rect.width() == style.block
+    assert bb.rect.x() - tk.rect.right() == pytest.approx(style.gap)
+    assert layout.width - lay(TOON.with_(web=BOTH)).width == pytest.approx(style.block + style.gap)
+    assert L.web_site("web:bigbraintown") == "bigbraintown"
+
+
 def test_with_nothing_to_draw_the_group_and_its_separator_are_left_out():
     assert kinds(lay(TOON.with_(web=()))) == kinds(lay(TOON))
     assert kinds(lay(TOON)).count(L.SEPARATOR) == 2

@@ -4,7 +4,8 @@ is set to now, whether the player's settings file holds it, and writing it.
 Keep-alive, Click sync, Instant action and Arrange are app-wide switches in
 the settings file. A site's switch is its button on the strips (Settings >
 Sites, the per-site switch); signing in to it is the setup step that
-follows Continue, the same as Settings' Connect.
+follows Continue, the same as Settings' Connect. A site with no sign-in is
+always connected, so it has no step.
 """
 from __future__ import annotations
 
@@ -67,7 +68,7 @@ def _site_shown(settings, web_panels, sid: str) -> bool:
         except Exception:  # noqa: BLE001
             pass
     from utils.webpanels.state import from_saved
-    return bool(from_saved(_sites_raw(settings).get(sid)).show_on_strips)
+    return bool(from_saved(_sites_raw(settings).get(sid), sid).show_on_strips)
 
 
 def connected(settings, web_panels, sid: str) -> bool:
@@ -77,7 +78,7 @@ def connected(settings, web_panels, sid: str) -> bool:
         except Exception:  # noqa: BLE001
             pass
     from utils.webpanels.state import from_saved
-    return bool(from_saved(_sites_raw(settings).get(sid)).connected)
+    return bool(from_saved(_sites_raw(settings).get(sid), sid).connected)
 
 
 def stored(settings) -> set[str]:

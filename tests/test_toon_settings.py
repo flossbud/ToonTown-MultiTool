@@ -605,8 +605,8 @@ def test_sites_rows_show_the_real_state_and_call_the_controller(qapp, quiet, pan
     s.set_tab("sites")
     qapp.processEvents()
     page = s.pages()["sites"]
-    assert _row_titles(page) == ["ToonHQ", "TTR Tracker", "Load when a game starts",
-                                 "Close when I click away"]
+    assert _row_titles(page) == ["ToonHQ", "TTR Tracker", "Big Brain Town",
+                                 "Load when a game starts", "Close when I click away"]
     assert len(page.findChildren(tk.Note)) == 1
     row = s.site_rows["toonhq"]                              # the fake starts connected
     site, emblem, key, switch = s._site_parts["toonhq"]
@@ -627,6 +627,20 @@ def test_sites_rows_show_the_real_state_and_call_the_controller(qapp, quiet, pan
     tracker = s.site_rows["ttrtracker"]                      # and Tracker not
     assert tracker.description() == "Not connected · ttrtracker.com · Toontown Rewritten only"
     assert s._site_parts["ttrtracker"][2].text() == "Connect"
+    # Big Brain Town: no sign-in, so no Connect key; its switch is all there is.
+    bbt = s.site_rows["bigbraintown"]
+    site, emblem, key, switch = s._site_parts["bigbraintown"]
+    assert bbt.description() == "Gag calculator · big.brain.town · Toontown Rewritten only"
+    assert key is None and not emblem.is_grey()
+    assert [b.text() for b in bbt.findChildren(tk.SoftKey)] == []
+    assert not switch.isChecked()                            # off until chosen
+    QTest.mouseClick(switch, Qt.LeftButton)
+    qapp.processEvents()
+    assert p.site_state("bigbraintown").show_on_strips
+    assert p.strip_sites("ttr")[-1] == "bigbraintown" and "bigbraintown" not in p.strip_sites("cc")
+    p.disconnect_site("bigbraintown")                        # nothing happens
+    qapp.processEvents()
+    assert p.site_state("bigbraintown").connected and not emblem.is_grey()
 
 
 def test_sites_options_write_and_follow_the_controller(qapp, quiet, panels):
@@ -701,6 +715,11 @@ def test_a_sites_status_words():
     assert sites_ui.status_text(hq, S.SiteState()) == "Not connected \u00b7 toonhq.org"
     assert sites_ui.status_text(tracker, S.SiteState()) == (
         "Not connected \u00b7 ttrtracker.com \u00b7 Toontown Rewritten only")
+    bbt = site("bigbraintown")
+    for state in (S.SiteState(connected=True), S.SiteState(), on):   # the same in any state
+        assert sites_ui.status_text(bbt, state) == (
+            "Gag calculator \u00b7 big.brain.town \u00b7 Toontown Rewritten only")
+    assert [sites_ui.has_connect(x) for x in (hq, tracker, bbt)] == [True, True, False]
 
 
 # ── Games ───────────────────────────────────────────────────────────────

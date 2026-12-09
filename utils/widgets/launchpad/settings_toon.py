@@ -818,13 +818,16 @@ class ToonSettingsSheet(StripSettingsLogic, gw.GameWindowsLogic, tk.SheetFrame):
             row = tk.Row(site.name, None, is_dark=dark)
             emblem = tk.Emblem(QPixmap(asset_path(site.emblem)), is_dark=dark)
             row.set_leading(emblem)
-            key = tk.SoftKey("Connect", display=True, is_dark=dark)
-            key.clicked.connect(lambda sid=site.id: sites_ui.toggle_connection(panels, sid))
+            key = None
+            if sites_ui.has_connect(site):
+                key = tk.SoftKey("Connect", display=True, is_dark=dark)
+                key.clicked.connect(lambda sid=site.id: sites_ui.toggle_connection(panels, sid))
             switch = self._switch(panels.site_state(site.id).show_on_strips, accent,
                                   lambda on, sid=site.id: panels.set_show_on_strips(sid, bool(on)))
             switch.setToolTip(f"Show {site.name} on strips")
             switch.setAccessibleName(f"Show {site.name} on strips")
-            row.add_control(key)
+            if key is not None:
+                row.add_control(key)
             row.add_control(switch)
             self.site_rows[site.id] = page.add(row)
             self._site_parts[site.id] = (site, emblem, key, switch)
@@ -849,7 +852,8 @@ class ToonSettingsSheet(StripSettingsLogic, gw.GameWindowsLogic, tk.SheetFrame):
         state = self._web_panels.site_state(site_id)
         emblem.set_grey(not state.connected)
         self.site_rows[site_id].set_description(sites_ui.status_text(site, state))
-        key.setText("Disconnect" if state.connected else "Connect")
+        if key is not None:
+            key.setText("Disconnect" if state.connected else "Connect")
         _set_silently(switch, state.show_on_strips)
 
     def _refresh_site_options(self) -> None:

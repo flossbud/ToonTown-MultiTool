@@ -22,9 +22,12 @@ def _plan(current=None, stored=(), presented=None, first_run=False, **kw):
 
 # ── the catalogue ───────────────────────────────────────────────────────────
 
-def test_six_extras_in_the_handoffs_order_with_the_apps_icons():
+def test_seven_extras_in_the_handoffs_order_with_the_apps_icons():
     assert KEYS == ["keep_alive", "click_sync", "instant_action", "arrange_windows",
-                    "toonhq", "ttrtracker"]
+                    "toonhq", "ttrtracker", "bigbraintown"]
+    bb = C.by_key("bigbraintown")
+    assert (bb.name, bb.glyph, bb.picture, bb.section) == (
+        "Big Brain Town", "emblem:bigbraintown.png", "drawn:site:bigbraintown.png", "Sites")
     ia = C.by_key("instant_action")
     assert (ia.glyph, ia.colour) == ("bolt", "#2ec4c6")       # not the gold keycap
     ka = C.by_key("keep_alive")
@@ -33,11 +36,13 @@ def test_six_extras_in_the_handoffs_order_with_the_apps_icons():
 
 def test_suggested_defaults_follow_the_handoff():
     assert DEFAULTS == {"keep_alive": False, "click_sync": False, "instant_action": True,
-                        "arrange_windows": True, "toonhq": False, "ttrtracker": False}
+                        "arrange_windows": True, "toonhq": False, "ttrtracker": False,
+                        "bigbraintown": False}
 
 
 def test_rewritten_only_tags():
-    assert [e.key for e in ALL if e.ttr_only] == ["instant_action", "ttrtracker"]
+    assert [e.key for e in ALL if e.ttr_only] == ["instant_action", "ttrtracker",
+                                                  "bigbraintown"]
 
 
 # ── a brand-new player ──────────────────────────────────────────────────────
@@ -65,11 +70,11 @@ def test_an_update_from_before_the_screen_keeps_what_they_had_and_marks_the_rest
                  stored={"keep_alive"})
     assert (plan.reason, plan.show) == (P.UPDATE, True)
     assert [t.key for t in plan.tiles if t.new] == [
-        "instant_action", "arrange_windows", "toonhq", "ttrtracker"]
+        "instant_action", "arrange_windows", "toonhq", "ttrtracker", "bigbraintown"]
     assert plan.tile("keep_alive").start is True          # kept, never reset
     assert plan.tile("click_sync").start is False          # kept (never touched)
     assert plan.tile("click_sync").kept and not plan.tile("click_sync").new
-    assert plan.title == "Four new extras"
+    assert plan.title == "Five new extras"
     assert plan.body.startswith("Your existing choices")
     assert plan.focus == "instant_action"                  # the first new tile
 
@@ -92,6 +97,15 @@ def test_a_later_extra_brings_it_back_with_only_that_one_new():
     assert [t.key for t in plan.tiles if t.new] == ["ttrtracker"]
     assert plan.tile("toonhq").start is True
     assert plan.title == "One new extra"
+
+
+def test_a_player_who_saw_six_is_shown_big_brain_town_alone_switched_off():
+    six = [k for k in KEYS if k != "bigbraintown"]
+    plan = _plan(presented=six, stored={"toonhq"}, current={"toonhq": True})
+    assert (plan.reason, plan.show) == (P.NEW_EXTRA, True)
+    assert [t.key for t in plan.tiles if t.new] == ["bigbraintown"]
+    assert plan.tile("bigbraintown").start is False
+    assert plan.focus == "bigbraintown" and plan.title == "One new extra"
 
 
 def test_question_1_is_one_constant(monkeypatch):
@@ -172,6 +186,18 @@ def test_the_footer_warns_of_sign_in_for_the_sites_switched_on():
         "Next you’ll sign in to ToonHQ and TTR Tracker. ")
 
 
+def test_a_site_with_no_sign_in_gets_no_step_and_no_sign_in_line():
+    plan = _plan(first_run=True)                 # even if nobody said it is connected
+    values = dict(plan.starting_values(), bigbraintown=True)
+    assert P.sites_on(plan, values) == []
+    assert P.footer_html(plan, values).startswith("Change these any time")
+    values.update(ttrtracker=True)
+    assert P.sites_on(plan, values) == ["ttrtracker"]
+    assert P.footer_html(plan, values).startswith("Next you’ll sign in to TTR Tracker. ")
+    assert bindings.connected(_Settings(), None, "bigbraintown") is True
+    assert bindings.connected(_Settings(), None, "ttrtracker") is False
+
+
 def test_a_site_already_signed_in_gets_no_setup_step():
     plan = _plan(stored={"toonhq"}, current={"toonhq": True}, connected=["toonhq"])
     assert P.sites_on(plan, {"toonhq": True, "ttrtracker": True}) == ["ttrtracker"]
@@ -235,7 +261,7 @@ class _Available:
 def test_extras_that_cannot_work_here_are_not_offered():
     keys = [e.key for e in bindings.offered(_Available(False), _Available(False))]
     assert keys == ["keep_alive", "click_sync", "instant_action"]
-    assert len(bindings.offered(_Available(True), _Available(True))) == 6
+    assert len(bindings.offered(_Available(True), _Available(True))) == 7
 
 
 def test_current_reads_the_apps_settings_and_defaults():
@@ -243,7 +269,8 @@ def test_current_reads_the_apps_settings_and_defaults():
                    sk.WEB_PANELS_SITES: {"toonhq": {"show_on_strips": False}}})
     now = bindings.current(s)
     assert now == {"keep_alive": False, "click_sync": True, "instant_action": True,
-                   "arrange_windows": True, "toonhq": False, "ttrtracker": True}
+                   "arrange_windows": True, "toonhq": False, "ttrtracker": True,
+                   "bigbraintown": False}           # a site with no sign-in starts off
 
 
 def test_stored_is_what_the_file_held_at_start():
@@ -264,4 +291,4 @@ def test_write_sets_each_extras_own_key():
         bindings.write(s, Panels(), key, True)
     assert s.data == {sk.KEEP_ALIVE_ENABLED: True, sk.CLICK_SYNC_ENABLED: True,
                       sk.INSTANT_ACTION_ENABLED: True, sk.ARRANGE_WINDOWS: True}
-    assert calls == [("toonhq", True), ("ttrtracker", True)]
+    assert calls == [("toonhq", True), ("ttrtracker", True), ("bigbraintown", True)]

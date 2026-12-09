@@ -1,7 +1,11 @@
-"""The two sites a strip can open: ToonHQ and TTR Tracker.
+"""The sites a strip can open: ToonHQ, TTR Tracker and Big Brain Town.
 
 Web panels handoff (docs/design/design_handoff_web_panels/README.md), the
 overview and section 1. Strip order is the order of SITES.
+
+A site with no sign-in (Big Brain Town, a gag calculator) has nothing to
+connect: it is always connected, its switch on the strips is the player's
+whole opt-in, and it has no Connect card, Connect key or setup step.
 """
 from __future__ import annotations
 
@@ -9,6 +13,7 @@ from dataclasses import dataclass
 
 TOONHQ = "toonhq"
 TTRTRACKER = "ttrtracker"
+BIGBRAINTOWN = "bigbraintown"
 
 
 @dataclass(frozen=True)
@@ -19,9 +24,16 @@ class Site:
     start_url: str
     emblem: str                  # file in assets/, 512 px, cropped to the circle
     games: tuple[str, ...]       # strips of these games draw the button
+    sign_in: bool = True         # False: nothing to connect (see the top)
+    about: str = ""              # what it is, for a site with no sign-in
+    panel_size: tuple[int, int] | None = None   # its page area at first; None: the
+                                                # web panels' default (state.py)
 
     def shows_for(self, game: str) -> bool:
         return game in self.games
+
+    def ttr_only(self) -> bool:
+        return self.games == ("ttr",)
 
 
 SITES = (
@@ -30,6 +42,12 @@ SITES = (
     # Toontown Rewritten only: not drawn on a Corporate Clash strip.
     Site(TTRTRACKER, "TTR Tracker", "ttrtracker.com", "https://ttrtracker.com/",
          "ttrtracker.png", ("ttr",)),
+    # Toontown Rewritten only: its damage numbers are Rewritten's. The whole
+    # calculator (seven gag columns, no scrollbars of its own) needs a view of
+    # 530 x 640; the docked card's page margin takes 8 px across and 4 down.
+    Site(BIGBRAINTOWN, "Big Brain Town", "big.brain.town", "https://big.brain.town/",
+         "bigbraintown.png", ("ttr",), sign_in=False, about="Gag calculator",
+         panel_size=(540, 648)),
 )
 SITE_IDS = tuple(s.id for s in SITES)
 

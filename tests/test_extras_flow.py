@@ -16,7 +16,8 @@ from utils import settings_keys as sk
 from utils.extras import plan as P
 from utils.extras.flow import ExtrasFlow, stamp
 
-KEYS = ["keep_alive", "click_sync", "instant_action", "arrange_windows", "toonhq", "ttrtracker"]
+KEYS = ["keep_alive", "click_sync", "instant_action", "arrange_windows", "toonhq", "ttrtracker",
+        "bigbraintown"]
 
 
 class _Settings:
@@ -43,8 +44,11 @@ class _Thing:
         return True
 
     def site_state(self, sid):
-        from utils.webpanels.state import SiteState
-        return SiteState(show_on_strips=self.shown.get(sid, True), connected=False)
+        """As the real controller has it with nothing saved: ToonHQ and TTR
+        Tracker shown and not connected, Big Brain Town off and connected."""
+        from utils.webpanels.state import from_saved
+        return from_saved({"show_on_strips": self.shown[sid]} if sid in self.shown else None,
+                          sid)
 
     def set_show_on_strips(self, sid, on):
         self.shown[sid] = on
@@ -62,12 +66,13 @@ def test_the_stamp_says_why_and_what(qapp, capsys):
     flow, _ = _flow(_Settings(), force="dry")         # an empty file: a new player
     assert capsys.readouterr().out.splitlines()[-1] == (
         "[Extras] chooser=forced writes=no presented=absent offered=[keep_alive,"
-        "click_sync,instant_action,arrange_windows,toonhq,ttrtracker] previews="
+        "click_sync,instant_action,arrange_windows,toonhq,ttrtracker,bigbraintown] previews="
         + flow.previews)
     _flow(_Settings({"theme": "dark"}, loaded={"theme"}), force="1")
     assert capsys.readouterr().out.splitlines()[-1] == (
         "[Extras] chooser=forced writes=yes presented=absent offered=[keep_alive,"
-        "click_sync,instant_action*,arrange_windows*,toonhq*,ttrtracker*] previews="
+        "click_sync,instant_action*,arrange_windows*,toonhq*,ttrtracker*,bigbraintown*] "
+        "previews="
         + flow.previews)
 
 
@@ -106,7 +111,8 @@ def test_continue_writes_the_changes_and_the_presented_list(qapp, capsys):
     assert settings.data[sk.CLICK_SYNC_ENABLED] is True
     assert settings.data[sk.ARRANGE_WINDOWS] is False
     assert settings.data[sk.EXTRAS_PRESENTED] == KEYS
-    # Unchanged values are not written; sites switched off by default are.
+    # Unchanged values are not written; sites switched off by default are
+    # (Big Brain Town starts off the strips: nothing to write).
     assert sk.INSTANT_ACTION_ENABLED not in settings.data
     assert panels.shown == {"toonhq": False, "ttrtracker": False}
     assert done == [1] and not flow.active()
@@ -193,6 +199,22 @@ def _manager(tmp_path, monkeypatch, data):
     return SettingsManager()
 
 
+def test_big_brain_town_switched_on_needs_no_setup_step(qapp):
+    settings = _Settings()
+    flow, panels = _flow(settings)
+    flow.start()
+    widget = flow.widget
+    assert not widget.tile("bigbraintown").isChecked()        # suggested off
+    widget.tile("bigbraintown").click()
+    assert not widget.footer_text().startswith("Next you")   # nothing to sign in to
+    done = []
+    flow.finished.connect(lambda: done.append(1))
+    widget.press_continue()
+    assert panels.shown["bigbraintown"] is True
+    assert flow.result.sites == () and flow.step is None
+    assert done == [1] and not flow.active()
+
+
 ALPHA2 = {"keep_alive_enabled": True, "keep_alive_consent_acknowledged": True,
           "click_sync_enabled": False, "hints_enabled": True, "theme": "dark",
           "whats_new_seen_version": "v0.8.0-alpha.2"}
@@ -206,11 +228,11 @@ def test_an_alpha2_settings_file_starts_from_what_it_had(qapp, tmp_path, monkeyp
     assert bindings.stored(settings) == {"keep_alive", "click_sync"}
     flow, _ = _flow(settings, force="1")
     plan = flow.plan
-    assert plan.title == "Four new extras"
+    assert plan.title == "Five new extras"
     assert plan.tile("keep_alive").start is True
     assert plan.tile("click_sync").start is False
     assert [t.key for t in plan.tiles if t.new] == [
-        "instant_action", "arrange_windows", "toonhq", "ttrtracker"]
+        "instant_action", "arrange_windows", "toonhq", "ttrtracker", "bigbraintown"]
     # Without the force switch it is the update showing.
     real = P.make_plan(bindings.offered(_Thing(), _Thing()),
                        current=bindings.current(settings), stored=bindings.stored(settings),

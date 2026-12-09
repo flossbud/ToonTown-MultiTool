@@ -207,9 +207,10 @@ def settings_path_html(plan: Plan) -> str:
 
 def sites_on(plan: Plan, values: Mapping[str, bool]) -> list[str]:
     """The sites switched on that are not signed in yet: each gets a setup
-    step after Continue, in this order."""
+    step after Continue, in this order. A site with no sign-in never does."""
     return [k for k in C.SITES
-            if plan.tile(k) is not None and values.get(k) and k not in plan.connected]
+            if plan.tile(k) is not None and values.get(k) and k not in plan.connected
+            and C.signs_in(k)]
 
 
 def footer_html(plan: Plan, values: Mapping[str, bool]) -> str:
