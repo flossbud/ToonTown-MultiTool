@@ -36,6 +36,7 @@ class ProfileManager:
             "keep_alive": [False, False, False, False],
             "rapid_fire": [False, False, False, False],
             "instant_action": [False, False, False, False],
+            "passthru": [False, False, False, False],
         }
 
     def _load(self):
@@ -67,6 +68,8 @@ class ProfileManager:
                 p["rapid_fire"] = [False, False, False, False]
             if "instant_action" not in p:
                 p["instant_action"] = [False, False, False, False]
+            if "passthru" not in p:
+                p["passthru"] = [False, False, False, False]
 
     def _save(self):
         try:
@@ -94,7 +97,7 @@ class ProfileManager:
 
     def save_profile(self, index: int, enabled_toons: list, movement_modes: list,
                      keep_alive: list = None, rapid_fire: list = None,
-                     instant_action: list = None):
+                     instant_action: list = None, passthru: list = None):
         """Overwrite the data portion of a profile. Preserves its name."""
         if 0 <= index < NUM_PROFILES:
             self._profiles[index]["enabled_toons"] = list(enabled_toons)
@@ -105,6 +108,8 @@ class ProfileManager:
                 self._profiles[index]["rapid_fire"] = list(rapid_fire)
             if instant_action is not None:
                 self._profiles[index]["instant_action"] = list(instant_action)
+            if passthru is not None:
+                self._profiles[index]["passthru"] = list(passthru)
             self._save()
 
     def rename_profile(self, index: int, name: str):

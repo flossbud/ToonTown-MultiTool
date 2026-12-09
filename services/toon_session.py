@@ -126,7 +126,7 @@ class ToonState:
     keep_alive: bool
     click_sync: bool
     click_sync_supported: bool  # False where click sync cannot run (Corporate Clash today)
-    keyset_id: str            # stable id of the active keyset
+    keyset_id: str            # stable id of the active keyset (the one kept under passthru)
     counters_locked: bool
     beans: int | None
     bank: int | None
@@ -137,6 +137,9 @@ class ToonState:
     # tap. The note is the focused-window caveat, "" where it taps there too.
     instant_action: bool = False
     instant_action_note: str = ""
+    # Passthru: no keyset. The toon takes nothing pressed in another window
+    # and moves only on its own keys while its window has the focus.
+    passthru: bool = False
 
     @property
     def identity(self) -> str | None:
@@ -208,7 +211,8 @@ class _Toon:
     __slots__ = (
         "window_id", "slot", "game", "name", "named_as", "species", "dna", "color",
         "enabled", "chat", "keep_alive", "rapid_fire", "click_sync",
-        "instant_action", "keyset_id", "keyset_chosen", "counters_locked", "counters_chosen",
+        "instant_action", "keyset_id", "passthru", "keyset_chosen", "counters_locked",
+        "counters_chosen",
         "beans", "bank", "tokens", "laff", "max_laff", "state",
     )
 
@@ -228,6 +232,7 @@ class _Toon:
         self.click_sync = False
         self.instant_action = False
         self.keyset_id = keyset_id
+        self.passthru = False        # no keyset (keyset_id is kept for after)
         self.keyset_chosen = False   # set by the user in this window's life
         self.counters_locked = False
         self.counters_chosen = False
@@ -332,6 +337,7 @@ class ToonSession(QObject):
         self._slot_keep_alive = [False] * MAX_TOONS
         self._slot_rapid_fire = [False] * MAX_TOONS
         self._slot_instant_action = [False] * MAX_TOONS
+        self._slot_passthru = [False] * MAX_TOONS
 
         self._key_event_queue: queue.Queue = queue.Queue(maxsize=200)
 
@@ -380,6 +386,7 @@ class ToonSession(QObject):
         # Wired after construction, like get_chat_open_chords: a service built
         # without it (the classic window's) never taps.
         self._input_service.get_instant_action = self._get_instant_action
+        self._input_service.get_passthru = self._get_passthru
         input_log = getattr(self._input_service, "input_log", None)
         if input_log is not None:
             input_log.connect(self._on_input_log)
@@ -436,6 +443,7 @@ class ToonSession(QObject):
         self._input_service.start()
         self._log("[Service] Multitoon service started.", level="ok")
         self._stamp(self._instant_action_stamp())
+        self._stamp(self._passthru_stamp())
         self._poll_timer.start()
         self._schedule_fetch()
 
@@ -539,17 +547,67 @@ class ToonSession(QObject):
         self._publish()
 
     def set_keyset(self, window_id: str, keyset_id: str) -> None:
+        """Put the toon on a keyset; a toon on passthru comes off it."""
         toon = self._toons.get(window_id)
         keyset_id = str(keyset_id)
-        if toon is None or toon.keyset_id == keyset_id:
+        if toon is None or (toon.keyset_id == keyset_id and not toon.passthru):
             return
         if not self._keysets.known(toon.game, keyset_id):
             return
-        toon.keyset_id = keyset_id
-        toon.keyset_chosen = True
-        self._prefs.update(toon_identity(toon.game, toon.name), keyset_id=keyset_id)
-        self._publish()
+
+        def change() -> None:
+            toon.keyset_id = keyset_id
+            toon.passthru = False
+            toon.keyset_chosen = True
+            self._remember_keyset(toon)
+            self._publish()
+
+        if toon.passthru:
+            self._stamp(f"[Input] {self._label(toon)}: passthru off")
+            self._reroute(change)
+        else:
+            change()
         self._autosave_active_profile()
+
+    def set_passthru(self, window_id: str, on: bool) -> None:
+        """Passthru: the toon on no keyset. Nothing pressed in another window
+        reaches it (no movement, no chat); its own window gets its keys
+        natively while it has the focus, and the other toons still follow
+        their keysets from there. Its keyset is kept for when it comes off."""
+        toon = self._toons.get(window_id)
+        on = bool(on)
+        if toon is None or toon.passthru == on:
+            return
+
+        def change() -> None:
+            toon.passthru = on
+            toon.keyset_chosen = True
+            self._remember_keyset(toon)
+            self._publish()
+
+        self._stamp(f"[Input] {self._label(toon)}: passthru {'on' if on else 'off'}")
+        self._reroute(change)
+        self._autosave_active_profile()
+
+    def _remember_keyset(self, toon: _Toon) -> None:
+        """The toon's keyset choice, in what is remembered for it. Passthru
+        is written once it has been on: an entry that never had it keeps
+        only its keyset."""
+        identity = toon_identity(toon.game, toon.name)
+        fields = {"keyset_id": toon.keyset_id}
+        if toon.passthru or "passthru" in self._prefs.get(identity):
+            fields["passthru"] = toon.passthru
+        self._prefs.update(identity, **fields)
+
+    def _reroute(self, change) -> None:
+        """Run ``change`` (it changes which toons read as enabled) between
+        the router's release of held keys and its new decision for the
+        focused window (InputService.reroute_after)."""
+        reroute = getattr(self._input_service, "reroute_after", None)
+        if reroute is None:
+            change()
+        else:
+            reroute(change)
 
     def set_counters_locked(self, window_id: str, on: bool) -> None:
         toon = self._toons.get(window_id)
@@ -599,7 +657,7 @@ class ToonSession(QObject):
         invalidate_port_to_wid_cache()
         clear_stale_names([])
         self._refresh_carry = {
-            wid: (toon.keyset_id, toon.counters_locked)
+            wid: (toon.keyset_id, toon.counters_locked, toon.passthru)
             for wid, toon in self._toons.items()
             if toon.keyset_chosen or toon.counters_chosen
         }
@@ -661,11 +719,13 @@ class ToonSession(QObject):
         toon.chat = state
         mode = modes[slot] if slot < len(modes) else "Default"
         keyset_id = self._keysets.id_for_name(toon.game, mode)
-        if keyset_id is not None and keyset_id != toon.keyset_id:
-            toon.keyset_id = keyset_id
+        passthru = slot_flags(getattr(profile, "passthru", None))[slot]
+        if (keyset_id is not None and keyset_id != toon.keyset_id) or passthru != toon.passthru:
+            if keyset_id is not None:
+                toon.keyset_id = keyset_id
+            toon.passthru = passthru
             toon.keyset_chosen = True
-            self._prefs.update(toon_identity(toon.game, toon.name),
-                               keyset_id=keyset_id)
+            self._remember_keyset(toon)
         # Flags are taken as stored even while keep-alive is unavailable:
         # the loop only runs once the feature is on.
         toon.keep_alive = bool(keep_alive[slot]) if slot < len(keep_alive) else False
@@ -738,6 +798,9 @@ class ToonSession(QObject):
     def _get_instant_action(self):
         return self._slot_instant_action
 
+    def _get_passthru(self):
+        return self._slot_passthru
+
     def _get_chat_handling_mode(self) -> str:
         from utils.settings_keys import (
             CHAT_HANDLING_MODE, CHAT_HANDLING_MODE_DEFAULT,
@@ -773,6 +836,7 @@ class ToonSession(QObject):
             laff=toon.laff, max_laff=toon.max_laff,
             instant_action=toon.instant_action and toon.game == GAME_TTR,
             instant_action_note=self._instant_action_note(toon),
+            passthru=toon.passthru,
         )
 
     def _instant_action_note(self, toon: _Toon) -> str:
@@ -804,6 +868,10 @@ class ToonSession(QObject):
         except Exception:  # noqa: BLE001
             return ""
         return "" if forward in ("w", "Up") else INSTANT_NOTE_KEYSET
+
+    def _passthru_stamp(self) -> str:
+        seats = [i + 1 for i, on in enumerate(self._slot_passthru) if on]
+        return f"[Input] passthru: seats={seats} (no keyset: moves only in its own window)"
 
     def _instant_action_stamp(self) -> str:
         from services.input_service import INSTANT_ACTION_TAP_GAP_S
@@ -864,11 +932,16 @@ class ToonSession(QObject):
         keep_alive = [False] * MAX_TOONS
         rapid_fire = [False] * MAX_TOONS
         instant = [False] * MAX_TOONS
+        passthru = [False] * MAX_TOONS
         instant_on = self.instant_action_available()
         for wid in self._order:
             toon = self._toons[wid]
             slot = toon.slot
-            enabled[slot] = self._running and toon.enabled
+            # A toon on passthru takes nothing routed: it reads as not
+            # enabled to the router (keys and chat), and its own window
+            # gets its keys natively (InputService, _routing_decision).
+            enabled[slot] = self._running and toon.enabled and not toon.passthru
+            passthru[slot] = toon.passthru
             chat[slot] = toon.chat
             assignments[slot] = self._keysets.index(toon.game, toon.keyset_id)
             modes[slot] = self._keysets.name(toon.game, toon.keyset_id)
@@ -881,6 +954,16 @@ class ToonSession(QObject):
         self._slot_modes = modes
         self._slot_keep_alive = keep_alive
         self._slot_rapid_fire = rapid_fire
+        if passthru != self._slot_passthru:
+            self._slot_passthru = passthru
+            if self._activated:
+                self._stamp(self._passthru_stamp())
+            # The focused window's grabs depend on it: decide them again now,
+            # not at the next focus change (a remembered passthru comes back
+            # with the toon's name, after its window has the focus).
+            recheck = getattr(self._input_service, "recheck_focused", None)
+            if recheck is not None:
+                recheck()
         if instant != self._slot_instant_action:
             self._slot_instant_action = instant
             if self._activated:
@@ -972,9 +1055,10 @@ class ToonSession(QObject):
             self._apply_profile_slot(toon, profile)
         carried = self._refresh_carry.pop(window_id, None)
         if carried is not None:
-            keyset_id, counters_locked = carried
+            keyset_id, counters_locked, passthru = carried
             if self._keysets.usable(game, keyset_id):
                 toon.keyset_id = keyset_id
+                toon.passthru = passthru
                 toon.keyset_chosen = True
             toon.counters_locked = counters_locked
             toon.counters_chosen = True
@@ -1011,13 +1095,14 @@ class ToonSession(QObject):
             return
         stored = self._prefs.get(identity)
         if toon.keyset_chosen:
-            self._prefs.update(identity, keyset_id=toon.keyset_id)
+            self._remember_keyset(toon)
         elif self._active_profile_data() is None:
-            # The remembered keyset applies only while no profile is in
-            # force: a profile decides the keyset of its slots.
+            # The remembered keyset (and passthru) applies only while no
+            # profile is in force: a profile decides the keyset of its slots.
             keyset_id = stored.get("keyset_id")
             if isinstance(keyset_id, str) and self._keysets.usable(toon.game, keyset_id):
                 toon.keyset_id = keyset_id
+            toon.passthru = stored.get("passthru") is True
         if toon.counters_chosen:
             self._prefs.update(identity, counters_locked=toon.counters_locked)
         elif "counters_locked" in stored:
@@ -1038,6 +1123,7 @@ class ToonSession(QObject):
             toon.counters_chosen = False
             toon.counters_locked = False
             toon.keyset_id = self._keysets.lowest_visible(toon.game)
+            toon.passthru = False
             profile = self._active_profile_data()
             if profile is not None:
                 modes = profile.movement_modes or []
@@ -1045,6 +1131,7 @@ class ToonSession(QObject):
                 keyset_id = self._keysets.id_for_name(toon.game, mode)
                 if keyset_id is not None and self._keysets.usable(toon.game, keyset_id):
                     toon.keyset_id = keyset_id
+                toon.passthru = slot_flags(getattr(profile, "passthru", None))[toon.slot]
         toon.named_as = name
         self._adopt_identity(toon)
 
@@ -1342,6 +1429,7 @@ class ToonSession(QObject):
         keep_alive = kept("keep_alive", False)
         rapid_fire = kept("rapid_fire", False)
         instant = slot_flags(getattr(stored, "instant_action", None))
+        passthru = slot_flags(getattr(stored, "passthru", None))
         for wid in self._order:
             slot = self._toons[wid].slot
             enabled[slot] = self._toons[wid].enabled
@@ -1350,10 +1438,11 @@ class ToonSession(QObject):
             rapid_fire[slot] = self._slot_rapid_fire[slot]
             if self._toons[wid].game == GAME_TTR:
                 instant[slot] = self._toons[wid].instant_action
+            passthru[slot] = self._toons[wid].passthru
         manager.save_profile(
             self._active_profile, enabled, modes,
             keep_alive=keep_alive, rapid_fire=rapid_fire,
-            instant_action=instant,
+            instant_action=instant, passthru=passthru,
         )
 
     # ── Keep-alive engine ──────────────────────────────────────────────────

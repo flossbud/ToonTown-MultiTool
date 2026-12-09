@@ -130,6 +130,7 @@ def build_model(toon, *, home: bool, running: bool,
                              if toon.game == "ttr" and instant_action_available else ""),
         keysets=keysets.visible_numbers(toon.game),
         active=keysets.number_for(toon.game, toon.keyset_id),
+        passthru=bool(getattr(toon, "passthru", False)),
         show_add=keysets.can_add(toon.game) or bool(hidden),
         hidden_sets=bool(hidden),
         home=home,
@@ -843,8 +844,13 @@ class StripController(QObject):
             return
         if kind == L.KEYSET:
             set_id = self._keysets.id_for(toon.game, number)
-            if set_id is not None:
-                self._session.set_keyset(wid, set_id)
+            if set_id is None:
+                pass
+            elif set_id == toon.keyset_id and not getattr(toon, "passthru", False):
+                # The lit keyset again: passthru, no keyset at all.
+                self._session.set_passthru(wid, True)
+            else:
+                self._session.set_keyset(wid, set_id)       # off passthru too
         elif kind == L.ENABLE:
             self._session.set_enabled(wid, not toon.enabled)
         elif kind == L.KEEP_ALIVE:
