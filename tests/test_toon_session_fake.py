@@ -65,7 +65,7 @@ def test_fake_properties_are_read_only(demo):
 def test_toon_state_is_immutable(demo):
     state = demo.toons()[0]
     with pytest.raises(dataclasses.FrozenInstanceError):
-        state.enabled = False
+        state.passthru = True
 
 
 def test_toon_identity_key():
@@ -90,7 +90,7 @@ def test_demo_matches_the_handoff(demo):
     assert linux.tokens == 0             # a real zero, not "no value"
     assert [t.counters_locked for t in toons] == [True, False, False, False]
     # Mixed toggles, so every pill state shows up in a render.
-    assert {t.enabled for t in toons} == {True, False}
+    assert {t.passthru for t in toons} == {True, False}
     assert {t.keep_alive for t in toons} == {True, False}
     assert {t.click_sync for t in toons} == {True, False}
     # Click sync exists for Toontown Rewritten windows only.
@@ -132,8 +132,8 @@ def test_handles(demo):
 # ── Setters ────────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("setter, field, wid, value", [
-    ("set_enabled", "enabled", "demo-1", False),
-    ("set_enabled", "enabled", "demo-4", True),
+    ("set_passthru", "passthru", "demo-1", True),
+    ("set_passthru", "passthru", "demo-4", False),
     ("set_keep_alive", "keep_alive", "demo-3", True),
     ("set_keep_alive", "keep_alive", "demo-1", False),
     ("set_click_sync", "click_sync", "demo-2", True),
@@ -152,7 +152,7 @@ def test_setter_changes_the_field_and_emits_once(demo, spy, setter, field, wid, 
 
 
 @pytest.mark.parametrize("setter, wid, value", [
-    ("set_enabled", "demo-1", True),
+    ("set_passthru", "demo-1", False),
     ("set_keep_alive", "demo-1", True),
     ("set_click_sync", "demo-1", True),
     ("set_keyset", "demo-1", "demo-ttr-1"),
@@ -164,7 +164,7 @@ def test_setter_with_the_current_value_emits_nothing(demo, spy, setter, wid, val
 
 
 @pytest.mark.parametrize("setter, value", [
-    ("set_enabled", True), ("set_keep_alive", True), ("set_click_sync", True),
+    ("set_passthru", True), ("set_keep_alive", True), ("set_click_sync", True),
     ("set_keyset", "1"), ("set_counters_locked", True),
 ])
 def test_setter_on_an_unknown_window_is_ignored(demo, spy, setter, value):
@@ -175,7 +175,7 @@ def test_setter_on_an_unknown_window_is_ignored(demo, spy, setter, value):
 
 def test_setter_leaves_other_toons_alone(demo):
     others = [t for t in demo.toons() if t.window_id != "demo-1"]
-    demo.set_enabled("demo-1", False)
+    demo.set_passthru("demo-1", True)
     assert [t for t in demo.toons() if t.window_id != "demo-1"] == others
 
 
@@ -249,10 +249,10 @@ def test_start_and_stop_emit_only_on_change(demo, spy):
     assert spy.events == [("running", False), ("running", True)]
 
 
-def test_stop_keeps_each_toons_enabled_flag(demo):
-    before = [t.enabled for t in demo.toons()]
+def test_stop_keeps_each_toons_passthru_flag(demo):
+    before = [t.passthru for t in demo.toons()]
     demo.stop()
-    assert [t.enabled for t in demo.toons()] == before
+    assert [t.passthru for t in demo.toons()] == before
 
 
 def test_shutdown_stops_once(demo, spy):
@@ -305,7 +305,7 @@ def test_click_sync_state_changes_are_announced(demo):
     demo.click_sync_state_changed.connect(lambda: seen.append(1))
     demo.set_click_sync("demo-2", True)            # armed -> active for both
     assert len(seen) == 1
-    demo.set_enabled("demo-2", False)              # nothing to do with click sync
+    demo.set_passthru("demo-2", True)              # nothing to do with click sync
     assert len(seen) == 1
     demo.set_features(click_sync_available=False)
     assert len(seen) == 2
@@ -408,17 +408,17 @@ def test_update_of_an_unknown_window_is_ignored(demo, spy):
 
 def test_load_profile_applies_by_slot_and_emits_per_changed_toon(demo, spy):
     demo.set_profile(2, {
-        0: {"enabled": True, "keep_alive": True},        # Flossbud: no change
-        1: {"enabled": False, "keyset_id": "demo-ttr-1"},   # Hector: two fields
-        3: {"enabled": True},                            # Linux: one field
-        6: {"enabled": True},                            # no toon in that slot
+        0: {"passthru": False, "keep_alive": True},       # Flossbud: no change
+        1: {"passthru": True, "keyset_id": "demo-ttr-1"},  # Hector: two fields
+        3: {"passthru": False},                           # Linux: one field
+        6: {"passthru": True},                            # no toon in that slot
     })
     demo.load_profile(2)
     assert demo.loaded_profiles == [2]
     assert spy.events == [("toon", "demo-2"), ("toon", "demo-4")]
-    assert (demo.toon("demo-2").enabled, demo.toon("demo-2").keyset_id) == (
-        False, "demo-ttr-1")
-    assert demo.toon("demo-4").enabled is True
+    assert (demo.toon("demo-2").passthru, demo.toon("demo-2").keyset_id) == (
+        True, "demo-ttr-1")
+    assert demo.toon("demo-4").passthru is False
 
 
 def test_load_of_an_unregistered_profile_is_recorded_and_silent(demo, spy):

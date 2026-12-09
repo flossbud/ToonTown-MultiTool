@@ -49,7 +49,7 @@ def test_on_passthru_a_toon_is_not_routed_to_and_keeps_its_keyset(make, routed):
     routed.clear()
     rig.session.set_passthru("b", True)
     toon = rig.session.toon("b")
-    assert (toon.passthru, toon.keyset_id, toon.enabled) == (True, "t2", True)
+    assert (toon.passthru, toon.keyset_id) == (True, "t2")
     assert rig.input.get_passthru() == [False, True, False, False]
     assert rig.session._get_enabled_toons() == [True, False, False, False]
     assert rig.session._get_keymap_assignments()[1] == 2      # kept for after

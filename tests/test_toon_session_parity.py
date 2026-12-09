@@ -43,10 +43,11 @@ def test_autosave_keeps_what_the_profile_holds_for_slots_with_no_toon(make):
     profiles = FakeProfiles({0: profile(**FOUR_TOONS)})
     rig = make(windows=["a", "b"], profiles=profiles)
     rig.session.load_profile(0)
-    rig.session.set_enabled("a", False)
+    rig.session.set_passthru("a", True)
     index, enabled, modes, keep_alive, rapid_fire = profiles.saved[-1]
     assert index == 0
-    assert enabled == [False, True, True, True]         # slot 0 changed, 2 and 3 kept
+    assert profiles.saved_passthru[-1] == [True, False, False, False]
+    assert enabled == [True, True, True, True]          # live seats on, 2 and 3 kept
     assert modes == ["Default", "Arrows", "Third", "Third"]
     assert keep_alive == [False, False, True, False]
     assert rapid_fire == [False, False, True, False]
@@ -76,9 +77,9 @@ def test_autosave_without_a_readable_profile_writes_defaults_for_empty_slots(mak
     profiles = Unreadable()
     rig = make(windows=["a"], profiles=profiles)
     rig.session.load_profile(0)
-    rig.session.set_enabled("a", False)
+    rig.session.set_passthru("a", True)
     _index, enabled, modes, _ka, _rf = profiles.saved[-1]
-    assert enabled == [False, False, False, False]
+    assert enabled == [True, False, False, False]       # its live seat is always on
     assert len(modes) == 4
 
 
@@ -153,8 +154,8 @@ LATE = dict(enabled=[True, True, False, True],
 
 def test_a_window_that_appears_under_a_profile_takes_its_slot(make):
     """The tab set all four selectors on load, so a toon started later came
-    up on the profile's keyset. Here it takes keyset, keep-alive and enabled
-    from its slot."""
+    up on the profile's keyset. Here it takes keyset and keep-alive from its
+    slot; the slot's old on/off flag is not read (no toon is ever off)."""
     profiles = FakeProfiles({0: profile(**LATE)})
     rig = make(windows=["a", "b"], profiles=profiles, settings=KEEP_ALIVE_ON)
     rig.session.load_profile(0)
@@ -162,10 +163,11 @@ def test_a_window_that_appears_under_a_profile_takes_its_slot(make):
     third = rig.session.toon("c")
     assert third.keyset_id == "t2"                 # "Third"
     assert third.keep_alive is True
-    assert third.enabled is False                  # the profile has slot 3 off
+    assert third.passthru is False                 # the profile has slot 3 off: not read
+    assert rig.session._get_enabled_toons()[2] is True
     rig.wm.set_windows(["a", "b", "c", "d"])
     fourth = rig.session.toon("d")
-    assert (fourth.keyset_id, fourth.keep_alive, fourth.enabled) == ("t2", False, True)
+    assert (fourth.keyset_id, fourth.keep_alive) == ("t2", False)
 
 
 def test_the_next_autosave_leaves_that_slot_as_the_profile_had_it(make):
@@ -173,11 +175,11 @@ def test_the_next_autosave_leaves_that_slot_as_the_profile_had_it(make):
     rig = make(windows=["a", "b"], profiles=profiles, settings=KEEP_ALIVE_ON)
     rig.session.load_profile(0)
     rig.wm.set_windows(["a", "b", "c"])
-    rig.session.set_enabled("a", False)            # any save point
+    rig.session.set_passthru("a", True)            # any save point
     _index, enabled, modes, keep_alive, _rapid = profiles.saved[-1]
     assert modes == ["Default", "Arrows", "Third", "Third"]
     assert keep_alive == [False, False, True, False]
-    assert enabled == [False, True, False, True]   # only slot 1 changed
+    assert enabled == [True, True, True, True]     # live seats on; slot 4 kept
 
 
 def test_under_a_profile_the_remembered_keyset_does_not_apply(make):
@@ -196,12 +198,12 @@ def test_under_a_profile_the_remembered_keyset_does_not_apply(make):
     assert rig.session.toon("a").keyset_id == "t0"
 
 
-def test_without_a_profile_a_new_window_starts_enabled_on_its_own_keyset(make):
+def test_without_a_profile_a_new_window_starts_on_its_own_keyset(make):
     rig = make(windows=["a"])
     rig.prefs.update("ttr::Daisy", keyset_id="t1")
     rig.wm.set_windows(["a", "b"])
     new = rig.session.toon("b")
-    assert (new.enabled, new.keep_alive, new.keyset_id) == (True, False, "t0")
+    assert (new.passthru, new.keep_alive, new.keyset_id) == (False, False, "t0")
     rig.ttr("b", "Daisy")
     assert rig.session.toon("b").keyset_id == "t1"      # remembered, no profile
 
@@ -213,7 +215,7 @@ def test_a_profile_set_the_new_toons_game_lacks_leaves_it_on_its_default(make):
     rig.session.load_profile(0)
     rig.wm.set_windows(["a", "b", "c"], games={"c": "cc"})
     assert rig.session.toon("c").keyset_id == "c0"
-    assert rig.session.toon("c").enabled is False       # the rest of the slot applies
+    assert rig.session.toon("c").keep_alive is True     # the rest of the slot applies
 
 
 def test_a_different_toon_in_the_same_window_goes_back_to_the_profile_keyset(make):

@@ -49,7 +49,7 @@ def test_the_column_is_the_rows_blocks_top_to_bottom(style):
     assert kinds(col) == kinds(row)                   # same blocks, same order
     assert (L.NAME, 0) not in kinds(col)              # the plate's narrow form
     assert col.collapse >= L.NO_NAME                  # so the name goes to the counters
-    assert kinds(col)[0] == (L.HOME, 0) and kinds(col)[-1] == (L.ENABLE, 0)
+    assert kinds(col)[0] == (L.HOME, 0) and kinds(col)[-1] == ("web:ttrtracker", 0)
     assert col.width == style.height
     top = -1.0
     for b in col.blocks:
@@ -65,13 +65,13 @@ def test_the_column_is_the_rows_blocks_top_to_bottom(style):
 def test_separators_lie_across_a_column(style):
     col = L.layout_strip(FULL, style, lambda _t: 0.0, vertical=True)
     seps = [b.rect for b in col.blocks if b.kind == L.SEPARATOR]
-    assert len(seps) == 3
+    assert len(seps) == 2                             # after the tools, before the sites
     for r in seps:
         assert (r.width(), r.height()) == (style.sep_h, style.sep_w)
 
 
 @pytest.mark.parametrize("style", [NEON_STYLE, FLAT_STYLE])
-def test_a_short_window_collapses_the_column_never_home_or_enable(style):
+def test_a_short_window_collapses_the_column_never_home_or_the_portrait(style):
     tail = L.column_tail(style)
     full = L.layout_column(FULL, style, L.NO_NAME)
     no_web = L.layout_column(FULL, style, L.NO_WEB)
@@ -91,8 +91,7 @@ def test_a_short_window_collapses_the_column_never_home_or_enable(style):
     assert (L.ADD, 0) in kinds(got)
     for h in (least.height, 120, 10):
         got = fit(h)
-        assert (L.HOME, 0) in kinds(got) and (L.ENABLE, 0) in kinds(got)
-        assert (L.PORTRAIT, 0) in kinds(got)
+        assert (L.HOME, 0) in kinds(got) and (L.PORTRAIT, 0) in kinds(got)
 
 
 def test_a_column_needs_the_client_height_and_steps_down_on_a_short_one():
@@ -155,18 +154,19 @@ def paint(w) -> QImage:
 def test_the_grip_lies_across_under_a_column_with_the_handle_under_it(style, scale):
     w = column(style, scale=scale)
     grip, handle = w.grip_rect(), w.handle_rect()
-    enable = w.block_rect(L.ENABLE)
+    last = w.strip_layout().blocks[-1]
+    end = w.block_rect(last.kind, last.number)        # the column's last block
     assert grip.width() > grip.height()
-    assert grip.top() > enable.bottom()
-    assert abs(grip.center().x() - enable.center().x()) <= 1.0
+    assert grip.top() > end.bottom()
+    assert abs(grip.center().x() - end.center().x()) <= 1.0
     assert handle.top() >= grip.bottom() and handle.right() == pytest.approx(grip.right())
     box = w._box_rect()
-    for r in (grip, handle, enable, w.block_rect(L.HOME)):
+    for r in (grip, handle, end, w.block_rect(L.HOME)):
         assert box.contains(r)
     assert box.width() == pytest.approx(w.row_size().width(), abs=1)
     assert w.rect().contains(w.handle_hit_rect().toAlignedRect())
     image = paint(w)
-    for r in (grip, handle, enable, w.block_rect(L.PORTRAIT)):
+    for r in (grip, handle, end, w.block_rect(L.PORTRAIT)):
         assert image.pixelColor(r.center().toPoint()) != MAGENTA
 
 
@@ -197,7 +197,7 @@ def test_a_shown_column_takes_input_on_its_grip_and_handle_only_while_shown():
         c = getattr(shown, name)().center().toPoint()
         assert region(shown).contains(c) and shown.shape_region().contains(c)
         assert not region(hidden).contains(c) and not hidden.shape_region().contains(c)
-    e = shown.block_rect(L.ENABLE).center().toPoint()
+    e = shown.block_rect(L.PORTRAIT).center().toPoint()
     assert region(hidden).contains(e)
 
 
@@ -363,7 +363,7 @@ def test_a_short_window_collapses_the_column_inside_it(surface):
     lay = s.strip.strip_layout()
     assert lay.collapse >= L.NO_WEB
     ks = kinds(lay)
-    assert (L.HOME, 0) in ks and (L.ENABLE, 0) in ks
+    assert (L.HOME, 0) in ks and (L.PORTRAIT, 0) in ks
     assert inside(s)
 
 
@@ -376,7 +376,8 @@ def test_the_input_region_is_cut_again_after_a_turn(surface):
               release=False)
     assert s.is_vertical()
     assert s._backend.last.contains(s.strip.grip_rect().center().toPoint())
-    assert s._backend.last.contains(s.strip.block_rect(L.ENABLE).center().toPoint())
+    last = s.strip.strip_layout().blocks[-1]
+    assert s._backend.last.contains(s.strip.block_rect(last.kind, last.number).center().toPoint())
     s.strip.drag_finished.emit()
 
 

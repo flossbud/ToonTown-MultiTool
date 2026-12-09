@@ -23,11 +23,9 @@ SET_COLORS = ("#4A8FE7", "#E05252", "#DAA520", "#4CB960",
 KEEP_ALIVE = "#ff9500"
 CLICK_SYNC = "#d4548a"
 # Instant action's own accent: a cyan-teal, ΔE2000 25.6 / 27.5 / 29.5 from its
-# nearest strip colours (keyset 4 green, Enable green, keyset 1 blue), and
+# nearest strip colours (keyset 4 green, the old Enable green, keyset 1 blue), and
 # far from Keep-Alive's orange, whose bolt it now draws.
 INSTANT_ACTION = "#2ec4c6"
-ENABLE_ON = "#4fc95c"
-ENABLE_OFF = "#888888"
 BRAND_BLUE = "#0077ff"
 WARNING = "#ffb020"
 ADD_MENU = "#bbbbbb"
@@ -146,7 +144,7 @@ def css_saturate_brightness(c: QColor, s: float = DIM_SATURATE,
 class StripStyle:
     name: str
     gap: float                 # between groups and between blocks in a group
-    block: float               # tool / keyset / add / enable square
+    block: float               # tool / keyset / add / web emblem square
     radius: float
     portrait: float            # circle diameter, border included
     portrait_border: float
@@ -166,7 +164,6 @@ class StripStyle:
     glyph_bolt: float = 14.0
     glyph_stopwatch: float = 16.0
     glyph_mouse: float = 15.0
-    glyph_power: float = 15.0
     glyph_plus: float = 13.0
 
     @property

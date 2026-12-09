@@ -110,7 +110,7 @@ def test_a_new_window_becomes_a_toon(make):
     assert rig.spy.events == [("toons",)]
     assert rig.session.toons() == [ToonState(
         window_id="a", slot=0, game="ttr", name=None, species=None, dna=None,
-        accent="#4a8fe7", enabled=True, keep_alive=False, click_sync=False,
+        accent="#4a8fe7", keep_alive=False, click_sync=False,
         click_sync_supported=True, keyset_id="t0", counters_locked=False,
         beans=None, bank=None, tokens=None, laff=None, max_laff=None)]
 
@@ -158,7 +158,7 @@ def test_state_follows_the_window_not_the_slot(make):
     """What the old tab did by copying four parallel lists around."""
     rig = make(settings=KEEP_ALIVE_ON)
     rig.wm.set_windows(["a", "b", "c"])
-    rig.session.set_enabled("a", False)
+    rig.session.set_passthru("a", True)
     rig.session.set_keep_alive("b", True)
     rig.session.set_keyset("c", "t2")
     rig.ttr("c", "Linux", beans=250)
@@ -169,7 +169,7 @@ def test_state_follows_the_window_not_the_slot(make):
     assert rig.spy.events == [("toons",)]
     by_id = {t.window_id: t for t in rig.session.toons()}
     assert [t.window_id for t in rig.session.toons()] == ["c", "a", "b"]
-    assert (by_id["a"].slot, by_id["a"].enabled) == (1, False)
+    assert (by_id["a"].slot, by_id["a"].passthru) == (1, True)
     assert (by_id["b"].slot, by_id["b"].keep_alive) == (2, True)
     assert (by_id["c"].slot, by_id["c"].keyset_id, by_id["c"].name,
             by_id["c"].beans) == (0, "t2", "Linux", 250)
@@ -179,16 +179,25 @@ def test_state_follows_the_window_not_the_slot(make):
     assert rig.session._slot_keep_alive == [False, False, True, False]
 
 
-def test_only_a_new_window_starts_enabled(make):
-    """The tab re-enabled every disabled toon whenever the list changed."""
+def test_only_a_new_window_starts_off_passthru(make):
+    """The tab reset every toon's state whenever the list changed."""
     rig = make()
     rig.wm.set_windows(["a"])
-    rig.session.set_enabled("a", False)
+    rig.session.set_passthru("a", True)
     rig.wm.set_windows(["a", "b"])
-    assert rig.session.toon("a").enabled is False
-    assert rig.session.toon("b").enabled is True
+    assert rig.session.toon("a").passthru is True
+    assert rig.session.toon("b").passthru is False
     rig.wm.set_windows(["a"])
-    assert rig.session.toon("a").enabled is False
+    assert rig.session.toon("a").passthru is True
+
+
+def test_no_toon_can_be_switched_off(make):
+    """Passthru replaced the power button: every toon is routed to while the
+    service runs, unless it is on passthru."""
+    rig = make(windows=["a", "b"])
+    assert not hasattr(rig.session, "set_enabled")
+    assert not hasattr(rig.session.toon("a"), "enabled")
+    assert rig.session._get_enabled_toons() == [True, True, False, False]
 
 
 def test_a_game_resolved_late_is_announced(make):
@@ -224,7 +233,7 @@ def two(make):
 
 
 @pytest.mark.parametrize("setter, field, value", [
-    ("set_enabled", "enabled", False),
+    ("set_passthru", "passthru", True),
     ("set_keep_alive", "keep_alive", True),
     ("set_click_sync", "click_sync", True),
     ("set_keyset", "keyset_id", "t1"),
@@ -242,7 +251,7 @@ def test_setter_changes_one_field_and_emits_once(two, setter, field, value):
 
 
 @pytest.mark.parametrize("setter, value", [
-    ("set_enabled", True), ("set_keep_alive", False), ("set_click_sync", False),
+    ("set_passthru", False), ("set_keep_alive", False), ("set_click_sync", False),
     ("set_keyset", "t0"), ("set_counters_locked", False),
 ])
 def test_setter_with_the_current_value_emits_nothing(two, setter, value):
@@ -251,7 +260,7 @@ def test_setter_with_the_current_value_emits_nothing(two, setter, value):
 
 
 @pytest.mark.parametrize("setter, value", [
-    ("set_enabled", False), ("set_keep_alive", True), ("set_click_sync", True),
+    ("set_passthru", True), ("set_keep_alive", True), ("set_click_sync", True),
     ("set_keyset", "t1"), ("set_counters_locked", True),
 ])
 def test_setter_on_an_unknown_window_is_ignored(two, setter, value):
@@ -262,20 +271,14 @@ def test_setter_on_an_unknown_window_is_ignored(two, setter, value):
 def test_setters_run_on_the_callers_thread_which_is_the_gui_thread(two):
     seen = []
     two.session.toon_changed.connect(lambda wid: seen.append(threading.get_ident()))
-    two.session.set_enabled("a", False)
+    two.session.set_keep_alive("a", True)
     assert seen == [threading.get_ident()]
-
-
-def test_enabled_reaches_the_routing_layer_by_slot(two):
-    two.session.set_enabled("b", False)
-    assert two.session._get_enabled_toons() == [True, False, False, False]
-    assert "[Input] Toon 2 (slot 2): input disabled" in two.logs
 
 
 # ── Stop and start ─────────────────────────────────────────────────────────
 
 def test_stop_turns_broadcast_off_and_keeps_every_flag(two):
-    two.session.set_enabled("b", False)
+    two.session.set_passthru("b", True)
     two.session.set_keep_alive("a", True)
     before = two.session.toons()
     two.spy.events.clear()
@@ -301,7 +304,7 @@ def test_stop_leaves_the_router_thread_and_detection_alone(make):
 
 
 def test_start_restores_what_stop_hid(two):
-    two.session.set_enabled("b", False)
+    two.session.set_passthru("b", True)
     two.session.stop()
     two.spy.events.clear()
     two.session.start()
@@ -317,10 +320,9 @@ def test_toggle_running(two):
     assert two.spy.events == [("running", False), ("running", True)]
 
 
-def test_a_window_that_opens_while_stopped_is_enabled_but_silent(two):
+def test_a_window_that_opens_while_stopped_is_silent_until_started(two):
     two.session.stop()
     two.wm.set_windows(["a", "b", "c"])
-    assert two.session.toon("c").enabled is True
     assert two.session._get_enabled_toons() == [False] * 4
     two.session.start()
     assert two.session._get_enabled_toons() == [True, True, True, False]
@@ -355,13 +357,13 @@ def test_chat_mode_defaults_without_settings(qapp, tmp_path):
 @pytest.mark.parametrize("mode, expected", [
     ("focused_only", [False, False, False, False]),
     ("all_toons", [True, False, True, False]),
-    ("keyset_dynamic", [True, False, False, False]),   # enabled AND on set 0
-    ("per_toon", [True, False, True, True]),           # raw flags; empty slot = True
+    ("keyset_dynamic", [True, False, False, False]),   # routed AND on set 0
+    ("per_toon", [True, False, True, True]),           # raw: not passthru; empty slot = True
 ])
 def test_effective_chat_by_mode(make, mode, expected):
     rig = make(settings={"chat_handling_mode": mode})
     rig.wm.set_windows(["a", "b", "c"])
-    rig.session.set_enabled("b", False)
+    rig.session.set_passthru("b", True)
     rig.session.set_keyset("c", "t1")
     assert rig.session._get_chat_enabled() == expected
 
@@ -780,13 +782,13 @@ def test_refresh_restarts_the_router_and_redetects(make):
 
 def test_restart_router_restarts_the_thread_and_nothing_else(make):
     rig = make(windows=["a"], activate=True)
-    rig.session.set_enabled("a", False)
+    rig.session.set_passthru("a", True)
     rig.spy.events.clear()
     rig.session.restart_router()
     assert rig.input.calls == ["start", "stop", "start"]
     assert rig.wm.calls == ["enable_detection"]         # the window list is kept
     assert rig.spy.events == []
-    assert rig.session.toon("a").enabled is False
+    assert rig.session.toon("a").passthru is True
 
 
 def test_restart_router_before_activation_is_a_no_op(make):
@@ -828,9 +830,11 @@ def test_load_profile_applies_to_live_toons_by_slot(make):
     rig.session.load_profile(1)
 
     a, b = rig.session.toon("a"), rig.session.toon("b")
-    assert (a.enabled, a.keyset_id, a.keep_alive) == (True, "t1", True)
-    assert (b.enabled, b.keyset_id, b.keep_alive) == (False, "t0", False)
-    assert rig.spy.events == [("toon", "a"), ("toon", "b")]
+    assert (a.keyset_id, a.keep_alive) == ("t1", True)
+    assert (b.keyset_id, b.keep_alive) == ("t0", False)
+    # The seat the profile kept switched off is not read: b is routed to.
+    assert rig.session._get_enabled_toons() == [True, True, False, False]
+    assert rig.spy.events == [("toon", "a")]
     assert rig.session.active_profile == 1
     assert any("Loaded 'Profile 2'" in m for m in rig.logs)
     assert rig.session._keep_alive_running is True
@@ -856,17 +860,18 @@ def test_the_active_profile_is_saved_when_a_toon_or_keyset_changes(make):
     profiles = FakeProfiles({0: profile([True] * 4)})
     rig = make(settings=KEEP_ALIVE_ON, profiles=profiles)
     rig.wm.set_windows(["a", "b"])
-    rig.session.set_enabled("a", False)
+    rig.session.set_keep_alive("a", True)
     assert profiles.saved == []                     # no profile active yet
     rig.session.load_profile(0)
     rig.session.set_keep_alive("b", True)           # a save point under a profile
     assert profiles.saved[-1][3] == [False, True, False, False]
-    rig.session.set_enabled("a", False)
-    # Slots 2 and 3 have no toon: the profile keeps what it held for them
-    # (enabled), as the tab did. See tests/test_toon_session_parity.py.
+    rig.session.set_passthru("a", True)
+    # Every live seat is saved as on (the field is kept for older versions);
+    # slots 2 and 3 have no toon: the profile keeps what it held for them.
     assert profiles.saved[-1] == (
-        0, [False, True, True, True], ["Default"] * 4,
+        0, [True, True, True, True], ["Default"] * 4,
         [False, True, False, False], [False] * 4)
+    assert profiles.saved_passthru[-1] == [True, False, False, False]
     rig.session.set_keyset("b", "t1")
     assert profiles.saved[-1][2] == ["Default", "Arrows", "Default", "Default"]
 
@@ -878,7 +883,7 @@ def test_switching_profiles_saves_the_one_left_behind(make):
     rig.session.load_profile(0)
     rig.session.load_profile(1)
     assert [s[0] for s in profiles.saved] == [0]
-    assert rig.session.toon("a").enabled is False
+    assert rig.session._get_enabled_toons()[0] is True     # its off seat is not read
 
 
 # ── Shutdown ───────────────────────────────────────────────────────────────

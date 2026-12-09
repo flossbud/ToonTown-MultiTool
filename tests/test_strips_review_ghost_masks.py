@@ -5,13 +5,13 @@ from tests.test_strips_controller import rig
 from utils.strips import layout as L
 
 
-@pytest.mark.parametrize('target', ['enable', 'counter_lock'])
+@pytest.mark.parametrize('target', ['keep_alive', 'counter_lock'])
 def test_mirrored_press_cannot_toggle_a_control_in_the_covered_region(rig, target):
     session, controller, _ = rig()
-    if target == 'enable':
+    if target == 'keep_alive':
         surface = controller.follower.surface('101')
-        block = surface.strip.block_rect(L.ENABLE).toAlignedRect()
-        field = 'enabled'
+        block = surface.strip.block_rect(L.KEEP_ALIVE).toAlignedRect()
+        field = 'keep_alive'
     else:
         surface = controller.popovers.counters_surface('101')
         block = surface.content.lock_rect().toAlignedRect()

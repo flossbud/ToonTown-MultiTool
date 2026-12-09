@@ -340,7 +340,7 @@ def test_the_input_region_follows_a_resize(surface):
     settle()
     handle = s.strip.handle_rect().center().toPoint()
     assert s._backend.last.contains(handle)
-    assert s._backend.last.contains(s.strip.block_rect(L.ENABLE).center().toPoint())
+    assert s._backend.last.contains(s.strip.block_rect(L.ADD).center().toPoint())
 
 
 @pytest.mark.parametrize("dx, want", [(5000, sk.FLOAT_STRIP_SIZE_CUSTOM_MAX),

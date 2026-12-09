@@ -112,7 +112,6 @@ def build_model(toon, *, home: bool, running: bool,
         species=toon.species,
         portrait=portrait,
         portrait_frame=tuple(portrait_frame),
-        enabled=bool(toon.enabled),
         running=bool(running),
         # A feature that is off app-wide has no block at all. The toon keeps
         # its own flag underneath for when the feature comes back.
@@ -329,8 +328,8 @@ class StripController(QObject):
                 self._connect(app.primaryScreenChanged,
                               lambda _screen: self._size_setting_changed())
             self._stamp_size()
-        print("[Strips] home block on every strip; toon menu: start/stop only",
-              flush=True)
+        print("[Strips] home block on every strip; toon menu: start/stop only;"
+              " no power button", flush=True)
 
     # -- lifecycle ----------------------------------------------------------
 
@@ -844,8 +843,6 @@ class StripController(QObject):
                 self._session.set_passthru(wid, True)
             else:
                 self._session.set_keyset(wid, set_id)       # off passthru too
-        elif kind == L.ENABLE:
-            self._session.set_enabled(wid, not toon.enabled)
         elif kind == L.KEEP_ALIVE:
             self._session.set_keep_alive(wid, not toon.keep_alive)
         elif kind == L.CLICK_SYNC:

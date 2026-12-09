@@ -52,16 +52,16 @@ def test_new_toons_and_changed_models_are_hidden_until_user_shows_them(rig):
     session.add_toon(replace(template, window_id='105', name='Fresh toon'))
     controller.follower.tracker.sample_now()
     controller.follower.tracker.sample_now()
-    session.set_enabled('101', False)
+    session.set_keep_alive('101', False)
     settle()
     fresh = controller.follower.surface('105')
     assert not fresh.is_presented()
-    assert not controller.follower.surface('101').strip.model().enabled
+    assert controller.follower.surface('101').strip.model().keep_alive is False
     controller.set_user_hidden(False)
     settle()
     assert fresh.is_presented()
     assert fresh.strip.model().name == 'Fresh toon'
-    assert not controller.follower.surface('101').strip.model().enabled
+    assert controller.follower.surface('101').strip.model().keep_alive is False
 
 
 @pytest.mark.parametrize('reason', ['moving', 'attachment', 'unmapped'])

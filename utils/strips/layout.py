@@ -22,7 +22,6 @@ INSTANT_ACTION = "instant_action"
 SEPARATOR = "sep"
 KEYSET = "keyset"
 ADD = "add"
-ENABLE = "enable"
 # A web panel emblem: "web:" plus the site id (utils/webpanels/sites.py).
 WEB_PREFIX = "web:"
 WEB_SITES = SITE_IDS
@@ -41,7 +40,7 @@ WEB_KINDS = tuple(web_kind(s) for s in WEB_SITES)
 
 # Kinds that take the pointer. Separators are decoration.
 INTERACTIVE = (HOME, PORTRAIT, NAME, KEEP_ALIVE, CLICK_SYNC, INSTANT_ACTION,
-               KEYSET, ADD, *WEB_KINDS, ENABLE)
+               KEYSET, ADD, *WEB_KINDS)
 
 
 def tool_kinds(model: StripModel) -> list[str]:
@@ -290,19 +289,16 @@ def layout_strip(model: StripModel, style: StripStyle,
         blocks.append(Block(ADD, centred(style.block, style.block)))
         advance(style.block)
 
-    separator()
-    # The web panel group, between the keysets and Enable with a separator
-    # of its own; with nothing in it, neither is drawn.
+    # The web panel group ends the row, after a separator of its own; with
+    # nothing in it, neither is drawn.
     web = model.web if collapse < NO_WEB else ()
+    if web:
+        separator()
     for emblem in web:
         blocks.append(Block(web_kind(emblem.site), centred(style.block, style.block)))
         advance(style.block)
-    if web:
-        separator()
-    blocks.append(Block(ENABLE, centred(style.block, style.block)))
-    x += style.block
 
-    return StripLayout(tuple(blocks), x, h, collapse)
+    return StripLayout(tuple(blocks), x - style.gap, h, collapse)
 
 
 def layout_column(model: StripModel, style: StripStyle, collapse: int = FULL,
@@ -311,7 +307,7 @@ def layout_column(model: StripModel, style: StripStyle, collapse: int = FULL,
     order, each centred across a column as wide as the row is tall. The
     name plate is never drawn (its narrow form: the portrait alone, the
     name in the counters), so a column is at least NO_NAME. Separators lie
-    across. Home and Enable are in every form."""
+    across. Home is in every form."""
     collapse = max(collapse, NO_NAME)
     w = style.height
     blocks: list[Block] = []
@@ -356,17 +352,14 @@ def layout_column(model: StripModel, style: StripStyle, collapse: int = FULL,
         blocks.append(Block(ADD, centred(style.block, style.block)))
         advance(style.block)
 
-    separator()
     web = model.web if collapse < NO_WEB else ()
+    if web:
+        separator()
     for emblem in web:
         blocks.append(Block(web_kind(emblem.site), centred(style.block, style.block)))
         advance(style.block)
-    if web:
-        separator()
-    blocks.append(Block(ENABLE, centred(style.block, style.block)))
-    y += style.block
 
-    return StripLayout(tuple(blocks), w, y, collapse, vertical=True)
+    return StripLayout(tuple(blocks), w, y - style.gap, collapse, vertical=True)
 
 
 def fit_strip(model: StripModel, style: StripStyle,
@@ -377,7 +370,7 @@ def fit_strip(model: StripModel, style: StripStyle,
     """The widest layout that fits the game window's client width. With no
     width to fit (None) the strip is laid out in full. A column fits the
     client HEIGHT instead, its grip and handle included: the web group goes
-    first, then the keysets but the active one; Home and Enable stay."""
+    first, then the keysets but the active one; Home stays."""
     if vertical:
         result = layout_column(model, style, NO_NAME, device_scale)
         if client_height is None:

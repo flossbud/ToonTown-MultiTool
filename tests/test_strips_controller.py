@@ -184,7 +184,7 @@ def test_a_new_window_gets_a_strip(rig):
     rects["105"] = (100, 700, 800, 600)
     session.add_toon(ToonState(
         window_id="105", slot=3, game=GAME_TTR, name=None, species=None,
-        dna=None, accent="#4a8fe7", enabled=True, keep_alive=False,
+        dna=None, accent="#4a8fe7", keep_alive=False,
         click_sync=False, click_sync_supported=True, keyset_id="demo-ttr-1",
         counters_locked=False, beans=None, bank=None, tokens=None, laff=None,
         max_laff=None))
@@ -229,15 +229,15 @@ def test_features_off_app_wide_omit_their_blocks_and_keep_the_toons_flags(rig):
 
 def test_all_strips_dim_when_the_service_is_stopped(rig):
     session, controller, _rects = rig()
-    assert [model(controller, w).dimmed for w in WIDS] == [False, False, False, True]
+    assert [model(controller, w).dimmed for w in WIDS] == [False] * 4
     session.stop()
     settle()
     assert all(model(controller, w).dimmed for w in WIDS)
-    # Each toon keeps its own enabled flag: Enable stays lit on the first three.
-    assert [model(controller, w).enabled for w in WIDS] == [True, True, True, False]
+    # Each toon keeps its own passthru flag through the stop.
+    assert [model(controller, w).passthru for w in WIDS] == [False, False, False, True]
     session.start()
     settle()
-    assert [model(controller, w).dimmed for w in WIDS] == [False, False, False, True]
+    assert [model(controller, w).dimmed for w in WIDS] == [False] * 4
 
 
 def test_click_sync_state_reaches_the_strip(rig):
@@ -263,9 +263,6 @@ def test_click_sync_state_reaches_the_strip(rig):
 
 def test_toggles_go_through_the_session(rig):
     session, controller, _rects = rig()
-    click(controller, "101", L.ENABLE)
-    assert session.toon("101").enabled is False
-    assert model(controller, "101").enabled is False
     click(controller, "102", L.KEEP_ALIVE)
     assert session.toon("102").keep_alive is False
     click(controller, "102", L.CLICK_SYNC)
@@ -286,7 +283,7 @@ def test_keyset_click_selects_by_id(rig):
 def test_only_the_changed_strip_is_rebuilt(rig):
     session, controller, _rects = rig()
     untouched = model(controller, "102")
-    session.set_enabled("101", False)
+    session.set_keep_alive("101", False)
     settle()
     assert model(controller, "102") is untouched
 
@@ -939,10 +936,10 @@ def test_ghost_press_clicks_the_block_of_that_toons_strip(rig):
     settle()
     assert session.toon("102").keyset_id == controller.keysets.id_for("ttr", 3)
     # Motion and release press nothing.
-    enable = surface.mapToGlobal(surface.strip.block_rect(L.ENABLE).center().toPoint())
-    ghosts.on_ghost_event(("motion", [(1, enable.x(), enable.y())]))
-    ghosts.on_ghost_event(("release", [(1, enable.x(), enable.y())]))
-    assert session.toon("102").enabled is True
+    stopwatch = surface.mapToGlobal(surface.strip.block_rect(L.KEEP_ALIVE).center().toPoint())
+    ghosts.on_ghost_event(("motion", [(1, stopwatch.x(), stopwatch.y())]))
+    ghosts.on_ghost_event(("release", [(1, stopwatch.x(), stopwatch.y())]))
+    assert session.toon("102").keep_alive is True
 
 
 def test_ghost_press_between_blocks_or_in_another_slot_does_nothing(rig):
@@ -952,11 +949,11 @@ def test_ghost_press_between_blocks_or_in_another_slot_does_nothing(rig):
     surface = controller.follower.surface("102")
     sep = surface.mapToGlobal(surface.strip.block_rect(L.SEPARATOR).center().toPoint())
     assert ghosts.press(1, sep) is False
-    enable = surface.mapToGlobal(surface.strip.block_rect(L.ENABLE).center().toPoint())
-    assert ghosts.press(0, enable) is False       # Flossbud's ghost is not on this strip
-    assert session.toon("102").enabled is True
-    assert ghosts.press(1, enable) is True
-    assert session.toon("102").enabled is False
+    stopwatch = surface.mapToGlobal(surface.strip.block_rect(L.KEEP_ALIVE).center().toPoint())
+    assert ghosts.press(0, stopwatch) is False    # Flossbud's ghost is not on this strip
+    assert session.toon("102").keep_alive is True
+    assert ghosts.press(1, stopwatch) is True
+    assert session.toon("102").keep_alive is False
 
 
 def test_ghost_clicks_follow_both_settings_and_never_raise(rig):
@@ -964,19 +961,19 @@ def test_ghost_clicks_follow_both_settings_and_never_raise(rig):
     session, controller, _rects = rig(settings=settings)
     ghosts = controller.ghost_clicks
     surface = controller.follower.surface("102")
-    enable = surface.mapToGlobal(surface.strip.block_rect(L.ENABLE).center().toPoint())
-    press = ("press", [(1, enable.x(), enable.y())])
+    stopwatch = surface.mapToGlobal(surface.strip.block_rect(L.KEEP_ALIVE).center().toPoint())
+    press = ("press", [(1, stopwatch.x(), stopwatch.y())])
     ghosts.on_ghost_event(press)
-    assert session.toon("102").enabled is True
+    assert session.toon("102").keep_alive is True
     settings.set(settings_keys.GHOST_CURSORS_CONTROL_CARDS, True)
     settings.set(settings_keys.GHOST_CURSORS_ENABLED, False)
     ghosts.on_ghost_event(press)
-    assert session.toon("102").enabled is True
+    assert session.toon("102").keep_alive is True
     settings.set(settings_keys.GHOST_CURSORS_ENABLED, True)
     for junk in (None, "press", ("press", None), ("press", [("x",), (1, "a", "b")])):
         ghosts.on_ghost_event(junk)               # malformed: ignored
     ghosts.on_ghost_event(press)
-    assert session.toon("102").enabled is False
+    assert session.toon("102").keep_alive is False
 
 
 def test_ghost_press_reaches_an_open_menu_first(rig):
