@@ -5,8 +5,11 @@ It listens to the controller (utils/webpanels/panels.py) and keeps two
 kinds of window in step with each instance's presentation (an instance is
 one toon's copy of a site):
 
-  docked     at most one per strip, under the emblem it was opened from, any
-             number across strips. The strip popovers' window
+  docked     at most one per strip, any number across strips: centred under
+             its strip whichever emblem opened it, its caret at that emblem,
+             sized to its game window (state.docked_card_size); Expand
+             covers the game window's whole client area, Shrink or Esc puts
+             it back. The strip popovers' window
              (utils/strips/popovers/surface.py: translucent, frameless,
              staged until painted, transient for the strip on X11, gated on
              Windows and macOS), with the focus rules of
@@ -14,7 +17,8 @@ one toon's copy of a site):
              game window moves, closes when the game is minimised or closed,
              on Esc (the one it is in), and on a click anywhere but a docked
              window or a web emblem when the setting says so (all of them;
-             the click still reaches what was clicked).
+             the click still reaches what was clicked). Esc shrinks an
+             expanded one first.
   popped out one per instance, a normal window on the app's frameless shell,
              titled with the site and the toon, its place remembered per
              instance.
@@ -34,7 +38,7 @@ from PySide6.QtWidgets import QWidget
 
 from utils.widgets.native_window_filter import filter_native_window
 from utils.strips.attach import pick_attach_strategy
-from utils.strips.popovers.placement import (CENTER, START, inward_side, place_beside,
+from utils.strips.popovers.placement import (CENTER, inward_side, place_beside,
                                              place_popover)
 from utils.strips.popovers.pointer_watch import PointerWatch
 from utils.strips.popovers.surface import PopoverSurface
@@ -172,8 +176,9 @@ class WebPanelsPresenter(QObject):
                     if self._settings is not None else "plain"
             except Exception:  # noqa: BLE001
                 popped_mode = "plain"
+        share = "x".join(str(int(round(f * 100))) for f in S.DOCKED_SHARE)
         self.window_stamp = (f"docked={self._strategy.name} ({self._focus.name})"
-                             f" popped={popped_mode}")
+                             f" centred size={share}% expand popped={popped_mode}")
         if not _stamped:
             _stamped = True
             print(f"[WebPanels] window={self.window_stamp}", flush=True)
@@ -291,8 +296,7 @@ class WebPanelsPresenter(QObject):
         if strip_surface is None:
             self._panels.close_docked(strip)        # nothing to hang under
             return
-        st = self._panels.state(key)
-        card = DockedCard(site(site_of(key)), strip_surface.strip.style_name(), st.panel_size)
+        card = DockedCard(site(site_of(key)), strip_surface.strip.style_name())
         surface = DockedSurface(strip_surface.strategy, strip_surface.backend, card, self._focus)
         # Presses and keys are watched on this window alone, as its native
         # window gets them (before the widget under the pointer does). Never
@@ -306,9 +310,7 @@ class WebPanelsPresenter(QObject):
         card.back_clicked.connect(lambda k=key: panels.go_back(k))
         card.browser_clicked.connect(lambda k=key: panels.open_in_browser(k))
         card.close_clicked.connect(lambda k=key: panels.close_window(k))
-        card.resize_dragged.connect(lambda w, h, s=strip: self._resize_docked(s, w, h))
-        card.resize_released.connect(
-            lambda k=key, c=card: panels.set_panel_size(site_of(k), c.page_size()))
+        card.expand_clicked.connect(lambda s=strip: self._toggle_expanded(s))
         self._wire_host(card.host, key)
         surface.close_requested.connect(lambda k=key: panels.close_window(k))
         surface.minimized.connect(lambda s=strip: self._game_gone(s))
@@ -342,11 +344,6 @@ class WebPanelsPresenter(QObject):
                 signal.disconnect(slot)
             except (RuntimeError, TypeError):
                 pass
-        try:
-            card = d.card.card_rect().toAlignedRect()
-            self._docked_rect[d.key] = QRect(d.surface.mapToGlobal(card.topLeft()), card.size())
-        except RuntimeError:
-            pass
         self._park_page(d.card.host.release_page())
         give_back = give_back and not self._click_away_closing
         try:
@@ -356,10 +353,10 @@ class WebPanelsPresenter(QObject):
         d.surface.dismiss()
         self._sync_watch()
 
-    def _resize_docked(self, strip: str, width: int, height: int) -> None:
+    def _toggle_expanded(self, strip: str) -> None:
         d = self._docked.get(strip)
         if d is not None:
-            d.card.set_page_size(width, height)
+            d.card.set_expanded(not d.card.is_expanded())
             self._place_docked(strip)
 
     def _strip_presented(self, strip: str, shown: bool) -> None:
@@ -409,32 +406,59 @@ class WebPanelsPresenter(QObject):
         gap = int(round(DockedCard.ANCHOR_GAP))
         client = getattr(strip_surface, "client_logical", None)
         within = client() if callable(client) else None
+        if within is not None and within.isEmpty():
+            within = None
+        if d.card.is_expanded() and within is None:
+            d.card.set_expanded(False)          # no game window to cover
+        if d.card.is_expanded():
+            # Expanded: the game window's whole client area, over the strip.
+            d.card.set_card_size(within.width(), within.height())
+            self._gate_before_present(d, within.topLeft())
+            d.surface.present(within.topLeft(), int(strip_surface.winId()))
+            return
+        box_fn = getattr(strip_surface, "box_rect", None)
+        box = box_fn() if callable(box_fn) else None
         vertical = getattr(strip_surface, "is_vertical", None)
-        if callable(vertical) and vertical():
-            # A column: beside the emblem, facing the middle of the game
-            # window, the header level with the emblem (so the card grows
-            # downward from there when the player resizes it), kept inside.
+        column = callable(vertical) and vertical()
+        if within is not None:
+            spans = ((0, box.height()) if column else (box.width(), 0)) if box else (0, 0)
+            d.card.set_card_size(*S.docked_card_size(within.width(), within.height(), spans))
+        if column:
+            # A column: beside it, facing the middle of the game window,
+            # centred down the column, kept inside; the caret at the emblem.
             d.card.set_side(inward_side(anchor, within, d.screen))
             card = d.card.card_rect().toAlignedRect()
             halo = (card.top(), d.card.sizeHint().height() - 1 - card.bottom())
+            span = (QRect(anchor.left(), box.top(), anchor.width(), box.height())
+                    if box is not None else None)
             spot = place_beside(anchor, d.card.sizeHint(), d.screen, gap=gap, within=within,
-                                align=START, start=int(round(d.card.header_middle())),
-                                halo=halo)
+                                halo=halo, centre_on=span)
             d.card.set_side(spot.side)
             d.card.set_caret_y(spot.caret_y)
-            self._gate_before_present(d, spot.pos)
-            d.surface.present(spot.pos, int(strip_surface.winId()))
+            self._present_docked(d, spot.pos)
             return
+        # A row: under it (over it with no room below), centred on the
+        # whole strip whichever emblem opened it, the caret at the emblem.
+        span = (QRect(box.left(), anchor.top(), box.width(), anchor.height())
+                if box is not None else None)
         d.card.set_flipped(False)
+        halo = int(round(d.card.card_rect().left()))
         spot = place_popover(anchor, d.card.sizeHint(), d.screen, gap=gap, align=CENTER,
-                             within=within)
+                             within=within, centre_on=span, halo=halo)
         if spot.flipped:
             d.card.set_flipped(True)
             spot = place_popover(anchor, d.card.sizeHint(), d.screen, gap=gap, align=CENTER,
-                                 within=within)
+                                 within=within, centre_on=span, halo=halo)
         d.card.set_caret_x(spot.caret_x)
-        self._gate_before_present(d, spot.pos)
-        d.surface.present(spot.pos, int(strip_surface.winId()))
+        self._present_docked(d, spot.pos)
+
+    def _present_docked(self, d: _Docked, pos: QPoint) -> None:
+        """Under (or beside) the strip. Where the card hangs is where its
+        popped-out window first opens, even when popped out expanded."""
+        card = d.card.card_rect().toAlignedRect()
+        self._docked_rect[d.key] = QRect(pos + card.topLeft(), card.size())
+        self._gate_before_present(d, pos)
+        d.surface.present(pos, int(d.strip_surface.winId()))
 
     @staticmethod
     def _screen_rect(anchor: QRect) -> QRect:
@@ -545,7 +569,8 @@ class WebPanelsPresenter(QObject):
     def eventFilter(self, obj, event) -> bool:
         """A docked window's native window: a press inside takes the
         keyboard; Esc closes it and Back's key (Alt+Left, Cmd+[) goes back,
-        before the page sees the key. Keys are taken here, not by a
+        before the page sees the key (Esc shrinks an expanded one first).
+        Keys are taken here, not by a
         shortcut: a docked window may hold the keyboard without being Qt's
         active window (utils/webpanels/focus.py)."""
         kind = event.type()
@@ -558,7 +583,10 @@ class WebPanelsPresenter(QObject):
         if kind == QEvent.MouseButtonPress:
             self._focus.take(d.surface)
         elif event.key() == Qt.Key_Escape and not event.isAutoRepeat():
-            self._panels.close_window(d.key)
+            if d.card.is_expanded():
+                self._toggle_expanded(d.strip)      # back under the strip first
+            else:
+                self._panels.close_window(d.key)
             return True
         elif is_back_key(event):
             self._panels.go_back(d.key)

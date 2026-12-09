@@ -661,18 +661,16 @@ def test_try_again_only_once_switched_on(fake):
     assert panels.state("toonhq@0").load == S.ERROR       # the other toon's is its own
 
 
-def test_sizes_and_places_are_clamped_and_saved(qapp):
+def test_window_places_are_checked_and_saved_per_toon(qapp):
     sm = Settings()
     panels = WebPanels(sm)
-    panels.set_panel_size("toonhq", (5000, 10))
-    assert panels.state("toonhq@1").panel_size == (720, 320)        # one size per site
     panels.set_window_geometry("toonhq@1", (10, 20, 500, 600))
     panels.set_window_geometry("toonhq@1", (10, 20, 0, 600))     # not a window: ignored
     panels.set_window_geometry("toonhq@1", "nonsense")
     assert panels.state("toonhq@1").window_geometry == (10, 20, 500, 600)
     assert panels.state("toonhq@0").window_geometry is None         # one place per toon
     saved = sm.values[sk.WEB_PANELS_SITES]["toonhq"]
-    assert saved["panel_size"] == [720, 320] and saved["windows"] == {"1": [10, 20, 500, 600]}
+    assert saved["windows"] == {"1": [10, 20, 500, 600]}
     again = WebPanels(sm)                                           # next start
     assert again.state("toonhq@1").window_geometry == (10, 20, 500, 600)
 
@@ -755,7 +753,7 @@ def test_every_change_is_signalled_per_instance_and_per_site(fake):
     panels.toggle("toonhq", "2")
     assert seen == ["toonhq@0", "toonhq@0", "ttrtracker@0", "toonhq@1"]  # docked, swapped
     assert sites == []
-    panels.set_panel_size("toonhq", (400, 400))           # a site's: each instance too
+    panels.set_show_on_strips("toonhq", False)            # a site's: each instance too
     assert sites == ["toonhq"] and seen[-2:] == ["toonhq@0", "toonhq@1"]
 
 

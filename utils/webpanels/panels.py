@@ -590,14 +590,6 @@ class WebPanels(QObject):
             print(f"[WebPanels] could not open {url}: {exc}")
             return False
 
-    def set_panel_size(self, site_id: str, size) -> None:
-        """A docked window was resized: (width, page height), remembered per
-        site and kept within the limits."""
-        if is_instance(site_id):
-            site_id = site_of(site_id)
-        if is_site(site_id):
-            self._update_site(site_id, panel_size=S.clamp_panel_size(*size))
-
     def set_window_geometry(self, key: str, geometry) -> None:
         """A popped-out window moved or was resized: (x, y, w, h)."""
         key = key_of(key) if is_instance(key) else key

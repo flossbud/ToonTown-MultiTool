@@ -212,8 +212,9 @@ KEYSET_EDITOR_LAYOUT_VALUES = (KEYSET_EDITOR_LAYOUT_LIST, KEYSET_EDITOR_LAYOUT_K
 KEYSET_EDITOR_LAYOUT_DEFAULT = KEYSET_EDITOR_LAYOUT_LIST
 
 # Web panels (ToonHQ, TTR Tracker, Big Brain Town on the strips). Per site, by id:
-# {"show_on_strips", "connected", "account", "panel_size": [w, h],
-#  "window_geometry": [x, y, w, h] | None}; see utils/webpanels/state.py.
+# {"show_on_strips", "connected", "account", "panel_size": [w, h] (the popped-out
+#  window's first page size), "windows": {slot: [x, y, w, h]}};
+#  see utils/webpanels/state.py.
 WEB_PANELS_SITES = "web_panels_sites"
 # Load every connected site in the background once a game starts.
 WEB_PANELS_PRELOAD = "web_panels_preload"

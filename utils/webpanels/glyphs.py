@@ -12,6 +12,11 @@ GLOBE = ('<circle cx="12" cy="12" r="9"/>'
          '<path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>')
 DOCK = ('<rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/>'
         '<path d="M12 12v5M9.5 14.5 12 17l2.5-2.5"/>')
+# Expand over the whole game window, and back.
+EXPAND = ('<path d="M15 3h6v6M9 21H3v-6"/>'
+          '<line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/>')
+SHRINK = ('<path d="M4 14h6v6M20 10h-6V4"/>'
+          '<line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/>')
 BACK = '<line x1="19" y1="12" x2="5" y2="12"/><path d="M12 19 5 12l7-7"/>'
 LINK = ('<path d="M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/>'
         '<path d="M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/>')

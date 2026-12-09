@@ -11,8 +11,8 @@ from types import SimpleNamespace
 
 import pytest
 import shiboken6
-from PySide6.QtCore import QPoint, QRect, QSize, Qt
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtCore import QPoint, QRect, QRectF, QSize, Qt
+from PySide6.QtGui import QColor, QImage, QPainter, QRegion
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
 
@@ -25,6 +25,7 @@ from utils.strips.attach import AttachStrategy
 from utils.strips.controller import StripController
 from utils.strips.follow import StripFollower
 from utils.webpanels import focus as F
+from utils.webpanels import glyphs as G
 from utils.webpanels import presenter as P
 from utils.webpanels import state as S
 from utils.webpanels.panels import FakeWebPanels, WebPanels
@@ -129,36 +130,65 @@ def test_the_loading_bar_slides_unless_motion_is_reduced(qapp, monkeypatch):
 
 # ── the docked card ─────────────────────────────────────────────────────────────────
 
-def test_the_docked_card_is_the_panel_size_plus_its_header_and_padding(qapp):
-    card = DockedCard(site("toonhq"), page_size=(380, 500))
+def test_the_docked_card_is_the_size_asked_with_its_header_and_padding_inside(qapp):
+    card = DockedCard(site("toonhq"), card_size=(656, 403))
     c = card.card_rect()
-    assert (c.width(), c.height()) == (380, 2 + 34 + 500 + 4 + 2)
+    assert (c.width(), c.height()) == (656, 403) and card.card_size() == (656, 403)
     page = card.page_rect()
-    assert (page.width(), page.height()) == (380 - 12, 500)
+    assert (page.width(), page.height()) == (656 - 12, 403 - 2 - 34 - 4 - 2)
     assert (page.left() - c.left(), page.top() - c.top()) == (6, 36)
     assert card.host.geometry() == page.toRect()
-    assert card.sizeHint() == QSize(380 + 36, int(8 + c.height() + 18))
-    card.set_page_size(9999, 1)                             # kept within the limits
-    assert card.page_size() == (720, 320)
+    assert card.sizeHint() == QSize(656 + 36, 8 + 403 + 18)
+    assert not hasattr(card, "grip")                        # its size is the game window's
 
 
-def test_the_header_runs_emblem_name_address_then_back_and_three_buttons(qapp):
+def test_the_header_runs_emblem_name_address_then_back_and_four_buttons(qapp):
     card = DockedCard(site("ttrtracker"))
     c = card.card_rect()
-    buttons = (card.back_button, card.pop_button, card.browser_button, card.close_button)
+    buttons = (card.back_button, card.expand_button, card.pop_button, card.browser_button,
+               card.close_button)
     xs = [w.geometry().x() for w in (card.emblem, card.name, card.address) + buttons]
     assert xs == sorted(xs)
     assert {b.geometry().size().toTuple() for b in buttons} == {(24, 24)}
     assert {b.geometry().y() for b in buttons} == {card.pop_button.geometry().y()}
-    assert card.pop_button.geometry().x() - card.back_button.geometry().right() - 1 == 7
+    for left, right in zip(buttons, buttons[1:]):
+        assert right.geometry().x() - left.geometry().right() - 1 == 7
     assert card.address.geometry().right() < card.back_button.geometry().x()
     assert card.close_button.geometry().right() + 1 == int(c.right() - 2 - 5)
     assert card.address.full_text() == "ttrtracker.com"
     assert [b.toolTip() for b in buttons] == [
-        "Back", "Pop out to its own window", "Open in browser", "Close (Esc)"]
+        "Back", "Expand over the whole game window", "Pop out to its own window",
+        "Open in browser", "Close (Esc)"]
     assert not card.back_button.isEnabled()                 # nowhere to go yet
-    assert card.grip.geometry().bottomRight() == QPoint(int(c.right() - 2 - 1) - 1,
-                                                        int(c.bottom() - 2 - 1) - 1)
+
+
+def test_expanded_the_card_is_all_of_its_window_and_shrink_takes_expands_place(qapp):
+    card = DockedCard(site("toonhq"), card_size=(656, 403))
+    from_right = card.card_rect().right() - card.expand_button.geometry().x()
+    clicks = []
+    card.expand_clicked.connect(lambda: clicks.append(1))
+    card.expand_button.click()
+    assert clicks == [1] and not card.is_expanded()         # the presenter decides
+    card.set_expanded(True)
+    card.set_card_size(1280, 694)
+    assert card.card_rect() == QRectF(0, 0, 1280, 694)      # no halo, no caret room
+    assert card.sizeHint() == QSize(1280, 694) and card.size() == QSize(1280, 694)
+    assert card.shape_region() == QRegion(0, 0, 1280, 694)  # square: no caret
+    assert card.card_rect().right() - card.expand_button.geometry().x() == from_right
+    assert card.expand_button.glyph() == G.SHRINK
+    assert card.expand_button.toolTip() == "Shrink back under the strip (Esc)"
+    assert card.close_button.toolTip() == "Close"           # Esc shrinks it first
+    image = QImage(card.size(), QImage.Format_ARGB32_Premultiplied)
+    image.fill(Qt.transparent)
+    card.render(image)
+    assert image.pixelColor(0, 0).alpha() == 255            # square to the corner
+    assert image.pixelColor(640, 600).alpha() == 255
+    card.set_expanded(False)
+    card.set_card_size(656, 403)
+    assert card.card_rect().top() == 8 and card.sizeHint() == QSize(656 + 36, 8 + 403 + 18)
+    assert card.expand_button.glyph() == G.EXPAND
+    assert card.expand_button.toolTip() == "Expand over the whole game window"
+    assert card.close_button.toolTip() == "Close (Esc)"
 
 
 def test_the_caret_stays_on_the_card(qapp):
@@ -177,23 +207,6 @@ def test_flipped_the_card_moves_down_and_the_caret_goes_under_it(qapp):
     assert card.card_rect().top() == 18 and top == 8
     assert card.shape_region().contains(QPoint(int(card.caret_x()),
                                                int(card.card_rect().bottom()) + 3))
-
-
-def test_the_grip_drags_the_size_within_the_limits(qapp):
-    card = DockedCard(site("toonhq"), page_size=(380, 500))
-    asked, released = [], []
-    card.resize_dragged.connect(lambda w, h: asked.append((w, h)))
-    card.resize_released.connect(lambda: released.append(1))
-    QTest.mousePress(card.grip, Qt.LeftButton, Qt.NoModifier, QPoint(7, 7))
-    QTest.mouseMove(card.grip, QPoint(7 + 120, 7 + 100))
-    QTest.mouseMove(card.grip, QPoint(7 + 2000, 7 - 2000))
-    QTest.mouseRelease(card.grip, Qt.LeftButton, Qt.NoModifier, QPoint(7 + 2000, 7 - 2000))
-    assert asked == [(500, 600), (720, 320)] and released == [1]
-    card.set_flipped(True)                     # opened above: dragging up grows it
-    QTest.mousePress(card.grip, Qt.LeftButton, Qt.NoModifier, QPoint(7, 7))
-    QTest.mouseMove(card.grip, QPoint(7, 7 - 100))
-    QTest.mouseRelease(card.grip, Qt.LeftButton, Qt.NoModifier, QPoint(7, 7 - 100))
-    assert asked[-1] == (380, 600)
 
 
 class Host(QWidget):
@@ -460,25 +473,77 @@ def open_docked(w, site_id="toonhq", strip="102"):
 HQ1 = "toonhq@1"          # Hector's ToonHQ: the instance on strip 102
 
 
-def test_the_docked_window_hangs_11px_under_its_emblem_with_the_caret_at_it(world):
+def strip_box(w, strip="102"):
+    return w.follower.surface(strip).box_rect()
+
+
+def client_of(w, strip="102"):
+    return w.follower.surface(strip).client_logical()
+
+
+def test_the_docked_window_hangs_11px_under_the_strip_centred_with_the_caret_at_it(world):
     w = world()
     d = open_docked(w)
     assert (d.key, d.site, d.strip) == (HQ1, "toonhq", "102") and d.surface.isVisible()
     anchor = w.web.anchor_rect("toonhq", "102")
-    card = card_on_screen(d)
+    card, box = card_on_screen(d), strip_box(w)
     assert card.top() == anchor.y() + anchor.height() + 11
+    assert abs(card.center().x() - box.center().x()) <= 1          # the strip's middle
     assert abs(caret_on_screen(d) - (anchor.x() + anchor.width() / 2)) <= 1
-    assert (card.width(), d.card.page_size()) == (380, (380, 500))
+    client = client_of(w)
+    assert client.size() == QSize(800, 600)
+    assert card.size().toTuple() == S.docked_card_size(800, 600, (box.width(), 0))
+    assert card.width() >= box.width() and card.height() == 348    # as wide as its strip
     assert d.card.host.view() == S.V_LIVE
+
+
+def test_every_emblem_opens_it_in_the_same_place_and_size(world):
+    w = world(pins={"toonhq": "ready", "ttrtracker": "ready", "bigbraintown": "ready"})
+    w.web.set_show_on_strips("bigbraintown", True)
+    settle()
+    places = []
+    for site_id in ("toonhq", "ttrtracker", "bigbraintown"):
+        d = open_docked(w, site_id)
+        assert d.site == site_id
+        anchor = w.web.anchor_rect(site_id, "102")
+        assert abs(caret_on_screen(d) - (anchor.x() + anchor.width() / 2)) <= 1
+        places.append(card_on_screen(d))
+    assert places[0] == places[1] == places[2]
+    assert w.pres.docked("102").card.page_size()[1] == 348 - 42     # not its popped size
+
+
+def test_the_size_follows_the_game_window_and_counts_an_ultrawide_as_16_9(world):
+    assert S.docked_card_size(1280, 694) == (654, 403)      # the mockup's game window
+    assert S.docked_card_size(2560, 694) == (654, 403)      # ultrawide: the same card
+    assert S.docked_card_size(600, 1000) == (320, 580)      # narrow: at least 320 across
+    assert S.docked_card_size(300, 200) == (300, 200)       # never more than the window
+    assert S.docked_card_size(1280, 694, (700, 0)) == (700, 403)    # its strip is wider
+    assert S.docked_card_size(800, 600, (0, 500)) == (424, 500)     # its column is taller
+    assert S.docked_card_size(800, 600, (900, 0)) == (800, 348)
+    w = world()
+    d = open_docked(w)
+    x, y, ww, hh = w.rects["102"]
+    w.rects["102"] = (x, y, 1600, 900)                      # the game window grew
+    w.follower.tracker.sample_now()
+    w.follower.tracker.sample_now()
+    settle()
+    d = w.pres.docked("102")
+    card, box = card_on_screen(d), strip_box(w)
+    assert card.size().toTuple() == S.docked_card_size(1600, 900) == (848, 522) \
+        and card.width() > box.width()
+    assert abs(card.center().x() - box.center().x()) <= 1
 
 
 def test_clamped_sideways_the_caret_still_points_at_the_emblem(world):
     w = world()
     anchor = w.web.anchor_rect("toonhq", "102")
-    w.screen[0] = QRect(0, 0, anchor.right() + 40, 2000)
+    free = card_on_screen(open_docked(w))
+    w.web.toggle("toonhq", "102")
+    settle()
+    w.screen[0] = QRect(0, 0, free.right() + 1 + 18 + 4 - 20, 2000)   # 20 px short
     d = open_docked(w)
     card = card_on_screen(d)
-    assert card.right() < anchor.x() + anchor.width() / 2 + 190 - 10   # moved left
+    assert card == free.translated(-20, 0)                  # moved left, same size
     assert abs(caret_on_screen(d) - (anchor.x() + anchor.width() / 2)) <= 1
 
 
@@ -897,21 +962,64 @@ def test_with_click_away_off_only_esc_or_close_closes_it(world):
     assert w.pres._watch.is_watching()
 
 
-def test_resizing_follows_the_grip_and_is_remembered_per_site(world):
+def test_expand_covers_the_game_window_and_shrink_puts_it_back(world):
     w = world()
     d = open_docked(w)
-    d.card.resize_dragged.emit(500, 600)
+    normal = card_on_screen(d)
+    d.card.expand_button.click()
     settle()
-    assert d.card.page_size() == (500, 600) and d.surface.width() == 500 + 36
-    assert w.web.site_state("toonhq").panel_size == (380, 500)     # saved on release
-    d.card.resize_released.emit()
-    assert w.web.site_state("toonhq").panel_size == (500, 600)
-    w.web.toggle("toonhq", "102")
+    d = w.pres.docked("102")
+    assert d.card.is_expanded() and w.web.state(HQ1).presentation == S.DOCKED
+    client = client_of(w)
+    assert card_on_screen(d) == client                      # over the strip too
+    assert d.surface.geometry() == client
+    x, y, ww, hh = w.rects["102"]
+    w.rects["102"] = (x + 50, y + 30, 1000, 700)            # the game window moved and grew
+    w.follower.tracker.sample_now()
+    w.follower.tracker.sample_now()
+    settle()
+    d = w.pres.docked("102")
+    assert card_on_screen(d) == client_of(w) and client_of(w).size() == QSize(1000, 700)
+    w.rects["102"] = (x, y, ww, hh)
+    w.follower.tracker.sample_now()
+    w.follower.tracker.sample_now()
+    settle()
+    d.card.expand_button.click()                            # Shrink
+    settle()
+    d = w.pres.docked("102")
+    assert not d.card.is_expanded() and card_on_screen(d) == normal
+
+
+def test_escape_shrinks_an_expanded_window_before_it_closes_it(world):
+    w = world()
     d = open_docked(w)
-    assert d.card.page_size() == (500, 600)
-    assert open_docked(w, strip="101").card.page_size() == (500, 600)   # every toon's
-    d = open_docked(w, "ttrtracker")
-    assert d.card.page_size() == (380, 500)
+    d.card.expand_button.click()
+    settle()
+    handle = d.surface.windowHandle()
+    QTest.keyClick(handle, Qt.Key_Escape)
+    settle()
+    assert w.pres.docked("102") is d and not d.card.is_expanded()
+    QTest.keyClick(handle, Qt.Key_Escape)
+    settle()
+    assert w.pres.docked("102") is None
+    assert w.web.state(HQ1).presentation == S.BACKGROUND
+
+
+def test_it_opens_unexpanded_and_pops_out_where_it_hung_not_over_the_game(world):
+    w = world()
+    d = open_docked(w)
+    normal = card_on_screen(d)
+    d.card.expand_button.click()
+    settle()
+    w.web.toggle("toonhq", "102")                           # closed while expanded
+    settle()
+    d = open_docked(w)
+    assert not d.card.is_expanded() and card_on_screen(d) == normal
+    d.card.expand_button.click()
+    settle()
+    w.web.pop_out(HQ1)
+    settle()
+    assert w.pres.popped(HQ1).geometry() == normal
 
 
 def test_popped_out_opens_where_the_docked_window_was_and_saves_its_place(world):
@@ -1027,7 +1135,8 @@ def test_no_engine_no_presenter_and_the_stamp_once(qapp, capsys, monkeypatch):
                                 popped_mode="plain")
     out = capsys.readouterr().out
     assert out.count("[WebPanels] window=") == 1
-    assert "[WebPanels] window=docked=test (recorder) popped=plain" in out
+    assert ("[WebPanels] window=docked=test (recorder) centred size=53x58% expand"
+            " popped=plain") in out
     for p in (first, second):
         p.shutdown()
     web.shutdown()

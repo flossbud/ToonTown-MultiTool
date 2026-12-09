@@ -26,8 +26,8 @@ class Site:
     games: tuple[str, ...]       # strips of these games draw the button
     sign_in: bool = True         # False: nothing to connect (see the top)
     about: str = ""              # what it is, for a site with no sign-in
-    panel_size: tuple[int, int] | None = None   # its page area at first; None: the
-                                                # web panels' default (state.py)
+    panel_size: tuple[int, int] | None = None   # its popped-out page at first; None:
+                                                # the web panels' default (state.py)
 
     def shows_for(self, game: str) -> bool:
         return game in self.games
@@ -44,7 +44,8 @@ SITES = (
          "ttrtracker.png", ("ttr",)),
     # Toontown Rewritten only: its damage numbers are Rewritten's. The whole
     # calculator (seven gag columns, no scrollbars of its own) needs a view of
-    # 530 x 640; the docked card's page margin takes 8 px across and 4 down.
+    # about 530 x 640: its popped-out window opens that big. Docked, it is the
+    # size every site is there (state.docked_card_size); Expand shows it all.
     Site(BIGBRAINTOWN, "Big Brain Town", "big.brain.town", "https://big.brain.town/",
          "bigbraintown.png", ("ttr",), sign_in=False, about="Gag calculator",
          panel_size=(540, 648)),

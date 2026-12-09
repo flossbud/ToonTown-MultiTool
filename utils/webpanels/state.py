@@ -5,7 +5,7 @@ Web panels handoff, section 8. Pure: no Qt, no web engine.
 
 Each toon has its own instance of each site (utils/webpanels/sites.py,
 instance_key). What the player sets is per site: switched on (connected),
-the button on strips, the docked window's size, and the two app-wide
+the button on strips, the popped-out window's first size, and the two app-wide
 switches. What happens is per instance: its page loads, shows docked or
 popped out, and its popped-out window has its own place. The state of an
 instance is the two together (merged): a SiteState whose load,
@@ -57,10 +57,20 @@ V_ALLOW = "allow"
 V_ERROR = "error"
 VIEWS = (V_CONNECT, V_LOADING, V_LIVE, V_ALLOW, V_ERROR)
 
-# Page area of the window, in logical px (section 2).
+# Page area of the popped-out window when it first opens, in logical px
+# (section 2).
 PANEL_SIZE_DEFAULT = (380, 500)
 PANEL_SIZE_MIN = (320, 320)
 PANEL_SIZE_MAX = (720, 900)
+
+# The docked window's card (header and border in), as a share of its game
+# window's client area: about half its width, a bit over half its height,
+# the same for every site (the player's mockup, 2026-12-09: a 656 x 405 card
+# on a 1280 x 694 game). Wider than 16:9 counts as 16:9 for the width, so an
+# ultrawide game gets the card a 16:9 one of its height would.
+DOCKED_SHARE = (0.53, 0.58)
+DOCKED_WIDEST = 16 / 9
+DOCKED_MIN = (320, 240)
 
 
 @dataclass(frozen=True)
@@ -184,6 +194,18 @@ def click_action(state: SiteState, strip) -> str:
     if state.docked_on(strip):
         return CLOSE
     return DOCK
+
+
+def docked_card_size(client_width, client_height, spans=(0, 0)) -> tuple[int, int]:
+    """The docked window's card for a game window's client area, logical
+    px: its share (DOCKED_SHARE), at least DOCKED_MIN and at least `spans`
+    (its strip: a row's width, a column's height, so the card centred on it
+    reaches every emblem with its caret), never more than the area itself."""
+    cw, ch = max(1, int(client_width)), max(1, int(client_height))
+    across = min(cw, ch * DOCKED_WIDEST)
+    w = max(DOCKED_MIN[0], int(round(across * DOCKED_SHARE[0])), int(spans[0]))
+    h = max(DOCKED_MIN[1], int(round(ch * DOCKED_SHARE[1])), int(spans[1]))
+    return min(w, cw), min(h, ch)
 
 
 def clamp_panel_size(width, height) -> tuple[int, int]:

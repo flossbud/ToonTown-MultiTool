@@ -76,6 +76,27 @@ def test_other_screens_have_their_own_origin():
     assert spot.pos.x() == 1924
 
 
+def test_centred_on_its_strip_with_the_caret_at_the_emblem():
+    emblem = QRect(900, 100, 28, 28)
+    row = QRect(400, 100, 700, 28)                  # the strip, at the emblem's height
+    spot = place_popover(emblem, QSize(736, 300), SCREEN, gap=3, centre_on=row)
+    assert spot.pos == QPoint(400 + (700 - 736) // 2, 131)
+    assert spot.caret_x == 900 + 14 - spot.pos.x()
+
+
+def test_centred_on_a_strip_at_the_window_edge_the_card_stays_inside_its_halo_hangs_out():
+    client = QRect(300, 80, 1000, 700)
+    emblem, row = QRect(340, 100, 28, 28), QRect(310, 100, 200, 28)
+    spot = place_popover(emblem, QSize(436, 300), SCREEN, gap=3, within=client,
+                         centre_on=row, halo=18)
+    assert spot.pos.x() + 18 == client.left()
+    assert spot.caret_x == 340 + 14 - spot.pos.x()
+    narrow = QRect(300, 80, 300, 700)               # wider than the window: centred
+    spot = place_popover(emblem, QSize(436, 300), SCREEN, gap=3, within=narrow,
+                         centre_on=row, halo=18)
+    assert spot.pos.x() == 310 + (200 - 436) // 2
+
+
 # -- outside clicks and Escape -----------------------------------------------------
 
 class Probe:
