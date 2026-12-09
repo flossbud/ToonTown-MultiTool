@@ -232,12 +232,13 @@ class StoredProfiles(FakeProfiles):
     """A profile store that gives back what was saved, like the real one."""
 
     def save_profile(self, index, enabled_toons, movement_modes,
-                     keep_alive=None, rapid_fire=None, instant_action=None):
+                     keep_alive=None, rapid_fire=None, instant_action=None,
+                     passthru=None):
         super().save_profile(index, enabled_toons, movement_modes,
                              keep_alive=keep_alive, rapid_fire=rapid_fire,
-                             instant_action=instant_action)
+                             instant_action=instant_action, passthru=passthru)
         self.profiles[index] = profile(enabled_toons, movement_modes,
-                                       keep_alive, rapid_fire, instant_action)
+                                       keep_alive, rapid_fire, instant_action, passthru)
 
 
 def test_keep_alive_switched_off_under_a_profile_stays_off_after_a_refresh(make):

@@ -5,7 +5,8 @@ Keyed by toon identity ``"<game>::<toon name>"``, the key
 looks editor replaces a toon's whole customization entry on save, which
 would drop anything stored alongside it.
 
-Fields: ``keyset_id`` (str) and ``counters_locked`` (bool). Unknown fields
+Fields: ``keyset_id`` (str), ``passthru`` (bool: on no keyset, the keyset
+kept for after) and ``counters_locked`` (bool). Unknown fields
 in the file are preserved.
 """
 

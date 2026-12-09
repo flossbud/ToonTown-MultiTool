@@ -718,7 +718,7 @@ class StripWidget(QWidget):
                 pt.glow_tool(p, b.rect, pt.tool_colour(b.kind, on), on, tone)
             elif b.kind == L.KEYSET:
                 pt.glow_tool(p, b.rect, tokens.set_color(b.number),
-                             b.number == m.active, tone)
+                             b.number == m.lit_keyset, tone)
             elif b.kind == L.ENABLE:
                 pt.glow_tool(p, b.rect, pt.tool_colour(b.kind, m.enabled), m.enabled)
             elif L.web_site(b.kind):
@@ -844,7 +844,7 @@ class StripWidget(QWidget):
                 if m.click_sync_failed:
                     pt.warning_dot(p, self._nudged(b), tone)
             elif b.kind == L.KEYSET:
-                pt.keyset(p, self._nudged(b), b.number, b.number == m.active,
+                pt.keyset(p, self._nudged(b), b.number, b.number == m.lit_keyset,
                           tone, hover)
             elif b.kind == L.ADD:
                 pt.add(p, self._nudged(b), m.hidden_sets, tone, hover)
@@ -1187,6 +1187,11 @@ class StripWidget(QWidget):
                 return "Click Sync: waiting for a second toon"
             return "Click Sync"
         if block.kind == L.KEYSET:
+            if block.number == m.lit_keyset:
+                return (f"Keyset {block.number} · click again for passthru (moves only in"
+                        " its own window) · right-click for options")
+            if m.passthru:
+                return f"Passthru · click for keyset {block.number} · right-click for options"
             return f"Keyset {block.number} · right-click for options"
         if block.kind == L.ADD:
             return ("Show a hidden keyset or add one" if m.hidden_sets

@@ -202,6 +202,11 @@ class InputService(QObject):
         # Per-slot Instant action flags (ToonSession wires it after
         # construction). None: no toon taps.
         self.get_instant_action = None
+        # Per-slot passthru flags (ToonSession wires it after construction):
+        # a toon on no keyset. It reads as not enabled (nothing is routed to
+        # it) and its window, focused, gets its keys natively: no grabs.
+        # None: no toon is on passthru.
+        self.get_passthru = None
 
         self.holds = HeldKeyRegistry()
         self.bg_typing_held = set()
@@ -586,6 +591,11 @@ class InputService(QObject):
         if toon_index < 0:
             return _Routing(("uninstall",), False, None, window_id,
                             "the focused game window is not listed")
+        if self._passthru_for(toon_index):
+            # No keyset: the toon moves on its own keys, natively, and the
+            # router still sends the other toons theirs from here.
+            return _Routing(("uninstall",), False, None, window_id,
+                            "this toon is on passthru (no keyset)")
         canonical = self._canonical_set_for_toon_index(toon_index)
         if canonical is None:
             return _Routing(("uninstall",), False, None, window_id,
@@ -697,6 +707,32 @@ class InputService(QObject):
             # This runs inside settings_manager's change-callback loop; never let
             # a reseed failure propagate and break other listeners.
             print(f"[InputService] grabber reseed on toggle failed: {e}")
+
+    def recheck_focused(self) -> None:
+        """Decide the focused window's grabs again (a toon went on or off
+        passthru): applied only when the answer changed, with none of a
+        focus change's side effects, as on a window-list change."""
+        try:
+            self._on_window_ids_changed_for_grabber()
+        except Exception as e:  # noqa: BLE001
+            print(f"[InputService] routing recheck failed: {e}")
+
+    def reroute_after(self, change) -> None:
+        """A toon's routing is about to change (it goes on or off passthru):
+        release every held key while the toons still read as before (a hold
+        is released by re-translating it for the toons that were enabled,
+        so one held for a toon going on passthru is released for it too),
+        then run `change` and decide the focused window's grabs again. The
+        same release-then-reseed order as the strict-separation toggle."""
+        try:
+            self._strict_drain_active = True
+            self.release_all_keys()
+        except Exception as e:  # noqa: BLE001
+            print(f"[InputService] release_all_keys before a reroute failed: {e}")
+        finally:
+            self._strict_drain_active = False
+        change()
+        self.recheck_focused()
 
     def set_routing_suspended(self, suspended: bool) -> None:
         """Suspend or resume key routing without stopping the service.
@@ -972,6 +1008,8 @@ class InputService(QObject):
             return False
         if not active:
             return False
+        if self._passthru_window(active):
+            return False            # its keys are its own, never withheld
         try:
             from utils.game_registry import GameRegistry
             game = GameRegistry.instance().get_game_for_window(str(active))
@@ -1517,6 +1555,26 @@ class InputService(QObject):
                             f"(action: {toon_action}, {toon_game} set {set_idx + 1})"
                         )
         return sent
+
+    def _passthru_for(self, toon_index: int) -> bool:
+        """Whether the toon at `toon_index` is on passthru (no keyset)."""
+        get = self.get_passthru
+        if get is None:
+            return False
+        try:
+            flags = get()
+            return 0 <= toon_index < len(flags) and bool(flags[toon_index])
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _passthru_window(self, window_id) -> bool:
+        if self.get_passthru is None:
+            return False
+        try:
+            ids = [str(w) for w in self.window_manager.get_window_ids()]
+        except Exception:  # noqa: BLE001
+            return False
+        return str(window_id) in ids and self._passthru_for(ids.index(str(window_id)))
 
     def _instant_action_for(self, toon_index: int) -> bool:
         """Whether the toon at `toon_index` has Instant action on."""

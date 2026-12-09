@@ -36,6 +36,7 @@ class ToonProfile:
     keep_alive: List[bool] = field(default_factory=lambda: [False]*4)
     rapid_fire: List[bool] = field(default_factory=lambda: [False]*4)
     instant_action: List[bool] = field(default_factory=lambda: [False]*4)
+    passthru: List[bool] = field(default_factory=lambda: [False]*4)   # no keyset
 
     @classmethod
     def from_dict(cls, data: dict) -> 'ToonProfile':
@@ -46,6 +47,7 @@ class ToonProfile:
             keep_alive=data.get("keep_alive", [False]*4),
             rapid_fire=data.get("rapid_fire", [False]*4),
             instant_action=data.get("instant_action", [False]*4),
+            passthru=data.get("passthru", [False]*4),
         )
 
     def to_dict(self) -> dict:
@@ -56,4 +58,5 @@ class ToonProfile:
             "keep_alive": self.keep_alive,
             "rapid_fire": self.rapid_fire,
             "instant_action": self.instant_action,
+            "passthru": self.passthru,
         }

@@ -40,7 +40,10 @@ class StripModel:
     instant_action: bool | None = None
     instant_action_note: str = ""
     keysets: tuple[int, ...] = (1, 2, 3)   # visible keyset numbers, ascending
-    active: int = 1
+    active: int = 1                     # the toon's keyset (kept under passthru)
+    # Passthru: no keyset lit. The toon moves only on its own keys, in its
+    # own window; clicking a keyset puts it back on one.
+    passthru: bool = False
     show_add: bool = True               # False at the maximum with none hidden
     hidden_sets: bool = False           # dot on the + when sets are hidden
     home: bool = False                  # toon 1's strip carries the home block
@@ -58,6 +61,11 @@ class StripModel:
     @property
     def click_sync_failed(self) -> bool:
         return bool(self.click_sync) and self.click_sync_state == "error"
+
+    @property
+    def lit_keyset(self) -> int:
+        """The keyset drawn lit: the active one, none (0) on passthru."""
+        return 0 if self.passthru else self.active
 
     @property
     def dimmed(self) -> bool:

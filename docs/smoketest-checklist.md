@@ -188,6 +188,13 @@ Settings > Games > Game windows. Windows, Linux on X11 or XWayland, and macOS
   walks smoothly and stops the moment you let go. Tap forward ten times: ten
   short steps, none that runs on.
 - [ ] The same with two toons: each follows only its own keyset.
+- [ ] Passthru: the log has `[Input] passthru: seats=[] ...` at start. Click
+  a toon's lit keyset on its strip: no keyset is lit and the log says
+  `passthru on` and `passthru: seats=[N]`. That toon no longer moves from
+  another window, but in its own window it moves on its own keys at once
+  (no clicking away and back), and the other toons still move with their
+  keysets from there. Click any keyset to put it back. Restart the app: a
+  toon left on passthru comes back on passthru.
 
 ## Keyring
 

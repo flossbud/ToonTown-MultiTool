@@ -190,7 +190,11 @@ class FakeToonSession(QObject):
         self._set_field(window_id, "instant_action", bool(on))
 
     def set_keyset(self, window_id: str, keyset_id: str) -> None:
-        self._set_field(window_id, "keyset_id", str(keyset_id))
+        """A keyset; a toon on passthru comes off it, as in the real one."""
+        self._apply(window_id, {"keyset_id": str(keyset_id), "passthru": False})
+
+    def set_passthru(self, window_id: str, on: bool) -> None:
+        self._set_field(window_id, "passthru", bool(on))
 
     def set_counters_locked(self, window_id: str, on: bool) -> None:
         self._set_field(window_id, "counters_locked", bool(on))
