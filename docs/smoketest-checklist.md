@@ -55,6 +55,11 @@ All platforms
 - [ ] Switch ToonHQ or TTR Tracker on: Continue takes you to that site's
   sign-in step in the same window. The back arrow at the left of the address
   row works there.
+- [ ] Switch Big Brain Town on: Continue goes straight to the launcher (it
+  has no sign-in, so no step), and its button is on every Toontown Rewritten
+  strip, none on a Corporate Clash one.
+- [ ] Updating from a build that had ToonHQ and TTR Tracker: the screen comes
+  back once, with only Big Brain Town outlined as new, switched off.
 - [ ] To see it again: start once with `TTMT_EXTRAS_CHOOSER=1`
   (`TTMT_EXTRAS_CHOOSER=dry` shows it without saving anything).
 
@@ -141,10 +146,14 @@ All platforms
 - [ ] Settings > Float strips > "Hide this window once toons are up": the
   window hides when the toons are up.
 
-## Sites: ToonHQ and TTR Tracker
+## Sites: ToonHQ, TTR Tracker and Big Brain Town
 
+- [ ] The log has `[WebPanels] engine=... sites=toonhq,ttrtracker,bigbraintown`.
 - [ ] Settings > Sites: Connect opens the site in its own window. The switch
   shows or hides the site's button on the strips.
+- [ ] Big Brain Town's row has no Connect key, only its switch (off until you
+  choose it). Its button opens the gag calculator at once: all seven gag
+  columns show without scrolling, and clicking gags adds up damage.
 - [ ] The strip's site button opens the site docked beside the strip. Pop out
   and Dock move it between a docked card and its own window.
 - [ ] Click into the page and type: the app keeps running.
