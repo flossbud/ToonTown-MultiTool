@@ -1,7 +1,8 @@
 """A stand-in game window on the game's own engine, for testing the app's input
 without a game sign-in. A test fixture, not a copy of the game: a grid floor
 and a plain box with a nose. Only the window title is borrowed, because the
-app finds game windows by it.
+app finds game windows by it (on X11, with --as-engine, the window class
+too: the app takes a window there for the game by its WM_CLASS alone).
 
     python scripts/standin_game/game.py [--id N] [--size 640x480]
         [--origin X,Y] [--seconds S] [--log DIR] [--as-engine] [--stdin]
@@ -15,7 +16,9 @@ DirectEntry.
 One JSON object per line goes to <log>/standin-<id>.jsonl. Every line has
 "t", QueryPerformanceCounter / CLOCK_MONOTONIC in ms (time.perf_counter, one
 clock for every process on the machine), and "f", the engine's frame number.
-  ready      hwnd, pid, exe, engine version, renderer, controls, speeds
+  ready      hwnd (the X window id on X11), pid, exe, engine version,
+             renderer, controls, speeds, "class" (the window class; on X11
+             WM_CLASS as "instance / class")
   down / up / repeat   an engine button event, as the window's ButtonThrower
              throws it ("b": "arrow_up", "control", "mouse1", ...); "mods"
              the modifiers it held, so its named event was
@@ -41,6 +44,13 @@ clock for every process on the machine), and "f", the engine's frame number.
              (stdin GUI)
   chat       the chat line opened, closed or sent ("text")
   chat-text  the chat line's text changed
+  xev        (X11) a focus or key event on this window, seen by a second
+             connection to the display that only looks: "e" FocusIn,
+             FocusOut, KeyPress or KeyRelease; "mode" (Normal, Grab, Ungrab,
+             WhileGrabbed) and "detail" for focus, "ks" the keysym for keys.
+             It sees the keys the X server delivers to the window natively;
+             a key another client sends with XSendEvent goes to the window's
+             creator alone, so it is not seen here
   msg        (Windows) a raw window message to this window, seen by a
              thread hook (WH_GETMESSAGE / WH_CALLWNDPROC) that only looks:
              "m" name, "wp", "lp", and for keys "vk", "scan", "ext", "up";
@@ -69,7 +79,9 @@ QUIT.
 ASSUMED THE SAME AS THE GAME (each line is something to check against the
 real game when that becomes possible):
 - The engine. Stock Panda3D 1.10 from pip, OpenGL (pandagl), against the
-  game's own Panda3D build. The window class is WinGraphicsWindow<n> here.
+  game's own Panda3D build. The window class is WinGraphicsWindow<n> here;
+  on X11 with --as-engine the WM_CLASS class is "Toontown Rewritten", which
+  the app reads as the game's (the instance part is Panda's default).
 - The key reading. The game reads its walk keys the way stock
   direct.controls does: inputState.watchWithModifiers(<action>, <key>) for
   forward / reverse / turnLeft / turnRight, so a key with Ctrl, Shift or
@@ -202,6 +214,11 @@ def engine_env() -> dict:
     return env
 
 
+def running_as_engine() -> bool:
+    """This process is the engine copy (run_as_engine drops the flag)."""
+    return os.path.basename(sys.executable).lower() == ENGINE_NAME.lower()
+
+
 def run_as_engine(argv: list) -> int:
     exe = engine_interpreter()
     args = [a for a in argv if a != "--as-engine"]
@@ -324,6 +341,64 @@ class RawMessages:
                 self.u.UnhookWindowsHookEx(h)
 
 
+class XEvents:
+    """X11: a second connection to the display, on a thread of its own, that
+    selects focus and key events on the engine's window and only looks
+    (several clients may select them; what the engine gets is unchanged)."""
+
+    MODES = {0: "Normal", 1: "Grab", 2: "Ungrab", 3: "WhileGrabbed"}
+    DETAILS = {0: "Ancestor", 1: "Virtual", 2: "Inferior", 3: "Nonlinear",
+               4: "NonlinearVirtual", 5: "Pointer", 6: "PointerRoot", 7: "None"}
+
+    def __init__(self, wid: int, log) -> None:
+        self.log = log
+        self.ok = False
+        self.wm_class = None
+        self._stop = threading.Event()
+        try:
+            from Xlib import X, XK, display
+            self.X = X
+            self.names = {v: k[3:] for k, v in vars(XK).items()
+                          if k.startswith("XK_") and isinstance(v, int)}
+            self.d = display.Display()
+            w = self.d.create_resource_object("window", wid)
+            w.change_attributes(event_mask=X.FocusChangeMask | X.KeyPressMask
+                                | X.KeyReleaseMask)
+            self.wm_class = w.get_wm_class()
+            self.d.sync()
+        except Exception as e:  # noqa: BLE001
+            log("xev-error", error=f"{type(e).__name__}: {e}")
+            return
+        self.ok = True
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self) -> None:
+        import select
+        X = self.X
+        kinds = {X.FocusIn: "FocusIn", X.FocusOut: "FocusOut",
+                 X.KeyPress: "KeyPress", X.KeyRelease: "KeyRelease"}
+        try:
+            while not self._stop.is_set():
+                select.select([self.d], [], [], 0.05)
+                for _ in range(self.d.pending_events()):
+                    ev = self.d.next_event()
+                    kind = kinds.get(ev.type)
+                    if kind is None:
+                        continue
+                    if ev.type in (X.FocusIn, X.FocusOut):
+                        self.log("xev", e=kind, mode=self.MODES.get(ev.mode, ev.mode),
+                                 detail=self.DETAILS.get(ev.detail, ev.detail))
+                    else:
+                        ks = self.d.keycode_to_keysym(ev.detail, 0)
+                        self.log("xev", e=kind, ks=self.names.get(ks, ks), state=ev.state)
+        except Exception as e:  # noqa: BLE001
+            if not self._stop.is_set():
+                self.log("xev-error", error=f"{type(e).__name__}: {e}")
+
+    def close(self) -> None:
+        self._stop.set()
+
+
 # ── the stand-in ───────────────────────────────────────────────────────────
 
 class Standin:
@@ -374,6 +449,8 @@ class Standin:
             prc.append(f"win-origin {a.origin[0]} {a.origin[1]}")
         if a.display:
             prc.append(f"load-display {a.display}")
+        if sys.platform.startswith("linux") and running_as_engine():
+            prc.append(f"x-wm-class {TITLE}")
         loadPrcFileData("standin", "\n".join(prc) + "\n")
         from direct.showbase.ShowBase import ShowBase
         self.log("opening")
@@ -788,6 +865,9 @@ class Standin:
             cls = buf.value
             if not self.args.no_raw:
                 self.raw = RawMessages(hwnd, self.log)
+        elif sys.platform.startswith("linux") and hwnd and not self.args.no_raw:
+            self.raw = XEvents(hwnd, self.log)
+            cls = " / ".join(self.raw.wm_class or ())
         gsg = base.win.getGsg()
         info = {"id": self.args.id, "title": TITLE, "hwnd": hwnd, "class": cls,
                 "pid": os.getpid(), "exe": sys.executable,
@@ -844,9 +924,10 @@ def main(argv=None) -> int:
     ap.add_argument("--as-engine", action="store_true",
                     help=f"run in a copy of Python named {ENGINE_NAME}")
     ap.add_argument("--stdin", action="store_true", help="take commands on stdin")
-    ap.add_argument("--no-raw", action="store_true", help="no raw message hook")
+    ap.add_argument("--no-raw", action="store_true",
+                    help="no raw message hook (Windows) or X event watcher (X11)")
     args = ap.parse_args(argv)
-    if args.as_engine and os.path.basename(sys.executable).lower() != ENGINE_NAME.lower():
+    if args.as_engine and not running_as_engine():
         return run_as_engine(argv)
     return Standin(args).run()
 
