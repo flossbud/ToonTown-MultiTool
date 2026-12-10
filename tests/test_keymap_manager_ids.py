@@ -298,3 +298,64 @@ class TestIndexAddressedCallersStillWork:
         assert mgr.get_action_in_set("ttr", 1, "i") == "forward"
         assert mgr.get_action_in_set("ttr", 1, sid) is None
         assert sid not in mgr.get_keys_for_game("ttr")
+
+
+# A TTR set that shares no key with the fresh Default set (arrows, space,
+# Alt_L, g, t, Shift_L, Delete).
+_IJKL = {"forward": "i", "reverse": "k", "left": "j", "right": "l", "jump": "u",
+         "book": "o", "gags": "p", "tasks": "y", "map": "h", "action": "n"}
+
+
+class TestHiddenSetsAreNotRouted:
+    """get_keys_for_game is what the router withholds from the focused window
+    and what it routes: a hidden set is out of it, except set 0, whose keys
+    are the game client's own bindings."""
+
+    def test_a_hidden_sets_keys_are_free_and_come_back_when_shown(self, tmp_path):
+        mgr, _ = _make(tmp_path)
+        sid = mgr.add_set("ttr", keys=_IJKL)
+        assert set(_IJKL.values()) <= mgr.get_keys_for_game("ttr")
+        assert mgr.set_hidden("ttr", sid, True)
+        assert not (set(_IJKL.values()) & mgr.get_keys_for_game("ttr"))
+        assert mgr.set_hidden("ttr", sid, False)
+        assert set(_IJKL.values()) <= mgr.get_keys_for_game("ttr")
+
+    def test_a_visible_set_no_toon_is_on_still_counts(self, tmp_path):
+        mgr, _ = _make(tmp_path)
+        mgr.add_set("ttr", keys=_IJKL)              # visible; nothing knows of toons here
+        assert set(_IJKL.values()) <= mgr.get_keys_for_game("ttr")
+
+    def test_a_hidden_set_0_still_counts(self, tmp_path):
+        mgr, _ = _make(tmp_path)
+        base_keys = mgr.get_default_keys("ttr")
+        mgr.add_set("ttr", keys=_IJKL)
+        assert mgr.set_hidden("ttr", mgr.id_at("ttr", 0), True)
+        assert base_keys <= mgr.get_keys_for_game("ttr")
+
+    def test_a_key_in_a_hidden_set_and_a_visible_one_follows_the_visible(self, tmp_path):
+        mgr, _ = _make(tmp_path)
+        hidden = mgr.add_set("ttr", keys=_IJKL)
+        mgr.add_set("ttr", keys={**_IJKL, "forward": "x", "left": "i"})   # i is left here
+        assert mgr.set_hidden("ttr", hidden, True)
+        keys = mgr.get_keys_for_game("ttr")
+        assert "i" in keys                          # the visible set binds it
+        assert "x" in keys
+
+    def test_a_key_in_a_hidden_set_and_set_0_follows_set_0(self, tmp_path):
+        mgr, _ = _make(tmp_path)
+        hidden = mgr.add_set("ttr", keys={**_IJKL, "gags": "Up"})        # set 0's forward
+        assert mgr.set_hidden("ttr", hidden, True)
+        assert "Up" in mgr.get_keys_for_game("ttr")
+        assert mgr.get_action_in_set("ttr", 0, "Up") == "forward"
+        # And with set 0 hidden as well (another set stays shown).
+        mgr.add_set("ttr", keys={**_IJKL, "forward": "x"})
+        assert mgr.set_hidden("ttr", mgr.id_at("ttr", 0), True)
+        assert "Up" in mgr.get_keys_for_game("ttr")
+
+    def test_only_the_hidden_set_s_own_keys_leave(self, tmp_path):
+        """Hiding a set takes out exactly the keys no routed set binds."""
+        mgr, _ = _make(tmp_path)
+        before = mgr.get_keys_for_game("ttr")
+        sid = mgr.add_set("ttr", keys={**_IJKL, "jump": "space", "map": "Shift_L"})
+        assert mgr.set_hidden("ttr", sid, True)
+        assert mgr.get_keys_for_game("ttr") == before

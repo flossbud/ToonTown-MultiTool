@@ -856,6 +856,46 @@ def test_a_profile_set_name_the_game_does_not_have_leaves_the_keyset(make):
     assert rig.session.toon("a").keyset_id == "t1"
 
 
+def test_a_profile_naming_a_hidden_set_leaves_the_keyset_and_says_so_once(make):
+    profiles = FakeProfiles({0: profile([True] * 4, modes=["Arrows"] * 4)})
+    rig = make(profiles=profiles)
+    rig.keymaps.set_hidden("ttr", "t1", True)
+    rig.wm.set_windows(["a"])
+    rig.session.load_profile(0)
+    assert rig.session.toon("a").keyset_id == "t0"
+    said = [m for m in rig.logs if "is hidden" in m]
+    assert said == ["[Profile] Toon 1 (slot 1): keyset 'Arrows' is hidden; kept 'Default'"]
+
+
+def test_a_toon_started_under_the_profile_falls_back_the_same_way(make):
+    profiles = FakeProfiles({0: profile([True] * 4, modes=["Arrows"] * 4)})
+    rig = make(profiles=profiles)
+    rig.keymaps.set_hidden("ttr", "t1", True)
+    rig.session.load_profile(0)
+    rig.wm.set_windows(["a"])
+    assert rig.session.toon("a").keyset_id == "t0"
+    assert sum("is hidden" in m for m in rig.logs) == 1
+
+
+def test_a_profile_set_name_a_hidden_and_a_visible_set_share_takes_the_visible(make):
+    profiles = FakeProfiles({0: profile([True] * 4, modes=["Arrows"] * 4)})
+    rig = make(profiles=profiles)
+    rig.keymaps.update_set_name("ttr", 2, "Arrows")      # t2 is "Arrows" too
+    rig.keymaps.set_hidden("ttr", "t1", True)
+    rig.wm.set_windows(["a"])
+    rig.session.load_profile(0)
+    assert rig.session.toon("a").keyset_id == "t2"
+    assert not any("is hidden" in m for m in rig.logs)
+
+
+def test_a_hidden_set_cannot_be_chosen(two):
+    assert two.keymaps.set_hidden("ttr", "t1", True)
+    two.spy.events.clear()
+    two.session.set_keyset("a", "t1")
+    assert two.session.toon("a").keyset_id == "t0"
+    assert two.spy.events == []
+
+
 def test_the_active_profile_is_saved_when_a_toon_or_keyset_changes(make):
     profiles = FakeProfiles({0: profile([True] * 4)})
     rig = make(settings=KEEP_ALIVE_ON, profiles=profiles)

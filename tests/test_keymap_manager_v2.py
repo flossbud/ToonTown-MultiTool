@@ -427,6 +427,22 @@ class TestClientModifierTwin:
         assert km.get_action_in_set("ttr", 0, "Control_R") is None
         assert km.get_action_in_set("ttr", 1, "Control_R") == "jump"
 
+    def test_a_hidden_sets_binding_does_not_disable_the_alias(self, tmp_path, monkeypatch):
+        """A key only a hidden set binds is not withheld, so it would reach
+        the focused client, which takes Control_R as its 'control': the alias
+        stands, and the key is withheld and routed as the Default set's."""
+        km = self._km(tmp_path, monkeypatch)
+        km.update_set_key("ttr", 1, "jump", "Control_R")
+        assert km.set_hidden("ttr", km.id_at("ttr", 1), True)
+        assert km.get_action_in_set("ttr", 0, "Control_R") == "jump"
+        assert "Control_R" in km.get_keys_for_game("ttr")
+
+    def test_a_hidden_default_set_keeps_its_alias(self, tmp_path, monkeypatch):
+        km = self._km(tmp_path, monkeypatch)
+        assert km.set_hidden("ttr", km.id_at("ttr", 0), True)
+        assert "Control_R" in km.get_keys_for_game("ttr")
+        assert km.get_action_in_set("ttr", 0, "Control_R") == "jump"
+
     def test_no_alias_when_the_default_set_does_not_use_that_modifier(self, tmp_path, monkeypatch):
         km = self._km(tmp_path, monkeypatch)
         km.update_set_key("ttr", 0, "jump", "space")
