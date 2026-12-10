@@ -159,3 +159,19 @@ def test_it_is_saved_per_seat_with_the_active_profile_and_loaded_from_it(make):
     assert profiles.saved_passthru[-1] == [True, True, False, False]
     rig.session.load_profile(1)                            # a profile without it
     assert [t.passthru for t in rig.session.toons()] == [False, False]
+
+
+# ── any change to what the router reads ─────────────────────────────────────
+
+def test_a_toon_put_on_another_keyset_has_the_focused_window_s_grabs_decided_again(make, routed):
+    """The focused toon's keyset decides whether its window's keys are
+    withheld at all (a keyset that is neither WASD nor the arrows is not), so
+    a keyset chosen from a strip, which leaves the focus on the game, must be
+    decided again at once, not at the next focus change."""
+    rig = _started(make(windows=["a", "b"]))
+    routed.clear()
+    rig.session.set_keyset("a", "t2")
+    assert rig.session._get_keymap_assignments()[0] == rig.session._keysets.index(
+        "ttr", "t2")
+    assert [c for c in routed if c[0] == "recheck"], routed
+
