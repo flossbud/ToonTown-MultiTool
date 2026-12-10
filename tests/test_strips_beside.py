@@ -437,3 +437,19 @@ def test_the_stamp_names_the_openings_beside(capsys, monkeypatch):
 def test_the_painter_and_the_placement_name_the_sides_alike():
     assert (BELOW, ABOVE, RIGHT_OF, LEFT_OF) == (
         paint.CARD_BELOW, paint.CARD_ABOVE, paint.CARD_RIGHT_OF, paint.CARD_LEFT_OF)
+
+
+@pytest.mark.parametrize("name,stamped", [("x11-transient", True), ("test", False)])
+def test_the_stamp_says_an_x11_strip_takes_no_focus(capsys, monkeypatch, name, stamped):
+    """focus=none: the strips offer no WM_TAKE_FOCUS (attach.py), so a click
+    on one never makes it the active window. The live check starts here."""
+    from tests.test_strips_surface import Backend as SB, Strategy as SS
+    from utils.strips import follow
+    monkeypatch.setattr(follow, "_stamped", False)
+    strategy = SS()
+    strategy.name = name
+    f = follow.StripFollower(strategy, SB(), geometry_fn=lambda wid: None, scale=1.0)
+    f.start()
+    line = [l for l in capsys.readouterr().out.splitlines() if l.startswith("[Strips] attach=")][0]
+    f.shutdown()
+    assert (" focus=none" in line) is stamped

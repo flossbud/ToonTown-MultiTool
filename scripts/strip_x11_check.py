@@ -369,7 +369,8 @@ def run(args, env, procs) -> int:
     demo = Proc([args.python, os.path.join(HERE, "strip_demo.py"),
                  "--wid", str(game), "--style", args.style, "--size", args.size], env)
     procs.append(demo)
-    stamp = wait_for(lambda: demo.find("[Strips] "), 15)
+    # The attach line, not the first [Strips] line (others print before it).
+    stamp = wait_for(lambda: demo.find("[Strips] attach="), 15)
     chk.ok("stamp printed", bool(stamp), stamp[0] if stamp else "no stamp")
     if not stamp:
         print("\n".join(demo.lines))
@@ -406,6 +407,13 @@ def run(args, env, procs) -> int:
     # 1. placement, tie, stacking
     chk.ok("strip placed and shown", bool(wait_for(lambda: demo.find("STRIP place") and shown(), 8)),
            f"viewable {x.viewable(strip)} opacity {x.opacity(strip):.2f}")
+    # Read once it is mapped: the surface exists (STRIP surface) before it is
+    # prepared. A window that offers WM_TAKE_FOCUS is one KWin makes active
+    # on a click while the game keeps the keys, and strict routing turns off.
+    protocols = [x.d.get_atom_name(a) for a in (x.prop(strip, "WM_PROTOCOLS") or [])]
+    chk.ok("strip offers no WM_TAKE_FOCUS, and the stamp says focus=none",
+           "WM_TAKE_FOCUS" not in protocols and " focus=none" in stamp[0],
+           f"WM_PROTOCOLS {protocols}")
     metrics = StripMetrics(demo, game, x.rect(game)[2])
     expected_scale = strip_scale(env, args.size)
     chk.ok("wide window uses the requested strip size",

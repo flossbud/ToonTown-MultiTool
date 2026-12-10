@@ -96,9 +96,28 @@ def test_x11_attach_confines_to_the_game_window(monkeypatch):
 def test_x11_prepare_sets_skip_lists_before_the_map(monkeypatch):
     calls = []
     monkeypatch.setattr(x11_transient, "premap_skip_lists",
-                        lambda wid: calls.append(wid) or True)
+                        lambda wid: calls.append(("skip", wid)) or True)
+    monkeypatch.setattr(x11_transient, "drop_take_focus",
+                        lambda wid: calls.append(("no-take-focus", wid)) or True)
     X11TransientAttach().prepare(_Surface(77), None)
-    assert calls == [77]
+    assert calls == [("skip", 77), ("no-take-focus", 77)]
+
+
+def test_x11_prepare_takes_the_strip_out_of_focus_offers(monkeypatch):
+    """Before the map, so the window manager never reads WM_TAKE_FOCUS: with
+    it, KWin makes a clicked strip the active window while the game keeps
+    the keys, and strict routing (which reads the active window) turns off.
+    Not on attach: the property is Qt's to write once, at creation."""
+    dropped = []
+    monkeypatch.setattr(x11_transient, "premap_skip_lists", lambda wid: True)
+    monkeypatch.setattr(x11_transient, "drop_take_focus",
+                        lambda wid: dropped.append(wid) or True)
+    monkeypatch.setattr(x11_transient, "confine", lambda strip, game: True)
+    s = X11TransientAttach()
+    s.attach(_Surface(5), None, "9")
+    assert dropped == []
+    s.prepare(_Surface(5), None)
+    assert dropped == [5]
 
 
 class _Backend:

@@ -109,6 +109,9 @@ class StripFollower(QObject):
                   # client=content: on macOS a strip is placed on the picture
                   # under the game's title bar (macos_discovery.content_bounds).
                   + (" client=content" if sys.platform == "darwin" else "")
+                  # focus=none: on X11 a strip offers no WM_TAKE_FOCUS, so a
+                  # click never makes it the active window (attach.py).
+                  + (" focus=none" if self._strategy.name == "x11-transient" else "")
                   + (" compositor=none (shaped windows)" if self._strategy.shaped() else ""),
                   flush=True)
         self._tracker.start()
