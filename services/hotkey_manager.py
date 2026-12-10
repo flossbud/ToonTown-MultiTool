@@ -5,6 +5,7 @@ when the user is focused on a different application.
 """
 
 import sys
+import time
 import queue
 import threading
 from PySide6.QtCore import QObject, Signal
@@ -57,6 +58,29 @@ _WIN32_MOVEMENT_VK = {
 _WM_KEYDOWN, _WM_KEYUP = 0x0100, 0x0101
 _WM_SYSKEYDOWN, _WM_SYSKEYUP = 0x0104, 0x0105
 
+# Windows autorepeat, as the low-level hook sees it: further key-downs with
+# no key-up between them, only ever for the key that went down LAST (a press
+# of another key ends them for good), the first at most 1 s after the press
+# (the slowest keyboard delay) and then at least one every 0.4 s (the slowest
+# repeat rate). A key-down that does not fit that is a new press: the key's
+# own key-up was lost (the secure desktop, a lock, a hook timeout), and the
+# stale record must not make the press a "repeat".
+_WIN32_REPEAT_GAP_S = 1.5
+# The listener outlives the focus while a withheld key is still down (see
+# _on_active_window_changed), at most this long: a withheld key's lost key-up
+# cannot be seen any other way (the system never had its key-down).
+_WIN32_STOP_DEFER_MAX_S = 30.0
+
+
+class _WinHeld:
+    """A physical key the filter saw go down and not yet up."""
+    __slots__ = ("withheld", "keysym", "at")
+
+    def __init__(self, withheld: bool, keysym, at: float):
+        self.withheld = withheld   # its down was suppressed (and enqueued)
+        self.keysym = keysym       # the keysym its down was enqueued under
+        self.at = at               # its last down (the press or a repeat)
+
 
 def _join_quietly(listener):
     try:
@@ -81,6 +105,9 @@ class HotkeyManager(QObject):
     # emission to the GUI-thread receiver, which is the whole point -- the
     # listener thread must never touch Qt widgets directly.
     hotkey_triggered = Signal(str)
+    # Windows: the last withheld key came up while the listener was kept on
+    # past a focus change (emitted on the hook thread, run on the GUI thread).
+    _withheld_released = Signal()
 
     PYNPUT_VK_MAP = _PYNPUT_VK_MAP
 
@@ -106,6 +133,17 @@ class HotkeyManager(QObject):
         # modifier like Alt that strands the system's async alt state DOWN
         # and turns the next Tab press into an accidental Alt+Tab).
         self._suppressed_down = set()
+        # Windows: every physical key from its key-down to its key-up, by vk,
+        # with the disposition its down got. Its repeats and its up follow
+        # that disposition whatever the grabs became meanwhile (see
+        # _win32_event_filter). _win_last_down: the vk of the last key-down
+        # seen, any key.
+        self._win_held: dict = {}
+        self._win_last_down = None
+        self._clock = time.monotonic
+        # vk -> whether the system already holds the key down (its async key
+        # state, which an LL hook reads before the current event is applied).
+        self._async_key_down = None
 
         # hotkey_hook(mods: frozenset, keys: frozenset) -> action_id|None is a
         # PURE exact-set lookup against the current bindings. The manager
@@ -145,6 +183,11 @@ class HotkeyManager(QObject):
         # on focus changes (NOT on the per-keystroke hot path); empty means the
         # gate is inactive / unknown. Off darwin it stays empty.
         self._darwin_game_pids: frozenset = frozenset()
+
+        # Windows: a stop put off until the withheld keys are up (see
+        # _on_active_window_changed); its deadline in monotonic seconds.
+        self._stop_deferred_until = None
+        self._withheld_released.connect(self._end_deferred_stop)
 
         # We hook into active window changes to start/stop the listener dynamically
         self.window_manager.active_window_changed.connect(self._on_active_window_changed)
@@ -245,9 +288,49 @@ class HotkeyManager(QObject):
                                    f"was_listening={self.is_listening} -> "
                                    f"{'START' if (capture or keep_alive) else 'STOP'}")
         if capture or keep_alive:
+            self._stop_deferred_until = None
             self._start_listener()
+        elif self._defer_stop():
+            return
         else:
+            self._stop_deferred_until = None
             self._stop_listener()
+
+    def _withheld_down(self) -> bool:
+        return any(h.withheld for h in list(self._win_held.values()))
+
+    def _defer_stop(self) -> bool:
+        """Windows: the focus left for a window the app does not capture
+        while a key whose key-down was withheld is still down. Stopping the
+        hook now would hand that key's repeats to the new window as a new
+        press (the system never saw the key-down) and its key-up with them.
+        So the hook stays on until the last such key is up (its events stay
+        withheld; every other key passes and nothing is enqueued, as
+        should_capture_input is False), at most _WIN32_STOP_DEFER_MAX_S."""
+        if sys.platform != "win32" or not self.is_listening or not self._withheld_down():
+            return False
+        now = time.monotonic()
+        if self._stop_deferred_until is None:
+            self._stop_deferred_until = now + _WIN32_STOP_DEFER_MAX_S
+            try:
+                from PySide6.QtCore import QCoreApplication, QTimer
+                if QCoreApplication.instance() is not None:
+                    QTimer.singleShot(int(_WIN32_STOP_DEFER_MAX_S * 1000) + 50,
+                                      self._end_deferred_stop)
+            except Exception:  # noqa: BLE001
+                pass
+            if _ITRACE:
+                _itrace("hk_listener", "STOP deferred: a withheld key is still down")
+        return now < self._stop_deferred_until
+
+    def _end_deferred_stop(self) -> None:
+        """GUI thread: the withheld keys are up (or the deferral ran out):
+        decide the listener again for the window that has the focus now."""
+        if self._stop_deferred_until is None:
+            return
+        if self._withheld_down() and time.monotonic() < self._stop_deferred_until:
+            return
+        self._on_active_window_changed(getattr(self.window_manager, "active_window_id", ""))
 
     def _refresh_darwin_game_pids(self) -> None:
         """Refresh the known-game-PID set used by the darwin target-PID
@@ -317,41 +400,94 @@ class HotkeyManager(QObject):
 
         vk translation is the grabber's dynamic map first (the installed grab
         set: every keymap-bound key of the focused game), then the static
-        movement table as a no-grabber fallback. A keyup is suppressed IFF its
-        keydown was (tracked in _suppressed_down): eating a release whose
-        press the OS delivered would strand async modifier state down at the
-        OS level (a stuck-down Alt turns the next Tab into Alt+Tab).
+        movement table as a no-grabber fallback.
+
+        A physical key's disposition is decided at its key-down and holds for
+        its repeats and its key-up, whatever the grabs become in between (the
+        macOS tap's pairing law, _darwin_intercept). Every key-down is
+        recorded by vk in _win_held, withheld or native; a key-down for a key
+        in that record is a repeat (see _WIN32_REPEAT_GAP_S) and inherits;
+        the key-up clears the record and follows the same disposition.
+        Deciding each repeat afresh broke both ways: a key that went down
+        natively and became withheld mid-hold (a keyset edit) had its key-up
+        eaten, leaving it down in the focused game; a key that went down
+        withheld and became native mid-hold (the focus moved to a toon on
+        passthru or to another app, chat opened) reached that window as a new
+        press (the system never saw the withheld down) and its key-up was
+        eaten, so the window kept the key down. Changed behaviour: a key held
+        across chat opening, a focus move to another window or a flip to
+        passthru keeps its disposition until it is released.
         """
         keysym = None
         do_suppress = False
+        # This event's listener: a deferred stop (see _defer_stop) may clear
+        # self.listener on the GUI thread while this runs.
+        listener = self.listener
         try:
             vk = getattr(data, "vkCode", None)
-            lookup = self.vk_keysym_lookup
-            if lookup is not None:
-                try:
-                    keysym = lookup(vk)
-                except Exception:
-                    keysym = None
-            if keysym is None:
-                keysym = _WIN32_MOVEMENT_VK.get(vk)
-            if keysym is None:
-                return True  # not a grabbable key — normal processing
             if msg in (_WM_KEYDOWN, _WM_SYSKEYDOWN):
-                sp = self.suppress_predicate
-                if sp is None or not sp(keysym):
-                    return True  # not suppressed right now — on_press enqueues it
-                # Suppressed: enqueue ourselves, honouring the same capture
-                # gate as on_press.
-                if self.window_manager.should_capture_input():
-                    try:
-                        self.key_event_queue.put(("keydown", keysym), timeout=0.05)
-                    except queue.Full:
-                        print("[HotkeyManager] queue full, dropping suppressed keydown")
+                at = self._clock()
+                held = self._win_held.get(vk)
+                repeat = (held is not None and self._win_last_down == vk
+                          and at - held.at <= _WIN32_REPEAT_GAP_S)
+                self._win_last_down = vk
+                if repeat:
+                    held.at = at
+                    if not held.withheld:
+                        return True      # a native press repeats natively
+                    keysym = held.keysym
+                    # Withheld press: its repeats are withheld too, and go
+                    # to the router as before (the hold there dedups them).
+                    if self.window_manager.should_capture_input():
+                        try:
+                            self.key_event_queue.put(("keydown", keysym), timeout=0.05)
+                        except queue.Full:
+                            print("[HotkeyManager] queue full, dropping suppressed keydown")
+                    do_suppress = True
+                elif held is None and self._win_async_down(vk):
+                    # Not in the record, yet the system already holds it down:
+                    # it went down while this hook was not running (stopped
+                    # and started again on a focus change: the foreground is
+                    # NULL for a moment while activation moves, and the
+                    # record went with the listener). Its key-down reached
+                    # the window natively, so its repeats and its key-up do
+                    # too. A withheld key-down never reached the system,
+                    # which is why the stop waits for those (_defer_stop).
+                    self._win_held[vk] = _WinHeld(False, None, at)
+                    return True
+                else:
+                    # A new press. A record still here lost its key-up; this
+                    # press replaces it.
+                    if held is not None and held.withheld:
+                        self._suppressed_down.discard(held.keysym)
+                    keysym = self._win_keysym(vk)
+                    withheld = False
+                    if keysym is not None:
+                        sp = self.suppress_predicate
+                        if sp is not None and sp(keysym) \
+                                and self.window_manager.should_capture_input():
+                            # Suppressed: enqueue ourselves, honouring the
+                            # same capture gate as on_press.
+                            try:
+                                self.key_event_queue.put(("keydown", keysym), timeout=0.05)
+                            except queue.Full:
+                                print("[HotkeyManager] queue full, dropping suppressed keydown")
+                            withheld = True
+                    self._win_held[vk] = _WinHeld(withheld, keysym, at)
+                    if not withheld:
+                        if self._stop_deferred_until is not None and held is not None \
+                                and held.withheld and not self._withheld_down():
+                            self._withheld_released.emit()   # a stale one replaced
+                        return True      # not suppressed: on_press enqueues it
                     self._suppressed_down.add(keysym)
                     do_suppress = True
             elif msg in (_WM_KEYUP, _WM_SYSKEYUP):
-                if keysym not in self._suppressed_down:
+                held = self._win_held.pop(vk, None)
+                if self._win_last_down == vk:
+                    self._win_last_down = None
+                if held is None or not held.withheld:
                     return True  # down was delivered natively; the up must be too
+                keysym = held.keysym
                 self._suppressed_down.discard(keysym)
                 # Withheld down -> withhold the up and enqueue it so a held
                 # key is never stranded down on a bg toon.
@@ -360,16 +496,48 @@ class HotkeyManager(QObject):
                 except queue.Full:
                     print("[HotkeyManager] queue full, dropping suppressed keyup")
                 do_suppress = True
+                if self._stop_deferred_until is not None and not self._withheld_down():
+                    self._withheld_released.emit()
         except Exception as e:  # noqa: BLE001
             if _ITRACE:
                 _itrace("hk_filter", f"error msg={msg} err={e}")
             return True
-        if do_suppress and self.listener is not None:
+        if do_suppress and listener is not None:
             if _ITRACE:
                 _itrace("hk_filter", f"suppress msg={msg} keysym={keysym}")
             # Raises SuppressException (NOT an error we catch) → OS-level suppress.
-            self.listener.suppress_event()
+            listener.suppress_event()
         return True
+
+    def _win_async_down(self, vk) -> bool:
+        get = self._async_key_down
+        if get is None:
+            try:
+                import ctypes
+                user32 = ctypes.WinDLL("user32")
+                user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+                user32.GetAsyncKeyState.restype = ctypes.c_short
+                get = self._async_key_down = (
+                    lambda v: bool(user32.GetAsyncKeyState(int(v)) & 0x8000))
+            except Exception:  # noqa: BLE001
+                get = self._async_key_down = (lambda v: False)
+        try:
+            return bool(vk is not None and get(vk))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _win_keysym(self, vk):
+        """The keysym a vk is grabbed under, or None: not a grabbable key."""
+        keysym = None
+        lookup = self.vk_keysym_lookup
+        if lookup is not None:
+            try:
+                keysym = lookup(vk)
+            except Exception:
+                keysym = None
+        if keysym is None:
+            keysym = _WIN32_MOVEMENT_VK.get(vk)
+        return keysym
 
     def _quartz_for_intercept(self):
         import Quartz
@@ -388,10 +556,10 @@ class HotkeyManager(QObject):
         grab state stranded keys at the OS level whenever that state flipped
         mid-hold (grabs installed/uninstalled, chat opened/closed): a
         natively-delivered keydown whose release got eaten leaves the focused
-        client holding the key forever. The repeat-inherit half closes the
-        hole win32 still has — without it, the first autorepeat after a
-        mid-hold flip re-decides suppress, enters the pairing set, and eats
-        the release of a key the client received natively."""
+        client holding the key forever. The repeat-inherit half: without it,
+        the first autorepeat after a mid-hold flip re-decides suppress,
+        enters the pairing set, and eats the release of a key the client
+        received natively. _win32_event_filter keeps the same law."""
         try:
             Q = self._quartz_for_intercept()
         except Exception:
@@ -501,6 +669,9 @@ class HotkeyManager(QObject):
         self._hotkey_down.clear()
         self._held_keys.clear()
         self._suppressed_down.clear()
+        self._win_held.clear()
+        self._win_last_down = None
+        self._stop_deferred_until = None
         # Race guard: pynput's _stop_platform reaches for self._display_record
         # which the worker thread sets early in _run(). If stop() is called
         # before that line lands (very fast app launch + close cycle), pynput

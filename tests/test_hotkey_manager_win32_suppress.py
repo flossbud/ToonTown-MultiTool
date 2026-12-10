@@ -22,12 +22,14 @@ VK_A = 0x41   # -> "a" (a grabbed movement key)
 VK_H = 0x48   # 'h' — not a movement key the grabber ever suppresses
 
 
-def _make_hk(suppress=None, should_capture=True, vk_lookup=None):
+def _make_hk(suppress=None, should_capture=True, vk_lookup=None, system_down=()):
     wm = MagicMock()
     wm.should_capture_input.return_value = should_capture
     q: queue.Queue = queue.Queue()
     hk = HotkeyManager(wm, q, suppress_predicate=suppress,
                        vk_keysym_lookup=vk_lookup)
+    # The system's async key state (GetAsyncKeyState): these vks are down.
+    hk._async_key_down = lambda vk: vk in system_down
     return hk, q, wm
 
 
@@ -110,6 +112,131 @@ class TestWin32EventFilter:
         assert hk._win32_event_filter(_WM_KEYUP, _data(VK_A)) is True
         assert q.empty()
 
+    # A physical key's disposition is decided at its key-down and holds for
+    # its repeats and its key-up (Windows autorepeat: more key-downs, no up).
+
+    def _clocked(self, suppress, vk_lookup=None):
+        hk, q, wm = _make_hk(suppress=suppress, vk_lookup=vk_lookup)
+        hk.listener = _FakeListener()
+        clock = [100.0]
+        hk._clock = lambda: clock[0]
+        return hk, q, clock
+
+    def test_a_key_down_natively_stays_native_when_it_becomes_withheld_mid_hold(self):
+        """A keyset edit binds a held, unbound key: its repeats and its key-up
+        still reach the focused game, which got the key-down, so it is not
+        left holding the key."""
+        grabbed = {}
+        hk, q, clock = self._clocked(lambda k: True, vk_lookup=grabbed.get)
+        VK_J = 0x4A
+        assert hk._win32_event_filter(_WM_KEYDOWN, _data(VK_J)) is True
+        grabbed[VK_J] = "j"                    # the edit: j is withheld now
+        for _ in range(3):
+            clock[0] += 0.05
+            assert hk._win32_event_filter(_WM_KEYDOWN, _data(VK_J)) is True
+        assert hk._win32_event_filter(_WM_KEYUP, _data(VK_J)) is True
+        assert q.empty()
+        assert hk.listener.suppressed == 0
+
+    def test_a_key_down_withheld_stays_withheld_when_the_focus_moves_mid_hold(self):
+        """The focus goes to a toon on passthru or another app: the held key's
+        repeats must not reach it (the system never saw the down, so the first
+        repeat would be a new press there) and its key-up still goes to the
+        router, not to that window."""
+        withhold = [True]
+        hk, q, clock = self._clocked(lambda k: withhold[0])
+        hk._win32_event_filter(_WM_KEYDOWN, _data(VK_A))
+        assert q.get_nowait() == ("keydown", "a")
+        withhold[0] = False                    # the focus moved
+        for _ in range(3):
+            clock[0] += 0.05
+            hk._win32_event_filter(_WM_KEYDOWN, _data(VK_A))
+            assert q.get_nowait() == ("keydown", "a")   # the router dedups it
+        hk._win32_event_filter(_WM_KEYUP, _data(VK_A))
+        assert q.get_nowait() == ("keyup", "a")
+        assert hk.listener.suppressed == 5
+        assert hk._win_held == {}
+
+    def test_a_lost_key_up_does_not_make_the_next_press_a_repeat_after_another_key(self):
+        """A withheld key's up was lost (the secure desktop, a lock, a hook
+        timeout). Another key went down since: the next press of the first
+        key is a new press, decided afresh, not a repeat of the stale one."""
+        withhold = [True]
+        hk, q, clock = self._clocked(lambda k: withhold[0])
+        hk._win32_event_filter(_WM_KEYDOWN, _data(VK_A))
+        q.get_nowait()
+        clock[0] += 0.2
+        hk._win32_event_filter(_WM_KEYDOWN, _data(VK_H))       # another key
+        hk._win32_event_filter(_WM_KEYUP, _data(VK_H))
+        withhold[0] = False
+        clock[0] += 0.2
+        assert hk._win32_event_filter(_WM_KEYDOWN, _data(VK_A)) is True   # native now
+        assert hk._win32_event_filter(_WM_KEYUP, _data(VK_A)) is True     # and its up
+        assert q.empty()
+        assert hk.listener.suppressed == 1      # the first press only
+        assert "a" not in hk._suppressed_down
+
+    def test_a_lost_key_up_does_not_make_the_next_press_a_repeat_after_a_pause(self):
+        """Same, with no other key between: a key-down later than any repeat
+        can come is a new press."""
+        withhold = [True]
+        hk, q, clock = self._clocked(lambda k: withhold[0])
+        hk._win32_event_filter(_WM_KEYDOWN, _data(VK_A))
+        q.get_nowait()
+        withhold[0] = False
+        clock[0] += 5.0
+        assert hk._win32_event_filter(_WM_KEYDOWN, _data(VK_A)) is True
+        assert hk._win32_event_filter(_WM_KEYUP, _data(VK_A)) is True
+        assert q.empty()
+        assert hk.listener.suppressed == 1
+
+    def test_a_repeat_after_the_slowest_keyboard_delay_still_inherits(self):
+        withhold = [True]
+        hk, q, clock = self._clocked(lambda k: withhold[0])
+        hk._win32_event_filter(_WM_KEYDOWN, _data(VK_A))
+        q.get_nowait()
+        withhold[0] = False
+        clock[0] += 1.0                         # the slowest delay: 1 s
+        hk._win32_event_filter(_WM_KEYDOWN, _data(VK_A))
+        assert q.get_nowait() == ("keydown", "a")
+        assert hk.listener.suppressed == 2
+
+    def test_a_repeat_while_capture_is_off_is_withheld_but_not_enqueued(self):
+        hk, q, clock = self._clocked(lambda k: True)
+        hk._win32_event_filter(_WM_KEYDOWN, _data(VK_A))
+        q.get_nowait()
+        hk.window_manager.should_capture_input.return_value = False
+        clock[0] += 0.05
+        hk._win32_event_filter(_WM_KEYDOWN, _data(VK_A))
+        assert q.empty()
+        assert hk.listener.suppressed == 2
+        hk._win32_event_filter(_WM_KEYUP, _data(VK_A))
+        assert q.get_nowait() == ("keyup", "a")
+
+    def test_a_key_the_system_already_holds_went_down_natively_while_the_hook_was_off(self):
+        """The listener was stopped and started on a focus change (the record
+        went with it) while a key was held natively: the system still holds
+        it down, so its next key-down is a repeat of a native press. It stays
+        native, and so does its key-up, though it is now withheld."""
+        hk, q, wm = _make_hk(suppress=lambda k: True, system_down={VK_A})
+        hk.listener = _FakeListener()
+        assert hk._win32_event_filter(_WM_KEYDOWN, _data(VK_A)) is True
+        assert hk._win32_event_filter(_WM_KEYUP, _data(VK_A)) is True
+        assert q.empty()
+        assert hk.listener.suppressed == 0
+
+    def test_the_system_state_is_not_read_for_a_key_in_the_record(self):
+        """A withheld key-down never reached the system: its repeats follow
+        the record, whatever the system says."""
+        hk, q, wm = _make_hk(suppress=lambda k: True)
+        hk.listener = _FakeListener()
+        hk._win32_event_filter(_WM_KEYDOWN, _data(VK_A))
+        q.get_nowait()
+        hk._async_key_down = lambda vk: True
+        hk._win32_event_filter(_WM_KEYDOWN, _data(VK_A))
+        assert q.get_nowait() == ("keydown", "a")
+        assert hk.listener.suppressed == 2
+
     def test_suppressed_keydown_without_capture_neither_enqueues_nor_suppresses(self):
         # No game focused: pass the key natively, do not steal it.
         hk, q, _ = _make_hk(suppress=lambda k: True, should_capture=False)
@@ -132,6 +259,81 @@ class TestWin32EventFilter:
         hk._win32_event_filter(_WM_KEYDOWN, _data(VK_A))     # 0x41 -> "a"
         hk._win32_event_filter(_WM_KEYDOWN, _data(0x26))     # VK_UP -> "Up"
         assert seen == ["a", "Up"]
+
+
+class _StoppableListener(_FakeListener):
+    def __init__(self):
+        super().__init__()
+        self.stopped = False
+
+    def stop(self):
+        self.stopped = True
+
+    def join(self, timeout=None):
+        pass
+
+    def is_alive(self):
+        return False
+
+
+class TestListenerOutlivesTheFocusWhileAWithheldKeyIsDown:
+    """The focus leaves for a window the app does not capture while a key
+    whose key-down was withheld is still down: the hook stays on until that
+    key is up, so the other window gets neither its repeats (a new press
+    there: the system never saw the key-down) nor its key-up."""
+
+    def _hk(self, monkeypatch, withhold=True):
+        monkeypatch.setattr("services.hotkey_manager.sys.platform", "win32")
+        hk, q, wm = _make_hk(suppress=lambda k: withhold)
+        hk.listener = _StoppableListener()
+        hk.is_listening = True
+        wm.has_game_windows.return_value = True
+        wm.active_window_id = "other-app"
+        return hk, q, wm
+
+    def test_the_hook_stays_on_until_the_withheld_key_is_up(self, monkeypatch):
+        hk, q, wm = self._hk(monkeypatch)
+        hk._win32_event_filter(_WM_KEYDOWN, _data(VK_A))
+        listener = hk.listener
+        wm.should_capture_input.return_value = False        # the focus left
+        hk._on_active_window_changed("other-app")
+        assert hk.is_listening and not listener.stopped
+        hk._win32_event_filter(_WM_KEYDOWN, _data(VK_A))    # a repeat: still withheld
+        assert listener.suppressed == 2
+        hk._win32_event_filter(_WM_KEYUP, _data(VK_A))
+        assert listener.suppressed == 3
+        hk._end_deferred_stop()                             # what the signal runs
+        assert not hk.is_listening and listener.stopped
+
+    def test_with_no_withheld_key_down_the_hook_stops_at_once(self, monkeypatch):
+        hk, q, wm = self._hk(monkeypatch, withhold=False)
+        hk._win32_event_filter(_WM_KEYDOWN, _data(VK_A))    # native
+        listener = hk.listener
+        wm.should_capture_input.return_value = False
+        hk._on_active_window_changed("other-app")
+        assert not hk.is_listening and listener.stopped
+
+    def test_a_lost_key_up_ends_the_deferral_after_its_cap(self, monkeypatch):
+        hk, q, wm = self._hk(monkeypatch)
+        hk._win32_event_filter(_WM_KEYDOWN, _data(VK_A))
+        listener = hk.listener
+        wm.should_capture_input.return_value = False
+        clock = [1000.0]
+        monkeypatch.setattr("services.hotkey_manager.time.monotonic", lambda: clock[0])
+        hk._on_active_window_changed("other-app")
+        assert hk.is_listening
+        clock[0] += 31.0                                    # the key-up never came
+        hk._end_deferred_stop()
+        assert not hk.is_listening and listener.stopped
+
+    def test_the_focus_coming_back_ends_the_deferral(self, monkeypatch):
+        hk, q, wm = self._hk(monkeypatch)
+        hk._win32_event_filter(_WM_KEYDOWN, _data(VK_A))
+        wm.should_capture_input.return_value = False
+        hk._on_active_window_changed("other-app")
+        wm.should_capture_input.return_value = True
+        hk._on_active_window_changed("game")
+        assert hk.is_listening and hk._stop_deferred_until is None
 
 
 class TestDynamicVkLookup:

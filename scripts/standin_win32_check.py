@@ -29,11 +29,25 @@ Cases (--only takes the letters):
   T  typing into chat: focused only (the default), then all toons
   A  Keep-Alive's key (one keep-alive cycle, as the keep-alive thread runs it)
   S  a Click Sync click on the stand-in's GUI button
+  H  a key held while its disposition would change (Windows hook): a keyset
+     edit binds a key held natively; the focus goes to a stand-in on
+     passthru, then to a plain window of the check, while a withheld key is
+     held. The key must keep the disposition of its key-down: no press
+     reaches the window that gains the focus and nothing stays down
   R  Arrange (the real Win32 arranger, every move and read-back timed): on
      with two windows, a third opening while it is on, Arrange now after a
      hand move with the window's thread running and then busy (STALL), and
      a hand move after that must float and stay. Last: it moves the windows
 A failing case is a finding: the result file has the log lines for it.
+
+Notes:
+- The app's Windows hook decides a key's disposition (withheld and routed,
+  or native) at its key-down; the key's repeats and its key-up keep it. So a
+  key held across chat opening, a focus move to another window or a flip to
+  passthru keeps its disposition until it is released (case H).
+- X11, a known engine-side effect (not a case here): the app's keyboard
+  grab gives the focused game a FocusOut, so its engine drops the keys it
+  holds when routing arms and reads "not foreground" while the grab lasts.
 
 Timing: for held keys, key-to-first-movement and release-to-stop in each
 window, split into the app's part (SendInput -> the app's PostMessage) and
@@ -223,6 +237,10 @@ def role_app() -> int:
                     wid, name = rest.split()
                     session.set_keyset(wid, wasd_id if name == "WASD" else default_id)
                     print("DONE KEYSET", flush=True)
+                elif cmd == "PASSTHRU":
+                    wid, on = rest.split()
+                    session.set_passthru(wid, on == "1")
+                    print("DONE PASSTHRU", flush=True)
                 elif cmd == "CLICKSYNC":
                     wid, on = rest.split()
                     session.set_click_sync(wid, on == "1")
@@ -398,7 +416,13 @@ class Input:
         u.GetForegroundWindow.restype = wt.HWND
         u.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
         u.GetSystemMetrics.restype = ctypes.c_int
+        u.GetAsyncKeyState.argtypes = [ctypes.c_int]
+        u.GetAsyncKeyState.restype = ctypes.c_short
         self.u = u
+
+    def os_down(self, name: str) -> bool:
+        """Whether the system holds the key down (its async key state)."""
+        return bool(self.u.GetAsyncKeyState(KEYS[name][0]) & 0x8000)
 
     def key(self, name: str, up: bool) -> float:
         vk, scan, ext = KEYS[name]
@@ -566,6 +590,93 @@ def short(recs, kinds=("down", "up", "input", "speeds", "air", "fg", "osfg", "ch
         if r["k"] in kinds:
             keep.append({k: v for k, v in r.items() if k not in ("lp", "via")})
     return keep[:60]
+
+
+class PlainWindow:
+    """A small window of the check itself, not a game: it records every key
+    message it is sent (time, message, vk, lParam)."""
+
+    TITLE = "stand-in check: plain window"
+    KEYMSG = {0x0100: "WM_KEYDOWN", 0x0101: "WM_KEYUP", 0x0102: "WM_CHAR",
+              0x0104: "WM_SYSKEYDOWN", 0x0105: "WM_SYSKEYUP"}
+
+    def __init__(self, x: int, y: int, w: int = 420, h: int = 180):
+        self.msgs: list = []
+        self.hwnd = 0
+        ready = threading.Event()
+        self.thread = threading.Thread(target=self._run, args=(x, y, w, h, ready),
+                                       daemon=True)
+        self.thread.start()
+        ready.wait(5)
+
+    def _run(self, x, y, w, h, ready):
+        import ctypes
+        from ctypes import wintypes as wt
+        u = ctypes.WinDLL("user32", use_last_error=True)
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        LRESULT = ctypes.c_ssize_t
+        WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)
+        u.DefWindowProcW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+        u.DefWindowProcW.restype = LRESULT
+        u.CreateWindowExW.argtypes = [wt.DWORD, wt.LPCWSTR, wt.LPCWSTR, wt.DWORD, ctypes.c_int,
+                                      ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.HWND,
+                                      wt.HMENU, wt.HINSTANCE, wt.LPVOID]
+        u.CreateWindowExW.restype = wt.HWND
+        u.LoadCursorW.argtypes = [wt.HINSTANCE, ctypes.c_void_p]
+        u.LoadCursorW.restype = wt.HANDLE
+        k.GetModuleHandleW.restype = wt.HMODULE
+
+        def proc(hwnd, msg, wp, lp):
+            name = self.KEYMSG.get(msg)
+            if name is not None:
+                self.msgs.append({"t": now(), "m": name, "vk": int(wp),
+                                  "lp": int(lp or 0) & 0xFFFFFFFF})
+            if msg == 0x0010:                      # WM_CLOSE
+                u.DestroyWindow(hwnd)
+                return 0
+            if msg == 0x0002:                      # WM_DESTROY
+                u.PostQuitMessage(0)
+                return 0
+            return u.DefWindowProcW(hwnd, msg, wp, lp)
+
+        self._proc = WNDPROC(proc)
+
+        class WNDCLASSW(ctypes.Structure):
+            _fields_ = [("style", wt.UINT), ("lpfnWndProc", WNDPROC), ("cbClsExtra", ctypes.c_int),
+                        ("cbWndExtra", ctypes.c_int), ("hInstance", wt.HINSTANCE),
+                        ("hIcon", wt.HICON), ("hCursor", wt.HANDLE), ("hbrBackground", wt.HBRUSH),
+                        ("lpszMenuName", wt.LPCWSTR), ("lpszClassName", wt.LPCWSTR)]
+
+        inst = k.GetModuleHandleW(None)
+        wc = WNDCLASSW()
+        wc.lpfnWndProc = self._proc
+        wc.hInstance = inst
+        wc.hCursor = u.LoadCursorW(None, 32512)
+        wc.hbrBackground = 6                       # COLOR_WINDOW + 1
+        wc.lpszClassName = "TtmtStandinCheckPlain"
+        u.RegisterClassW(ctypes.byref(wc))
+        hwnd = u.CreateWindowExW(0, wc.lpszClassName, self.TITLE, 0x00CF0000 | 0x10000000,
+                                 x, y, w, h, None, None, inst, None)
+        self.hwnd = int(hwnd or 0)
+        self._u = u
+        ready.set()
+        msg = wt.MSG()
+        while u.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            u.TranslateMessage(ctypes.byref(msg))
+            u.DispatchMessageW(ctypes.byref(msg))
+
+    def since(self, t0) -> list:
+        return [m for m in list(self.msgs) if m["t"] >= t0]
+
+    def close(self):
+        if self.hwnd:
+            self._u.PostMessageW(self.hwnd, 0x0010, 0, 0)
+            self.thread.join(3)
+
+
+def bit30(lp) -> int:
+    """lParam bit 30 of a key message: 1 = the key was already down."""
+    return (int(lp) >> 30) & 1
 
 
 # ── the cases ──────────────────────────────────────────────────────────────
@@ -861,6 +972,133 @@ class Run:
                  f"{[(r['m'], r['vk'], r['ext'], r.get('src')) for r in key_msgs(recs)]}", short(recs))
 
     # S: click sync
+    # ── H: a key keeps the disposition of its key-down ──────────────────
+
+    def _focus_title(self, hwnd: int) -> bool:
+        left, top, _, _ = self.inp.rect(hwnd)
+        self.inp.click(left + 90, top + 12)
+        time.sleep(0.3)
+        return self.inp.foreground() == hwnd
+
+    def _repeats(self, name: str, n: int = 6):
+        for _ in range(n):
+            self.inp.key(name, False)
+            time.sleep(0.033)
+
+    def hook_case(self, a: Standin, b: Standin):
+        c, inp, app = self.c, self.inp, self.app
+        plain = PlainWindow(330, 520)
+        try:
+            self._hook_keyset_edit(a, b)
+            self._hook_keyset_edit(a, b, plain)
+            self._hook_focus_moves(a, b, plain)
+        finally:
+            # A key the system still holds would follow the next case.
+            if plain.hwnd and self._focus_title(plain.hwnd):
+                for name in ("Up", "j"):
+                    if inp.os_down(name):
+                        inp.tap(name, 30)
+                        c.info("[H] a key the system still held was released in the plain "
+                               "window", name)
+            plain.close()
+            app.ask(f"PASSTHRU {b.hwnd} 0", "DONE PASSTHRU")
+            self.focus(a)
+
+    def _hook_keyset_edit(self, a: Standin, b: Standin, plain=None):
+        """j is no keyset's key: it goes down natively to the focused game.
+        A keyset edit binds it while it is held; its repeats and its key-up
+        must still reach the focused game natively. With ``plain``, the focus
+        first goes to the plain window and back while j is held: the app's
+        hook stops and starts again, and loses its own record of j."""
+        c, inp, app = self.c, self.inp, self.app
+        how = " (after the focus went to a plain window and back)" if plain else ""
+        if not c.ok(f"[H] stand-in 1 has the foreground{how}", self.focus(a)):
+            return
+        t0 = inp.key("j", False)
+        time.sleep(0.3)
+        if plain is not None:
+            away = self._focus_title(plain.hwnd)
+            time.sleep(0.3)
+            back = self._focus_title(a.hwnd)
+            time.sleep(0.4)
+            if not c.ok("[H] the focus went to the plain window and back with j held",
+                        away and back, f"foreground {inp.foreground()}"):
+                inp.key("j", True)
+                return
+        app.ask("BIND Default jump j", "DONE BIND")
+        time.sleep(0.5)
+        t_edit = now()
+        self._repeats("j")
+        t1 = inp.key("j", True)
+        self.settle(0.7)
+        ra, rb = a.records(t0 - 1, t1 + 600), b.records(t0 - 1, t1 + 600)
+        msgs = [(r["m"], r.get("src"), bit30(r.get("lp", 0)), round(r["t"] - t0))
+                for r in key_msgs(ra, 0x4A)]
+        ups = [r for r in key_msgs(ra, 0x4A) if r["m"] == "WM_KEYUP" and r["t"] >= t1 - 1]
+        down_left = inp.os_down("j")
+        c.ok(f"[H] a key held natively, bound by a keyset edit mid-hold{how}: its key-up still "
+             "reaches the focused game and nothing stays down",
+             bool(ups) and count(ra, "up", "j") >= 1 and not down_left,
+             f"focused window's j messages (message, source, bit 30, ms) {msgs}; engine downs "
+             f"{count(ra, 'down', 'j')} ups {count(ra, 'up', 'j')}; system holds j: {down_left}")
+        c.info(f"[H] what the router did with that key after the edit{how} (each toon's engine)",
+               f"focused {buttons(a.records(t_edit, t1 + 600))}, background "
+               f"{buttons(b.records(t_edit, t1 + 600))}; jumps focused "
+               f"{jumped(a.records(t_edit, t1 + 600))} background {jumped(rb)}")
+        app.ask("BIND Default jump Control_L", "DONE BIND")
+        time.sleep(0.5)
+
+    def _hook_focus_moves(self, a: Standin, b: Standin, plain: PlainWindow):
+        """Up goes down withheld (stand-in 1 on Default has the focus); the
+        focus then goes to a window where Up would be native. That window
+        gets no press: no repeat, no key-up, nothing left down."""
+        c, inp, app = self.c, self.inp, self.app
+        app.ask(f"PASSTHRU {b.hwnd} 1", "DONE PASSTHRU")
+        self.settle(0.6)
+        for label, target in (("a stand-in on passthru", b), ("a plain window", plain)):
+            if not self.focus(a):
+                c.ok(f"[H] ({label}) stand-in 1 has the foreground", False)
+                continue
+            t0 = inp.key("Up", False)
+            time.sleep(0.4)
+            if not c.ok(f"[H] ({label}) the focus moved there with Up held",
+                        self._focus_title(target.hwnd), f"foreground {inp.foreground()}"):
+                inp.key("Up", True)
+                continue
+            t_rep = now()
+            self._repeats("Up")
+            t1 = inp.key("Up", True)
+            self.settle(0.8)
+            down_left = inp.os_down("Up")
+            if isinstance(target, PlainWindow):
+                got = [(m["m"], m["vk"], bit30(m["lp"]), round(m["t"] - t_rep))
+                       for m in target.since(t_rep) if m["vk"] in (0x26, 0)]
+                pressed = any(m[0] == "WM_KEYDOWN" for m in got)
+                ok = not got and not down_left
+                detail = f"its key messages for Up (message, vk, bit 30, ms) {got}"
+            else:
+                rt = target.records(t_rep - 1, t1 + 700)
+                got = [(r["m"], r.get("src"), bit30(r.get("lp", 0)), round(r["t"] - t_rep))
+                       for r in key_msgs(rt, VK_UP)]
+                pressed = count(rt, "down", "arrow_up") > 0
+                ok = not pressed and not got and "arrow_up" not in held_now(target) \
+                    and walked(target, t_rep, t1 + 700) < 0.5 and not down_left
+                detail = (f"its Up messages (message, source, bit 30, ms) {got}; engine "
+                          f"{buttons(rt)}; walked {walked(target, t_rep, t1 + 700)}; "
+                          f"still held {held_now(target)}")
+            first = next((g for g in got if g[0] == "WM_KEYDOWN"), None)
+            c.ok(f"[H] Up went down withheld, the focus moved to {label}: no press there and "
+                 f"nothing stays down", ok,
+                 f"{detail}; it took a press: {pressed}; system holds Up: {down_left}")
+            if first is not None:
+                c.info(f"[H] ({label}) bit 30 of the first Up key-down that reached it",
+                       f"{first[2]} ({'already down' if first[2] else 'a new press'})")
+            ra = a.records(t0 - 1, t1 + 700)
+            c.ok(f"[H] ({label}) the window that lost the focus ends with nothing held",
+                 "arrow_up" not in held_now(a), f"engine {buttons(ra)}, held {held_now(a)}")
+        app.ask(f"PASSTHRU {b.hwnd} 0", "DONE PASSTHRU")
+        self.settle(0.6)
+
     # ── R: arrange ─────────────────────────────────────────────────────
 
     def _arr_wait(self, pred, limit=6.0) -> dict:
@@ -1083,7 +1321,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", default=None, help="result file (default: beside the logs)")
-    ap.add_argument("--only", default="FBKMCTASR", help="the cases to run, by letter")
+    ap.add_argument("--only", default="FBKMCTASHR", help="the cases to run, by letter")
     ap.add_argument("--fps", type=int, default=60, help="the stand-ins' frame rate")
     ap.add_argument("--display", default=None, help="the stand-ins' Panda3D load-display")
     ap.add_argument("--role", default=None, help=argparse.SUPPRESS)
@@ -1173,6 +1411,9 @@ def main() -> int:
         if "S" in args.only:
             c.log("== S: click sync")
             run.click_sync_case(a, b)
+        if "H" in args.only:
+            c.log("== H: a key keeps the disposition of its key-down")
+            run.hook_case(a, b)
         if "R" in args.only:
             c.log("== R: arrange (last: it moves the windows)")
             run.arrange_case(a, b, sds)
