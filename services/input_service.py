@@ -113,6 +113,9 @@ class InputService(QObject):
     window_ids_updated = Signal(list)
     chat_state_changed = Signal(bool)  # True = chat active, False = chat inactive
     uipi_blocked_movement_detected = Signal(object)  # details dict for the elevation modal
+    # KeymapManager calls its listeners on whichever thread edited the keymaps;
+    # this carries the change to this object's thread (see _start_key_grabber).
+    _keymaps_changed = Signal()
 
     BACKSPACE_REPEAT_DELAY    = 0.4
     BACKSPACE_REPEAT_INTERVAL = 0.05
@@ -436,6 +439,15 @@ class InputService(QObject):
             )
         except Exception as e:  # noqa: BLE001
             print(f"[InputService] window_ids_updated connect failed: {e}")
+        # ... and to the keymaps: the keys withheld from the focused window are
+        # every key bound in its game's sets, and the focused toon's keyset
+        # decides whether any are withheld at all.
+        if self.keymap_manager is not None:
+            try:
+                self._keymaps_changed.connect(self._on_keymaps_changed_for_grabber)
+                self.keymap_manager.on_change(self._keymaps_changed.emit)
+            except Exception as e:  # noqa: BLE001
+                print(f"[InputService] keymap on_change connect failed: {e}")
         try:
             seed = self.window_manager.get_active_window()
         except Exception:
@@ -528,6 +540,35 @@ class InputService(QObject):
         moved. So the same decision is made again whenever the list changes,
         and applied only when its answer changed (no grab churn, and none of
         a focus change's side effects: the focus did not move)."""
+        self._redecide("listed while focused")
+
+    def _on_keymaps_changed_for_grabber(self) -> None:
+        """A keyset was edited, added, removed, hidden or moved (the game's
+        own controls imported at start-up land here too). The router
+        classifies every key by the keymaps as they are now, so the keys
+        withheld from the focused window must follow at once: a key no set
+        binds any more would stay withheld while the router already treats
+        it as unbound (sent to the other windows only, so the focused toon
+        never gets it), and a newly bound key would be routed to every toon
+        and reach the focused window natively as well."""
+        self._redecide("keysets changed")
+
+    def _redecide(self, cause: str) -> None:
+        """Decide the focused window's routing again from its inputs as they
+        are now; applied only when the answer changed.
+
+        _routing_decision is the one function of those inputs, and every
+        change of one comes back to it:
+          the focused window        a focus change (with side effects of its
+                                    own: _on_active_window_changed_for_grabber)
+          the listed game windows   window_ids_updated
+          the keymaps               keymap_manager.on_change
+          each toon's keyset and    the session calls recheck_focused when
+          passthru                  either changes
+          strict separation, the    release held keys, then re-seed
+          suspension
+          an open chat              its capture resync re-seeds
+        A new input of the decision needs its change wired here as well."""
         if self._key_grabber is None:
             return
         try:
@@ -537,7 +578,7 @@ class InputService(QObject):
         decision = self._routing_decision(window_id)
         if self._routing is not None and decision.same_as(self._routing):
             return
-        self._apply_routing(decision, "listed while focused")
+        self._apply_routing(decision, cause)
 
     def _routing_decision(self, window_id: str) -> "_Routing":
         """The one place that decides the key grabs for the focused window.
@@ -710,10 +751,11 @@ class InputService(QObject):
 
     def recheck_focused(self) -> None:
         """Decide the focused window's grabs again (a toon went on or off
-        passthru): applied only when the answer changed, with none of a
-        focus change's side effects, as on a window-list change."""
+        passthru, or onto another keyset): applied only when the answer
+        changed, with none of a focus change's side effects, as on a
+        window-list change."""
         try:
-            self._on_window_ids_changed_for_grabber()
+            self._redecide("toon changed")
         except Exception as e:  # noqa: BLE001
             print(f"[InputService] routing recheck failed: {e}")
 

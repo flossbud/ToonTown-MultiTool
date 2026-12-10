@@ -41,6 +41,7 @@ class FakeGrabber:
 
     def __init__(self):
         self.calls: list = []
+        self.route_keys = None          # the keys withheld by the last install
         self._changed = None
 
     def prepare(self, **kwargs):
@@ -50,6 +51,7 @@ class FakeGrabber:
     def install_grabs(self, canonical_set, passthrough_keysyms=None,
                       route_all=False, route_keys=None):
         self.calls.append(("install", canonical_set, bool(route_all)))
+        self.route_keys = frozenset(route_keys or ())
         if self._changed:
             self._changed(canonical_set)
 
@@ -259,3 +261,51 @@ def test_routing_says_when_it_turns_on_and_off_and_why(rig, capsys):
     assert f"[Input] strict routing on: TTR window {GAME} focused" in out
     rig.wm.window_ids_updated.emit(rig.wm.get_window_ids())
     assert "strict routing" not in capsys.readouterr().out   # no change, no line
+
+
+# ── every input of the decision, not only the focus and the list ────────────
+#
+# The keys withheld from the focused game window are part of the routing
+# decision (_routing_decision: every key bound in any of that game's sets).
+# The router classifies each key by the keymaps as they are NOW, so a
+# decision that is not made again when a keyset changes leaves the two out of
+# step: a key no set binds any more is still withheld from the focused window
+# while the router already treats it as unbound (and sends it to the other
+# windows only); a newly bound key is routed to every toon AND reaches the
+# focused window natively.
+
+KEYSET_EDIT = [
+    ("jump", "Control_L", {"Control_L", "Control_R"}, set()),     # now bound
+    ("jump", "space", set(), {"Control_L", "Control_R"}),         # no longer bound
+]
+
+
+@pytest.mark.parametrize("action,key,now_in,now_out", KEYSET_EDIT)
+def test_a_keyset_edit_while_a_game_has_the_focus_changes_the_keys_it_withholds(
+        rig, action, key, now_in, now_out):
+    km = rig.svc.keymap_manager
+    if not now_in:                       # start from Ctrl bound
+        km.update_set_key("ttr", 0, "jump", "Control_L")
+    rig.show(GAME)
+    rig.wm.assign_windows()
+    rig.focus(GAME)
+    assert _armed(rig)
+    before = rig.grabber.route_keys
+    assert before == km.get_keys_for_game("ttr")
+    km.update_set_key("ttr", 0, action, key)         # the game keeps the focus
+    assert _armed(rig)
+    assert rig.grabber.route_keys == km.get_keys_for_game("ttr"), (
+        "the grabber still withholds the keys of the keysets as they were")
+    assert now_in <= rig.grabber.route_keys
+    assert not (now_out & rig.grabber.route_keys)
+
+
+def test_a_keyset_edit_that_changes_nothing_withheld_touches_nothing(rig):
+    km = rig.svc.keymap_manager
+    rig.show(GAME)
+    rig.wm.assign_windows()
+    rig.focus(GAME)
+    calls = list(rig.grabber.calls)
+    km.update_set_name("ttr", 0, "Mine")              # a name: no key changes
+    assert rig.grabber.calls == calls
+

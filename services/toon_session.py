@@ -931,6 +931,12 @@ class ToonSession(QObject):
             keep_alive[slot] = toon.keep_alive
             rapid_fire[slot] = toon.rapid_fire and toon.keep_alive
             instant[slot] = instant_on and toon.instant_action and toon.game == GAME_TTR
+        # What the router reads of the toons to decide the focused window's
+        # grabs (InputService._routing_decision): passthru, and the keyset of
+        # the toon in each slot.
+        routing_inputs = (tuple(passthru), tuple(assignments))
+        routing_changed = routing_inputs != (tuple(self._slot_passthru),
+                                             tuple(self._slot_assignments))
         self._slot_enabled = enabled
         self._slot_chat = chat
         self._slot_assignments = assignments
@@ -941,9 +947,11 @@ class ToonSession(QObject):
             self._slot_passthru = passthru
             if self._activated:
                 self._stamp(self._passthru_stamp())
-            # The focused window's grabs depend on it: decide them again now,
+        if routing_changed:
+            # The focused window's grabs depend on them: decide them again now,
             # not at the next focus change (a remembered passthru comes back
-            # with the toon's name, after its window has the focus).
+            # with the toon's name, after its window has the focus; a keyset
+            # chosen from a strip leaves the focus on the game).
             recheck = getattr(self._input_service, "recheck_focused", None)
             if recheck is not None:
                 recheck()
