@@ -3,7 +3,7 @@ in the focused and a background window, keysets, and the focus moving while
 a key is held. The X11 counterpart of scripts/standin_win32_check.py; the
 case letters mean the same there.
 
-    python scripts/standin_x11_check.py --xvfb [--out FILE] [--only FBKC]
+    python scripts/standin_x11_check.py --xvfb [--out FILE] [--only FBKCG]
         [--order-moves 10] [--fps 60] [--trace]
 
 It starts its own Xvfb (on a free display from :141 up, never :0 or the
@@ -42,6 +42,22 @@ C  the focus moves while Up is held (title-bar clicks, as a player does):
      with the focus.
    The expectations are the Windows check's. Where X11 differs, the case
    fails and the failure is a finding to report, not to fix here.
+G  the app's own keyboard grab (X11 only; while a game window has the focus
+   the app holds the keyboard, and taking it gives the focused window a
+   FocusOut with mode Grab, at which stock Panda3D drops the keys it holds):
+   - chat closes while Up is held (the app took the keyboard back): the
+     focused toon keeps walking to the release;
+   - Enter sends the chat and Up goes down 20 ms later: both toons walk
+     about 16 without stopping;
+   - Up goes down 20 ms after a click from a plain window into a game: both
+     toons walk from the press to the release without stopping;
+   - Up goes down with the click (inside the time from the game's FocusIn
+     to the app's grab): the same;
+   - another client holds the keyboard when the focus reaches a game (the
+     app's grab is refused): once it lets go, the app takes the keyboard
+     within 3 s without a focus change; with the focused toon on WASD, w
+     then walks it and not the background toon, Up the background toon
+     and not it.
 
 The stand-ins log what their engine did (see scripts/standin_game/game.py),
 and on X11 an "xev" record for each focus change and each key the server
@@ -267,6 +283,28 @@ class XInput:
             self.d.sync()
         return t
 
+    def click_with_key(self, x: int, y: int, name: str) -> tuple:
+        """A click whose key goes down right after the button (and stays
+        down). (button press time, key down time)."""
+        X = self.X
+        kc = self._kc(name)
+        with self.lock:
+            self.xtest.fake_input(self.d, X.MotionNotify, x=x, y=y)
+            self.d.sync()
+        time.sleep(0.03)
+        with self.lock:
+            t = now()
+            self.xtest.fake_input(self.d, X.ButtonPress, 1)
+            self.d.sync()
+            tk = now()
+            self.xtest.fake_input(self.d, X.KeyPress, kc)
+            self.d.sync()
+        time.sleep(0.05)
+        with self.lock:
+            self.xtest.fake_input(self.d, X.ButtonRelease, 1)
+            self.d.sync()
+        return t, tk
+
     def origin(self, wid: int) -> tuple:
         """The client area's left, top, width, height on the screen."""
         with self.lock:
@@ -390,6 +428,38 @@ class PlainWindow:
             pass
 
 
+class OtherClient:
+    """Another client on the display that takes the whole keyboard and lets
+    it go, as an open menu or a screenshot tool does."""
+
+    STATUS = {0: "GrabSuccess", 1: "AlreadyGrabbed", 2: "GrabInvalidTime",
+              3: "GrabNotViewable", 4: "GrabFrozen"}
+
+    def __init__(self, display_name: str):
+        from Xlib import X, display
+        self.X = X
+        self.d = display.Display(display_name)
+        self.root = self.d.screen().root
+
+    def grab(self) -> str:
+        X = self.X
+        st = self.root.grab_keyboard(False, X.GrabModeAsync, X.GrabModeAsync, X.CurrentTime)
+        self.d.sync()
+        return self.STATUS.get(st, str(st))
+
+    def release(self) -> float:
+        t = now()
+        self.d.ungrab_keyboard(self.X.CurrentTime)
+        self.d.sync()
+        return t
+
+    def close(self):
+        try:
+            self.d.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def xkeys(recs, ks=None, e=None) -> list:
     """Keys the server delivered to the window natively (the xev records)."""
     return [r for r in recs if r["k"] == "xev" and r["e"] in ("KeyPress", "KeyRelease")
@@ -399,6 +469,23 @@ def xkeys(recs, ks=None, e=None) -> list:
 def xfocus(recs) -> list:
     return [(r["e"], r["mode"], r["detail"]) for r in recs
             if r["k"] == "xev" and r["e"] in ("FocusIn", "FocusOut")]
+
+
+def timeline(sd: Standin, t0, t1) -> str:
+    """What a stand-in's engine and window saw from t0 to t1, in ms after t0:
+    focus events with their mode, forward on/off, native Up."""
+    out = []
+    for r in sd.records(t0 - 1, t1):
+        if r["k"] == "xev" and r["e"] in ("FocusIn", "FocusOut"):
+            out.append(f"{round(r['t'] - t0)} {r['e']}({r['mode']})")
+        elif r["k"] == "input" and r["name"] == "forward":
+            out.append(f"{round(r['t'] - t0)} forward {'on' if r['on'] else 'off'}")
+        elif r["k"] == "fg" and not r["on"] and r.get("held"):
+            out.append(f"{round(r['t'] - t0)} engine dropped {r['held']}")
+    native = [r for r in xkeys(sd.records(t0 - 1, t1), "Up", "KeyPress")]
+    if native:
+        out.append(f"native Up presses {len(native)} from {round(native[0]['t'] - t0)}")
+    return "; ".join(out)
 
 
 class Run:
@@ -822,6 +909,195 @@ class Run:
              "saw no window with the focus",
              not drained and not nobody, f"drained moves {drained}; app lines {nobody[:4]}")
 
+    # G: the app's own keyboard grab (X11 only)
+    @staticmethod
+    def _sent(sends, sd: Standin, t0, ks="Up") -> list:
+        return [(s[2], round(s[0] - t0)) for s in sends
+                if s[1] == sd.hwnd and s[3] == ks and s[0] >= t0 - 1]
+
+    @staticmethod
+    def _offs(sd: Standin, t0, t1) -> list:
+        """Times the walker's forward went off between t0 and t1."""
+        return [r["t"] for r in sd.records(t0, t1)
+                if r["k"] == "input" and r["name"] == "forward" and r["on"] is False]
+
+    @staticmethod
+    def _ends_stopped(sd: Standin, t0, t1) -> bool:
+        sp = speeds(sd.records(t0, t1))
+        return (not sp or sp[-1] == 0.0) and "arrow_up" not in held_now(sd)
+
+    def _type_chat(self, word: str) -> float:
+        """Enter opens the focused game's chat line; word is typed into it."""
+        t = self.x.tap("Return")[0]
+        time.sleep(0.3)
+        for ch in word:
+            self.x.tap(ch, 50)
+            time.sleep(0.12)
+        time.sleep(0.2)
+        return t
+
+    def grab_cases(self, a: Standin, b: Standin):
+        c, x, app = self.c, self.x, self.app
+        # 1. chat closes while Up is held: the app takes the keyboard back
+        if c.ok("[G] (chat closes, Up held) stand-in 1 has the focus", self.focus(a)):
+            t_open = self._type_chat("hi")
+            t0 = x.key("Up", False)
+            time.sleep(0.6)
+            t_close = x.tap("Return")[0]
+            time.sleep(1.0)
+            t1 = x.key("Up", True)
+            self.settle(0.8)
+            sends = app.sends()
+            chat = [(r["state"], r["text"]) for r in a.records(t_open - 1, t1 + 700)
+                    if r["k"] == "chat"]
+            offs = self._offs(a, t_close, t1 - 5)
+            c.ok("[G] (chat closes, Up held) the focused toon walks with the chat line open "
+                 "and keeps walking from the chat's close to the release",
+                 chat == [("open", ""), ("sent", "hi")] and walked(a, t0, t_close) > 5
+                 and not offs and walked(a, t_close + 300, t1) > 8
+                 and self._ends_stopped(a, t0, t1 + 700),
+                 f"chat {chat}; walked {walked(a, t0, t_close)} with the line open, "
+                 f"{walked(a, t_close + 300, t1)} from 300 ms after the close to the release; "
+                 f"from the Up press (the close at {round(t_close - t0)}, the release at "
+                 f"{round(t1 - t0)}): {timeline(a, t0, t1 + 700)}; app sends to it "
+                 f"{self._sent(sends, a, t0)}")
+            c.info("[G] (chat closes, Up held) the background toon",
+                   f"walked {walked(b, t0, t_close)} with the line open, "
+                   f"{walked(b, t_close, t1)} after the close; {timeline(b, t0, t1 + 700)}; "
+                   f"app sends {self._sent(sends, b, t0)}")
+        # 2. Enter sends the chat and Up goes down 20 ms later
+        if c.ok("[G] (walk right after chat) stand-in 1 has the focus", self.focus(a)):
+            self._type_chat("yo")
+            t_close = x.tap("Return")[1]
+            time.sleep(0.02)
+            t0 = x.key("Up", False)
+            time.sleep(1.0)
+            t1 = x.key("Up", True)
+            self.settle(0.8)
+            sends = app.sends()
+            for sd in (a, b):
+                role = "focused" if sd is a else "background"
+                dist = walked(sd, t0 - 1, t1 + 700)
+                offs = self._offs(sd, t0, t1 - 5)
+                c.ok(f"[G] (walk right after chat) Enter sends the chat, Up goes down 20 ms "
+                     f"later and is held 1 s: the {role} box walks about 16 without stopping",
+                     14.0 <= dist <= 18.0 and not offs and self._ends_stopped(sd, t0, t1 + 700),
+                     f"walked {dist}; from the Up press (Enter's release at "
+                     f"{round(t_close - t0)}, Up's release at {round(t1 - t0)}): "
+                     f"{timeline(sd, t0, t1 + 700)}; app sends {self._sent(sends, sd, t0)}")
+        # 3. the focus comes from a plain window and Up goes down 20 ms after the click
+        plain = PlainWindow(self.display, *PLAIN_AT)
+        try:
+            self.settle(0.5)
+            if c.ok("[G] (walk right after a click into the game) the plain window has the "
+                    "focus", self._focus_title(plain.wid)):
+                time.sleep(0.5)
+                tc = x.click(*x.title_point(a.hwnd))
+                time.sleep(0.02)
+                t0 = x.key("Up", False)
+                time.sleep(1.5)
+                t1 = x.key("Up", True)
+                self.settle(0.8)
+                sends = app.sends()
+                for sd in (a, b):
+                    role = "clicked" if sd is a else "background"
+                    dist = walked(sd, t0 - 1, t1 + 700)
+                    offs = self._offs(sd, t0, t1 - 5)
+                    c.ok(f"[G] (walk right after a click into the game) Up goes down 20 ms "
+                         f"after a click on stand-in 1's title bar and is held 1.5 s: the "
+                         f"{role} box walks about 24 without stopping",
+                         21.0 <= dist <= 26.0 and not offs
+                         and self._ends_stopped(sd, t0, t1 + 700),
+                         f"walked {dist}; from the Up press (the click at {round(tc - t0)}, "
+                         f"the release at {round(t1 - t0)}): {timeline(sd, t0, t1 + 700)}; "
+                         f"app sends {self._sent(sends, sd, t0)}")
+            # the same with Up going down at the click's button press: inside the
+            # time from the game's FocusIn to the app's grab
+            if c.ok("[G] (walk with the click into the game) the plain window has the focus",
+                    self._focus_title(plain.wid)):
+                time.sleep(0.5)
+                tc, t0 = x.click_with_key(*x.title_point(a.hwnd), "Up")
+                time.sleep(1.5)
+                t1 = x.key("Up", True)
+                self.settle(0.8)
+                sends = app.sends()
+                for sd in (a, b):
+                    role = "clicked" if sd is a else "background"
+                    dist = walked(sd, t0 - 1, t1 + 700)
+                    offs = self._offs(sd, t0, t1 - 5)
+                    c.ok(f"[G] (walk with the click into the game) Up goes down with the click "
+                         f"on stand-in 1's title bar and is held 1.5 s: the {role} box walks "
+                         f"about 24 without stopping",
+                         21.0 <= dist <= 26.0 and not offs
+                         and self._ends_stopped(sd, t0, t1 + 700),
+                         f"walked {dist}; from the Up press (the release at {round(t1 - t0)}): "
+                         f"{timeline(sd, t0, t1 + 700)}; app sends {self._sent(sends, sd, t0)}")
+        finally:
+            plain.close()
+        # 4. another client holds the keyboard when the focus reaches a game;
+        # stand-in 1 is on WASD, so whether the app routes its keys shows
+        other = OtherClient(self.display)
+        plain = PlainWindow(self.display, *PLAIN_AT)
+        try:
+            app.ask(f"KEYSET {a.hwnd} WASD", "DONE KEYSET")
+            self.settle(0.5)
+            if c.ok("[G] (grab refused) the plain window has the focus",
+                    self._focus_title(plain.wid)):
+                time.sleep(0.5)
+                c.info("[G] (grab refused) another client takes the keyboard", other.grab())
+                mark = len(app.all)
+                moved = self._focus_title(a.hwnd)
+                time.sleep(1.0)
+                st = app.status()
+                lines = [ln for ln in app.all[mark:] if "grab_keyboard" in ln]
+                c.info("[G] (grab refused) one second after the focus reached stand-in 1 (on "
+                       "WASD), the other grab still held",
+                       f"focus moved {moved}; app: grabbed {st['grabbed']} grab_ok "
+                       f"{st['grab_ok']} strict {st['strict']}; app lines {lines[:3]}")
+                t_rel = other.release()
+                seen, back_at = [], None
+                end_t = time.monotonic() + 3.0
+                while time.monotonic() < end_t:
+                    st = app.status()
+                    state = (st["grabbed"], st["strict"])
+                    if not seen or seen[-1][1] != state:
+                        seen.append((round(now() - t_rel), state))
+                    if st["grabbed"] and st["strict"]:
+                        back_at = now()
+                        break
+                    time.sleep(0.1)
+                c.ok("[G] (grab refused) once the other client lets the keyboard go, the app "
+                     "takes it within 3 s without a focus change, strict routing on",
+                     back_at is not None,
+                     f"(ms after the release, (grabbed, strict)): {seen}")
+                for key, a_walks, b_walks in (("w", True, False), ("Up", False, True)):
+                    t0, t1 = x.hold(key, 1000)
+                    self.settle(0.8)
+                    sends = app.sends()
+                    da, db = walked(a, t0 - 1, t1 + 700), walked(b, t0 - 1, t1 + 700)
+                    na = len(xkeys(a.records(t0 - 1, t1 + 700), key, "KeyPress"))
+                    want = (f"the focused toon (WASD) {'walks' if a_walks else 'stays still'}, "
+                            f"the background toon (Default) "
+                            f"{'walks' if b_walks else 'stays still'}")
+                    c.ok(f"[G] (grab refused) then {key} held 1 s: {want}",
+                         (14.0 <= da <= 18.0 if a_walks else da < 0.5)
+                         and (14.0 <= db <= 18.0 if b_walks else db < 0.5),
+                         f"focused walked {da} ({na} native {key} presses), background walked "
+                         f"{db}; app sends to the focused toon "
+                         f"{[(s[2], s[3], round(s[0] - t0)) for s in sends if s[1] == a.hwnd and s[0] >= t0 - 1]}"
+                         f", to the background toon "
+                         f"{[(s[2], s[3], round(s[0] - t0)) for s in sends if s[1] == b.hwnd and s[0] >= t0 - 1]}")
+        finally:
+            other.release()
+            other.close()
+            plain.close()
+        app.ask(f"KEYSET {a.hwnd} Default", "DONE KEYSET")
+        self.settle(0.5)
+        st = app.status()
+        c.info("[G] (grab refused) after stand-in 1's keyset changed back to Default",
+               f"grabbed {st['grabbed']} strict {st['strict']}")
+        self.focus(a)
+
 
 # ── the display ────────────────────────────────────────────────────────────
 
@@ -847,7 +1123,7 @@ def main() -> int:
     ap.add_argument("--xvfb", action="store_true",
                     help="run on an Xvfb display of its own (the only mode)")
     ap.add_argument("--out", default=None, help="result file (default: beside the logs)")
-    ap.add_argument("--only", default="FBKC", help="the cases to run, by letter")
+    ap.add_argument("--only", default="FBKCG", help="the cases to run, by letter")
     ap.add_argument("--fps", type=int, default=60, help="the stand-ins' frame rate")
     ap.add_argument("--order-moves", type=int, default=10,
                     help="focus moves in C's order case")
@@ -968,6 +1244,9 @@ def main() -> int:
             run.focus_change_case(a, b)
             run.focus(a)
             run.focus_move_cases(a, b)
+        if "G" in args.only:
+            c.log("== G: the app's own keyboard grab (X11 only)")
+            run.grab_cases(a, b)
         if run.timing:
             c.log("== timing (ms; app = the XTEST key to the app's XSendEvent, engine = that "
                   "to the frame that moves or stops the box)")
