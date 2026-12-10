@@ -1455,7 +1455,7 @@ class Run:
                                  not downs and not ups and walked(sd, tm, t1 + 300) < 0.5
                                  and "arrow_up" not in held_now(sd), detail)
             self.focus(a)
-            self._order_case(a, b)
+            self._order_case(a, b, self.args.order_moves)
         finally:
             plain.close()
             app.ask(f"PASSTHRU {a.hwnd} 0", "DONE PASSTHRU")
@@ -1467,17 +1467,24 @@ class Run:
         focus only after its engine had the loss: across `trials` moves, the
         app's key-downs that window read before its WM_KILLFOCUS (lost to
         the engine's drop) must be none."""
-        c = self.c
-        early, pressed, gaps = 0, 0, []
+        c, app = self.c, self.app
+        early, pressed, made, drained, gaps, kills = 0, 0, 0, [], [], []
+        mark = len(app.all)
         frm, to = a, b
-        for _ in range(trials):
+        for i in range(trials):
             if self.inp.foreground() != frm.hwnd and not self._focus_title(frm.hwnd):
                 continue
             time.sleep(0.3)
             t0, tm, t1, moved = self._hold_across(to.hwnd, before=0.4, after=0.5)
+            if moved:
+                made += 1
             recs = frm.records(tm - 1, t1 + 300)
             kill = next((r["t"] for r in recs if r["k"] == "msg" and r["m"] == "WM_KILLFOCUS"), None)
             downs, _ = self._app_keys(frm, tm - 1, t1)
+            # Drained: the app released a stand-in before the key was up (the
+            # router took the move for the focus leaving the games).
+            if any(self._app_keys(sd, tm - 1, t1 - 5)[1] for sd in (a, b)):
+                drained.append(i + 1)
             if downs:
                 pressed += 1
                 if kill is None or downs[0]["t"] < kill:
@@ -1485,11 +1492,16 @@ class Run:
                 else:
                     gaps.append(round(downs[0]["t"] - kill, 1))
             frm, to = to, frm
+        nobody = [ln for ln in app.all[mark:] if "no window has the focus" in str(ln)]
         c.ok(f"[C] order: in {trials} moves the window that lost the focus was pressed again "
              f"after its WM_KILLFOCUS every time, never before",
-             early == 0 and pressed >= trials - 1,
-             f"pressed again {pressed}, read before WM_KILLFOCUS {early}; WM_KILLFOCUS to the "
-             f"press it read: {sorted(gaps)} ms")
+             early == 0 and made >= trials - 1 and pressed == made,
+             f"moves made {made}, pressed again {pressed}, read before WM_KILLFOCUS {early}; "
+             f"WM_KILLFOCUS to the press it read: {sorted(gaps)} ms")
+        c.ok(f"[C] order: no move between the two games drained a held key, and the app never "
+             f"saw no window with the focus",
+             not drained and not nobody,
+             f"drained moves {drained}; app lines {nobody[:4]}")
 
     def click_sync_case(self, a: Standin, b: Standin):
         c, inp = self.c, self.inp
@@ -1591,6 +1603,8 @@ def main() -> int:
     ap.add_argument("--out", default=None, help="result file (default: beside the logs)")
     ap.add_argument("--only", default="FBKMCTASHR", help="the cases to run, by letter")
     ap.add_argument("--fps", type=int, default=60, help="the stand-ins' frame rate")
+    ap.add_argument("--order-moves", type=int, default=10,
+                    help="focus moves in C's order case")
     ap.add_argument("--display", default=None, help="the stand-ins' Panda3D load-display")
     ap.add_argument("--role", default=None, help=argparse.SUPPRESS)
     args = ap.parse_args()
