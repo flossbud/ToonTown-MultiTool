@@ -1,0 +1,779 @@
+"""A stand-in game window on the game's own engine, for testing the app's input
+without a game sign-in. A test fixture, not a copy of the game: a grid floor
+and a plain box with a nose. Only the window title is borrowed, because the
+app finds game windows by it.
+
+    python scripts/standin_game/game.py [--id N] [--size 640x480]
+        [--origin X,Y] [--seconds S] [--log DIR] [--as-engine] [--stdin]
+
+What reads the keys is stock Panda3D, with no input layer of ours in
+between: direct.controls.ControlManager watches the keys on inputState
+exactly as it does for the game, and direct.controls.GravityWalker moves the
+box from inputState with the game's walk numbers. Its chat line is a stock
+DirectEntry.
+
+One JSON object per line goes to <log>/standin-<id>.jsonl. Every line has
+"t", QueryPerformanceCounter / CLOCK_MONOTONIC in ms (time.perf_counter, one
+clock for every process on the machine), and "f", the engine's frame number.
+  ready      hwnd, pid, exe, engine version, renderer, controls, speeds
+  down / up / repeat   an engine button event, as the window's ButtonThrower
+             throws it ("b": "arrow_up", "control", "mouse1", ...)
+  char       a keystroke event (what typing produces; "c": the character)
+  polled     a change in MouseWatcher.is_button_down (what a poll sees)
+  input      a change in inputState (forward, reverse, turnLeft,
+             turnRight, jump): what the walker reads
+  speeds     the walker's speed and turn rate when they change
+  pose       x, y, z, h of the box, every frame while it changes, with "ft",
+             the frame's time on the engine clock
+  air        the box left or reached the ground
+  fg         the ENGINE's foreground flag changed; on a loss, "held" lists
+             the buttons the engine had down just before (stock Panda3D sets
+             the flag at start-up even when Windows refused the window the
+             foreground, and it stays so until the next activation)
+  osfg       (Windows) GetForegroundWindow() became or stopped being this
+             window: who really has the keyboard
+  mouse      a mouse button event with the pointer: "px"/"py" window
+             pixels from the window, "mx"/"my" MouseWatcher's -1..1
+  gui        the GUI button was clicked (it is a stock DirectButton)
+  chat       the chat line opened, closed or sent ("text")
+  chat-text  the chat line's text changed
+  msg        (Windows) a raw window message to this window, seen by a
+             thread hook (WH_GETMESSAGE / WH_CALLWNDPROC) that only looks:
+             "m" name, "wp", "lp", and for keys "vk", "scan", "ext", "up";
+             "src" for input messages: GetCurrentInputMessageSource's
+             origin, "hardware", "injected" (SendInput) or "none" (posted)
+  mark       a label sent on stdin (MARK <text>)
+  end        the run ended
+
+--as-engine runs the window in a copy of this Python named like the game's
+engine (TTREngine64.exe on Windows, TTREngine elsewhere), so the app takes
+it for the game by its process name, as it does a game it did not launch.
+--stdin takes commands, one per line: FOCUS (ask the engine for the
+foreground), MARK <text>, POSE (log the pose now), QUIT.
+
+ASSUMED THE SAME AS THE GAME (each line is something to check against the
+real game when that becomes possible):
+- The engine. Stock Panda3D 1.10 from pip, OpenGL (pandagl), against the
+  game's own Panda3D build. The window class is WinGraphicsWindow<n> here.
+- The key reading. The game reads its walk keys the way stock
+  direct.controls does: inputState.watchWithModifiers(<action>, <key>) for
+  forward / reverse / turnLeft / turnRight, so a key with Ctrl, Shift or
+  Alt held still counts, and jump by inputState.watch("jump", "control",
+  "control-up"), the GENERIC control button. GravityWalker polls inputState
+  once a frame.
+- The keys. The game's stock controls: forward arrow_up, reverse
+  arrow_down, left arrow_left, right arrow_right, jump control, chat enter,
+  group chat alt-enter (from a clean install's settings.json, as
+  utils/ttr_settings.py records it). --controls <settings.json> reads a
+  game-style "controls" block instead; its values are Panda3D event names
+  in the game's settings too.
+- The walk numbers. Forward 16, reverse 8, turn 80 degrees a second, jump
+  force 24, gravity 64.348, floor offset 0.025, reach 4.0, the publicly
+  known toon numbers. legacyLifter False.
+- Focus. What the engine does when its window loses the foreground (it
+  releases every button it holds) is stock Panda3D's; this logs it.
+- The chat line. Enter (or the group chat chord) opens it with the
+  keyboard focus on it; typed characters go into it; Enter sends it and
+  closes it; Escape closes it. With --chat-by-typing a letter opens it with
+  that letter, as the game's "automatic chat input" setting does. This is
+  what services/chat_fsm.py assumes. As stock Panda3D does, the walk keys
+  still walk while the line is open; whether the game stops the walk then
+  is not known.
+- The frame rate. The engine's clock is held to --fps (60) frames a second.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import queue
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+TITLE = "Toontown Rewritten"
+ENGINE_NAME = "TTREngine64.exe" if sys.platform == "win32" else "TTREngine"
+
+# The game's stock controls, by its settings.json names; values are Panda3D
+# event names. Only these drive the stand-in; every other key is logged.
+STOCK_CONTROLS = {
+    "forward": "arrow_up", "reverse": "arrow_down",
+    "left": "arrow_left", "right": "arrow_right",
+    "jump": "control", "chat": "enter", "groupChat": "alt-enter",
+}
+# GravityWalker.setWalkSpeed(forward, jump, reverse, rotate)
+WALK = {"forward": 16.0, "jump": 24.0, "reverse": 8.0, "rotate": 80.0}
+GRAVITY = 64.348
+FLOOR_OFFSET = 0.025
+REACH = 4.0
+
+INPUT_NAMES = ("forward", "reverse", "turnLeft", "turnRight", "jump")
+POLLED = (["control", "lcontrol", "rcontrol", "shift", "lshift", "rshift",
+           "alt", "lalt", "ralt", "arrow_up", "arrow_down", "arrow_left",
+           "arrow_right", "enter", "escape", "delete", "home", "end",
+           "page_up", "page_down", "insert", "space", "backspace", "tab"]
+          + [f"f{i}" for i in range(1, 13)]
+          + [chr(c) for c in range(ord("a"), ord("z") + 1)]
+          + [str(d) for d in range(10)])
+
+WM_NAMES = {
+    0x0006: "WM_ACTIVATE", 0x0007: "WM_SETFOCUS", 0x0008: "WM_KILLFOCUS",
+    0x001C: "WM_ACTIVATEAPP",
+    0x0100: "WM_KEYDOWN", 0x0101: "WM_KEYUP", 0x0102: "WM_CHAR",
+    0x0104: "WM_SYSKEYDOWN", 0x0105: "WM_SYSKEYUP", 0x0106: "WM_SYSCHAR",
+    0x0201: "WM_LBUTTONDOWN", 0x0202: "WM_LBUTTONUP", 0x0203: "WM_LBUTTONDBLCLK",
+    0x0204: "WM_RBUTTONDOWN", 0x0205: "WM_RBUTTONUP",
+    0x0207: "WM_MBUTTONDOWN", 0x0208: "WM_MBUTTONUP", 0x020A: "WM_MOUSEWHEEL",
+    0x020B: "WM_XBUTTONDOWN", 0x020C: "WM_XBUTTONUP",
+}
+KEY_MSGS = {0x0100, 0x0101, 0x0104, 0x0105}
+INPUT_MSGS = KEY_MSGS | {0x0102, 0x0106} | set(range(0x0201, 0x020D))
+# GetCurrentInputMessageSource's originId: where an input message came from.
+# A message posted with PostMessage has no input source ("none").
+ORIGINS = {0: "none", 1: "hardware", 2: "injected", 4: "system"}
+
+
+def now_ms() -> float:
+    return round(time.perf_counter_ns() / 1e6, 3)
+
+
+# ── run as the engine's process name ──────────────────────────────────────
+
+def engine_interpreter(name: str = ENGINE_NAME) -> str:
+    """A copy of this Python's base interpreter named like the game's engine,
+    in a temp folder, with the DLLs it loads beside it. Returns its path."""
+    base_exe = getattr(sys, "_base_executable", None) or sys.executable
+    src_dir = os.path.dirname(os.path.abspath(base_exe))
+    dst_dir = os.path.join(tempfile.gettempdir(), "ttmt-standin-engine")
+    os.makedirs(dst_dir, exist_ok=True)
+    pairs = [(os.path.abspath(base_exe), os.path.join(dst_dir, name))]
+    if sys.platform == "win32":
+        for f in os.listdir(src_dir):
+            low = f.lower()
+            if low.endswith(".dll") and (low.startswith("python") or low.startswith("vcruntime")):
+                pairs.append((os.path.join(src_dir, f), os.path.join(dst_dir, f)))
+    for src, dst in pairs:
+        try:
+            same = (os.path.getsize(src) == os.path.getsize(dst)
+                    and int(os.path.getmtime(src)) == int(os.path.getmtime(dst)))
+        except OSError:
+            same = False
+        if not same:
+            shutil.copy2(src, dst)
+    return pairs[0][1]
+
+
+def engine_env() -> dict:
+    """The environment for the copy: the base install's home, and this
+    interpreter's site-packages on the path (a venv's included)."""
+    env = dict(os.environ)
+    env["PYTHONHOME"] = sys.base_prefix
+    sites = [p for p in sys.path if p and os.path.basename(p).lower() == "site-packages"]
+    if env.get("PYTHONPATH"):
+        sites.append(env["PYTHONPATH"])
+    env["PYTHONPATH"] = os.pathsep.join(sites)
+    return env
+
+
+def run_as_engine(argv: list) -> int:
+    exe = engine_interpreter()
+    args = [a for a in argv if a != "--as-engine"]
+    p = subprocess.Popen([exe, os.path.abspath(__file__)] + args, env=engine_env())
+    try:
+        return p.wait()
+    except KeyboardInterrupt:
+        return p.wait()
+
+
+# ── raw window messages (Windows; a hook that only looks) ─────────────────
+
+class RawMessages:
+    """Thread hooks on the engine's own thread: WH_GETMESSAGE sees what the
+    engine takes off its queue (posted and hardware input), WH_CALLWNDPROC
+    what is sent to the window (focus and activation). Both pass every
+    message on unchanged."""
+
+    def __init__(self, hwnd: int, log) -> None:
+        import ctypes
+        from ctypes import wintypes as wt
+
+        self.hwnd = hwnd
+        self.log = log
+        u = ctypes.WinDLL("user32", use_last_error=True)
+        k = ctypes.WinDLL("kernel32")
+        LRESULT = ctypes.c_ssize_t
+        self.HOOKPROC = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, wt.WPARAM, wt.LPARAM)
+
+        class MSG(ctypes.Structure):
+            _fields_ = [("hwnd", wt.HWND), ("message", wt.UINT), ("wParam", wt.WPARAM),
+                        ("lParam", wt.LPARAM), ("time", wt.DWORD), ("pt", wt.POINT)]
+
+        class CWPSTRUCT(ctypes.Structure):
+            _fields_ = [("lParam", wt.LPARAM), ("wParam", wt.WPARAM),
+                        ("message", wt.UINT), ("hwnd", wt.HWND)]
+
+        u.SetWindowsHookExW.argtypes = [ctypes.c_int, self.HOOKPROC, wt.HINSTANCE, wt.DWORD]
+        u.SetWindowsHookExW.restype = wt.HHOOK
+        u.CallNextHookEx.argtypes = [wt.HHOOK, ctypes.c_int, wt.WPARAM, wt.LPARAM]
+        u.CallNextHookEx.restype = LRESULT
+        u.UnhookWindowsHookEx.argtypes = [wt.HHOOK]
+        self.u, self.ctypes = u, ctypes
+        tid = k.GetCurrentThreadId()
+
+        class INPUT_MESSAGE_SOURCE(ctypes.Structure):
+            _fields_ = [("deviceType", ctypes.c_int), ("originId", ctypes.c_int)]
+
+        source = getattr(u, "GetCurrentInputMessageSource", None)     # Windows 8 and later
+
+        def origin():
+            if source is None:
+                return None
+            ims = INPUT_MESSAGE_SOURCE()
+            if not source(ctypes.byref(ims)):
+                return None
+            return ORIGINS.get(ims.originId, ims.originId)
+
+        def getmsg(code, wp, lp):
+            if code >= 0 and wp == 1:                       # PM_REMOVE: taken off the queue
+                try:
+                    m = ctypes.cast(lp, ctypes.POINTER(MSG)).contents
+                    src = origin() if m.message in INPUT_MSGS else None
+                    self._note("queued", m.hwnd, m.message, m.wParam, m.lParam, src)
+                except Exception:
+                    pass
+            return u.CallNextHookEx(None, code, wp, lp)
+
+        def callwnd(code, wp, lp):
+            if code >= 0:
+                try:
+                    m = ctypes.cast(lp, ctypes.POINTER(CWPSTRUCT)).contents
+                    self._note("sent", m.hwnd, m.message, m.wParam, m.lParam)
+                except Exception:
+                    pass
+            return u.CallNextHookEx(None, code, wp, lp)
+
+        self._procs = (self.HOOKPROC(getmsg), self.HOOKPROC(callwnd))   # kept alive
+        self.hooks = [u.SetWindowsHookExW(3, self._procs[0], None, tid),   # WH_GETMESSAGE
+                      u.SetWindowsHookExW(4, self._procs[1], None, tid)]   # WH_CALLWNDPROC
+        self.ok = all(self.hooks)
+
+    def _note(self, via, hwnd, msg, wp, lp, src=None) -> None:
+        name = WM_NAMES.get(int(msg))
+        if name is None or (hwnd and int(hwnd) != self.hwnd):
+            return
+        wp, lp = int(wp or 0), int(lp or 0) & 0xFFFFFFFF
+        rec = {"m": name, "via": via, "wp": wp, "lp": lp}
+        if src is not None:
+            rec["src"] = src
+        if msg in KEY_MSGS:
+            rec.update(vk=wp, scan=(lp >> 16) & 0xFF, ext=(lp >> 24) & 1,
+                       up=(lp >> 31) & 1, rep=lp & 0xFFFF)
+        elif 0x0201 <= msg <= 0x020C:
+            x, y = lp & 0xFFFF, (lp >> 16) & 0xFFFF
+            rec.update(x=x - 0x10000 if x & 0x8000 else x, y=y - 0x10000 if y & 0x8000 else y)
+        self.log("msg", **rec)
+
+    def close(self) -> None:
+        for h in self.hooks:
+            if h:
+                self.u.UnhookWindowsHookEx(h)
+
+
+# ── the stand-in ───────────────────────────────────────────────────────────
+
+class Standin:
+    def __init__(self, args) -> None:
+        self.args = args
+        self.controls = dict(STOCK_CONTROLS)
+        if args.controls:
+            with open(args.controls, encoding="utf-8") as f:
+                data = json.load(f)
+            given = data.get("controls", data)
+            for key in self.controls:
+                if isinstance(given.get(key), str) and given[key]:
+                    self.controls[key] = given[key]
+        self.custom_keys = any(self.controls[k] != STOCK_CONTROLS[k] for k in self.controls)
+        os.makedirs(args.log, exist_ok=True)
+        self.log_path = os.path.join(args.log, f"standin-{args.id}.jsonl")
+        self.out = open(self.log_path, "w", encoding="utf-8", buffering=1)
+        self.lock = threading.Lock()
+        self.commands: queue.Queue = queue.Queue()
+        self.held: set = set()
+        self.chat_open = False
+        self.chat_closed_frame = -1
+        self.raw = None
+        self.base = None
+
+    def log(self, kind: str, **kw) -> None:
+        f = -1
+        try:
+            from panda3d.core import ClockObject
+            f = ClockObject.getGlobalClock().getFrameCount()
+        except Exception:
+            pass
+        rec = {"t": now_ms(), "f": f, "k": kind}
+        rec.update(kw)
+        with self.lock:
+            self.out.write(json.dumps(rec) + "\n")
+
+    # the window and the scene
+    def build(self) -> None:
+        a = self.args
+        from panda3d.core import loadPrcFileData
+        w, h = a.size
+        prc = [f"window-title {TITLE}", f"win-size {w} {h}",
+               "audio-library-name null", "sync-video false",
+               "clock-mode limited", f"clock-frame-rate {a.fps}",
+               "notify-level warning", "default-directnotify-level warning"]
+        if a.origin is not None:
+            prc.append(f"win-origin {a.origin[0]} {a.origin[1]}")
+        if a.display:
+            prc.append(f"load-display {a.display}")
+        loadPrcFileData("standin", "\n".join(prc) + "\n")
+        from direct.showbase.ShowBase import ShowBase
+        self.base = base = ShowBase()
+        base.disableMouse()
+        base.setBackgroundColor(0.12, 0.13, 0.16, 1)
+        self._scene()
+        self._walker()
+        self._chat()
+        self._events()
+        self._hud()
+
+    def _box(self, parent, sx, sy, sz, color, z0=0.0):
+        from panda3d.core import CardMaker, NodePath
+        node = NodePath("box")
+        faces = [((0, -sy / 2, 0), (0, 0, 0), sx, sz), ((0, sy / 2, 0), (180, 0, 0), sx, sz),
+                 ((-sx / 2, 0, 0), (-90, 0, 0), sy, sz), ((sx / 2, 0, 0), (90, 0, 0), sy, sz)]
+        for pos, hpr, fw, fh in faces:
+            cm = CardMaker("side")
+            cm.setFrame(-fw / 2, fw / 2, 0, fh)
+            c = node.attachNewNode(cm.generate())
+            c.setPos(*pos)
+            c.setHpr(*hpr)
+        for zz, p in ((sz, -90), (0, 90)):
+            cm = CardMaker("cap")
+            cm.setFrame(-sx / 2, sx / 2, -sy / 2, sy / 2)
+            c = node.attachNewNode(cm.generate())
+            c.setP(p)
+            c.setZ(zz)
+        node.setTwoSided(True)
+        node.setColor(*color)
+        node.reparentTo(parent)
+        node.setZ(z0)
+        return node
+
+    def _scene(self) -> None:
+        base = self.base
+        from panda3d.core import (BitMask32, CollisionNode, CollisionPlane, LineSegs,
+                                  NodePath, Plane, Point3, Vec3)
+        grid = LineSegs("grid")
+        grid.setThickness(1.0)
+        grid.setColor(0.32, 0.36, 0.44, 1)
+        for i in range(-200, 201, 5):
+            grid.moveTo(i, -200, 0)
+            grid.drawTo(i, 200, 0)
+            grid.moveTo(-200, i, 0)
+            grid.drawTo(200, i, 0)
+        base.render.attachNewNode(grid.create())
+        axes = LineSegs("axes")
+        axes.setThickness(2.0)
+        axes.setColor(0.8, 0.35, 0.35, 1)
+        axes.moveTo(-200, 0, 0.01)
+        axes.drawTo(200, 0, 0.01)
+        axes.setColor(0.35, 0.7, 0.4, 1)
+        axes.moveTo(0, -200, 0.01)
+        axes.drawTo(0, 200, 0.01)
+        base.render.attachNewNode(axes.create())
+        self.floor_mask = BitMask32.bit(2)
+        self.wall_mask = BitMask32.bit(1)
+        floor = CollisionNode("floor")
+        floor.addSolid(CollisionPlane(Plane(Vec3(0, 0, 1), Point3(0, 0, 0))))
+        floor.setIntoCollideMask(self.floor_mask)
+        base.render.attachNewNode(floor)
+        self.marker = NodePath("marker")
+        self.marker.reparentTo(base.render)
+        self._box(self.marker, 1.6, 1.6, 2.4, (0.95, 0.75, 0.2, 1))
+        self._box(self.marker, 0.5, 1.2, 0.5, (0.95, 0.35, 0.25, 1), z0=1.4).setY(1.2)
+        self.follow = base.render.attachNewNode("follow")
+        base.camera.reparentTo(self.follow)
+        base.camera.setPos(0, -34, 26)
+        base.camera.lookAt(Point3(0, 0, 2))
+
+    def _walker(self) -> None:
+        base = self.base
+        from panda3d.core import CollisionTraverser
+        from direct.controls.ControlManager import ControlManager
+        from direct.controls.GravityWalker import GravityWalker
+        from direct.showbase.InputStateGlobal import inputState
+
+        self.inputState = inputState
+        base.cTrav = CollisionTraverser("standin")
+        stock_walk = not any(self.controls[k] != STOCK_CONTROLS[k]
+                             for k in ("forward", "reverse", "left", "right", "jump"))
+        self.cm = ControlManager(enable=stock_walk)
+        if not stock_walk:
+            # ControlManager.enable() with the keys from --controls, the
+            # same calls with other names.
+            ist = self.cm.inputStateTokens
+            c = self.controls
+            for action, key in (("forward", c["forward"]), ("reverse", c["reverse"]),
+                                ("turnLeft", c["left"]), ("turnRight", c["right"])):
+                ist.append(inputState.watchWithModifiers(action, key, inputSource=inputState.ArrowKeys))
+            if c["jump"] in ("control", "shift", "alt"):
+                ist.append(inputState.watch("jump", c["jump"], c["jump"] + "-up"))
+            else:
+                ist.append(inputState.watchWithModifiers("jump", c["jump"]))
+            self.cm.isEnabled = 1
+        walker = GravityWalker(gravity=GRAVITY, legacyLifter=False)
+        walker.setWallBitMask(self.wall_mask)
+        walker.setFloorBitMask(self.floor_mask)
+        walker.initializeCollisions(base.cTrav, self.marker, floorOffset=FLOOR_OFFSET, reach=REACH)
+        walker.setWalkSpeed(WALK["forward"], WALK["jump"], WALK["reverse"], WALK["rotate"])
+        self.cm.add(walker, "walk")
+        self.cm.use("walk", self.marker)
+        walker.placeOnFloor()
+        self.walker = walker
+
+    def _chat(self) -> None:
+        from direct.gui.DirectGui import DirectButton, DirectEntry
+        base = self.base
+        self.entry = DirectEntry(parent=base.a2dBottomLeft, pos=(0.06, 0, 0.12), scale=0.055,
+                                 width=22, numLines=1, focus=0, command=self._chat_send,
+                                 frameColor=(1, 1, 1, 0.9))
+        self.entry.hide()
+        self.target = DirectButton(parent=base.a2dTopRight, pos=(-0.28, 0, -0.16),
+                                   scale=0.06, text="button", command=self._gui_click)
+        base.accept(self.controls["chat"], self._chat_key, ["chat"])
+        if self.controls.get("groupChat"):
+            base.accept(self.controls["groupChat"], self._chat_key, ["groupChat"])
+        base.accept("escape", self._chat_escape)
+
+    def _gui_click(self) -> None:
+        self.log("gui", button="button", **self._pointer())
+
+    def _chat_key(self, which) -> None:
+        f = self._frame()
+        if self.chat_open or f == self.chat_closed_frame:
+            return                                     # the entry's own Enter sends it
+        self._chat_open_now(which, "")
+
+    def _chat_open_now(self, how, text) -> None:
+        self.chat_open = True
+        self.entry.show()
+        self.entry.enterText(text)
+        self.entry["focus"] = 1
+        self.log("chat", state="open", how=how, text=text)
+
+    def _chat_close(self, why, text) -> None:
+        self.chat_open = False
+        self.chat_closed_frame = self._frame()
+        self.entry["focus"] = 0
+        self.entry.enterText("")
+        self.entry.hide()
+        self.log("chat", state=why, text=text)
+
+    def _chat_send(self, text) -> None:
+        if self.chat_open:
+            self._chat_close("sent", text)
+
+    def _chat_escape(self) -> None:
+        if self.chat_open:
+            self._chat_close("closed", self.entry.get())
+
+    def _frame(self) -> int:
+        from panda3d.core import ClockObject
+        return ClockObject.getGlobalClock().getFrameCount()
+
+    def _pointer(self) -> dict:
+        base = self.base
+        rec = {}
+        try:
+            p = base.win.getPointer(0)
+            rec.update(px=int(p.getX()), py=int(p.getY()), inwin=bool(p.getInWindow()))
+        except Exception:
+            pass
+        mw = base.mouseWatcherNode
+        if mw.hasMouse():
+            m = mw.getMouse()
+            rec.update(mx=round(m.getX(), 4), my=round(m.getY(), 4))
+        return rec
+
+    def _events(self) -> None:
+        base = self.base
+        bt = base.buttonThrowers[0].node()
+        bt.setButtonDownEvent("standin-down")
+        bt.setButtonUpEvent("standin-up")
+        bt.setButtonRepeatEvent("standin-repeat")
+        bt.setKeystrokeEvent("standin-char")
+        base.accept("standin-down", self._button, ["down"])
+        base.accept("standin-up", self._button, ["up"])
+        base.accept("standin-repeat", self._button, ["repeat"])
+        base.accept("standin-char", self._char)
+        base.accept("window-event", self._window_event)
+        if self.args.chat_by_typing:
+            base.accept("standin-char", self._char_opens_chat)
+
+    def _button(self, kind, b) -> None:
+        name = str(b)
+        if kind == "down":
+            self.held.add(name)
+        elif kind == "up":
+            self.held.discard(name)
+        if name.startswith("mouse") or name.startswith("wheel"):
+            self.log("mouse", ev=kind, b=name, **self._pointer())
+        self.log(kind, b=name)
+        if name not in self.polled_names and kind == "down":
+            self._add_polled(name)
+
+    def _char(self, c) -> None:
+        self.log("char", c=c)
+
+    def _char_opens_chat(self, c) -> None:
+        self.log("char", c=c)
+        if not self.chat_open and len(c) == 1 and c.isalpha():
+            self._chat_open_now("letter", c)
+
+    def _window_event(self, win) -> None:
+        pass                                           # foreground is polled each frame
+
+    def _add_polled(self, name) -> None:
+        from panda3d.core import ButtonHandle, ButtonRegistry
+        h = ButtonRegistry.ptr().findButton(name)
+        if h != ButtonHandle.none():
+            self.polled[name] = h
+            self.polled_state[name] = False
+        self.polled_names.add(name)
+
+    def _hud(self) -> None:
+        from direct.gui.OnscreenText import OnscreenText
+        from panda3d.core import TextNode
+        base = self.base
+        self.hud = OnscreenText(parent=base.a2dTopLeft, pos=(0.05, -0.08), scale=0.05,
+                                align=TextNode.ALeft, fg=(0.92, 0.94, 0.98, 1),
+                                shadow=(0, 0, 0, 0.8), mayChange=True, text="")
+        self.hud_text = None
+        self.hud_at = 0.0
+
+    def _update_hud(self) -> None:
+        t = time.monotonic()
+        if t - self.hud_at < 0.1:
+            return
+        self.hud_at = t
+        p = self.marker.getPos()
+        held = " ".join(sorted(self.held)) or "-"
+        real = self.osfg if self.user32 is not None else self.fg
+        engine = "" if bool(real) == bool(self.fg) else f"  (engine flag: {'on' if self.fg else 'off'})"
+        text = (f"stand-in {self.args.id}   {'FOREGROUND' if real else 'background'}{engine}\n"
+                f"x {p.getX():7.2f}  y {p.getY():7.2f}  z {p.getZ():5.2f}  h {self.marker.getH():7.1f}\n"
+                f"held: {held}\n"
+                f"chat: {'open: ' + self.entry.get() if self.chat_open else 'closed'}")
+        if text != self.hud_text:
+            self.hud_text = text
+            self.hud.setText(text)
+
+    # the per-frame logs
+    def _pre(self, task):
+        """After the frame's events are dispatched, before the walker reads
+        inputState: what a poll sees, what inputState says, the foreground."""
+        self._drain_commands()
+        mw = self.base.mouseWatcherNode
+        for name, h in self.polled.items():
+            down = bool(mw.isButtonDown(h))
+            if down != self.polled_state[name]:
+                self.polled_state[name] = down
+                self.log("polled", b=name, down=down)
+        for name in INPUT_NAMES:
+            on = bool(self.inputState.isSet(name))
+            if on != self.input_state[name]:
+                self.input_state[name] = on
+                self.log("input", name=name, on=on)
+        fg = bool(self.base.win.getProperties().getForeground())
+        if fg != self.fg:
+            self.fg = fg
+            if fg:
+                self.log("fg", on=True)
+            else:
+                self.log("fg", on=False, held=sorted(self.held_before))
+        self.held_before = set(self.held)
+        if self.user32 is not None:
+            osfg = int(self.user32.GetForegroundWindow() or 0) == self.hwnd
+            if osfg != self.osfg:
+                self.osfg = osfg
+                self.log("osfg", on=osfg)
+        if self.chat_open:
+            text = self.entry.get()
+            if text != self.chat_text:
+                self.chat_text = text
+                self.log("chat-text", text=text)
+        else:
+            self.chat_text = ""
+        if self.args.seconds and time.monotonic() - self.started > self.args.seconds:
+            self.quit("time")
+        return task.cont
+
+    def _post(self, task):
+        """After the walker moved the box and the collisions settled."""
+        from panda3d.core import ClockObject
+        clock = ClockObject.getGlobalClock()
+        p = self.marker.getPos()
+        pose = (round(p.getX(), 4), round(p.getY(), 4), round(p.getZ(), 4),
+                round(self.marker.getH(), 3))
+        if pose != self.pose:
+            self.pose = pose
+            self.log("pose", ft=round(clock.getFrameTime() * 1000, 3),
+                     x=pose[0], y=pose[1], z=pose[2], h=pose[3])
+        speeds = tuple(round(float(v), 3) for v in self.walker.getSpeeds()[:2])
+        if speeds != self.speeds:
+            self.speeds = speeds
+            self.log("speeds", ft=round(clock.getFrameTime() * 1000, 3),
+                     speed=speeds[0], turn=speeds[1])
+        air = bool(self.walker.getIsAirborne())
+        if air != self.air:
+            self.air = air
+            self.log("air", on=air)
+        # The camera stays put until the box nears the edge of the view, so
+        # a picture shows how far it walked.
+        f = self.follow.getPos()
+        if (p.getX() - f.getX()) ** 2 + (p.getY() - f.getY()) ** 2 > 30 ** 2:
+            self.follow.setPos(p.getX(), p.getY(), 0)
+        self._update_hud()
+        return task.cont
+
+    def _drain_commands(self) -> None:
+        from panda3d.core import WindowProperties
+        while True:
+            try:
+                line = self.commands.get_nowait()
+            except queue.Empty:
+                return
+            cmd, _, rest = line.partition(" ")
+            if cmd == "FOCUS":
+                wp = WindowProperties()
+                wp.setForeground(True)
+                self.base.win.requestProperties(wp)
+                self.log("mark", text="FOCUS asked")
+            elif cmd == "MARK":
+                self.log("mark", text=rest)
+            elif cmd == "POSE":
+                p = self.marker.getPos()
+                self.log("pose-now", x=round(p.getX(), 4), y=round(p.getY(), 4),
+                         z=round(p.getZ(), 4), h=round(self.marker.getH(), 3))
+            elif cmd == "QUIT":
+                self.quit("asked")
+
+    def _read_stdin(self) -> None:
+        for line in sys.stdin:
+            line = line.strip()
+            if line:
+                self.commands.put(line)
+        self.commands.put("QUIT")
+
+    def quit(self, why) -> None:
+        if getattr(self, "_quitting", False):
+            return
+        self._quitting = True
+        p = self.marker.getPos()
+        self.log("end", why=why, x=round(p.getX(), 4), y=round(p.getY(), 4),
+                 h=round(self.marker.getH(), 3))
+        if self.raw is not None:
+            self.raw.close()
+        self.out.flush()
+        self.base.userExit()
+
+    def run(self) -> int:
+        self.build()
+        base = self.base
+        from panda3d.core import PandaSystem
+        self.polled, self.polled_state, self.polled_names = {}, {}, set()
+        for name in POLLED:
+            self._add_polled(name)
+        self.input_state = {n: False for n in INPUT_NAMES}
+        self.fg = None
+        self.held_before: set = set()
+        self.chat_text = ""
+        self.pose = None
+        self.speeds = None
+        self.air = None
+        self.started = time.monotonic()
+        hwnd = int(base.win.getWindowHandle().getIntHandle()) if base.win.getWindowHandle() else 0
+        self.hwnd, self.user32, self.osfg = hwnd, None, None
+        cls = ""
+        if sys.platform == "win32" and hwnd:
+            import ctypes
+            from ctypes import wintypes as wt
+            self.user32 = ctypes.windll.user32
+            self.user32.GetForegroundWindow.restype = wt.HWND
+            buf = ctypes.create_unicode_buffer(256)
+            self.user32.GetClassNameW(hwnd, buf, 256)
+            cls = buf.value
+            if not self.args.no_raw:
+                self.raw = RawMessages(hwnd, self.log)
+        gsg = base.win.getGsg()
+        info = {"id": self.args.id, "title": TITLE, "hwnd": hwnd, "class": cls,
+                "pid": os.getpid(), "exe": sys.executable,
+                "panda": PandaSystem.getVersionString(), "python": sys.version.split()[0],
+                "renderer": gsg.getDriverRenderer() if gsg else "",
+                "pipe": base.pipe.getInterfaceName(),
+                "size": list(self.args.size), "fps": self.args.fps,
+                "controls": self.controls, "walk": WALK, "gravity": GRAVITY,
+                "chat_by_typing": bool(self.args.chat_by_typing),
+                "raw_hook": bool(self.raw and self.raw.ok)}
+        self.log("ready", **info)
+        print(f"[Standin] id={self.args.id} hwnd={hwnd} pid={os.getpid()} "
+              f"exe={os.path.basename(sys.executable)} class={cls} "
+              f"panda={info['panda']} renderer={info['renderer']!r} "
+              f"keys={'custom' if self.custom_keys else 'stock'} "
+              f"walk=16/8/80/24 raw_hook={'on' if info['raw_hook'] else 'off'} "
+              f"log={self.log_path}", flush=True)
+        base.taskMgr.add(self._pre, "standin-pre", sort=24)
+        base.taskMgr.add(self._post, "standin-post", sort=31)
+        base.win.setCloseRequestEvent("standin-close")
+        base.accept("standin-close", self.quit, ["closed"])
+        if self.args.stdin:
+            threading.Thread(target=self._read_stdin, daemon=True).start()
+        try:
+            base.run()
+        except SystemExit:
+            pass
+        return 0
+
+
+def _size(text: str):
+    w, h = text.lower().split("x")
+    return int(w), int(h)
+
+
+def _origin(text: str):
+    x, y = text.split(",")
+    return int(x), int(y)
+
+
+def main(argv=None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--id", default="1", help="this stand-in's name in its log file")
+    ap.add_argument("--size", type=_size, default=(640, 480), help="WxH (default 640x480)")
+    ap.add_argument("--origin", type=_origin, default=None, help="X,Y of the window")
+    ap.add_argument("--seconds", type=float, default=0.0, help="quit after S seconds (0: run)")
+    ap.add_argument("--log", default=os.getcwd(), help="folder for standin-<id>.jsonl")
+    ap.add_argument("--fps", type=int, default=60)
+    ap.add_argument("--controls", default=None, help="a game-style settings.json")
+    ap.add_argument("--chat-by-typing", action="store_true", help="a letter opens the chat line")
+    ap.add_argument("--display", default=None, help="Panda3D load-display (e.g. p3tinydisplay)")
+    ap.add_argument("--as-engine", action="store_true",
+                    help=f"run in a copy of Python named {ENGINE_NAME}")
+    ap.add_argument("--stdin", action="store_true", help="take commands on stdin")
+    ap.add_argument("--no-raw", action="store_true", help="no raw message hook")
+    args = ap.parse_args(argv)
+    if args.as_engine and os.path.basename(sys.executable).lower() != ENGINE_NAME.lower():
+        return run_as_engine(argv)
+    return Standin(args).run()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
