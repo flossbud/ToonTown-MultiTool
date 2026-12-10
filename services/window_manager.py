@@ -21,6 +21,24 @@ def _geometry_backend():
         return macos_discovery
     return x11_discovery
 
+# Windows: a NULL foreground (no window has it) is reported only once it has
+# lasted this long; until then the last active window stays reported. A
+# click from one game window to another passes through such a moment:
+# Windows deactivates the old window before it activates the new one (1 to
+# 8 ms between the two WM_ACTIVATE, measured over 12 switches of stand-in
+# windows on the game's engine). A poll that landed there reported "" and
+# every reader took it as the focus leaving the games: the input router's
+# cleanup drained every held key (each toon stopped, though the focus went
+# from game to game), strict routing went off and on, and the key hook
+# stopped and started again. A lasting NULL (the lock screen, the secure
+# desktop of an elevation prompt) is still reported, this much later.
+NULL_FOREGROUND_GRACE_S = 0.5
+# While a NULL is held back, look again this often, so the window that
+# takes the foreground is seen within about this long (the press-again of
+# a held key waits on it), not at the next ordinary poll.
+NULL_FOREGROUND_POLL_S = 0.01
+
+
 class WindowManager(QObject):
     window_ids_updated = Signal(list)
     active_window_changed = Signal(str)
@@ -45,6 +63,11 @@ class WindowManager(QObject):
         self.window_games: dict[str, str] = {}  # window_id -> "ttr" | "cc"
         self.window_geometry: dict[str, tuple[int, int, int, int]] = {}
         self._active_id = None
+        # The poll's last report (active_window_changed) and, on Windows,
+        # since when the foreground has been NULL (None: it is not).
+        self._reported_active = None
+        self._null_since = None
+        self._hold_back_null = sys.platform == "win32"
         # darwin/win32: whether the frontmost app is THIS process, recorded by
         # the poll loop. The multitool_window_id id-compare in
         # is_multitool_active can never be True off Linux (capture is
@@ -83,6 +106,7 @@ class WindowManager(QObject):
 
     def disable_detection(self):
         self._detection_enabled = False
+        self._null_since = None
         with self._lock:
             self._active_id = None
             self._self_frontmost = False
@@ -189,55 +213,14 @@ class WindowManager(QObject):
             return self._active_id
 
     def _poll_loop(self):
-        last_active = None
         last_assign_time = 0
-        
+
         while self._running:
             if not self._detection_enabled:
                 time.sleep(self.POLL_INTERVAL)
                 continue
 
-            # Poll active window
-            import sys
-            self_frontmost = False
-            if sys.platform == "win32":
-                try:
-                    import win32gui
-                    hwnd = win32gui.GetForegroundWindow()
-                    current_active = str(hwnd) if hwnd else None
-                except Exception:
-                    current_active = None
-                if current_active:
-                    try:
-                        import os
-                        import win32process
-                        self_frontmost = (
-                            win32process.GetWindowThreadProcessId(
-                                int(current_active))[1] == os.getpid())
-                    except Exception:
-                        self_frontmost = False
-            elif sys.platform == "darwin":
-                # macos_discovery.get_active_window_id() touches CGWindowList /
-                # NSWorkspace and is not internally guarded the way
-                # x11_discovery is, so wrap it like the win32 branch: a transient
-                # CG/AppKit error must not crash the poll thread.
-                try:
-                    from utils import macos_discovery
-                    current_active = macos_discovery.get_active_window_id()
-                    self_frontmost = macos_discovery.frontmost_is_self()
-                except Exception:
-                    current_active = None
-                    self_frontmost = False
-            else:
-                current_active = x11_discovery.get_active_window_id()
-
-            with self._lock:
-                self._active_id = current_active
-                self._self_frontmost = self_frontmost
-                
-            if current_active != last_active:
-                self.active_window_changed.emit(current_active or "")
-                last_active = current_active
+            wait = self._poll_active(time.monotonic())
 
             # Periodically re-assign windows (e.g. every 2 seconds) just in case
             now = time.monotonic()
@@ -246,7 +229,65 @@ class WindowManager(QObject):
                 self.refresh_geometry()
                 last_assign_time = now
 
-            time.sleep(self.POLL_INTERVAL)
+            time.sleep(wait)
+
+    def _poll_active(self, now: float) -> float:
+        """One look at the active window: record it, report a change
+        (active_window_changed), and say how long to wait before the next
+        look. Every reader gets the focus from here (get_active_window,
+        should_capture_input, the signal), so a NULL foreground held back
+        here is held back for all of them."""
+        current_active, self_frontmost = self._read_active()
+        if self._hold_back_null:
+            if current_active is None:
+                if self._null_since is None:
+                    self._null_since = now
+                if now - self._null_since < NULL_FOREGROUND_GRACE_S:
+                    return NULL_FOREGROUND_POLL_S     # the last report stands
+            else:
+                self._null_since = None
+        with self._lock:
+            self._active_id = current_active
+            self._self_frontmost = self_frontmost
+        if current_active != self._reported_active:
+            self._reported_active = current_active
+            self.active_window_changed.emit(current_active or "")
+        return self.POLL_INTERVAL
+
+    def _read_active(self):
+        """(active window id or None, whether this process is frontmost)."""
+        self_frontmost = False
+        if sys.platform == "win32":
+            try:
+                import win32gui
+                hwnd = win32gui.GetForegroundWindow()
+                current_active = str(hwnd) if hwnd else None
+            except Exception:
+                current_active = None
+            if current_active:
+                try:
+                    import os
+                    import win32process
+                    self_frontmost = (
+                        win32process.GetWindowThreadProcessId(
+                            int(current_active))[1] == os.getpid())
+                except Exception:
+                    self_frontmost = False
+        elif sys.platform == "darwin":
+            # macos_discovery.get_active_window_id() touches CGWindowList /
+            # NSWorkspace and is not internally guarded the way
+            # x11_discovery is, so wrap it like the win32 branch: a transient
+            # CG/AppKit error must not crash the poll thread.
+            try:
+                from utils import macos_discovery
+                current_active = macos_discovery.get_active_window_id()
+                self_frontmost = macos_discovery.frontmost_is_self()
+            except Exception:
+                current_active = None
+                self_frontmost = False
+        else:
+            current_active = x11_discovery.get_active_window_id()
+        return current_active, self_frontmost
 
     def get_active_window(self):
         with self._lock:
