@@ -1,0 +1,1003 @@
+"""The app's input on Windows against stand-in game windows on the game's own
+engine (scripts/standin_game/game.py), PASS/FAIL per case.
+
+    python scripts/standin_win32_check.py [--out C:\\path\\result.txt] [--only F,B,...]
+
+Three kinds of process:
+- one, then two stand-ins (Panda3D windows titled like the game, run as
+  TTREngine64.exe so the app takes them for the game by process name, the
+  way it takes a game it did not launch); each logs what its engine made
+  of every key, with the raw window messages and their input source;
+- the app: the real WindowManager, ToonSession / InputService, Click Sync
+  and HotkeyWiring with the real hooks, in a fresh config folder. The
+  stand-in's stock controls are imported into the Default keyset, as the
+  app does when it finds the game's settings.json (so jump is Ctrl), and a
+  second keyset "WASD" (jump on space) is added. Every PostMessage it makes
+  is timed (instrument only: the call is passed on unchanged);
+- this driver: SendInput keys and clicks, marked in dwExtraInfo, sent only
+  while a stand-in has the foreground (a click on its title bar gives it).
+
+Cases (--only takes the letters):
+  F  one stand-in, focused: arrows held with Windows' auto-repeat, letters,
+     Right Ctrl / Right Shift / Right Alt, the numpad
+  B  two stand-ins: the same keys reach the background window
+  K  keysets: the background window on "WASD"; a key posted as Ctrl while
+     no Ctrl is physically held (space -> the game's jump)
+  M  Ctrl physically held while arrows are posted, released before and after
+     the arrow: what each engine threw, and whether the box did what was meant
+  C  the focus moves to the other window in the middle of a held key
+  T  typing into chat: focused only (the default), then all toons
+  A  Keep-Alive's key (one keep-alive cycle, as the keep-alive thread runs it)
+  S  a Click Sync click on the stand-in's GUI button
+A failing case is a finding: the result file has the log lines for it.
+
+Timing: for held keys, key-to-first-movement and release-to-stop in each
+window, split into the app's part (SendInput -> the app's PostMessage) and
+the engine's (PostMessage -> the engine takes the message off its queue,
+which it drains once a frame -> the frame that moves the box), with the
+frame rate.
+
+It refuses to start while a window titled like the game is open, or while
+another copy of the app runs for this user's config folder (it would post
+every key a second time). It removes the stand-in's engine copy at the end.
+Run it in the desktop's session, not from a console that keeps the
+foreground.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import queue
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+GAME = os.path.join(HERE, "standin_game", "game.py")
+TITLE = "Toontown Rewritten"
+MARK = 0x54544D54
+SIZE = (620, 440)
+ORIGINS = ((10, 10), (650, 10))
+# The game's stock walk keys as its settings.json names them (see the
+# stand-in's docstring); the app imports them into its Default keyset.
+STOCK = {"forward": "arrow_up", "reverse": "arrow_down", "left": "arrow_left",
+         "right": "arrow_right", "jump": "control"}
+WASD = {"forward": "w", "reverse": "s", "left": "a", "right": "d", "jump": "space"}
+
+# keysym -> (virtual key, scan code, extended): what a real keyboard sends.
+KEYS = {
+    "Up": (0x26, 0x48, True), "Down": (0x28, 0x50, True),
+    "Left": (0x25, 0x4B, True), "Right": (0x27, 0x4D, True),
+    "Control_L": (0xA2, 0x1D, False), "Control_R": (0xA3, 0x1D, True),
+    "Shift_L": (0xA0, 0x2A, False), "Shift_R": (0xA1, 0x36, False),
+    "Alt_L": (0xA4, 0x38, False), "Alt_R": (0xA5, 0x38, True),
+    "Return": (0x0D, 0x1C, False), "Escape": (0x1B, 0x01, False),
+    "space": (0x20, 0x39, False), "Delete": (0x2E, 0x53, True),
+    "KP_8": (0x68, 0x48, False),
+}
+for _c in "abcdefghijklmnopqrstuvwxyz":
+    KEYS[_c] = (ord(_c.upper()), None, False)
+VK_UP, VK_CONTROL = 0x26, 0x11
+
+
+def now() -> float:
+    """QueryPerformanceCounter in ms: the stand-ins log on the same clock."""
+    return time.perf_counter_ns() / 1e6
+
+
+# ── the app ────────────────────────────────────────────────────────────────
+
+def role_app() -> int:
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication([sys.argv[0]])
+    import win32gui
+
+    posts: list = []
+    real_post = win32gui.PostMessage
+
+    def timed_post(hwnd, msg, wp, lp):
+        posts.append((now(), int(hwnd), int(msg), int(wp)))
+        return real_post(hwnd, msg, wp, lp)
+
+    win32gui.PostMessage = timed_post            # the backend looks it up per call
+
+    from services.keep_alive import dispatch_keep_alive_cycle
+    from services.toon_session import ToonSession
+    from services.window_manager import WindowManager
+    from utils.hotkey_wiring import HotkeyWiring
+    from utils.keymap_manager import KeymapManager
+    from utils.profile_manager import ProfileManager
+    from utils.settings_keys import (CHAT_HANDLING_MODE, CLICK_SYNC_ENABLED,
+                                     KEEP_ALIVE_CONSENT_ACKNOWLEDGED, KEEP_ALIVE_ENABLED)
+    from utils.settings_manager import SettingsManager
+    from utils.ttr_settings import apply_ttr_controls_to_set
+    from utils.widgets.launchpad import hotkeys as launchpad_hotkeys
+
+    settings = SettingsManager()
+    keymaps = KeymapManager()
+    applied = apply_ttr_controls_to_set(keymaps, 0, STOCK)
+    wasd_id = keymaps.add_set("ttr", "WASD", WASD)
+    default_id = keymaps.get_sets("ttr")[0]["id"]
+    settings.set(KEEP_ALIVE_ENABLED, True)
+    settings.set(KEEP_ALIVE_CONSENT_ACKNOWLEDGED, True)
+    settings.set(CLICK_SYNC_ENABLED, True)
+    profiles = ProfileManager()
+    wm = WindowManager(settings)
+    wm.start()
+    session = ToonSession(wm, settings_manager=settings, keymap_manager=keymaps,
+                          profile_manager=profiles, logger=None)
+    wiring = HotkeyWiring(
+        window_manager=wm, settings_manager=settings,
+        input_service=session.input_service, key_event_queue=session.key_event_queue,
+        on_action=lambda _a: None, exclude_actions=launchpad_hotkeys.HIDDEN)
+    svc = session.input_service
+    print(f"APP KEYSETS imported={applied} default={default_id} wasd={wasd_id} "
+          f"sets={json.dumps(keymaps.get_sets('ttr'))}", flush=True)
+
+    commands: queue.Queue = queue.Queue()
+
+    def reader():
+        for line in sys.stdin:
+            commands.put(line.strip())
+        commands.put("QUIT")
+
+    def status() -> dict:
+        g = svc._key_grabber
+        routing = getattr(svc, "_routing", None)
+        return {
+            "windows": wm.get_window_ids(), "active": wm.get_active_window(),
+            "strict": bool(svc._strict_ttr_active()),
+            "grabbed": sorted(getattr(g, "_grabbed_keysyms", None) or []),
+            "reason": getattr(routing, "reason", None),
+            "stamp": svc._timing_stamp(),
+            "listening": bool(wiring.hotkey_manager.is_listening),
+            "toons": [{"wid": t.window_id, "slot": t.slot, "keyset": t.keyset_id,
+                       "click_sync": t.click_sync, "keep_alive": t.keep_alive}
+                      for t in session.toons()],
+            "chat_mode": settings.get(CHAT_HANDLING_MODE, None),
+        }
+
+    def run_command():
+        while True:
+            try:
+                line = commands.get_nowait()
+            except queue.Empty:
+                return
+            cmd, _, rest = line.partition(" ")
+            try:
+                if cmd == "STATUS":
+                    print("STATUS " + json.dumps(status()), flush=True)
+                elif cmd == "KEYSET":
+                    wid, name = rest.split()
+                    session.set_keyset(wid, wasd_id if name == "WASD" else default_id)
+                    print("DONE KEYSET", flush=True)
+                elif cmd == "CLICKSYNC":
+                    wid, on = rest.split()
+                    session.set_click_sync(wid, on == "1")
+                    print("DONE CLICKSYNC", flush=True)
+                elif cmd == "SETTING":
+                    key, value = rest.split(" ", 1)
+                    settings.set(key, json.loads(value))
+                    print("DONE SETTING", flush=True)
+                elif cmd == "BIND":
+                    name, action, key = rest.split()
+                    sets = keymaps.get_sets("ttr")
+                    idx = next(i for i, e in enumerate(sets) if e["name"] == name)
+                    keymaps.update_set_key("ttr", idx, action, key)
+                    print("DONE BIND", flush=True)
+                elif cmd == "KEEPALIVE":
+                    ids = wm.get_window_ids()
+                    t0 = now()
+                    fired = dispatch_keep_alive_cycle(rest, list(range(len(ids))), wm,
+                                                      keymaps, svc)
+                    print(f"KEEPALIVE fired={fired} t={t0}", flush=True)
+                elif cmd == "POSTS":
+                    print("POSTS " + json.dumps(posts), flush=True)
+                elif cmd == "CLEAR":
+                    posts.clear()
+                    print("CLEARED", flush=True)
+                elif cmd == "QUIT":
+                    sys.stdout.flush()
+                    os._exit(0)
+            except Exception as e:  # noqa: BLE001
+                print(f"ERROR {cmd}: {type(e).__name__}: {e}", flush=True)
+
+    threading.Thread(target=reader, daemon=True).start()
+    timer = QTimer()
+    timer.timeout.connect(run_command)
+    timer.start(20)
+    print("APP UP", flush=True)
+    app.exec()
+    return 0
+
+
+# ── the driver ─────────────────────────────────────────────────────────────
+
+class Proc:
+    def __init__(self, cmd, env, log_path):
+        self.lines: queue.Queue = queue.Queue()
+        self.all: list[str] = []
+        self.log = open(log_path, "w", encoding="utf-8")
+        self.p = subprocess.Popen(cmd, env=env, text=True, bufsize=1,
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT)
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        for line in self.p.stdout:
+            self.log.write(line)
+            self.log.flush()
+            line = line.rstrip("\n")
+            self.all.append(line)
+            self.lines.put(line)
+
+    def expect(self, prefix, limit=60.0):
+        end = time.monotonic() + limit
+        while True:
+            left = end - time.monotonic()
+            if left <= 0:
+                raise RuntimeError(f"timed out waiting for {prefix!r}")
+            try:
+                line = self.lines.get(timeout=left)
+            except queue.Empty:
+                continue
+            if line.startswith(prefix):
+                return line
+            if line.startswith("ERROR"):
+                raise RuntimeError(line)
+
+    def send(self, text):
+        try:
+            self.p.stdin.write(text + "\n")
+            self.p.stdin.flush()
+        except OSError:
+            pass
+
+    def ask(self, command, answer, limit=20.0):
+        self.send(command)
+        return self.expect(answer, limit)
+
+    def stop(self, limit=15):
+        self.send("QUIT")
+        try:
+            self.p.wait(timeout=limit)
+        except subprocess.TimeoutExpired:
+            self.p.kill()                          # this process only, by its own handle
+
+
+class App(Proc):
+    def status(self) -> dict:
+        return json.loads(self.ask("STATUS", "STATUS ")[len("STATUS "):])
+
+    def posts(self) -> list:
+        return json.loads(self.ask("POSTS", "POSTS ")[len("POSTS "):])
+
+
+class Standin(Proc):
+    def __init__(self, n, logs, fps, display=None):
+        self.n = n
+        ox, oy = ORIGINS[n - 1]
+        extra = ["--display", display] if display else []
+        super().__init__([sys.executable, GAME, "--as-engine", "--stdin", "--id", str(n),
+                          "--size", f"{SIZE[0]}x{SIZE[1]}", "--origin", f"{ox},{oy}",
+                          "--log", logs, "--seconds", "1200", "--fps", str(fps)] + extra,
+                         dict(os.environ), os.path.join(logs, f"standin-{n}.out"))
+        line = self.expect("[Standin]", limit=60)
+        fields = dict(x.split("=", 1) for x in line.split()[1:] if "=" in x)
+        self.hwnd, self.pid = int(fields["hwnd"]), int(fields["pid"])
+        self.path = os.path.join(logs, f"standin-{n}.jsonl")
+
+    def records(self, t0=None, t1=None) -> list:
+        out = []
+        with open(self.path, encoding="utf-8") as f:
+            for line in f:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if (t0 is None or r["t"] >= t0) and (t1 is None or r["t"] <= t1):
+                    out.append(r)
+        return out
+
+    def first(self, kind):
+        for r in self.records():
+            if r["k"] == kind:
+                return r
+        return None
+
+
+class Input:
+    """SendInput, every event marked with MARK."""
+
+    def __init__(self):
+        import ctypes
+        from ctypes import wintypes as wt
+        ULONG_PTR = ctypes.c_size_t
+
+        class KEYBDINPUT(ctypes.Structure):
+            _fields_ = [("wVk", wt.WORD), ("wScan", wt.WORD), ("dwFlags", wt.DWORD),
+                        ("time", wt.DWORD), ("dwExtraInfo", ULONG_PTR)]
+
+        class MOUSEINPUT(ctypes.Structure):
+            _fields_ = [("dx", wt.LONG), ("dy", wt.LONG), ("mouseData", wt.DWORD),
+                        ("dwFlags", wt.DWORD), ("time", wt.DWORD), ("dwExtraInfo", ULONG_PTR)]
+
+        class HARDWAREINPUT(ctypes.Structure):
+            _fields_ = [("uMsg", wt.DWORD), ("wParamL", wt.WORD), ("wParamH", wt.WORD)]
+
+        class _U(ctypes.Union):
+            _fields_ = [("ki", KEYBDINPUT), ("mi", MOUSEINPUT), ("hi", HARDWAREINPUT)]
+
+        class INPUT(ctypes.Structure):
+            _anonymous_ = ("u",)
+            _fields_ = [("type", wt.DWORD), ("u", _U)]
+
+        self.ctypes, self.wt, self.INPUT = ctypes, wt, INPUT
+        u = ctypes.WinDLL("user32", use_last_error=True)
+        u.SendInput.argtypes = [wt.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
+        u.SendInput.restype = wt.UINT
+        u.MapVirtualKeyW.restype = wt.UINT
+        u.GetForegroundWindow.restype = wt.HWND
+        u.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
+        u.GetSystemMetrics.restype = ctypes.c_int
+        self.u = u
+
+    def key(self, name: str, up: bool) -> float:
+        vk, scan, ext = KEYS[name]
+        if scan is None:
+            scan = self.u.MapVirtualKeyW(vk, 0) & 0xFF
+        inp = self.INPUT()
+        inp.type = 1
+        inp.ki.wVk = vk
+        inp.ki.wScan = scan
+        inp.ki.dwFlags = (0x0002 if up else 0) | (0x0001 if ext else 0)
+        inp.ki.dwExtraInfo = MARK
+        t = now()
+        sent = self.u.SendInput(1, self.ctypes.byref(inp), self.ctypes.sizeof(self.INPUT))
+        if sent != 1:
+            raise RuntimeError(f"SendInput refused {name} ({self.ctypes.get_last_error()})")
+        return t
+
+    def tap(self, name: str, hold_ms: float = 60) -> tuple:
+        t0 = self.key(name, False)
+        time.sleep(hold_ms / 1000)
+        return t0, self.key(name, True)
+
+    def hold(self, name: str, ms: float, repeat: bool = True) -> tuple:
+        """Held as Windows delivers a held key: one key-down, then after the
+        repeat delay (500 ms) a key-down every 33 ms, then one key-up."""
+        t0 = self.key(name, False)
+        end = t0 + ms
+        nxt = t0 + 500
+        while now() < end:
+            if repeat and now() >= nxt:
+                self.key(name, False)
+                nxt += 33
+            time.sleep(0.004)
+        return t0, self.key(name, True)
+
+    def click(self, x: int, y: int) -> float:
+        w = self.u.GetSystemMetrics(0)
+        h = self.u.GetSystemMetrics(1)
+
+        def mouse(flags, dx=0, dy=0):
+            inp = self.INPUT()
+            inp.type = 0
+            inp.mi.dx, inp.mi.dy, inp.mi.dwFlags = dx, dy, flags
+            inp.mi.dwExtraInfo = MARK
+            self.u.SendInput(1, self.ctypes.byref(inp), self.ctypes.sizeof(self.INPUT))
+
+        mouse(0x8001, int(x * 65535 / (w - 1)), int(y * 65535 / (h - 1)))   # move, absolute
+        time.sleep(0.08)
+        t = now()
+        mouse(0x0002)
+        time.sleep(0.06)
+        mouse(0x0004)
+        return t
+
+    def foreground(self) -> int:
+        return int(self.u.GetForegroundWindow() or 0)
+
+    def rect(self, hwnd):
+        r = self.wt.RECT()
+        self.u.GetWindowRect(self.wt.HWND(hwnd), self.ctypes.byref(r))
+        return r.left, r.top, r.right, r.bottom
+
+
+class Check:
+    def __init__(self, out_path: str) -> None:
+        self.out = open(out_path, "w", encoding="utf-8")
+        self.results: list[bool] = []
+
+    def log(self, text: str) -> None:
+        print(text, flush=True)
+        self.out.write(text + "\n")
+        self.out.flush()
+
+    def ok(self, label: str, cond: bool, detail="", lines=()) -> bool:
+        self.results.append(bool(cond))
+        self.log(f"{'PASS' if cond else 'FAIL'}  {label}" + (f"   [{detail}]" if detail != "" else ""))
+        if not cond:
+            for r in lines:
+                self.log("        " + json.dumps(r))
+        return bool(cond)
+
+    def info(self, label: str, detail="") -> None:
+        self.log(f"INFO  {label}" + (f"   [{detail}]" if detail != "" else ""))
+
+
+# ── reading a stand-in's log ───────────────────────────────────────────────
+
+def bare(name: str) -> str:
+    while "-" in name and name.split("-", 1)[0] in ("shift", "control", "alt", "meta"):
+        name = name.split("-", 1)[1]
+    return name
+
+
+def buttons(recs, kind=None) -> list:
+    return [r["b"] for r in recs if r["k"] in ("down", "up") and (kind is None or r["k"] == kind)]
+
+
+def count(recs, kind, name) -> int:
+    return sum(1 for r in recs if r["k"] == kind and bare(r["b"]) == name)
+
+
+def inputs(recs, name) -> list:
+    return [r["on"] for r in recs if r["k"] == "input" and r["name"] == name]
+
+
+def speeds(recs) -> list:
+    return [r["speed"] for r in recs if r["k"] == "speeds"]
+
+
+def jumped(recs) -> int:
+    return sum(1 for r in recs if r["k"] == "air" and r["on"])
+
+
+def last_pose(all_recs, before):
+    p = None
+    for r in all_recs:
+        if r["t"] > before:
+            break
+        if r["k"] == "pose":
+            p = r
+    return p
+
+
+def walked(sd: Standin, t0, t1) -> float:
+    recs = sd.records()
+    a, b = last_pose(recs, t0), last_pose(recs, t1)
+    if a is None or b is None:
+        return 0.0
+    return round(((b["x"] - a["x"]) ** 2 + (b["y"] - a["y"]) ** 2) ** 0.5, 3)
+
+
+def key_msgs(recs, vk=None, src=None) -> list:
+    return [r for r in recs if r["k"] == "msg" and r["m"] in ("WM_KEYDOWN", "WM_KEYUP",
+                                                               "WM_SYSKEYDOWN", "WM_SYSKEYUP")
+            and (vk is None or r["vk"] == vk) and (src is None or r.get("src") == src)]
+
+
+def sources(recs) -> dict:
+    out: dict = {}
+    for r in key_msgs(recs):
+        out[r.get("src", "?")] = out.get(r.get("src", "?"), 0) + 1
+    return out
+
+
+def held_now(sd: Standin) -> list:
+    """Buttons the engine's poll still reports down, from the whole log."""
+    state: dict = {}
+    for r in sd.records():
+        if r["k"] == "polled":
+            state[r["b"]] = r["down"]
+    return sorted(b for b, d in state.items() if d)
+
+
+def fps(recs) -> float:
+    ps = [r for r in recs if r["k"] == "pose"]
+    if len(ps) < 3 or ps[-1]["ft"] == ps[0]["ft"]:
+        return 0.0
+    return round((ps[-1]["f"] - ps[0]["f"]) / ((ps[-1]["ft"] - ps[0]["ft"]) / 1000), 1)
+
+
+def short(recs, kinds=("down", "up", "input", "speeds", "air", "fg", "osfg", "chat", "gui",
+                       "mouse", "msg")) -> list:
+    keep = []
+    for r in recs:
+        if r["k"] in kinds:
+            keep.append({k: v for k, v in r.items() if k not in ("lp", "via")})
+    return keep[:60]
+
+
+# ── the cases ──────────────────────────────────────────────────────────────
+
+class Run:
+    def __init__(self, c: Check, inp: Input, app: App, logs: str, args):
+        self.c, self.inp, self.app, self.logs, self.args = c, inp, app, logs, args
+        self.sds: list[Standin] = []
+        self.timing: list = []
+
+    def settle(self, s=0.5):
+        time.sleep(s)
+
+    def focus(self, sd: Standin) -> bool:
+        if self.inp.foreground() != sd.hwnd:
+            left, top, right, _ = self.inp.rect(sd.hwnd)
+            self.inp.click(left + 90, top + 12)          # its title bar: no client click
+            time.sleep(0.4)
+        if self.inp.foreground() != sd.hwnd:
+            return False
+        end = time.monotonic() + 8
+        while time.monotonic() < end:
+            st = self.app.status()
+            if str(st["active"]) == str(sd.hwnd) and st["strict"]:
+                return True
+            time.sleep(0.2)
+        return False
+
+    def wait_windows(self, n: int, limit=45) -> dict:
+        end = time.monotonic() + limit
+        st = {}
+        while time.monotonic() < end:
+            st = self.app.status()
+            want = {str(sd.hwnd) for sd in self.sds}
+            if len(st["windows"]) == n and want <= set(map(str, st["windows"])) \
+                    and len(st["toons"]) == n and st["listening"]:
+                return st
+            time.sleep(0.3)
+        return st
+
+    def timing_for(self, label, sd: Standin, t_down, t_up, posts, vk=VK_UP):
+        recs = sd.records(t_down - 5, t_up + 1500)
+        mine = [p for p in posts if p[1] == sd.hwnd and p[3] == vk]
+        post_down = next((p[0] for p in mine if p[2] == 0x0100 and p[0] >= t_down - 1), None)
+        post_up = next((p[0] for p in mine if p[2] == 0x0101 and p[0] >= t_up - 1), None)
+        msg_down = next((r["t"] for r in key_msgs(recs, vk) if r["m"] == "WM_KEYDOWN"), None)
+        msg_up = next((r["t"] for r in key_msgs(recs, vk) if r["m"] == "WM_KEYUP" and r["t"] >= t_up - 1), None)
+        move = next((r["t"] for r in recs if r["k"] == "pose" and r["t"] >= t_down), None)
+        stop = next((r["t"] for r in recs if r["k"] == "speeds" and r["speed"] == 0 and r["t"] >= t_up), None)
+        rate = fps(sd.records(t_down, t_up))
+
+        def d(a, b):
+            return None if a is None or b is None else round(b - a, 1)
+        row = {"case": label, "window": f"stand-in {sd.n}", "fps": rate,
+               "press_to_move": d(t_down, move), "press_app": d(t_down, post_down),
+               "press_queue": d(post_down, msg_down), "press_frame": d(msg_down, move),
+               "release_to_stop": d(t_up, stop), "release_app": d(t_up, post_up),
+               "release_queue": d(post_up, msg_up), "release_frame": d(msg_up, stop)}
+        self.timing.append(row)
+        return row
+
+    # F / B: keys in the focused and the background window
+    def keys_case(self, tag: str, focused: Standin, others: list):
+        c, inp = self.c, self.inp
+        everyone = [focused] + others
+        self.app.ask("CLEAR", "CLEARED")
+        self.settle(0.3)
+        t0, t1 = inp.hold("Up", 1000)
+        self.settle(0.8)
+        posts = self.app.posts()
+        for sd in everyone:
+            recs = sd.records(t0 - 1, t1 + 700)
+            role = "focused" if sd is focused else "background"
+            dist = walked(sd, t0 - 1, t1 + 700)
+            injected = key_msgs(recs, VK_UP, "injected") + key_msgs(recs, VK_UP, "hardware")
+            c.ok(f"[{tag}] Up held 1 s with auto-repeat: the {role} box walks about 16 once, "
+                 f"no stutter",
+                 inputs(recs, "forward") == [True, False] and speeds(recs) == [16.0, 0.0]
+                 and 14.0 <= dist <= 18.0 and not injected,
+                 f"walked {dist}, forward {inputs(recs, 'forward')}, speeds {speeds(recs)}, "
+                 f"engine downs {count(recs, 'down', 'arrow_up')} repeats "
+                 f"{count(recs, 'repeat', 'arrow_up')} ups {count(recs, 'up', 'arrow_up')}, "
+                 f"messages {sources(key_msgs(recs, VK_UP))}", short(recs))
+            self.timing_for(f"{tag} Up", sd, t0, t1, posts)
+        for name, engine, bound in (("t", "t", "tasks"), ("x", "x", "unbound")):
+            t0, t1 = inp.tap(name)
+            self.settle(0.5)
+            for sd in everyone:
+                recs = sd.records(t0 - 1, t1 + 400)
+                role = "focused" if sd is focused else "background"
+                n_down, n_up = count(recs, "down", engine), count(recs, "up", engine)
+                if bound == "unbound" and sd is not focused:
+                    c.info(f"[{tag}] letter {name} ({bound}) in the {role} window",
+                           f"engine {buttons(recs)}, messages {sources(recs)}")
+                    continue
+                c.ok(f"[{tag}] letter {name} ({bound}) reaches the {role} window once",
+                     n_down == 1 and n_up == 1,
+                     f"engine {buttons(recs)}, chars {[r['c'] for r in recs if r['k'] == 'char']}, "
+                     f"messages {sources(recs)}", short(recs))
+        for name, generic in (("Control_R", "control"), ("Shift_R", "shift"), ("Alt_R", "alt")):
+            t0, t1 = inp.tap(name, 120)
+            self.settle(0.9)
+            for sd in everyone:
+                recs = sd.records(t0 - 1, t1 + 800)
+                role = "focused" if sd is focused else "background"
+                extra = f", jumped {jumped(recs)}" if generic == "control" else ""
+                good = count(recs, "down", generic) == 1 and count(recs, "up", generic) == 1
+                if generic == "control":
+                    good = good and jumped(recs) >= 1
+                c.ok(f"[{tag}] {name} reaches the {role} window as the generic {generic}"
+                     + (" and jumps" if generic == "control" else ""),
+                     good, f"engine {buttons(recs)}{extra}, messages "
+                     f"{[(r['m'], r.get('src')) for r in key_msgs(recs)]}", short(recs))
+        t0, t1 = inp.tap("KP_8")
+        self.settle(0.5)
+        for sd in everyone:
+            recs = sd.records(t0 - 1, t1 + 400)
+            role = "focused" if sd is focused else "background"
+            c.info(f"[{tag}] numpad 8 (unbound) in the {role} window",
+                   f"engine {buttons(recs)}, chars {[r['c'] for r in recs if r['k'] == 'char']}, "
+                   f"messages {[(r['m'], r['vk'], r.get('src')) for r in key_msgs(recs)]}")
+        for sd in everyone:
+            c.ok(f"[{tag}] nothing is left held in stand-in {sd.n}", not held_now(sd),
+                 f"still down: {held_now(sd)}")
+
+    # K: keysets
+    def keyset_case(self, a: Standin, b: Standin):
+        c, inp = self.c, self.inp
+        self.app.ask(f"KEYSET {b.hwnd} WASD", "DONE KEYSET")
+        self.settle(0.6)
+        st = self.app.status()
+        c.info("[K] stand-in 2 on the WASD keyset", f"toons {st['toons']}")
+        t0, t1 = inp.hold("w", 600, repeat=False)
+        self.settle(0.6)
+        da, db = walked(a, t0 - 1, t1 + 500), walked(b, t0 - 1, t1 + 500)
+        c.ok("[K] w moves the background toon on WASD and not the focused one on Default",
+             db > 7 and da < 0.5, f"focused walked {da}, background walked {db}; background engine "
+             f"{buttons(b.records(t0 - 1, t1 + 500))}, focused engine {buttons(a.records(t0 - 1, t1 + 500))}")
+        t0, t1 = inp.hold("Up", 600, repeat=False)
+        self.settle(0.6)
+        da, db = walked(a, t0 - 1, t1 + 500), walked(b, t0 - 1, t1 + 500)
+        c.ok("[K] Up moves the focused toon on Default and not the background one on WASD",
+             da > 7 and db < 0.5, f"focused walked {da}, background walked {db}")
+        t0, t1 = inp.tap("space", 120)
+        self.settle(0.9)
+        rb, ra = b.records(t0 - 1, t1 + 800), a.records(t0 - 1, t1 + 800)
+        c.ok("[K] space (WASD's jump) reaches the background window as the game's jump, a Ctrl "
+             "posted while no Ctrl is physically held, and it jumps",
+             count(rb, "down", "control") == 1 and count(rb, "up", "control") == 1 and jumped(rb) >= 1,
+             f"background engine {buttons(rb)}, messages {[(r['m'], r['vk'], r['ext'], r.get('src')) for r in key_msgs(rb)]}; "
+             f"focused engine {buttons(ra)}", short(rb))
+        self.app.ask(f"KEYSET {b.hwnd} Default", "DONE KEYSET")
+        self.settle(0.6)
+
+    # M: Ctrl physically held while arrows are posted
+    def modifier_case(self, a: Standin, b: Standin):
+        self._modifier_orders(a, b, "Ctrl is jump, withheld")
+        # As in a config that never imported the game's settings.json: jump
+        # on space, so no keyset binds Ctrl and the app does not withhold it.
+        self.app.ask("BIND Default jump space", "DONE BIND")
+        self.settle(0.8)
+        st = self.app.status()
+        self.c.ok("[M] a keyset change while a game has the focus updates the keys the app "
+                  "withholds (else a key no keyset binds any more is withheld from the focused "
+                  "window and sent to no one there)",
+                  "Control_R" not in st["grabbed"] and "Control_L" not in st["grabbed"],
+                  "Default's jump moved from Control_L to space; withheld now: "
+                  + ", ".join(st["grabbed"]))
+        # The user's way out: the focus goes to another window and back.
+        self.focus(b)
+        self.focus(a)
+        st = self.app.status()
+        self.c.info("[M] after the focus went to stand-in 2 and back, withheld",
+                    ", ".join(st["grabbed"]))
+        try:
+            self._modifier_orders(a, b, "no keyset binds Ctrl")
+        finally:
+            self.app.ask("BIND Default jump Control_L", "DONE BIND")
+            self.settle(0.8)
+            self.focus(b)
+            self.focus(a)
+
+    def _modifier_orders(self, a: Standin, b: Standin, setup: str):
+        c, inp = self.c, self.inp
+        for order in ("arrow first", "Ctrl first"):
+            t0 = inp.key("Control_R", False)
+            time.sleep(0.15)
+            inp.key("Up", False)
+            time.sleep(0.6)
+            if order == "arrow first":
+                inp.key("Up", True)
+                time.sleep(0.15)
+                t1 = inp.key("Control_R", True)
+            else:
+                inp.key("Control_R", True)
+                time.sleep(0.3)
+                t1 = inp.key("Up", True)
+            self.settle(1.0)
+            for sd in (a, b):
+                recs = sd.records(t0 - 1, t1 + 900)
+                role = "focused" if sd is a else "background"
+                named = [r["b"] for r in recs if r["k"] == "down"]
+                fw = inputs(recs, "forward")
+                ok = fw == [True, False] and speeds(recs)[-1:] == [0.0] and jumped(recs) >= 1
+                msgs = [(r["m"], r["vk"], r["ext"], r.get("src"),
+                         "L" * r["live"]["l"] + "R" * r["live"]["r"] if "live" in r else "")
+                        for r in key_msgs(recs)]
+                c.ok(f"[M] {setup}: Ctrl held, Up pressed and released ({order} released): the "
+                     f"{role} box jumps, walks, and stops",
+                     ok, f"engine threw {named}, forward {fw}, speeds {speeds(recs)}, jumps "
+                     f"{jumped(recs)}, walked {walked(sd, t0 - 1, t1 + 900)}, messages (msg, vk, "
+                     f"ext, source, sides the OS has down) {msgs}", short(recs))
+        for sd in (a, b):
+            c.ok(f"[M] nothing is left held in stand-in {sd.n}", not held_now(sd),
+                 f"still down: {held_now(sd)}")
+
+    # C: the focus moves mid-hold
+    def focus_change_case(self, a: Standin, b: Standin):
+        c, inp = self.c, self.inp
+        t0 = inp.key("Up", False)
+        time.sleep(0.5)
+        left, top, _, _ = inp.rect(b.hwnd)
+        inp.click(left + 90, top + 12)
+        time.sleep(0.5)
+        t1 = inp.key("Up", True)
+        self.settle(1.0)
+        moved_to = inp.foreground()
+        for sd in (a, b):
+            recs = sd.records(t0 - 1, t1 + 900)
+            role = "was focused" if sd is a else "took the focus"
+            fw = inputs(recs, "forward")
+            sp = speeds(recs)
+            c.ok(f"[C] Up held, focus moved to the other window, then released: the box that "
+                 f"{role} ends stopped with nothing held",
+                 (not fw or fw[-1] is False) and (not sp or sp[-1] == 0.0) and not held_now(sd),
+                 f"forward {fw}, speeds {sp}, walked {walked(sd, t0 - 1, t1 + 900)}, "
+                 f"foreground {[(r['k'], r['on'], r.get('held')) for r in recs if r['k'] in ('fg', 'osfg')]}, "
+                 f"engine {buttons(recs)}, messages {[(r['m'], r['vk'], r.get('src')) for r in key_msgs(recs)]}",
+                 short(recs))
+        c.info("[C] the foreground after the click", f"{moved_to} (stand-in 2 is {b.hwnd})")
+        recs = a.records(t0 - 1, t1 + 900)
+        off = next((r["t"] for r in recs if r["k"] == "input" and r["name"] == "forward"
+                    and not r["on"]), None)
+        lost = next((r["t"] for r in recs if r["k"] == "osfg" and not r["on"]), None)
+        c.ok("[C] the box that lost the focus keeps walking until the key is released (it is "
+             "still held, and that toon now takes the keys in the background)",
+             off is not None and off >= t1 - 5,
+             f"forward went off {None if off is None else round(off - t0)} ms after the press, "
+             f"the focus left at {None if lost is None else round(lost - t0)} ms, the key was "
+             f"released at {round(t1 - t0)} ms; messages to it "
+             f"{[(r['m'], round(r['t'] - t0), r.get('src')) for r in key_msgs(recs)]}, engine "
+             f"{[(r['k'], r['b'], round(r['t'] - t0)) for r in recs if r['k'] in ('down', 'up')]}")
+
+    # T: chat
+    def chat_case(self, a: Standin, b: Standin):
+        c, inp = self.c, self.inp
+        for mode, word in (("focused_only", "hi"), ("all_toons", "yo")):
+            self.app.ask(f"SETTING chat_handling_mode {json.dumps(mode)}", "DONE SETTING")
+            self.settle(0.4)
+            t0, _ = inp.tap("Return")
+            time.sleep(0.25)
+            for ch in word:
+                inp.tap(ch, 50)
+                time.sleep(0.12)
+            time.sleep(0.2)
+            _, t1 = inp.tap("Return")
+            self.settle(0.8)
+            for sd in (a, b):
+                recs = sd.records(t0 - 1, t1 + 700)
+                chat = [(r["state"], r["text"]) for r in recs if r["k"] == "chat"]
+                role = "focused" if sd is a else "background"
+                want = [("open", ""), ("sent", word)] if (sd is a or mode == "all_toons") else []
+                c.ok(f"[T] chat ({mode}): Enter, '{word}', Enter in the focused window; the "
+                     f"{role} window's chat line: {want or 'untouched'}",
+                     chat == want and walked(sd, t0 - 1, t1 + 700) < 0.5,
+                     f"chat {chat}, text {[r['text'] for r in recs if r['k'] == 'chat-text']}, "
+                     f"engine {buttons(recs)}, messages {sources(recs)}", short(recs))
+        self.app.ask('SETTING chat_handling_mode "focused_only"', "DONE SETTING")
+
+    # A: keep-alive
+    def keep_alive_case(self, a: Standin, b: Standin):
+        c = self.c
+        line = self.app.ask("KEEPALIVE jump", "KEEPALIVE ")
+        fields = dict(x.split("=", 1) for x in line.split()[1:])
+        t0 = float(fields["t"])
+        self.settle(1.0)
+        for sd in (a, b):
+            recs = sd.records(t0 - 1, t0 + 900)
+            c.ok(f"[A] a keep-alive cycle (jump) makes stand-in {sd.n} jump",
+                 count(recs, "down", "control") == 1 and count(recs, "up", "control") == 1
+                 and jumped(recs) >= 1,
+                 f"fired {fields['fired']}, engine {buttons(recs)}, messages "
+                 f"{[(r['m'], r['vk'], r['ext'], r.get('src')) for r in key_msgs(recs)]}", short(recs))
+
+    # S: click sync
+    def click_sync_case(self, a: Standin, b: Standin):
+        c, inp = self.c, self.inp
+        for sd in (a, b):
+            self.app.ask(f"CLICKSYNC {sd.hwnd} 1", "DONE CLICKSYNC")
+        self.settle(1.0)
+        st = self.app.status()
+        c.info("[S] click sync on", f"toons {st['toons']}")
+        if not self.focus(a):
+            c.ok("[S] stand-in 1 has the foreground", False)
+            return
+        import win32gui
+        ready = a.first("ready")
+        sx, sy = win32gui.ClientToScreen(a.hwnd, (ready["gx"], ready["gy"]))
+        t0 = inp.click(sx, sy)
+        self.settle(1.5)
+        for sd in (a, b):
+            recs = sd.records(t0 - 1, t0 + 1400)
+            gui = [r for r in recs if r["k"] == "gui"]
+            role = "clicked" if sd is a else "mirrored"
+            mice = [(r["ev"], r["b"], r.get("px"), r.get("py")) for r in recs if r["k"] == "mouse"]
+            c.ok(f"[S] the GUI button in the {role} window takes the click once",
+                 len(gui) == 1, f"gui {[(r.get('px'), r.get('py')) for r in gui]}, button centre "
+                 f"{(sd.first('ready')['gx'], sd.first('ready')['gy'])}, mouse {mice}, raw "
+                 f"{[(r['m'], r.get('x'), r.get('y'), r.get('src')) for r in recs if r['k'] == 'msg' and 'BUTTON' in r['m']]}",
+                 short(recs))
+        for sd in (a, b):
+            self.app.ask(f"CLICKSYNC {sd.hwnd} 0", "DONE CLICKSYNC")
+
+
+def game_windows() -> list:
+    """Windows titled like the game, with the path of their process."""
+    import win32api
+    import win32con
+    import win32gui
+    import win32process
+    found = []
+
+    def visit(h, _):
+        if not win32gui.IsWindowVisible(h):
+            return
+        title = win32gui.GetWindowText(h)
+        if "Toontown Rewritten" not in title and "Corporate Clash" not in title:
+            return
+        _, pid = win32process.GetWindowThreadProcessId(h)
+        try:
+            ph = win32api.OpenProcess(win32con.PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+            exe = win32process.GetModuleFileNameEx(ph, 0)
+        except Exception as e:  # noqa: BLE001
+            exe = f"? {e}"
+        found.append((title, pid, exe))
+    win32gui.EnumWindows(visit, None)
+    return found
+
+
+def other_copy_running() -> str:
+    """Another copy of the app for this user's config folder holds its lock."""
+    from PySide6.QtCore import QCoreApplication
+    from utils.build_flavor import config_dir
+    from utils.instance_guard import LOCK_FILE, QtLock
+    _ = QCoreApplication.instance() or QCoreApplication([sys.argv[0]])
+    path = os.path.join(config_dir(), LOCK_FILE)
+    if not os.path.exists(path):
+        return ""
+    lock = QtLock(path)
+    if lock.try_lock():
+        lock._lock.unlock()
+        return ""
+    if lock.held_by_another():
+        return f"{path} is held by pid {lock.holder_pid()}"
+    return ""
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--out", default=None, help="result file (default: beside the logs)")
+    ap.add_argument("--only", default="FBKMCTAS", help="the cases to run, by letter")
+    ap.add_argument("--fps", type=int, default=60, help="the stand-ins' frame rate")
+    ap.add_argument("--display", default=None, help="the stand-ins' Panda3D load-display")
+    ap.add_argument("--role", default=None, help=argparse.SUPPRESS)
+    args = ap.parse_args()
+    if args.role == "app":
+        return role_app()
+    if sys.platform != "win32":
+        print("This check runs on Windows only.")
+        return 2
+
+    work = tempfile.mkdtemp(prefix="ttmt-standin-check-")
+    out = args.out or os.path.join(work, "result.txt")
+    logs = os.path.dirname(os.path.abspath(out))
+    os.makedirs(logs, exist_ok=True)
+    c = Check(out)
+    games = game_windows()
+    if not c.ok("no window titled like a game is open (never send keys near a real game)",
+                not games, games or ""):
+        return 1
+    other = other_copy_running()
+    if not c.ok("no other copy of the app runs (it would post every key a second time)",
+                not other, other):
+        return 1
+    inp = Input()
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("standin_game_game", GAME)
+    game = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(game)
+    engine_dir = game.engine_dir
+    sds: list[Standin] = []
+    app = None
+    try:
+        sds.append(Standin(1, logs, args.fps, args.display))
+        ready = sds[0].first("ready")
+        c.info("stand-in 1", f"hwnd {sds[0].hwnd} pid {sds[0].pid} {ready and ready['exe']} "
+               f"panda {ready and ready['panda']} renderer {ready and ready['renderer']!r} "
+               f"raw hook {ready and ready['raw_hook']}")
+        cfg = os.path.join(work, "config")
+        os.makedirs(cfg, exist_ok=True)
+        env = dict(os.environ, TTMT_CONFIG_DIR=cfg,
+                   PYTHON_KEYRING_BACKEND="keyring.backends.null.Keyring")
+        app = App([sys.executable, os.path.abspath(__file__), "--role", "app"], env,
+                  os.path.join(logs, "app.log"))
+        app.expect("APP UP", limit=90)
+        keysets = next((x for x in app.all if x.startswith("APP KEYSETS")), "")
+        c.info("the app's keysets", keysets[len("APP KEYSETS "):][:400])
+        run = Run(c, inp, app, logs, args)
+        run.sds = sds
+        st = run.wait_windows(1)
+        c.ok("the app takes stand-in 1 for the game (by its process name)",
+             str(sds[0].hwnd) in map(str, st.get("windows", [])), json.dumps(st)[:300])
+        c.info("the app's start-up stamp", st.get("stamp", ""))
+        if not c.ok("stand-in 1 has the foreground and strict routing is on", run.focus(sds[0]),
+                    json.dumps(app.status())[:300]):
+            return 1
+        st = app.status()
+        c.info("keys the app withholds from the focused window", ", ".join(st["grabbed"]))
+        if "F" in args.only:
+            c.log("== F: one stand-in, focused")
+            run.keys_case("F", sds[0], [])
+        sds.append(Standin(2, logs, args.fps, args.display))
+        st = run.wait_windows(2)
+        c.ok("the app takes stand-in 2 for the game too", len(st.get("windows", [])) == 2,
+             json.dumps(st)[:300])
+        if not c.ok("stand-in 1 has the foreground again", run.focus(sds[0])):
+            return 1
+        a, b = sds
+        if "B" in args.only:
+            c.log("== B: two stand-ins, stand-in 2 in the background")
+            run.keys_case("B", a, [b])
+        if "K" in args.only:
+            c.log("== K: keysets")
+            run.keyset_case(a, b)
+        if "M" in args.only:
+            c.log("== M: Ctrl physically held while arrows are posted")
+            run.modifier_case(a, b)
+        if "C" in args.only:
+            c.log("== C: the focus moves mid-hold")
+            run.focus_change_case(a, b)
+            run.focus(a)
+        if "T" in args.only:
+            c.log("== T: chat")
+            run.chat_case(a, b)
+        if "A" in args.only:
+            c.log("== A: keep-alive")
+            run.keep_alive_case(a, b)
+        if "S" in args.only:
+            c.log("== S: click sync")
+            run.click_sync_case(a, b)
+        if run.timing:
+            c.log("== timing (ms; app = SendInput to the app's PostMessage, queue = PostMessage "
+                  "to the engine taking it off its queue, frame = that to the frame that moves "
+                  "or stops the box)")
+            for row in run.timing:
+                c.log("  " + json.dumps(row))
+    finally:
+        if app is not None:
+            app.stop()
+        for sd in sds:
+            sd.stop()
+        time.sleep(1.0)
+        shutil.rmtree(engine_dir(), ignore_errors=True)
+        c.info("the stand-in's engine copy removed", f"{engine_dir()} exists: "
+               f"{os.path.exists(engine_dir())}")
+        c.log(f"logs: {logs}")
+    passed = sum(c.results)
+    c.log(f"RESULT {passed} of {len(c.results)} passed")
+    return 0 if passed == len(c.results) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

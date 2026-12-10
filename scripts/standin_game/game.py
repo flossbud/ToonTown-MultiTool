@@ -17,7 +17,9 @@ One JSON object per line goes to <log>/standin-<id>.jsonl. Every line has
 clock for every process on the machine), and "f", the engine's frame number.
   ready      hwnd, pid, exe, engine version, renderer, controls, speeds
   down / up / repeat   an engine button event, as the window's ButtonThrower
-             throws it ("b": "arrow_up", "control", "mouse1", ...)
+             throws it ("b": "arrow_up", "control", "mouse1", ...); "mods"
+             the modifiers it held, so its named event was
+             "control-arrow_up" and the like
   char       a keystroke event (what typing produces; "c": the character)
   polled     a change in MouseWatcher.is_button_down (what a poll sees)
   input      a change in inputState (forward, reverse, turnLeft,
@@ -34,14 +36,17 @@ clock for every process on the machine), and "f", the engine's frame number.
              window: who really has the keyboard
   mouse      a mouse button event with the pointer: "px"/"py" window
              pixels from the window, "mx"/"my" MouseWatcher's -1..1
-  gui        the GUI button was clicked (it is a stock DirectButton)
+  gui        the GUI button was clicked (it is a stock DirectButton); its
+             centre in window pixels is in ready ("gx", "gy") and in gui-at
+             (stdin GUI)
   chat       the chat line opened, closed or sent ("text")
   chat-text  the chat line's text changed
   msg        (Windows) a raw window message to this window, seen by a
              thread hook (WH_GETMESSAGE / WH_CALLWNDPROC) that only looks:
              "m" name, "wp", "lp", and for keys "vk", "scan", "ext", "up";
              "src" for input messages: GetCurrentInputMessageSource's
-             origin, "hardware", "injected" (SendInput) or "none" (posted)
+             origin, "hardware", "injected" (SendInput) or "none" (posted);
+             "live" for Shift / Ctrl / Alt: GetAsyncKeyState of each side
   mark       a label sent on stdin (MARK <text>)
   end        the run ended
 
@@ -49,7 +54,8 @@ clock for every process on the machine), and "f", the engine's frame number.
 engine (TTREngine64.exe on Windows, TTREngine elsewhere), so the app takes
 it for the game by its process name, as it does a game it did not launch.
 --stdin takes commands, one per line: FOCUS (ask the engine for the
-foreground), MARK <text>, POSE (log the pose now), QUIT.
+foreground), MARK <text>, POSE (log the pose now), GUI (log the GUI
+button's centre), QUIT.
 
 ASSUMED THE SAME AS THE GAME (each line is something to check against the
 real game when that becomes possible):
@@ -134,6 +140,8 @@ INPUT_MSGS = KEY_MSGS | {0x0102, 0x0106} | set(range(0x0201, 0x020D))
 # GetCurrentInputMessageSource's originId: where an input message came from.
 # A message posted with PostMessage has no input source ("none").
 ORIGINS = {0: "none", 1: "hardware", 2: "injected", 4: "system"}
+# Generic modifier virtual key -> its (left, right) virtual keys.
+LIVE_SIDES = {0x10: (0xA0, 0xA1), 0x11: (0xA2, 0xA3), 0x12: (0xA4, 0xA5)}
 
 
 def now_ms() -> float:
@@ -142,12 +150,17 @@ def now_ms() -> float:
 
 # ── run as the engine's process name ──────────────────────────────────────
 
+def engine_dir() -> str:
+    """Where --as-engine keeps its copy of Python (the check removes it)."""
+    return os.path.join(tempfile.gettempdir(), "ttmt-standin-engine")
+
+
 def engine_interpreter(name: str = ENGINE_NAME) -> str:
     """A copy of this Python's base interpreter named like the game's engine,
     in a temp folder, with the DLLs it loads beside it. Returns its path."""
     base_exe = getattr(sys, "_base_executable", None) or sys.executable
     src_dir = os.path.dirname(os.path.abspath(base_exe))
-    dst_dir = os.path.join(tempfile.gettempdir(), "ttmt-standin-engine")
+    dst_dir = engine_dir()
     os.makedirs(dst_dir, exist_ok=True)
     pairs = [(os.path.abspath(base_exe), os.path.join(dst_dir, name))]
     if sys.platform == "win32":
@@ -220,6 +233,7 @@ class RawMessages:
         u.CallNextHookEx.argtypes = [wt.HHOOK, ctypes.c_int, wt.WPARAM, wt.LPARAM]
         u.CallNextHookEx.restype = LRESULT
         u.UnhookWindowsHookEx.argtypes = [wt.HHOOK]
+        u.GetAsyncKeyState.restype = ctypes.c_short
         self.u, self.ctypes = u, ctypes
         tid = k.GetCurrentThreadId()
 
@@ -271,6 +285,12 @@ class RawMessages:
         if msg in KEY_MSGS:
             rec.update(vk=wp, scan=(lp >> 16) & 0xFF, ext=(lp >> 24) & 1,
                        up=(lp >> 31) & 1, rep=lp & 0xFFFF)
+            if wp in LIVE_SIDES:
+                # What the OS's keyboard state says of each side right now
+                # (GetAsyncKeyState): a key the app withholds never gets there.
+                left, right = LIVE_SIDES[wp]
+                rec["live"] = {"l": bool(self.u.GetAsyncKeyState(left) & 0x8000),
+                               "r": bool(self.u.GetAsyncKeyState(right) & 0x8000)}
         elif 0x0201 <= msg <= 0x020C:
             x, y = lp & 0xFFFF, (lp >> 16) & 0xFFFF
             rec.update(x=x - 0x10000 if x & 0x8000 else x, y=y - 0x10000 if y & 0x8000 else y)
@@ -455,6 +475,15 @@ class Standin:
     def _gui_click(self) -> None:
         self.log("gui", button="button", **self._pointer())
 
+    def gui_centre(self) -> dict:
+        """The GUI button's centre in window (client) pixels."""
+        from panda3d.core import Point3
+        l, r, b, t = self.target.getBounds()
+        p = self.base.render2d.getRelativePoint(self.target, Point3((l + r) / 2, 0, (b + t) / 2))
+        w, h = self.base.win.getXSize(), self.base.win.getYSize()
+        return {"gx": int(round((p.getX() + 1) / 2 * w)), "gy": int(round((1 - p.getZ()) / 2 * h)),
+                "w": w, "h": h}
+
     def _chat_key(self, which) -> None:
         f = self._frame()
         if self.chat_open or f == self.chat_closed_frame:
@@ -505,6 +534,10 @@ class Standin:
     def _events(self) -> None:
         base = self.base
         bt = base.buttonThrowers[0].node()
+        from panda3d.core import KeyboardButton
+        self.mods = bt.getModifierButtons()
+        self._mod_handles = {"shift": KeyboardButton.shift(), "control": KeyboardButton.control(),
+                             "alt": KeyboardButton.alt()}
         bt.setButtonDownEvent("standin-down")
         bt.setButtonUpEvent("standin-up")
         bt.setButtonRepeatEvent("standin-repeat")
@@ -519,15 +552,24 @@ class Standin:
 
     def _button(self, kind, b) -> None:
         name = str(b)
+        bare = name
+        while bare.split("-", 1)[0] in ("shift", "control", "alt", "meta") and "-" in bare:
+            bare = bare.split("-", 1)[1]
         if kind == "down":
-            self.held.add(name)
+            self.held.add(bare)
         elif kind == "up":
-            self.held.discard(name)
+            self.held.discard(bare)
         if name.startswith("mouse") or name.startswith("wheel"):
             self.log("mouse", ev=kind, b=name, **self._pointer())
-        self.log(kind, b=name)
-        if name not in self.polled_names and kind == "down":
-            self._add_polled(name)
+        # The modifiers the ButtonThrower held: its named event for this
+        # button is "<mods>-<button>" (e.g. control-arrow_up).
+        mods = [m for m in ("shift", "control", "alt") if self.mods.isDown(self._mod_handles[m])]
+        if mods and bare not in mods:
+            self.log(kind, b=name, mods=mods)
+        else:
+            self.log(kind, b=name)
+        if bare not in self.polled_names and kind == "down":
+            self._add_polled(bare)
 
     def _char(self, c) -> None:
         self.log("char", c=c)
@@ -658,6 +700,8 @@ class Standin:
                 self.log("mark", text="FOCUS asked")
             elif cmd == "MARK":
                 self.log("mark", text=rest)
+            elif cmd == "GUI":
+                self.log("gui-at", **self.gui_centre())
             elif cmd == "POSE":
                 p = self.marker.getPos()
                 self.log("pose-now", x=round(p.getX(), 4), y=round(p.getY(), 4),
@@ -721,7 +765,7 @@ class Standin:
                 "size": list(self.args.size), "fps": self.args.fps,
                 "controls": self.controls, "walk": WALK, "gravity": GRAVITY,
                 "chat_by_typing": bool(self.args.chat_by_typing),
-                "raw_hook": bool(self.raw and self.raw.ok)}
+                "raw_hook": bool(self.raw and self.raw.ok), **self.gui_centre()}
         self.log("ready", **info)
         print(f"[Standin] id={self.args.id} hwnd={hwnd} pid={os.getpid()} "
               f"exe={os.path.basename(sys.executable)} class={cls} "
