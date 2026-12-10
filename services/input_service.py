@@ -27,6 +27,12 @@ INSTANT_ACTION = "action"
 # value sends keydown, waits on the input thread, then keyup.
 INSTANT_ACTION_TAP_GAP_S = 0.0
 
+# A held key is pressed again in the window that lost the focus (its engine
+# dropped every key it held) when, by that toon's own keyset, it is one of
+# these actions: the walk directions and jump. No other key: a one-shot or a
+# charge key (book, throw) pressed again would act twice.
+REPRESS_ACTIONS = frozenset({"forward", "reverse", "left", "right", "jump"})
+
 WASD_KEYS     = frozenset({'w', 'a', 's', 'd'})
 MOVEMENT_KEYS = WASD_KEYS | frozenset({'Up', 'Down', 'Left', 'Right', 'space'})
 ARROW_KEYS    = frozenset({'Up', 'Down', 'Left', 'Right'})
@@ -212,6 +218,13 @@ class InputService(QObject):
         self.get_passthru = None
 
         self.holds = HeldKeyRegistry()
+        # Focus moves (window that lost the focus, window that gained it),
+        # handed from the GUI thread to the run loop, where the holds live;
+        # and keys to press again whose gate opened (_repress_gate).
+        self._focus_moves: queue.Queue = queue.Queue()
+        self._repress_ready: queue.Queue = queue.Queue()
+        self._focus_prev = None
+        self._start_gate = self._start_repress_gate
         self.bg_typing_held = set()
         self.chat_active = set()
         self.global_chat_active = False
@@ -513,6 +526,11 @@ class InputService(QObject):
         The routing itself is _routing_decision's; what is done here and not on
         a window-list change belongs to a focus change only.
         """
+        # A focus move while keys are held: the run loop presses again, in
+        # the window that lost the focus, what that toon should keep doing.
+        prev, self._focus_prev = self._focus_prev, (str(window_id) if window_id else None)
+        if prev and prev != self._focus_prev:
+            self._focus_moves.put((prev, self._focus_prev))
         # FSM hook, BEFORE the chat/phantom grabs-off branch below: a focus
         # switch between managed game windows during a capture means the box
         # believed open belongs to the PREVIOUS window. Escape it (routed
@@ -1468,11 +1486,6 @@ class InputService(QObject):
             return sent
 
         from utils.game_registry import GameRegistry
-        from utils import logical_actions, cc_isolation
-
-        cc_canonical_movement = cc_isolation.canonical_to_ttmt_keysyms(
-            cc_isolation.DEFAULT_CANONICAL
-        )
 
         active_window = self.window_manager.get_active_window()
         window_ids = self.window_manager.get_window_ids()
@@ -1491,32 +1504,11 @@ class InputService(QObject):
                 toon_game = "ttr"  # Windows fallback: TTMT pre-dates CC support and TTR is the safe default
             set_idx = assignments[i] if i < len(assignments) else 0
 
+            toon_action, out_key = self._toon_binding(toon_game, set_idx, key)
+            if toon_action is None:
+                continue
             if toon_game == "cc":
-                toon_action = self.keymap_manager.get_action_in_set("cc", set_idx, key)
-                if toon_action is None and set_idx != 0:
-                    # The toon is on a non-default set that does not bind this
-                    # key. Fall back to the default set's binding -- but ONLY
-                    # when the resolved action is non-movement AND this toon's
-                    # set leaves that action unbound. Movement actions stay
-                    # strict per-toon (a key the set does not bind for movement
-                    # is not forwarded as movement). A non-movement action that
-                    # the set REBINDS to its own key must not be triggered by
-                    # its default key either, or it cross-fires across toons;
-                    # the get_key_for_action falsy check gates the fallback to
-                    # the missing/empty case.
-                    default_action = self.keymap_manager.get_action_in_set("cc", 0, key)
-                    if default_action is not None and default_action not in _MOVEMENT_ACTIONS \
-                            and not self.keymap_manager.get_key_for_action("cc", set_idx, default_action):
-                        toon_action = default_action
-                if toon_action is None:
-                    continue
-                if not logical_actions.supports("cc", toon_action):
-                    continue
-                canonical = cc_canonical_movement.get(toon_action)
-                if canonical is None:
-                    canonical = self.keymap_manager.get_key_for_action("cc", 0, toon_action)
-                if canonical is None:
-                    continue
+                canonical = out_key
                 if win == active_window and key == canonical:
                     continue
                 keysym = self._resolve_keysym(canonical)
@@ -1529,29 +1521,7 @@ class InputService(QObject):
                             f"(cc action: {toon_action}, set {set_idx + 1})"
                         )
             else:
-                # Strict per-toon for movement; default-set fallback for
-                # non-movement actions ONLY when this toon's set leaves the
-                # action unbound. A set may rebind any non-movement action
-                # (jump, book, etc.) to its own key; when it does, the
-                # action's default key is no longer this toon's trigger, so
-                # forwarding it would cross-fire (e.g. Toon1 jump=space
-                # leaking into a toon whose set rebinds jump to Control_R).
-                # The fallback therefore inherits the default binding only
-                # when get_key_for_action is falsy (action missing/empty in
-                # this set). Outbound stays sourced from set 0 (native binding).
-                toon_action = self.keymap_manager.get_action_in_set(toon_game, set_idx, key)
-                if toon_action is None and set_idx != 0:
-                    default_action = self.keymap_manager.get_action_in_set(toon_game, 0, key)
-                    if default_action is not None and default_action not in _MOVEMENT_ACTIONS \
-                            and not self.keymap_manager.get_key_for_action(toon_game, set_idx, default_action):
-                        toon_action = default_action
-                if toon_action is None:
-                    continue
-                if not logical_actions.supports(toon_game, toon_action):
-                    continue
-                outbound = self.keymap_manager.get_key_for_action(toon_game, 0, toon_action)
-                if outbound is None:
-                    continue
+                outbound = out_key
                 if win == active_window and not self._strict_drain_active:
                     # The focused window keeps its NATIVE key unless the grabber
                     # actually withheld it; re-synthesizing a key it received
@@ -1597,6 +1567,186 @@ class InputService(QObject):
                             f"(action: {toon_action}, {toon_game} set {set_idx + 1})"
                         )
         return sent
+
+    # ── a focus move while keys are held ───────────────────────────────
+
+    def _represses_for(self, lost, gained, enabled, assignments, window_ids) -> list:
+        """What to press again in the game window that lost the focus to
+        another game window: the engine there dropped every key it held, and
+        a toon keeps walking when it takes that key in the background under
+        the new focus. So for each held key the window had (sent to it, or
+        it had the focus at the keydown), the toon's own keyset binding, if
+        that is a REPRESS_ACTIONS action: [(key, pressed_at, keysym)].
+
+        Nothing for a toon on passthru (it moves only in its own window),
+        for a key the window never had (it stays still until a new press:
+        the app invents none), or when the focus went to a window that is
+        not a listed game (the cleanup drain stops every toon then). The
+        window that gained the focus keeps what it holds: its engine drops
+        nothing on a focus gain."""
+        if not lost or not gained or self.keymap_manager is None or len(self.holds) == 0:
+            return []
+        ids = [str(w) for w in window_ids]
+        if lost not in ids or gained not in ids:
+            return []
+        i = ids.index(lost)
+        if i >= len(enabled) or not enabled[i]:
+            return []
+        from utils.game_registry import GameRegistry
+        game = GameRegistry.instance().get_game_for_window(lost) or "ttr"
+        set_idx = assignments[i] if i < len(assignments) else 0
+        items = []
+        for entry in self.holds.entries():
+            if entry.kind is not HoldKind.MOVEMENT or entry.sends is None:
+                continue
+            if entry.focus != lost and not any(str(w) == lost for w, _ in entry.sends):
+                continue
+            action, out_key = self._toon_binding(game, set_idx, entry.key)
+            if action not in REPRESS_ACTIONS:
+                continue
+            keysym = self._resolve_keysym(out_key)
+            if keysym:
+                items.append((entry.key, entry.pressed_at, keysym))
+        return items
+
+    def _start_repress_gate(self, win, items) -> None:
+        threading.Thread(target=self._repress_gate, args=(win, items),
+                         name="repress-gate", daemon=True).start()
+
+    def _repress_gate(self, win, items) -> None:
+        """Off the run loop: wait until the window's engine has had its focus
+        loss (utils.focus_gate), then hand the keys back to the run loop,
+        which sends them if they are still held. A key-down read before the
+        loss would be dropped with the rest."""
+        from utils import focus_gate
+        t0 = time.monotonic()
+        if focus_gate.focus_left(win):
+            if _ITRACE:
+                _itrace("focus_move", f"gate open win={win} after "
+                        f"{(time.monotonic() - t0) * 1000:.1f}ms keys={[k for k, _, _ in items]}")
+            self._repress_ready.put((win, items))
+        else:
+            print(f"[InputService] {win} lost the focus but its loss was not seen within "
+                  f"{focus_gate.GATE_TIMEOUT_S:g} s: its held keys are not pressed again",
+                  flush=True)
+
+    def _run_focus_moves(self, enabled, assignments, window_ids) -> None:
+        """Run-loop side of focus moves: start the gate for each window that
+        lost the focus with keys to press again, and send those whose gate
+        opened, if the key is still held (the same hold: a release or a new
+        press since drops it). Each one sent is recorded on the hold, so the
+        key's release sends that window exactly one key-up."""
+        while True:
+            try:
+                lost, gained = self._focus_moves.get_nowait()
+            except queue.Empty:
+                break
+            items = self._represses_for(lost, gained, enabled, assignments, window_ids)
+            if items:
+                self._start_gate(lost, items)
+        while True:
+            try:
+                win, items = self._repress_ready.get_nowait()
+            except queue.Empty:
+                break
+            if self.global_chat_active or self._phantom_active:
+                continue
+            for key, pressed_at, keysym in items:
+                entry = self.holds.get(key)
+                if entry is None or entry.pressed_at != pressed_at:
+                    continue
+                self._send_via_backend("keydown", win, keysym)
+                self.holds.add_send(key, (win, keysym))
+                if self.logging_enabled:
+                    self.input_log.emit(f"[Input] '{key}' pressed again in {win}: it lost "
+                                        "the focus while the key was held")
+
+    def _repeat_continues_a_press(self, key) -> bool:
+        """A key-down repeating a key that is still down (the Windows hook
+        knows: "keyrepeat"). A press the router took repeats as a keydown
+        (its hold dedups it). A repeat of a press it never took (the key went
+        down while another app had the focus, or a drain released it since)
+        is not a press: it presses no toon in the background. (The focused
+        game gets the key's native repeats from Windows; a Panda 1.10.16
+        engine there takes the first as a press, as it would with no app.)"""
+        return (self.holds.contains(key) or key in self.bg_typing_held
+                or key in self._fsm_seen_down)
+
+    def _focus_left_the_games(self) -> None:
+        """The cleanup branch (the focus is on no game window and no window
+        of the app): every hold is released, its key-ups sent; the
+        background typing, the focused passthrough and the chat capture are
+        reset; nothing pending is pressed again. A key still down when the
+        focus comes back is then no press the router took: its repeats press
+        no toon (_repeat_continues_a_press) and its key-up sends nothing."""
+        if len(self.holds) > 0:
+            enabled     = self.get_enabled_toons()
+            assignments = self._get_assignments(enabled)
+            self._drain_all_held(enabled, assignments)
+        self.bg_typing_held.clear()
+        self._drain_focused_passthrough()
+        self._drop_focus_moves()
+        if self._fsm_enabled:
+            # Owns the reset (incl. orphan guard) and stays
+            # allocation-free at this ~100Hz call rate; the
+            # legacy resets below would only re-spam the GATED
+            # resync trace every iteration.
+            self._fsm_route_cleanup()
+        else:
+            self._phantom_reset()
+            if self.global_chat_active:
+                self._set_chat_active(False, cause="cleanup")
+                self.chat_active.clear()
+
+    def _drop_focus_moves(self) -> None:
+        """The focus is on no game: the cleanup drain released every hold,
+        so nothing is pressed again."""
+        for q in (self._focus_moves, self._repress_ready):
+            while True:
+                try:
+                    q.get_nowait()
+                except queue.Empty:
+                    break
+
+    def _toon_binding(self, toon_game: str, set_idx: int, key: str):
+        """What a physical key is for one toon, by that toon's own keyset:
+        (logical action, the key sent to its window for it), or (None, None)
+        when its set does not take the key. The router's one translation:
+        a keydown (_send_logical_action_km) and a key pressed again after a
+        focus move (_represses_for) both read it.
+
+        Strict per-toon for movement; default-set fallback for non-movement
+        actions ONLY when this toon's set leaves the action unbound. A set
+        may rebind any non-movement action (jump, book, etc.) to its own
+        key; when it does, the action's default key is no longer this
+        toon's trigger, so forwarding it would cross-fire (e.g. Toon1
+        jump=space leaking into a toon whose set rebinds jump to
+        Control_R). The fallback therefore inherits the default binding only
+        when get_key_for_action is falsy (action missing/empty in this set).
+
+        Sent key: TTR (and any non-CC game) gets the default (set 0)
+        binding, so the toon's own settings.json is honoured. CC gets its
+        canonical key: for movement the WASD that TTMT locks CC's prefs to
+        (utils/cc_isolation.py), for other actions CC's default binding."""
+        from utils import logical_actions, cc_isolation
+        km = self.keymap_manager
+        toon_action = km.get_action_in_set(toon_game, set_idx, key)
+        if toon_action is None and set_idx != 0:
+            default_action = km.get_action_in_set(toon_game, 0, key)
+            if default_action is not None and default_action not in _MOVEMENT_ACTIONS \
+                    and not km.get_key_for_action(toon_game, set_idx, default_action):
+                toon_action = default_action
+        if toon_action is None or not logical_actions.supports(toon_game, toon_action):
+            return None, None
+        out_key = None
+        if toon_game == "cc":
+            out_key = cc_isolation.canonical_to_ttmt_keysyms(
+                cc_isolation.DEFAULT_CANONICAL).get(toon_action)
+        if out_key is None:
+            out_key = km.get_key_for_action(toon_game, 0, toon_action)
+        if out_key is None:
+            return None, None
+        return toon_action, out_key
 
     def _passthru_for(self, toon_index: int) -> bool:
         """Whether the toon at `toon_index` is on passthru (no keyset)."""
@@ -1942,7 +2092,7 @@ class InputService(QObject):
                     self._log_key(key, "pressed", extra)
                 sent = self._send_logical_action_km(
                     "keydown", key, enabled, assignments)
-                self.holds.record_sends(key, sent)
+                self.holds.record_sends(key, sent, self.window_manager.get_active_window())
         elif dec.kind is KeyClass.TYPING:
             if key not in self.bg_typing_held:
                 self.bg_typing_held.add(key)
@@ -2168,24 +2318,8 @@ class InputService(QObject):
                             break
                     if _ITRACE and drained:
                         _itrace("cleanup", f"discarded {len(drained)} queued events: {drained}")
-                    if len(self.holds) > 0:
-                        enabled     = self.get_enabled_toons()
-                        assignments = self._get_assignments(enabled)
-                        self._drain_all_held(enabled, assignments)
-                    self.bg_typing_held.clear()
-                    self._drain_focused_passthrough()
+                    self._focus_left_the_games()
                     pending_keyups.clear()
-                    if self._fsm_enabled:
-                        # Owns the reset (incl. orphan guard) and stays
-                        # allocation-free at this ~100Hz call rate; the
-                        # legacy resets below would only re-spam the GATED
-                        # resync trace every iteration.
-                        self._fsm_route_cleanup()
-                    else:
-                        self._phantom_reset()
-                        if self.global_chat_active:
-                            self._set_chat_active(False, cause="cleanup")
-                            self.chat_active.clear()
                     bs_press_time  = None
                     bs_last_repeat = 0.0
                     self._stop_event.wait(0.01)
@@ -2222,11 +2356,18 @@ class InputService(QObject):
                     self.window_manager.assign_windows()
                     window_ids = self.window_manager.get_window_ids()
 
+                self._run_focus_moves(enabled, assignments, window_ids)
+
                 while not event_queue.empty():
                     try:
                         action, key = event_queue.get_nowait()
                     except queue.Empty:
                         break
+
+                    if action == "keyrepeat":
+                        if not self._repeat_continues_a_press(key):
+                            continue
+                        action = "keydown"
 
                     # Auto-repeat dedup: pynput delivers X11 auto-repeat as
                     # KeyRelease+KeyPress pairs (XKB DetectableAutoRepeat is
@@ -2322,7 +2463,8 @@ class InputService(QObject):
                                 else:
                                     sent = self._send_logical_action_km(
                                         "keydown", key, enabled, assignments)
-                                    self.holds.record_sends(key, sent)
+                                    self.holds.record_sends(
+                                        key, sent, self.window_manager.get_active_window())
                                     # When global chat is active, movement keys (including space)
                                     # are suppressed natively, so we must broadcast them via typing.
                                     if self.global_chat_active:

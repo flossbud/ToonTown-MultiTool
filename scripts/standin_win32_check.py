@@ -25,7 +25,20 @@ Cases (--only takes the letters):
      no Ctrl is physically held (space -> the game's jump)
   M  Ctrl physically held while arrows are posted, released before and after
      the arrow: what each engine threw, and whether the box did what was meant
-  C  the focus moves to the other window in the middle of a held key
+  C  the focus moves in the middle of a held key: to the other stand-in on
+     the same keyset, on another keyset, on passthru; from a stand-in on
+     passthru to one on a keyset; to a plain window; from a plain window to
+     a stand-in with the key still down (the app presses no toon; the
+     window that gains the focus gets the key's native repeats, which the
+     engine takes as a press). Each window that had the press and
+     takes the key in the background under the new focus keeps walking (the
+     app presses it again once its engine has had the focus loss); one on
+     passthru, or one that never had the press, stays still; each window the
+     app pressed gets exactly one key-up from it. Then the order: in 10
+     moves, how many of the app's presses the window read before its
+     WM_KILLFOCUS (must be none). And a stand-in that loses the focus to a
+     plain window and gets it back with the key still down: pressed by
+     nobody again (the app released it when the focus left)
   T  typing into chat: focused only (the default), then all toons
   A  Keep-Alive's key (one keep-alive cycle, as the keep-alive thread runs it)
   S  a Click Sync click on the stand-in's GUI button
@@ -674,6 +687,9 @@ class PlainWindow:
             self.thread.join(3)
 
 
+REPRESS_GAP_MS = 300       # focus loss to the app's press, at most
+
+
 def bit30(lp) -> int:
     """lParam bit 30 of a key message: 1 = the key was already down."""
     return (int(lp) >> 30) & 1
@@ -918,12 +934,23 @@ class Run:
                  short(recs))
         c.info("[C] the foreground after the click", f"{moved_to} (stand-in 2 is {b.hwnd})")
         recs = a.records(t0 - 1, t1 + 900)
-        off = next((r["t"] for r in recs if r["k"] == "input" and r["name"] == "forward"
-                    and not r["on"]), None)
+        fwd = [(r["t"], r["on"]) for r in recs if r["k"] == "input" and r["name"] == "forward"]
+        off = next((t for t, on in fwd if not on), None)
         lost = next((r["t"] for r in recs if r["k"] == "osfg" and not r["on"]), None)
-        c.ok("[C] the box that lost the focus keeps walking until the key is released (it is "
-             "still held, and that toon now takes the keys in the background)",
-             off is not None and off >= t1 - 5,
+        # Its engine drops the key at WM_KILLFOCUS (focus_lost); the app
+        # presses it again only after that, or the press would be dropped
+        # with the rest. So: off at the focus loss, on again within
+        # REPRESS_GAP_MS, then on until the release.
+        back = next((t for t, on in fwd if on and off is not None and t > off), None)
+        last_off = next((t for t, on in reversed(fwd) if not on), None)
+        c.ok(f"[C] the box that lost the focus keeps walking until the key is released (it is "
+             f"still held, and that toon now takes the keys in the background): its engine "
+             f"drops the key with the focus and the app presses it again within "
+             f"{REPRESS_GAP_MS} ms",
+             off is not None and back is not None and back - off <= REPRESS_GAP_MS
+             and last_off is not None and last_off >= t1 - 5
+             and sum(1 for _, on in fwd if not on) == 2,
+             f"forward {[(round(t - t0), on) for t, on in fwd]} (ms after the press), "
              f"forward went off {None if off is None else round(off - t0)} ms after the press, "
              f"the focus left at {None if lost is None else round(lost - t0)} ms, the key was "
              f"released at {round(t1 - t0)} ms; messages to it "
@@ -1226,6 +1253,226 @@ class Run:
         app.ask("ARRANGE now", "DONE ARRANGE")
         time.sleep(2.0)
 
+    # ── C: the focus moves while a key is held ─────────────────────────
+
+    def _app_keys(self, sd, t0, t1, vk=VK_UP) -> tuple:
+        """The app's own key-downs and key-ups for vk to a stand-in (posted:
+        no input source)."""
+        msgs = [r for r in key_msgs(sd.records(t0, t1), vk) if r.get("src") == "none"]
+        return ([r for r in msgs if r["m"] == "WM_KEYDOWN"],
+                [r for r in msgs if r["m"] == "WM_KEYUP"])
+
+    def _hold_across(self, target_hwnd: int, name="Up", before=0.5, after=0.9) -> tuple:
+        """name goes down; the focus moves to target_hwnd (a title click)
+        `before` s later; Windows' repeats every 33 ms from then; up `after`
+        s after the move. (t0, t_move, t1, moved)."""
+        inp = self.inp
+        t0 = inp.key(name, False)
+        time.sleep(before)
+        t_move = now()
+        moved = self._focus_title(target_hwnd)
+        end = t_move + after * 1000
+        while now() < end:
+            inp.key(name, False)
+            time.sleep(0.033)
+        t1 = inp.key(name, True)
+        self.settle(0.8)
+        return t0, t_move, t1, moved
+
+    def _window_verdict(self, case, label, sd, t0, t_move, t1, keeps: bool, pressed: bool):
+        """keeps: walks from the move to the release; else still after the
+        move. pressed: the app pressed this window (one key-up from it)."""
+        c = self.c
+        downs, ups = self._app_keys(sd, t0 - 1, t1 + 700)
+        recs = sd.records(t0 - 1, t1 + 700)
+        after = walked(sd, t_move + 500, t1)
+        sp = speeds(recs)
+        stopped = (not sp or sp[-1] == 0.0) and "arrow_up" not in held_now(sd)
+        moving = after > 2.0 if keeps else after < 0.5
+        c.ok(f"[C] ({case}) {label} {'keeps walking until the release' if keeps else 'stays still after the move'}, "
+             f"ends stopped, {'one key-up' if pressed else 'no key-up'} from the app",
+             moving and stopped and len(ups) == (1 if pressed else 0),
+             f"walked {after} from the move to the release; app key-downs at "
+             f"{[round(r['t'] - t0) for r in downs]} ms, key-ups at {[round(r['t'] - t0) for r in ups]} ms; "
+             f"the move at {round(t_move - t0)} ms, the release at {round(t1 - t0)} ms; "
+             f"engine {buttons(recs)}; still held {held_now(sd)}")
+
+    def focus_move_cases(self, a: Standin, b: Standin):
+        c, app = self.c, self.app
+        plain = PlainWindow(330, 520)
+        try:
+            # keyset A -> keyset B (b on WASD does not take Up)
+            app.ask(f"KEYSET {b.hwnd} WASD", "DONE KEYSET")
+            self.settle(0.6)
+            if c.ok("[C] (to another keyset) stand-in 1 has the foreground", self.focus(a)):
+                t0, tm, t1, moved = self._hold_across(b.hwnd)
+                if c.ok("[C] (to another keyset) the focus moved", moved):
+                    self._window_verdict("to another keyset", "the window that lost the focus",
+                                         a, t0, tm, t1, keeps=True, pressed=True)
+                    self._window_verdict("to another keyset", "the window that gained it (WASD)",
+                                         b, t0, tm, t1, keeps=False, pressed=False)
+            app.ask(f"KEYSET {b.hwnd} Default", "DONE KEYSET")
+            # keyset -> passthru: the keyset toon keeps walking, the passthru one stays still
+            app.ask(f"PASSTHRU {b.hwnd} 1", "DONE PASSTHRU")
+            self.settle(0.6)
+            if c.ok("[C] (to passthru) stand-in 1 has the foreground", self.focus(a)):
+                t0, tm, t1, moved = self._hold_across(b.hwnd)
+                if c.ok("[C] (to passthru) the focus moved", moved):
+                    self._window_verdict("to passthru", "the keyset window that lost the focus",
+                                         a, t0, tm, t1, keeps=True, pressed=True)
+                    self._window_verdict("to passthru", "the passthru window that gained it",
+                                         b, t0, tm, t1, keeps=False, pressed=False)
+                    got = key_msgs(b.records(tm, t1 + 700), VK_UP)
+                    c.ok("[C] (to passthru) the passthru window gets no Up at all (the key "
+                         "went down withheld)", not got,
+                         str([(r["m"], r.get("src"), bit30(r.get("lp", 0))) for r in got]))
+            app.ask(f"PASSTHRU {b.hwnd} 0", "DONE PASSTHRU")
+            # passthru -> keyset: the passthru toon stops, the keyset toon keeps walking
+            app.ask(f"PASSTHRU {a.hwnd} 1", "DONE PASSTHRU")
+            self.settle(0.6)
+            if c.ok("[C] (from passthru) stand-in 1 (passthru) has the foreground",
+                    self._focus_title(a.hwnd)):
+                time.sleep(0.4)
+                t0, tm, t1, moved = self._hold_across(b.hwnd)
+                if c.ok("[C] (from passthru) the focus moved", moved):
+                    self._window_verdict("from passthru", "the passthru window that lost the focus",
+                                         a, t0, tm, t1, keeps=False, pressed=False)
+                    self._window_verdict("from passthru", "the keyset window that gained it",
+                                         b, t0, tm, t1, keeps=True, pressed=True)
+            app.ask(f"PASSTHRU {a.hwnd} 0", "DONE PASSTHRU")
+            self.settle(0.6)
+            # game -> non-game: every toon stops
+            if c.ok("[C] (to a plain window) stand-in 1 has the foreground", self.focus(a)):
+                t0, tm, t1, moved = self._hold_across(plain.hwnd)
+                if c.ok("[C] (to a plain window) the focus moved", moved):
+                    for label, sd in (("stand-in 1", a), ("stand-in 2", b)):
+                        downs, ups = self._app_keys(sd, t0 - 1, t1 + 700)
+                        recs = sd.records(t0 - 1, t1 + 700)
+                        fw = inputs(recs, "forward")
+                        off = next((r["t"] for r in recs if r["k"] == "input"
+                                    and r["name"] == "forward" and r["on"] is False
+                                    and r["t"] >= tm), None)
+                        c.ok(f"[C] (to a plain window) {label} stops at the move and gets one "
+                             f"key-up from the app",
+                             off is not None and off - tm < 600 and len(ups) == 1
+                             and walked(sd, tm + 600, t1) < 0.5,
+                             f"forward {fw}; stopped {None if off is None else round(off - tm)} ms "
+                             f"after the move; app key-ups {len(ups)}")
+                    got = [m for m in plain.since(tm) if m["vk"] == VK_UP]
+                    c.ok("[C] (to a plain window) the plain window gets no Up", not got,
+                         str([(m["m"], bit30(m["lp"])) for m in got]))
+            # game -> non-game -> the same game, the key still down: the app
+            # released both toons at the first move and presses neither again
+            # (the hook keeps the key withheld; its repeats are no press)
+            if c.ok("[C] (there and back) stand-in 1 has the foreground", self.focus(a)):
+                inp = self.inp
+                t0 = inp.key("Up", False)
+                time.sleep(0.5)
+                t_out = now()
+                out = self._focus_title(plain.hwnd)
+                end = now() + 600
+                while now() < end:
+                    inp.key("Up", False)
+                    time.sleep(0.033)
+                t_back = now()
+                back = self._focus_title(a.hwnd)
+                end = now() + 900
+                while now() < end:
+                    inp.key("Up", False)
+                    time.sleep(0.033)
+                t1 = inp.key("Up", True)
+                self.settle(0.8)
+                if c.ok("[C] (there and back) the focus went to the plain window and back",
+                        out and back, f"foreground {self.inp.foreground()}"):
+                    for label, sd in (("stand-in 1 (focused again)", a), ("stand-in 2", b)):
+                        downs, ups = self._app_keys(sd, t0 - 1, t1 + 700)
+                        again = [r for r in downs if r["t"] >= t_out]
+                        recs = sd.records(t_back, t1 + 700)
+                        late = walked(sd, t_back + 500, t1)
+                        c.ok(f"[C] (there and back, Up still down) {label} is not pressed again, "
+                             f"does not walk after the return and got one key-up from the app",
+                             not again and len(ups) == 1 and late < 0.5
+                             and "arrow_up" not in held_now(sd),
+                             f"app key-downs after the first move {len(again)}, key-ups "
+                             f"{[round(r['t'] - t0) for r in ups]} ms (the move at "
+                             f"{round(t_out - t0)} ms); walked {late} after the return; Up "
+                             f"messages after the return "
+                             f"{[(r['m'], r.get('src'), bit30(r.get('lp', 0))) for r in key_msgs(recs, VK_UP)]}")
+                    got = [m for m in plain.since(t_out) if m["vk"] == VK_UP]
+                    c.ok("[C] (there and back) the plain window gets no Up", not got,
+                         str([(m["m"], bit30(m["lp"])) for m in got]))
+                    c.ok("[C] (there and back) the system does not hold Up at the end",
+                         not self.inp.os_down("Up"))
+            # non-game -> game with the key still down: the app presses no
+            # toon (the key went down natively). The window that gains the
+            # focus gets the key's native repeats, as it would with no app
+            # running; Panda 1.10.16 on Windows takes the first of them as a
+            # press whatever lParam bit 30 says (WM_KEYDOWN always reaches
+            # handle_keypress there), so that window walks by itself.
+            if c.ok("[C] (from a plain window) the plain window has the foreground",
+                    self._focus_title(plain.hwnd)):
+                time.sleep(0.4)
+                t0, tm, t1, moved = self._hold_across(a.hwnd)
+                if c.ok("[C] (from a plain window) the focus moved to stand-in 1", moved):
+                    for label, sd in (("stand-in 1 (gained the focus)", a),
+                                      ("stand-in 2", b)):
+                        downs, ups = self._app_keys(sd, t0 - 1, t1 + 700)
+                        recs = sd.records(tm, t1 + 700)
+                        native = [(r['m'], r.get('src'), bit30(r.get('lp', 0)))
+                                  for r in key_msgs(recs, VK_UP)]
+                        detail = (f"app key-downs {len(downs)} key-ups {len(ups)}; walked "
+                                  f"{walked(sd, tm, t1 + 300)}; engine "
+                                  f"{[(r['k'], r['b'], round(r['t'] - tm)) for r in recs if r['k'] in ('down', 'up')]}"
+                                  f" (ms after the move); Up messages {native}")
+                        if sd is a:
+                            c.ok(f"[C] (from a plain window, Up still down) {label}: the app "
+                                 f"sends it nothing, and it ends stopped",
+                                 not downs and not ups and "arrow_up" not in held_now(sd),
+                                 detail)
+                            c.info(f"[C] (from a plain window, Up still down) {label}: what its "
+                                   f"engine made of the native repeats", detail)
+                        else:
+                            c.ok(f"[C] (from a plain window, Up still down) {label} is not "
+                                 f"pressed and does not walk",
+                                 not downs and not ups and walked(sd, tm, t1 + 300) < 0.5
+                                 and "arrow_up" not in held_now(sd), detail)
+            self.focus(a)
+            self._order_case(a, b)
+        finally:
+            plain.close()
+            app.ask(f"PASSTHRU {a.hwnd} 0", "DONE PASSTHRU")
+            app.ask(f"PASSTHRU {b.hwnd} 0", "DONE PASSTHRU")
+            self.focus(a)
+
+    def _order_case(self, a: Standin, b: Standin, trials: int = 10):
+        """The app presses the held key again in the window that lost the
+        focus only after its engine had the loss: across `trials` moves, the
+        app's key-downs that window read before its WM_KILLFOCUS (lost to
+        the engine's drop) must be none."""
+        c = self.c
+        early, pressed, gaps = 0, 0, []
+        frm, to = a, b
+        for _ in range(trials):
+            if self.inp.foreground() != frm.hwnd and not self._focus_title(frm.hwnd):
+                continue
+            time.sleep(0.3)
+            t0, tm, t1, moved = self._hold_across(to.hwnd, before=0.4, after=0.5)
+            recs = frm.records(tm - 1, t1 + 300)
+            kill = next((r["t"] for r in recs if r["k"] == "msg" and r["m"] == "WM_KILLFOCUS"), None)
+            downs, _ = self._app_keys(frm, tm - 1, t1)
+            if downs:
+                pressed += 1
+                if kill is None or downs[0]["t"] < kill:
+                    early += 1
+                else:
+                    gaps.append(round(downs[0]["t"] - kill, 1))
+            frm, to = to, frm
+        c.ok(f"[C] order: in {trials} moves the window that lost the focus was pressed again "
+             f"after its WM_KILLFOCUS every time, never before",
+             early == 0 and pressed >= trials - 1,
+             f"pressed again {pressed}, read before WM_KILLFOCUS {early}; WM_KILLFOCUS to the "
+             f"press it read: {sorted(gaps)} ms")
+
     def click_sync_case(self, a: Standin, b: Standin):
         c, inp = self.c, self.inp
         for sd in (a, b):
@@ -1401,6 +1648,7 @@ def main() -> int:
         if "C" in args.only:
             c.log("== C: the focus moves mid-hold")
             run.focus_change_case(a, b)
+            run.focus_move_cases(a, b)
             run.focus(a)
         if "T" in args.only:
             c.log("== T: chat")

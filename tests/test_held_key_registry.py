@@ -159,3 +159,26 @@ def test_record_sends_empty_is_recorded_not_none():
     reg.acquire("w", HoldKind.MOVEMENT, 1.0)
     reg.record_sends("w", [])
     assert reg.release("w").sends == ()
+
+
+def test_record_sends_keeps_the_window_focused_at_the_keydown():
+    reg = HeldKeyRegistry()
+    reg.acquire("w", HoldKind.MOVEMENT, 1.0)
+    reg.record_sends("w", [("w2", "Up")], focus=100)
+    assert reg.get("w").focus == "100"
+
+
+def test_add_send_records_one_more_window_once():
+    """A key pressed again in a window: its keyup goes there too, once."""
+    reg = HeldKeyRegistry()
+    reg.acquire("w", HoldKind.MOVEMENT, 1.0)
+    reg.record_sends("w", [("w2", "Up")])
+    assert reg.add_send("w", ("w1", "Up")) is True
+    assert reg.add_send("w", ("w1", "Up")) is False
+    assert reg.release("w").sends == (("w2", "Up"), ("w1", "Up"))
+
+
+def test_add_send_on_a_key_not_held_does_nothing():
+    reg = HeldKeyRegistry()
+    assert reg.add_send("w", ("w1", "Up")) is False
+    assert reg.get("w") is None and reg.entries() == []
