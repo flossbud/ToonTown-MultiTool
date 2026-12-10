@@ -494,6 +494,7 @@ def low_check(c, b, hwnd) -> None:
          len(ctl) == 1 and "refused" in ctl[0] and "administrator" in ctl[0], ctl)
     if after != before:                     # put it back if Windows let it through
         b.place(hwnd, before)
+        b.wait_placed(hwnd, 5.0)
 
 
 def low_place(hwnd: int, rect: str) -> int:
@@ -505,6 +506,7 @@ def low_place(hwnd: int, rect: str) -> int:
         x, y, w, h = (int(v) for v in rect.split(","))
         out = {"own_il": own_integrity_level(), "capability": b._capability(hwnd)}
         out["place"] = b.place(hwnd, (x, y, w, h))
+        out["returned"] = b.wait_placed(hwnd, 5.0)
         out["error"] = b._errors.get(str(hwnd))
         time.sleep(0.8)
         out["after"] = b.outer_rect(hwnd)

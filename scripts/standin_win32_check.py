@@ -211,7 +211,8 @@ def role_app() -> int:
         if arr is None:
             return {}
         return {wid: {"target": info.target, "expected": info.expected,
-                      "refused": info.refused, "floating": info.floating}
+                      "refused": info.refused, "floating": info.floating,
+                      "pending": getattr(info, "pending", None) is not None}
                 for wid, info in list(arr.core().wins.items())}
 
     def reader():
@@ -1217,7 +1218,14 @@ class Run:
         mark = len(app.all)
         t0 = now()
         app.ask("ARRANGE now", "DONE ARRANGE")
-        time.sleep(4.0 if busy else 2.0)
+        if busy:
+            # Another pass while the game has not taken the move: it must
+            # not ask again (one move at a time per window).
+            time.sleep(0.6)
+            app.ask("ARRANGE now", "DONE ARRANGE")
+            time.sleep(3.4)
+        else:
+            time.sleep(2.0)
         lines = arr_lines(app.all[mark:], b.hwnd, reads=True)
         target = None
         for _, text in lines:
@@ -1237,6 +1245,16 @@ class Run:
              f"refused (and is watched again)",
              bool(moved) and not refused and st.get("expected") is not None
              and target is not None, detail)
+        if busy:
+            places = [x for x, y in lines if y.startswith("PLACE ")
+                      and (stall_end is None or x < stall_end)]
+            pend = [y for _, y in lines if "not answering" in y]
+            answered = [y for _, y in lines if "answered after" in y]
+            c.ok(f"[R] ({how}) asked once while the game was busy, through two passes; "
+                 f"'pending' said once; answered once the game was free",
+                 len(places) == 1 and len(pend) == 1 and len(answered) == 1,
+                 f"moves asked before the stall ended {len(places)}; pending lines {pend}; "
+                 f"answered {answered}")
         # The player moves it again; the next pass (the main screen changed)
         # must leave it where it was put.
         put = self._hand_move(b, 320, 220)
@@ -1503,15 +1521,18 @@ class Run:
 
 
 def arr_lines(lines, wid=None, reads=False) -> list:
-    """The arranger's lines, as (time, text); a window's own only, if wid."""
+    """The arranger's lines, as (time, text); a window's own only, if wid
+    (by its number, as PLACE and READ write it, or in hex, as the
+    controller's own lines name it: "toon 2 (0x200524)")."""
     out = []
+    names = () if wid is None else (str(wid), f"({hex(int(wid))})")
     for line in lines:
         if not line.startswith("ARR "):
             continue
         _, t, text = line.split(" ", 2)
         if not reads and text.startswith("READ "):
             continue
-        if wid is not None and str(wid) not in text:
+        if names and not any(n in text for n in names):
             continue
         out.append((float(t), text))
     return out

@@ -18,6 +18,14 @@ Dock. Its id is made of what the monitor says about itself (vendor, model,
 serial), which stays the same across restarts and re-plugging;
 screen_label() gives the name a person knows it by.
 
+A game that is not answering (loading, busy) answers the Accessibility set
+with an error after AX_TIMEOUT_S, and the controller calls it refused. The
+request may still be applied when the game gets to it, as on Windows, where
+that showed as a false "refused" (see utils/arrange/win32.py; there the
+call now runs on a thread of its own and the controller waits, see
+"pending" in utils/arrange/controller.py). Not validated on a Mac: nothing
+here does that yet.
+
 Read-only probe for a live check, and a one-window move:
 
     python -m utils.arrange.macos

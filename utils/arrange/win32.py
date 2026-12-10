@@ -15,9 +15,20 @@ Windows 10 and 11 put an invisible resize border around a window (about
 move asks SetWindowPos for the visible rectangle grown by exactly that
 border, measured on that window just before the call.
 
-SetWindowPos goes with SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER |
-SWP_ASYNCWINDOWPOS: nothing is raised or activated, and a game that hangs
-cannot hang the caller (the request is posted to the game's own thread).
+SetWindowPos goes with SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER:
+nothing is raised or activated. The game's own thread does the move (it
+handles the messages the call sends), so the call returns only once the
+game has taken it; a game that is not reading its messages (loading, busy)
+keeps the call waiting. The call therefore runs on a thread of its own, one
+per window and one move at a time (``placed`` says whether it has returned),
+and the controller reads the window only after it has: what it reads then
+is the game's answer, never a move still on its way. With
+SWP_ASYNCWINDOWPOS instead, the call returned at once and the move landed
+whenever the game's thread got to it, possibly after the controller had
+already read the window, still where it was, and called it refused (a
+stand-in whose thread was busy for 2.5 s took the move 2 ms after it was
+free, long after the "refused" line). A game that never reads its messages
+again keeps that one thread waiting.
 A maximized window is restored first with ShowWindowAsync(SW_SHOWNOACTIVATE).
 A minimized one is not touched: the controller places it once it is back.
 
@@ -48,7 +59,7 @@ SWP_NOZORDER = 0x0004
 SWP_NOACTIVATE = 0x0010
 SWP_NOOWNERZORDER = 0x0200
 SWP_ASYNCWINDOWPOS = 0x4000
-PLACE_FLAGS = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS
+PLACE_FLAGS = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER
 SW_SHOWNOACTIVATE = 4
 WS_CAPTION = 0x00C00000
 MONITORINFOF_PRIMARY = 1
@@ -380,6 +391,21 @@ def _default_capability(hwnd) -> str:
     return "blocked" if window_capability(int(hwnd)) is Capability.BLOCKED_UIPI else "ok"
 
 
+class _Move:
+    """One SetWindowPos call on its own thread."""
+
+    __slots__ = ("done", "ok", "err")
+
+    def __init__(self) -> None:
+        self.done = threading.Event()
+        self.ok = False
+        self.err = None
+
+
+def _start_daemon(target: Callable[[], None]) -> None:
+    threading.Thread(target=target, name="ttmt-arrange-move", daemon=True).start()
+
+
 class Win32Backend:
     """The arranging backend for Windows."""
 
@@ -389,22 +415,58 @@ class Win32Backend:
                  capability: Optional[Callable[[int], str]] = None,
                  sleep: Callable[[float], None] = time.sleep,
                  clock: Callable[[], float] = time.monotonic,
-                 version: Optional[tuple] = None) -> None:
+                 version: Optional[tuple] = None,
+                 start: Callable[[Callable[[], None]], None] = _start_daemon) -> None:
         self._env = os.environ if environ is None else environ
         self._api = api if api is not None else Win32Api()
         self._capability = capability or _default_capability
         self._sleep = sleep
         self._clock = clock
         self._version = version
+        self._start = start
         self._labels: dict = {}
         self._errors: dict = {}
+        self._moves: dict = {}
+        self._lock = threading.Lock()
+        self._closed = False
 
     @staticmethod
     def _hwnd(wid) -> int:
         return int(wid)
 
     def close(self) -> None:
-        """Nothing is held open."""
+        """The arranger stopped: a call still waiting on a game finishes on
+        its own thread and is no one's business any more."""
+        with self._lock:
+            self._closed = True
+            self._moves.clear()
+            self._errors.clear()
+
+    def forget(self, wid) -> None:
+        """The window is gone: so is its move."""
+        with self._lock:
+            self._moves.pop(str(wid), None)
+            self._errors.pop(str(wid), None)
+
+    def placed(self, wid) -> Optional[bool]:
+        """Whether the window's last move returned: True, False (the call
+        failed: ``refusal`` says why), None while the game has not taken it."""
+        with self._lock:
+            move = self._moves.get(str(wid))
+        if move is None:
+            return True
+        if not move.done.is_set():
+            return None
+        return move.ok
+
+    def wait_placed(self, wid, timeout: float) -> Optional[bool]:
+        """``placed`` once the call returned or ``timeout`` passed (for the
+        probe and the check scripts; the controller polls instead)."""
+        with self._lock:
+            move = self._moves.get(str(wid))
+        if move is not None:
+            move.done.wait(timeout)
+        return self.placed(wid)
 
     # -- facts -------------------------------------------------------------
 
@@ -480,10 +542,19 @@ class Win32Backend:
     # -- the one call ------------------------------------------------------
 
     def place(self, wid, outer: Rect) -> bool:
-        """Put the window's visible frame at ``outer``. Restores a maximized
-        window first; leaves a minimized one alone (True: the controller
-        places it once it is back). Never raises, activates or focuses."""
+        """Ask for the window's visible frame at ``outer``: the call runs on
+        its own thread (``placed`` says when it returned). Restores a
+        maximized window first; leaves a minimized one alone (True: the
+        controller places it once it is back). A window whose last move has
+        not returned is not asked again (True). Never raises, activates or
+        focuses."""
         hwnd = self._hwnd(wid)
+        key = str(wid)
+        with self._lock:
+            move = self._moves.get(key)
+            if move is not None and not move.done.is_set():
+                return True
+            self._moves.pop(key, None)
         try:
             self._api.thread_dpi()
             if self._api.is_iconic(hwnd):
@@ -497,14 +568,48 @@ class Win32Backend:
                     self._sleep(0.02)
             window = self._api.window_rect(hwnd)
             if window is None:
-                return False
+                return self._failed(key, None)
             x, y, w, h = window_rect_for(outer, border_of(window, self._api.frame_bounds(hwnd)))
-            ok, err = self._api.set_window_pos(hwnd, x, y, w, h, PLACE_FLAGS)
-            self._errors[str(wid)] = None if ok else err
-            return ok
         except Exception as e:  # noqa: BLE001
-            self._errors[str(wid)] = repr(e)
+            return self._failed(key, repr(e))
+        move = _Move()
+        with self._lock:
+            if self._closed:
+                return False
+            self._moves[key] = move
+            self._errors[key] = None
+        try:
+            self._start(lambda: self._move(hwnd, key, move, (x, y, w, h)))
+        except Exception as e:  # noqa: BLE001  (no thread to be had)
+            self._finish(key, move, False, repr(e))
             return False
+        return True
+
+    def _failed(self, key: str, err) -> bool:
+        move = _Move()
+        with self._lock:
+            self._moves[key] = move
+        self._finish(key, move, False, err)
+        return False
+
+    def _move(self, hwnd: int, key: str, move: _Move, rect: tuple) -> None:
+        """On the move's own thread: SetWindowPos, which returns once the
+        game's thread has handled it. The thread is set per-monitor aware
+        first, like every thread the backend calls from."""
+        try:
+            self._api.thread_dpi()
+            x, y, w, h = rect
+            ok, err = self._api.set_window_pos(hwnd, x, y, w, h, PLACE_FLAGS)
+        except Exception as e:  # noqa: BLE001
+            ok, err = False, repr(e)
+        self._finish(key, move, ok, err)
+
+    def _finish(self, key: str, move: _Move, ok: bool, err) -> None:
+        move.ok, move.err = bool(ok), (None if ok else err)
+        with self._lock:
+            if not self._closed and self._moves.get(key) is move:
+                self._errors[key] = move.err
+        move.done.set()
 
     def refusal(self, wid) -> Optional[str]:
         """Why a window stayed put, for the controller's "refused" line."""
@@ -560,7 +665,7 @@ def _probe(argv: Sequence[str]) -> int:
         x, y, w, h = (int(v) for v in geo.split(","))
         print(f"before  {b.outer_rect(hwnd)}  state={tuple(b.state(hwnd))}")
         print(f"place   {b.place(hwnd, (x, y, w, h))} -> {(x, y, w, h)}"
-              f"  error={b._errors.get(str(hwnd))}")
+              f"  returned={b.wait_placed(hwnd, 5.0)} error={b._errors.get(str(hwnd))}")
         last, end = None, time.monotonic() + 1.5
         while time.monotonic() < end:
             time.sleep(0.1)

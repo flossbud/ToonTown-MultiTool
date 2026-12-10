@@ -28,6 +28,18 @@ asked once more (frame extents can arrive late); if it still has not moved
 at all, it is left alone until the next pass. A window manager that refuses
 is not fought.
 
+A backend whose move is done by the window's own thread (Windows: the
+game's thread handles SetWindowPos) may say the call has not returned yet
+(``placed(wid)`` is None). The pass waits for it at most SETTLE_MAX_S; the
+window is then PENDING: no verdict, not placed again, not move-checked,
+logged once ("pending: the game is not answering yet"). A pass meanwhile
+only records where the window is now wanted. When the call returns (step()
+looks every PENDING_POLL_S), the window is read and judged as usual, or,
+if a pass wanted another rectangle meanwhile, placed there: the newest
+wins. A call that failed refuses at once, with the backend's reason. A
+window that closes, or an arranger that stops, takes its pending state
+with it: the answer is only ever read by step(), on the arranger's thread.
+
 Fullscreen windows are never touched. A maximized one is unmaximized and
 placed. A minimized one is placed unchecked (on X11 at once; the Windows
 backend leaves it alone and it is placed once it is back).
@@ -60,6 +72,8 @@ SETTLE_MAX_S = 1.5
 SCREENS_EVERY_S = 2.0
 TICK_S = 0.5
 GRACE_S = 1.5
+ANSWER_POLL_S = 0.01
+PENDING_POLL_S = 0.1
 
 
 @dataclass
@@ -73,6 +87,8 @@ class _Win:
     candidate: Optional[Rect] = None  # moved on the last tick, to here
     fullscreen_skipped: bool = False
     hidden: bool = False
+    # A move whose call has not returned: (asked for, where it was, since).
+    pending: Optional[tuple] = None
 
 
 def describe_plan(plan: dict, screens) -> str:
@@ -156,8 +172,14 @@ class ArrangeCore:
         wids = [w for w in wids if not (w in seen or seen.add(w))]
         added = [w for w in wids if w not in self.wins]
         gone = [w for w in self.wins if w not in wids]
+        forget = getattr(self.backend, "forget", None)
         for w in gone:
-            del self.wins[w]
+            del self.wins[w]             # a pending move goes with it
+            if forget is not None:
+                try:
+                    forget(w)
+                except Exception:
+                    pass
         for w in added:
             self.wins[w] = _Win()
         changed = wids != self.order
@@ -195,6 +217,8 @@ class ArrangeCore:
             times.append(self._due)
         if self._watched():
             times.append(self._next_tick)
+        if self._pending():
+            times.append(now + PENDING_POLL_S)
         return max(0.0, min(times) - now)
 
     def step(self) -> None:
@@ -206,6 +230,7 @@ class ArrangeCore:
             if self._refresh_screens(stamp=True):
                 self._skip_moved_check = True
                 self._schedule("screens changed")
+        self._collect_answers()
         if self._due is not None and now >= self._due:
             if (self.backend.pointer_down()
                     and now - (self._due_first or now) < POINTER_WAIT_S):
@@ -318,6 +343,11 @@ class ArrangeCore:
             st = states[wid]
             info.screen = placement.screen
             info.hidden = bool(st.hidden)
+            if info.pending is not None:
+                # Its move has not returned: not placed again. Where it is
+                # wanted now is placed once it does (the newest wins).
+                info.target = placement.rect
+                continue
             cur = self.backend.outer_rect(wid)
             if cur is None:
                 continue
@@ -334,6 +364,9 @@ class ArrangeCore:
         extra = []
         if floating:
             extra.append(f"{floating} floating")
+        pending = len(self._pending())
+        if pending:
+            extra.append(f"{pending} pending")
         if skipped:
             extra.append(f"{skipped} fullscreen")
         past = len(windows) - len(plan)
@@ -352,7 +385,13 @@ class ArrangeCore:
         for wid, (rect, _before, _hidden) in to_place.items():
             self.backend.place(wid, rect)
         self._last_place = self._clock()
-        checked = [w for w, (_r, _b, hidden) in to_place.items() if not hidden]
+        self._judge(to_place, self._await_answers(list(to_place)))
+
+    def _judge(self, to_place: dict, answers: dict) -> None:
+        """The verdict on each move, read only once its call has returned
+        (answers: wid -> True returned, False failed, None not yet)."""
+        checked = [w for w, (_r, _b, hidden) in to_place.items()
+                   if not hidden and answers.get(w) is True]
         settled = self._settle(checked)
         # Not where it was asked for: once more (frame extents can arrive
         # late, or change as a window leaves its maximized state). A window
@@ -363,18 +402,33 @@ class ArrangeCore:
             for wid in retry:
                 self.backend.place(wid, to_place[wid][0])
             self._last_place = self._clock()
-            settled.update(self._settle(retry))
+            again = self._await_answers(retry)
+            answers.update(again)
+            settled.update(self._settle([w for w in retry if again[w] is True]))
         for wid, (rect, before, hidden) in to_place.items():
             info = self.wins.get(wid)
             if info is None:
                 continue
             info.target = rect
             info.candidate = None
+            answer = answers.get(wid, True)
+            if answer is None:
+                info.pending = (rect, before, self._clock())
+                info.expected, info.refused = None, False
+                self._log(f"[Arrange] {self.name(wid)} pending: the game is not answering"
+                          f" yet (asked for {rect})")
+                continue
             if hidden:
                 info.expected, info.refused = None, False
                 continue
             now = settled.get(wid)
-            if now is None:
+            if answer is False:
+                info.expected, info.refused = None, True
+                why = self._refusal(wid)
+                self._log(f"[Arrange] {self.name(wid)} refused: asked for {rect},"
+                          f" stays at {before}; left alone until the next pass"
+                          f"{' (' + why + ')' if why else ''}")
+            elif now is None:
                 info.expected = None
             elif now == before and before != rect:
                 info.expected, info.refused = None, True
@@ -387,6 +441,58 @@ class ArrangeCore:
                 if now != rect:
                     self._log(f"[Arrange] {self.name(wid)} settled at {now}"
                               f" (asked for {rect})")
+
+    # ── moves whose call has not returned ──────────────────────────────
+
+    def _answer(self, wid: str) -> Optional[bool]:
+        """Whether the backend's call for this window's last move returned:
+        True (returned), False (failed), None (not yet). A backend that
+        moves at once has no such call: True."""
+        placed = getattr(self.backend, "placed", None)
+        if placed is None:
+            return True
+        try:
+            return placed(wid)
+        except Exception:  # noqa: BLE001
+            return True
+
+    def _await_answers(self, wids) -> dict:
+        """Wait at most SETTLE_MAX_S for the calls to return."""
+        answers = {w: self._answer(w) for w in wids}
+        start = self._clock()
+        while (any(a is None for a in answers.values())
+               and self._clock() - start < SETTLE_MAX_S):
+            self._sleep(ANSWER_POLL_S)
+            for w in wids:
+                if answers[w] is None:
+                    answers[w] = self._answer(w)
+        return answers
+
+    def _pending(self) -> list[str]:
+        return [w for w in self.order if w in self.wins and self.wins[w].pending is not None]
+
+    def _collect_answers(self) -> None:
+        """A pending move whose call returned: judged now, or, when a pass
+        wanted the window elsewhere meanwhile, placed there."""
+        for wid in self._pending():
+            info = self.wins[wid]
+            answer = self._answer(wid)
+            if answer is None:
+                continue
+            rect, before, since = info.pending
+            info.pending = None
+            self._log(f"[Arrange] {self.name(wid)} answered after"
+                      f" {self._clock() - since:.1f} s")
+            want = info.target
+            if want is None:
+                continue                 # no longer in the layout
+            if want != rect and answer is True:
+                cur = self.backend.outer_rect(wid)
+                if cur is not None:
+                    self._place_all({wid: (want, cur, info.hidden)})
+                continue
+            info.target = rect
+            self._judge({wid: (rect, before, info.hidden)}, {wid: answer})
 
     def _refusal(self, wid: str) -> Optional[str]:
         """The backend's reason a window stayed put, when it has one (on
