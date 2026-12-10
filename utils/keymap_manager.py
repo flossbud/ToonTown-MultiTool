@@ -19,7 +19,10 @@ the file is re-saved. Ids survive renames and reordering, so anything that
 must keep pointing at "the same bindings" stores the id, never the index.
 A set may also carry `"hidden": true`; the key is absent when the set is
 visible. Each game keeps at least one visible set: a file in which every set
-of a game is hidden loads with set 0 shown again.
+of a game is hidden loads with set 0 shown again. A hidden set is off the
+strips and out of routing: no toon sits on it, and its keys are neither
+withheld nor routed (see get_keys_for_game). Set 0 is routed even when
+hidden.
 
 Set 0 is pinned: it cannot be deleted or moved (the input engine translates
 from it). It may be hidden. Sets 1..7 can be reordered with move_set().
@@ -379,16 +382,29 @@ class KeymapManager:
         self._notify()
         return True
 
+    def _routed_locked(self, game: str) -> list:
+        """The sets of `game` whose keys the router withholds and routes:
+        every visible set, and set 0 even when it is hidden ("hidden" only
+        takes set 0 off the strips). Set 0's keys are the game client's own
+        bindings, so freeing them would make the focused toon alone act on
+        them, which is the asymmetry strict routing exists to prevent. A
+        freed key of any other set does in the focused game only what any
+        unbound key does. Caller holds self._lock."""
+        return [s for i, s in enumerate(self._sets.get(game, []))
+                if i == 0 or s.get("hidden") is not True]
+
     def _client_twin_locked(self, game: str, key: str) -> str | None:
         """The Default-set key that `key` stands in for, or None.
 
         The Default set mirrors the game client's own bindings, and the
         client binds modifiers generically: TTR's `jump: control` fires for
         either Ctrl key, but it is stored here as Control_L. So the other
-        side (Control_R) is the client's key too. Unless some set binds that
-        side explicitly, it is treated as the stored twin; otherwise it
-        would be an unknown key that reaches every toon untranslated.
-        Caller holds self._lock.
+        side (Control_R) is the client's key too. Unless some routed set
+        binds that side explicitly, it is treated as the stored twin;
+        otherwise it would be an unknown key that reaches every toon
+        untranslated. A hidden set's binding does not count: its key is not
+        withheld, so it would reach the focused client, which takes it as
+        the generic modifier. Caller holds self._lock.
         """
         twin = _MODIFIER_TWIN.get(key)
         if twin is None or game not in _GENERIC_MODIFIER_GAMES:
@@ -399,7 +415,7 @@ class KeymapManager:
         actions = logical_actions.actions_for(game)
         if not any(sets[0].get(a) == twin for a in actions):
             return None
-        if any(s.get(a) == key for s in sets for a in actions):
+        if any(s.get(a) == key for s in self._routed_locked(game) for a in actions):
             return None          # bound in its own right: no aliasing
         return twin
 
@@ -440,19 +456,27 @@ class KeymapManager:
             return frozenset(keys)
 
     def get_keys_for_game(self, game: str) -> frozenset:
-        """Union of every action's bound key for ONE game, across all its sets.
+        """Union of every action's bound key for ONE game, across its routed
+        sets (every visible set, and set 0: see _routed_locked).
 
         Unlike get_all_keys() this is scoped to a single game, so a key that is
         an action only in the OTHER game is excluded. The input dispatcher uses
         this to classify a physical key through the FOREGROUND game's key
         universe only -- otherwise e.g. CC's book=Escape would make Escape
         count as movement in a TTR session and shadow the chat-close branch.
+        The same union is what the grabber withholds from the focused window,
+        so a key is routed exactly when it is withheld.
+
+        A hidden set is left out: no toon sits on one, so a key only it binds
+        would be withheld and then routed to nobody. Left out, it goes on
+        like a key no set binds. A visible set no toon is on still counts,
+        and a key bound in a hidden set and a visible one follows the visible.
         """
         if game not in GAMES:
             return frozenset()
         with self._lock:
             keys = set()
-            for s in self._sets.get(game, []):
+            for s in self._routed_locked(game):
                 for action in logical_actions.actions_for(game):
                     k = s.get(action)
                     if k:

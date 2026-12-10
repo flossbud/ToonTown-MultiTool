@@ -309,3 +309,60 @@ def test_a_keyset_edit_that_changes_nothing_withheld_touches_nothing(rig):
     km.update_set_name("ttr", 0, "Mine")              # a name: no key changes
     assert rig.grabber.calls == calls
 
+
+
+# ── hidden sets ────────────────────────────────────────────────────────────
+#
+# No toon sits on a hidden set, so a key only a hidden set binds is neither
+# withheld nor routed: it goes on like a key no set binds. Set 0 is the
+# exception: its keys are the game client's own bindings, so they stay
+# withheld (and routed) when it is hidden. The keys withheld and the keys the
+# router classifies as movement stay one set throughout.
+
+_IJKL = {"forward": "i", "reverse": "k", "left": "j", "right": "l", "jump": "u",
+         "book": "o", "gags": "p", "tasks": "y", "map": "h", "action": "n"}
+
+
+def _focused_game(rig):
+    rig.show(GAME)
+    rig.wm.assign_windows()
+    rig.focus(GAME)
+    assert _armed(rig)
+
+
+def test_hiding_a_set_frees_its_keys_and_the_classifier_follows(rig):
+    km = rig.svc.keymap_manager
+    sid = km.add_set("ttr", keys=_IJKL)
+    _focused_game(rig)
+    ijkl = set(_IJKL.values())
+    assert ijkl <= rig.grabber.route_keys            # visible, though no toon is on it
+    assert rig.svc._movement_keys() == rig.grabber.route_keys
+    assert km.set_hidden("ttr", sid, True)            # the game keeps the focus
+    assert _armed(rig)
+    assert not (ijkl & rig.grabber.route_keys)
+    assert not (ijkl & rig.svc._movement_keys())
+    assert rig.svc._movement_keys() == rig.grabber.route_keys
+    assert km.set_hidden("ttr", sid, False)
+    assert ijkl <= rig.grabber.route_keys
+    assert rig.svc._movement_keys() == rig.grabber.route_keys
+
+
+def test_a_key_in_a_hidden_set_and_a_visible_one_stays_withheld(rig):
+    km = rig.svc.keymap_manager
+    hidden = km.add_set("ttr", keys=_IJKL)
+    km.add_set("ttr", keys={**_IJKL, "forward": "x", "left": "i"})
+    _focused_game(rig)
+    assert km.set_hidden("ttr", hidden, True)
+    assert "i" in rig.grabber.route_keys and "i" in rig.svc._movement_keys()
+
+
+def test_hiding_set_0_leaves_its_keys_withheld_and_touches_nothing(rig):
+    km = rig.svc.keymap_manager
+    km.add_set("ttr", keys=_IJKL)
+    _focused_game(rig)
+    before = rig.grabber.route_keys
+    calls = list(rig.grabber.calls)
+    assert km.set_hidden("ttr", km.id_at("ttr", 0), True)
+    assert km.get_default_keys("ttr") <= rig.grabber.route_keys
+    assert rig.grabber.route_keys == before
+    assert rig.grabber.calls == calls                 # nothing withheld changed

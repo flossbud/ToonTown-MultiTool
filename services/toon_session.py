@@ -183,15 +183,23 @@ class _Keysets:
         return entry.get("name", "Default") if entry else "Default"
 
     def id_for_name(self, game: str, name: str) -> str | None:
-        """Id of the first set called ``name``. Profiles store sets by name,
-        and names are not unique."""
+        """Id of the first visible set called ``name``. Profiles store sets
+        by name, and names are not unique; a toon never sits on a hidden
+        set, so a hidden one is passed over."""
         manager = self._keymap_manager
         if manager is None:
             return None
         for entry in manager.get_sets(game):
-            if entry.get("name") == name:
+            if entry.get("name") == name and entry.get("hidden") is not True:
                 return entry.get("id")
         return None
+
+    def hidden_named(self, game: str, name: str) -> bool:
+        """Whether a hidden set is called ``name``."""
+        manager = self._keymap_manager
+        return manager is not None and any(
+            entry.get("name") == name and entry.get("hidden") is True
+            for entry in manager.get_sets(game))
 
     def lowest_visible(self, game: str) -> str:
         manager = self._keymap_manager
@@ -537,8 +545,8 @@ class ToonSession(QObject):
         keyset_id = str(keyset_id)
         if toon is None or (toon.keyset_id == keyset_id and not toon.passthru):
             return
-        if not self._keysets.known(toon.game, keyset_id):
-            return
+        if not self._keysets.usable(toon.game, keyset_id):
+            return                  # gone, or hidden: no toon sits on a hidden set
 
         def change() -> None:
             toon.keyset_id = keyset_id
@@ -690,6 +698,18 @@ class ToonSession(QObject):
         except Exception:  # noqa: BLE001
             return None
 
+    def _profile_keyset(self, toon: _Toon, mode: str) -> str | None:
+        """The set a profile slot names for ``toon``: the first visible set
+        called ``mode``, or None, and the toon keeps its set. A name the game
+        has only on a hidden set says so in the log, so a player can tell
+        why the profile did not apply fully."""
+        keyset_id = self._keysets.id_for_name(toon.game, mode)
+        if keyset_id is None and self._keysets.hidden_named(toon.game, mode):
+            kept = self._keysets.name(toon.game, toon.keyset_id)
+            self._log(f"[Profile] {self._label(toon)}: keyset '{mode}' is hidden; "
+                      f"kept '{kept}'")
+        return keyset_id
+
     def _apply_profile_slot(self, toon: _Toon, profile) -> None:
         """Give a toon what ``profile`` holds for its slot: keyset (profiles
         name sets, and only a name the toon's game has applies), passthru,
@@ -701,7 +721,7 @@ class ToonSession(QObject):
         keep_alive = profile.keep_alive or []
         rapid_fire = profile.rapid_fire or []
         mode = modes[slot] if slot < len(modes) else "Default"
-        keyset_id = self._keysets.id_for_name(toon.game, mode)
+        keyset_id = self._profile_keyset(toon, mode)
         passthru = slot_flags(getattr(profile, "passthru", None))[slot]
         if (keyset_id is not None and keyset_id != toon.keyset_id) or passthru != toon.passthru:
             if keyset_id is not None:
@@ -1119,7 +1139,7 @@ class ToonSession(QObject):
             if profile is not None:
                 modes = profile.movement_modes or []
                 mode = modes[toon.slot] if toon.slot < len(modes) else "Default"
-                keyset_id = self._keysets.id_for_name(toon.game, mode)
+                keyset_id = self._profile_keyset(toon, mode)
                 if keyset_id is not None and self._keysets.usable(toon.game, keyset_id):
                     toon.keyset_id = keyset_id
                 toon.passthru = slot_flags(getattr(profile, "passthru", None))[toon.slot]

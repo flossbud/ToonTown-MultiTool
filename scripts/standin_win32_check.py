@@ -23,6 +23,10 @@ Cases (--only takes the letters):
   B  two stand-ins: the same keys reach the background window
   K  keysets: the background window on "WASD"; a key posted as Ctrl while
      no Ctrl is physically held (space -> the game's jump)
+  V  hidden keysets: a key only a hidden set binds reaches the focused
+     window natively and moves no toon; a key in a hidden set and a visible
+     one follows the visible one; a visible set no toon is on stays
+     withheld; set 0 hidden stays withheld; a hidden set cannot be chosen
   M  Ctrl physically held while arrows are posted, released before and after
      the arrow: what each engine threw, and whether the box did what was meant
   C  the focus moves in the middle of a held key: to the other stand-in on
@@ -101,6 +105,10 @@ ORIGINS = ((10, 10), (650, 10), (330, 300))
 STOCK = {"forward": "arrow_up", "reverse": "arrow_down", "left": "arrow_left",
          "right": "arrow_right", "jump": "control"}
 WASD = {"forward": "w", "reverse": "s", "left": "a", "right": "d", "jump": "space"}
+# Case V's sets (the actions not named take the stock keys, which set 0 has).
+HIDDEN_SET = {"forward": "i", "reverse": "k", "left": "j", "right": "l", "jump": "u"}
+SPARE_SET = {"forward": "k", "reverse": "b", "left": "c", "right": "e", "jump": "f"}
+UNUSED_SET = {**SPARE_SET, "forward": "m"}
 
 # keysym -> (virtual key, scan code, extended): what a real keyboard sends.
 KEYS = {
@@ -249,8 +257,24 @@ def role_app() -> int:
                     print("STATUS " + json.dumps(status()), flush=True)
                 elif cmd == "KEYSET":
                     wid, name = rest.split()
-                    session.set_keyset(wid, wasd_id if name == "WASD" else default_id)
+                    named = next((e["id"] for e in keymaps.get_sets("ttr")
+                                  if e["name"] == name), None)
+                    session.set_keyset(wid, wasd_id if name == "WASD" else
+                                       default_id if name == "Default" else named)
                     print("DONE KEYSET", flush=True)
+                elif cmd == "ADDSET":
+                    name, _, keys = rest.partition(" ")
+                    print(f"DONE ADDSET {keymaps.add_set('ttr', name, json.loads(keys))}",
+                          flush=True)
+                elif cmd == "HIDE":
+                    name, on = rest.split()
+                    sid = next(e["id"] for e in keymaps.get_sets("ttr") if e["name"] == name)
+                    print(f"DONE HIDE {keymaps.set_hidden('ttr', sid, on == '1')}", flush=True)
+                elif cmd == "DELSET":
+                    sets = keymaps.get_sets("ttr")
+                    keymaps.delete_set("ttr", next(i for i, e in enumerate(sets)
+                                                   if e["name"] == rest))
+                    print("DONE DELSET", flush=True)
                 elif cmd == "PASSTHRU":
                     wid, on = rest.split()
                     session.set_passthru(wid, on == "1")
@@ -847,6 +871,84 @@ class Run:
              f"focused engine {buttons(ra)}", short(rb))
         self.app.ask(f"KEYSET {b.hwnd} Default", "DONE KEYSET")
         self.settle(0.6)
+
+    # V: hidden keysets
+    def hidden_sets_case(self, a: Standin, b: Standin):
+        """No toon sits on a hidden set, so a key only a hidden set binds is
+        neither withheld nor routed. Set 0 (the game client's own bindings)
+        is routed even when hidden. Stand-in 1 (focused) stays on Default,
+        stand-in 2 goes on Spare; Unused is visible with no toon on it."""
+        c, inp, app = self.c, self.inp, self.app
+        for name, keys in (("Hidden", HIDDEN_SET), ("Spare", SPARE_SET),
+                           ("Unused", UNUSED_SET)):
+            app.ask(f"ADDSET {name} {json.dumps(keys)}", "DONE ADDSET")
+        app.ask("HIDE Hidden 1", "DONE HIDE")
+        app.ask(f"KEYSET {b.hwnd} Spare", "DONE KEYSET")
+        self.settle(0.4)
+        before = {t["wid"]: t["keyset"] for t in app.status()["toons"]}
+        app.ask(f"KEYSET {a.hwnd} Hidden", "DONE KEYSET")
+        self.settle(0.6)
+        st = app.status()
+        now_on = {t["wid"]: t["keyset"] for t in st["toons"]}
+        c.ok("[V] a hidden set cannot be chosen: stand-in 1 stays on its set",
+             now_on.get(str(a.hwnd)) == before.get(str(a.hwnd)), f"before {before}, now {now_on}")
+        grabbed = set(st["grabbed"])
+        free, kept = {"i", "j", "l", "u"}, {"k", "m", "b", "c", "e", "f", "Up", "g", "t"}
+        c.ok("[V] withheld: not the hidden set's own keys; the visible sets' keys, with or "
+             "without a toon on them; a key in the hidden set and in set 0 (g, t)",
+             not (free & grabbed) and kept <= grabbed,
+             f"freed but withheld {sorted(free & grabbed)}; missing {sorted(kept - grabbed)}; "
+             f"withheld {sorted(grabbed)}")
+        t0, t1 = inp.tap("i")
+        self.settle(0.6)
+        ra, rb = a.records(t0 - 1, t1 + 500), b.records(t0 - 1, t1 + 500)
+        da, db = walked(a, t0 - 1, t1 + 500), walked(b, t0 - 1, t1 + 500)
+        c.ok("[V] i (only the hidden set binds it) reaches the focused window natively once "
+             "and moves no toon",
+             count(ra, "down", "i") == 1 and count(ra, "up", "i") == 1
+             and bool(key_msgs(ra, ord("I"), "injected")) and da < 0.5 and db < 0.5,
+             f"focused engine {buttons(ra)}, messages {sources(ra)}; walked {da} / {db}",
+             short(ra))
+        c.info("[V] i in the background window", f"engine {buttons(rb)}, messages {sources(rb)}")
+        t0, t1 = inp.hold("k", 600, repeat=False)
+        self.settle(0.6)
+        ra = a.records(t0 - 1, t1 + 500)
+        da, db = walked(a, t0 - 1, t1 + 500), walked(b, t0 - 1, t1 + 500)
+        c.ok("[V] k (the hidden set's reverse, Spare's forward) follows the visible set: the "
+             "toon on Spare walks, the focused one on Default gets no k and stays",
+             db > 7 and da < 0.5 and not key_msgs(ra, ord("K"), "injected"),
+             f"focused walked {da}, Spare walked {db}; focused messages {sources(ra)}")
+        t0, t1 = inp.hold("m", 600, repeat=False)
+        self.settle(0.6)
+        ra = a.records(t0 - 1, t1 + 500)
+        da, db = walked(a, t0 - 1, t1 + 500), walked(b, t0 - 1, t1 + 500)
+        c.ok("[V] m (forward of Unused, visible, no toon on it) stays withheld: no toon walks, "
+             "the focused window gets no m",
+             da < 0.5 and db < 0.5 and not key_msgs(ra, ord("M"), "injected"),
+             f"walked {da} / {db}; focused messages {sources(ra)}")
+        app.ask("HIDE Default 1", "DONE HIDE")
+        self.settle(0.6)
+        st = app.status()
+        on = {t["wid"]: t["keyset"] for t in st["toons"]}
+        t0, t1 = inp.hold("Up", 600, repeat=False)
+        self.settle(0.6)
+        ra = a.records(t0 - 1, t1 + 500)
+        da, db = walked(a, t0 - 1, t1 + 500), walked(b, t0 - 1, t1 + 500)
+        c.ok("[V] set 0 hidden: its keys stay withheld; Up reaches the focused window only "
+             "through the app, and no toon (both on other sets now) walks",
+             "Up" in st["grabbed"] and not key_msgs(ra, VK_UP, "injected")
+             and da < 0.5 and db < 0.5,
+             f"toons on {on}; Up withheld {'Up' in st['grabbed']}; walked {da} / {db}; "
+             f"focused messages {sources(ra)}")
+        app.ask("HIDE Default 0", "DONE HIDE")
+        for sd in (a, b):
+            app.ask(f"KEYSET {sd.hwnd} Default", "DONE KEYSET")
+        for name in ("Hidden", "Spare", "Unused"):
+            app.ask(f"DELSET {name}", "DONE DELSET")
+        self.settle(0.6)
+        for sd in (a, b):
+            c.ok(f"[V] nothing is left held in stand-in {sd.n}", not held_now(sd),
+                 f"still down: {held_now(sd)}")
 
     # M: Ctrl physically held while arrows are posted
     def modifier_case(self, a: Standin, b: Standin):
@@ -1601,7 +1703,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", default=None, help="result file (default: beside the logs)")
-    ap.add_argument("--only", default="FBKMCTASHR", help="the cases to run, by letter")
+    ap.add_argument("--only", default="FBKVMCTASHR", help="the cases to run, by letter")
     ap.add_argument("--fps", type=int, default=60, help="the stand-ins' frame rate")
     ap.add_argument("--order-moves", type=int, default=10,
                     help="focus moves in C's order case")
@@ -1677,6 +1779,9 @@ def main() -> int:
         if "K" in args.only:
             c.log("== K: keysets")
             run.keyset_case(a, b)
+        if "V" in args.only:
+            c.log("== V: hidden keysets")
+            run.hidden_sets_case(a, b)
         if "M" in args.only:
             c.log("== M: Ctrl physically held while arrows are posted")
             run.modifier_case(a, b)
