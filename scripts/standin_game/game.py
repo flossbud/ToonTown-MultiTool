@@ -47,7 +47,14 @@ clock for every process on the machine), and "f", the engine's frame number.
              "src" for input messages: GetCurrentInputMessageSource's
              origin, "hardware", "injected" (SendInput) or "none" (posted);
              "live" for Shift / Ctrl / Alt: GetAsyncKeyState of each side
+             "x", "y", "cx", "cy", "flags" for WM_WINDOWPOSCHANGING /
+             WM_WINDOWPOSCHANGED: the window rectangle asked for or taken
+             (outer, desktop pixels) and the SWP_ flags
+  opening    the engine is about to open its window; "opened" once it is
+             open, "built" once the scene is ready (before "ready", and
+             before the first frame: until then it reads no messages)
   mark       a label sent on stdin (MARK <text>)
+  stall      STALL began ("ms"); stall-end when it ended
   end        the run ended
 
 --as-engine runs the window in a copy of this Python named like the game's
@@ -55,7 +62,9 @@ engine (TTREngine64.exe on Windows, TTREngine elsewhere), so the app takes
 it for the game by its process name, as it does a game it did not launch.
 --stdin takes commands, one per line: FOCUS (ask the engine for the
 foreground), MARK <text>, POSE (log the pose now), GUI (log the GUI
-button's centre), QUIT.
+button's centre), STALL <ms> (the engine's thread does nothing for that
+long, as a game loading a zone: no frame and no window message read),
+QUIT.
 
 ASSUMED THE SAME AS THE GAME (each line is something to check against the
 real game when that becomes possible):
@@ -126,6 +135,8 @@ POLLED = (["control", "lcontrol", "rcontrol", "shift", "lshift", "rshift",
           + [str(d) for d in range(10)])
 
 WM_NAMES = {
+    0x0000: "WM_NULL",
+    0x0046: "WM_WINDOWPOSCHANGING", 0x0047: "WM_WINDOWPOSCHANGED",
     0x0006: "WM_ACTIVATE", 0x0007: "WM_SETFOCUS", 0x0008: "WM_KILLFOCUS",
     0x001C: "WM_ACTIVATEAPP",
     0x0100: "WM_KEYDOWN", 0x0101: "WM_KEYUP", 0x0102: "WM_CHAR",
@@ -228,6 +239,13 @@ class RawMessages:
             _fields_ = [("lParam", wt.LPARAM), ("wParam", wt.WPARAM),
                         ("message", wt.UINT), ("hwnd", wt.HWND)]
 
+        class WINDOWPOS(ctypes.Structure):
+            _fields_ = [("hwnd", wt.HWND), ("hwndInsertAfter", wt.HWND), ("x", ctypes.c_int),
+                        ("y", ctypes.c_int), ("cx", ctypes.c_int), ("cy", ctypes.c_int),
+                        ("flags", wt.UINT)]
+
+        self.WINDOWPOS = WINDOWPOS
+
         u.SetWindowsHookExW.argtypes = [ctypes.c_int, self.HOOKPROC, wt.HINSTANCE, wt.DWORD]
         u.SetWindowsHookExW.restype = wt.HHOOK
         u.CallNextHookEx.argtypes = [wt.HHOOK, ctypes.c_int, wt.WPARAM, wt.LPARAM]
@@ -278,8 +296,12 @@ class RawMessages:
         name = WM_NAMES.get(int(msg))
         if name is None or (hwnd and int(hwnd) != self.hwnd):
             return
-        wp, lp = int(wp or 0), int(lp or 0) & 0xFFFFFFFF
+        raw_lp = int(lp or 0)
+        wp, lp = int(wp or 0), raw_lp & 0xFFFFFFFF
         rec = {"m": name, "via": via, "wp": wp, "lp": lp}
+        if msg in (0x0046, 0x0047) and raw_lp:
+            pos = self.ctypes.cast(raw_lp, self.ctypes.POINTER(self.WINDOWPOS)).contents
+            rec.update(x=pos.x, y=pos.y, cx=pos.cx, cy=pos.cy, flags=hex(pos.flags))
         if src is not None:
             rec["src"] = src
         if msg in KEY_MSGS:
@@ -354,7 +376,9 @@ class Standin:
             prc.append(f"load-display {a.display}")
         loadPrcFileData("standin", "\n".join(prc) + "\n")
         from direct.showbase.ShowBase import ShowBase
+        self.log("opening")
         self.base = base = ShowBase()
+        self.log("opened")
         base.disableMouse()
         base.setBackgroundColor(0.12, 0.13, 0.16, 1)
         self._scene()
@@ -362,6 +386,7 @@ class Standin:
         self._chat()
         self._events()
         self._hud()
+        self.log("built")
 
     def _box(self, parent, sx, sy, sz, color, z0=0.0):
         from panda3d.core import CardMaker, NodePath
@@ -706,6 +731,13 @@ class Standin:
                 p = self.marker.getPos()
                 self.log("pose-now", x=round(p.getX(), 4), y=round(p.getY(), 4),
                          z=round(p.getZ(), 4), h=round(self.marker.getH(), 3))
+            elif cmd == "STALL":
+                # The engine's thread busy for a while, as a game loading a
+                # zone: no frame, and no window message read, until it ends.
+                ms = max(0, min(int(rest or 0), 10000))
+                self.log("stall", ms=ms)
+                time.sleep(ms / 1000)
+                self.log("stall-end", ms=ms)
             elif cmd == "QUIT":
                 self.quit("asked")
 

@@ -29,6 +29,10 @@ Cases (--only takes the letters):
   T  typing into chat: focused only (the default), then all toons
   A  Keep-Alive's key (one keep-alive cycle, as the keep-alive thread runs it)
   S  a Click Sync click on the stand-in's GUI button
+  R  Arrange (the real Win32 arranger, every move and read-back timed): on
+     with two windows, a third opening while it is on, Arrange now after a
+     hand move with the window's thread running and then busy (STALL), and
+     a hand move after that must float and stay. Last: it moves the windows
 A failing case is a finding: the result file has the log lines for it.
 
 Timing: for held keys, key-to-first-movement and release-to-stop in each
@@ -64,7 +68,7 @@ GAME = os.path.join(HERE, "standin_game", "game.py")
 TITLE = "Toontown Rewritten"
 MARK = 0x54544D54
 SIZE = (620, 440)
-ORIGINS = ((10, 10), (650, 10))
+ORIGINS = ((10, 10), (650, 10), (330, 300))
 # The game's stock walk keys as its settings.json names them (see the
 # stand-in's docstring); the app imports them into its Default keyset.
 STOCK = {"forward": "arrow_up", "reverse": "arrow_down", "left": "arrow_left",
@@ -144,6 +148,44 @@ def role_app() -> int:
           f"sets={json.dumps(keymaps.get_sets('ttr'))}", flush=True)
 
     commands: queue.Queue = queue.Queue()
+    arranger: dict = {}
+
+    def arrange_on():
+        """The real Win32 arranger, with every move and read-back it makes
+        written out with the time (the stand-ins log on the same clock)."""
+        if arranger:
+            return
+        from utils.arrange.controller import WindowArranger
+        from utils.arrange.win32 import create_backend
+        from utils.settings_keys import ARRANGE_WINDOWS
+        backend = create_backend()
+        real_place, real_read = backend.place, backend.outer_rect
+
+        def place(wid, rect):
+            t = now()
+            ok = real_place(wid, rect)
+            print(f"ARR {t:.3f} PLACE {wid} {list(rect)} ok={ok}", flush=True)
+            return ok
+
+        def read(wid):
+            r = real_read(wid)
+            print(f"ARR {now():.3f} READ {wid} {list(r) if r else None}", flush=True)
+            return r
+
+        backend.place, backend.outer_rect = place, read
+        settings.set(ARRANGE_WINDOWS, True)
+        arr = WindowArranger(backend, settings, wm,
+                             log=lambda text: print(f"ARR {now():.3f} {text}", flush=True))
+        arr.start()
+        arranger["a"] = arr
+
+    def arrange_state() -> dict:
+        arr = arranger.get("a")
+        if arr is None:
+            return {}
+        return {wid: {"target": info.target, "expected": info.expected,
+                      "refused": info.refused, "floating": info.floating}
+                for wid, info in list(arr.core().wins.items())}
 
     def reader():
         for line in sys.stdin:
@@ -164,6 +206,7 @@ def role_app() -> int:
                        "click_sync": t.click_sync, "keep_alive": t.keep_alive}
                       for t in session.toons()],
             "chat_mode": settings.get(CHAT_HANDLING_MODE, None),
+            "arrange": arrange_state(),
         }
 
     def run_command():
@@ -194,6 +237,12 @@ def role_app() -> int:
                     idx = next(i for i, e in enumerate(sets) if e["name"] == name)
                     keymaps.update_set_key("ttr", idx, action, key)
                     print("DONE BIND", flush=True)
+                elif cmd == "ARRANGE":
+                    if rest == "on":
+                        arrange_on()
+                    elif rest == "now":
+                        arranger["a"].arrange_now()
+                    print("DONE ARRANGE", flush=True)
                 elif cmd == "KEEPALIVE":
                     ids = wm.get_window_ids()
                     t0 = now()
@@ -812,6 +861,133 @@ class Run:
                  f"{[(r['m'], r['vk'], r['ext'], r.get('src')) for r in key_msgs(recs)]}", short(recs))
 
     # S: click sync
+    # ── R: arrange ─────────────────────────────────────────────────────
+
+    def _arr_wait(self, pred, limit=6.0) -> dict:
+        end = time.monotonic() + limit
+        st = {}
+        while time.monotonic() < end:
+            st = self.app.status().get("arrange", {})
+            if pred(st):
+                return st
+            time.sleep(0.1)
+        return st
+
+    def _hand_move(self, sd: Standin, x: int, y: int) -> tuple:
+        """Move a window as a player would (no pointer held: the driver's own
+        SetWindowPos), and return its window rectangle."""
+        import ctypes
+        u = ctypes.windll.user32
+        left, top, right, bottom = self.inp.rect(sd.hwnd)
+        u.SetWindowPos(sd.hwnd, None, x, y, right - left, bottom - top, 0x0004 | 0x0010)
+        return self.inp.rect(sd.hwnd)
+
+    def arrange_case(self, a: Standin, b: Standin, sds: list):
+        c, app = self.c, self.app
+        mark = len(app.all)
+        app.ask("ARRANGE on", "DONE ARRANGE")
+        st = self._arr_wait(lambda st: all((st.get(str(sd.hwnd)) or {}).get("expected")
+                                           for sd in (a, b)))
+        lines = arr_lines(app.all[mark:])
+        stamp = next((t for _, t in lines if t.startswith("[Arrange] on")), "")
+        main_id = next((p[len("main="):] for p in stamp.split() if p.startswith("main=")), "")
+        c.ok("[R] switched on with two running stand-ins: both placed and watched, no refused "
+             "line", all((st.get(str(sd.hwnd)) or {}).get("expected") for sd in (a, b))
+             and not any("refused" in t for _, t in lines),
+             f"{stamp}; " + "; ".join(t for _, t in lines if not t.startswith("[Arrange] on")))
+        self._startup_timeline(sds)
+        # Each run ends with a pass on a main-screen change: to the screen's
+        # own id, then back to "" (both are changes, both schedule a pass).
+        self._late_move(b, False, main_id)
+        self._late_move(b, True, "")
+
+    def _startup_timeline(self, sds: list):
+        """A stand-in that opens while Arrange is on: when its window opened,
+        when it began reading messages, and what the arranger made of it."""
+        c, app = self.c, self.app
+        mark = len(app.all)
+        sd = Standin(3, self.logs, self.args.fps, self.args.display)
+        sds.append(sd)
+        self.wait_windows(3)
+        time.sleep(3.0)
+        recs = sd.records()
+        t = {k: next((r["t"] for r in recs if r["k"] == k), None)
+             for k in ("opening", "opened", "built", "ready")}
+        first_msg = next((r["t"] for r in recs if r["k"] == "msg"), None)
+        moved = win_msgs(recs, ("WM_WINDOWPOSCHANGED",))
+        lines = arr_lines(app.all[mark:], sd.hwnd, reads=True)
+        base = t["opened"] or 0
+        rel = (lambda v: None if v is None else round(v - base))
+        st = app.status().get("arrange", {}).get(str(sd.hwnd), {})
+        c.info("[R] stand-in 3 opened while Arrange is on (ms from its window opening)",
+               f"built {rel(t['built'])}, ready {rel(t['ready'])}, first message read "
+               f"{rel(first_msg)}; arranger: " + "; ".join(f"{rel(x)} {y}" for x, y in lines)
+               + "; its WM_WINDOWPOSCHANGED: "
+               + ", ".join(f"{rel(r['t'])} ({r['x']},{r['y']},{r['cx']},{r['cy']})" for r in moved)
+               + f"; controller now {st}")
+        sd.stop()
+        sds.remove(sd)
+        self.wait_windows(2)
+        time.sleep(2.0)
+
+    def _late_move(self, b: Standin, busy: bool, main_id: str):
+        """Arrange now moves a hand-moved window back. ``busy``: the window's
+        thread is busy (STALL) when the move is asked for, so it takes the
+        move only later. Then the window is moved by hand again and another
+        pass runs: a window the player moved floats and stays put."""
+        c, app = self.c, self.app
+        how = "busy for 2.5 s" if busy else "running"
+        self._hand_move(b, 300, 200)
+        st = self._arr_wait(lambda st: (st.get(str(b.hwnd)) or {}).get("floating"), 5.0)
+        if not c.ok(f"[R] ({how}) a window moved by hand floats",
+                    (st.get(str(b.hwnd)) or {}).get("floating"), json.dumps(st)):
+            return
+        if busy:
+            sent = now()
+            b.send("STALL 2500")
+            end = time.monotonic() + 2.0
+            while time.monotonic() < end and not any(r["k"] == "stall"
+                                                     for r in b.records(sent)):
+                time.sleep(0.02)
+        mark = len(app.all)
+        t0 = now()
+        app.ask("ARRANGE now", "DONE ARRANGE")
+        time.sleep(4.0 if busy else 2.0)
+        lines = arr_lines(app.all[mark:], b.hwnd, reads=True)
+        target = None
+        for _, text in lines:
+            if text.startswith("PLACE "):
+                target = json.loads(text.split(" ", 2)[2].rsplit(" ok=", 1)[0])
+        recs = b.records(t0 - 50, now())
+        moved = win_msgs(recs, ("WM_WINDOWPOSCHANGED",))
+        stall_end = next((r["t"] for r in recs if r["k"] == "stall-end"), None)
+        st = app.status().get("arrange", {}).get(str(b.hwnd), {})
+        refused = [y for _, y in lines if "refused" in y]
+        detail = ("; ".join(f"{round(x - t0)} {y}" for x, y in lines)
+                  + f"; stall ended {None if stall_end is None else round(stall_end - t0)}"
+                  + "; its WM_WINDOWPOSCHANGED: "
+                  + ", ".join(f"{round(r['t'] - t0)} ({r['x']},{r['y']},{r['cx']},{r['cy']})"
+                              for r in moved) + f"; controller now {st}")
+        c.ok(f"[R] ({how}) Arrange now moves it back, and a window that did move is not called "
+             f"refused (and is watched again)",
+             bool(moved) and not refused and st.get("expected") is not None
+             and target is not None, detail)
+        # The player moves it again; the next pass (the main screen changed)
+        # must leave it where it was put.
+        put = self._hand_move(b, 320, 220)
+        st = self._arr_wait(lambda st: (st.get(str(b.hwnd)) or {}).get("floating"), 5.0)
+        mark = len(app.all)
+        app.ask(f"SETTING arrange_main_screen {json.dumps(main_id)}", "DONE SETTING")
+        time.sleep(2.0)
+        after = self.inp.rect(b.hwnd)
+        lines = arr_lines(app.all[mark:])
+        c.ok(f"[R] ({how}) moved by hand again, it floats and the next pass leaves it where it "
+             f"was put", after == put,
+             f"put at {put}, now {after}; controller {st.get(str(b.hwnd))}; "
+             + "; ".join(y for _, y in lines))
+        app.ask("ARRANGE now", "DONE ARRANGE")
+        time.sleep(2.0)
+
     def click_sync_case(self, a: Standin, b: Standin):
         c, inp = self.c, self.inp
         for sd in (a, b):
@@ -839,6 +1015,25 @@ class Run:
                  short(recs))
         for sd in (a, b):
             self.app.ask(f"CLICKSYNC {sd.hwnd} 0", "DONE CLICKSYNC")
+
+
+def arr_lines(lines, wid=None, reads=False) -> list:
+    """The arranger's lines, as (time, text); a window's own only, if wid."""
+    out = []
+    for line in lines:
+        if not line.startswith("ARR "):
+            continue
+        _, t, text = line.split(" ", 2)
+        if not reads and text.startswith("READ "):
+            continue
+        if wid is not None and str(wid) not in text:
+            continue
+        out.append((float(t), text))
+    return out
+
+
+def win_msgs(recs, names=("WM_WINDOWPOSCHANGING", "WM_WINDOWPOSCHANGED")) -> list:
+    return [r for r in recs if r["k"] == "msg" and r["m"] in names]
 
 
 def game_windows() -> list:
@@ -888,7 +1083,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", default=None, help="result file (default: beside the logs)")
-    ap.add_argument("--only", default="FBKMCTAS", help="the cases to run, by letter")
+    ap.add_argument("--only", default="FBKMCTASR", help="the cases to run, by letter")
     ap.add_argument("--fps", type=int, default=60, help="the stand-ins' frame rate")
     ap.add_argument("--display", default=None, help="the stand-ins' Panda3D load-display")
     ap.add_argument("--role", default=None, help=argparse.SUPPRESS)
@@ -978,6 +1173,9 @@ def main() -> int:
         if "S" in args.only:
             c.log("== S: click sync")
             run.click_sync_case(a, b)
+        if "R" in args.only:
+            c.log("== R: arrange (last: it moves the windows)")
+            run.arrange_case(a, b, sds)
         if run.timing:
             c.log("== timing (ms; app = SendInput to the app's PostMessage, queue = PostMessage "
                   "to the engine taking it off its queue, frame = that to the frame that moves "
