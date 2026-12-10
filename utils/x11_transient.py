@@ -121,6 +121,39 @@ def confine(ghost_wid: int, game_wid: int) -> bool:
         return False
 
 
+def drop_take_focus(wid: int) -> bool:
+    """Take WM_TAKE_FOCUS out of the window's WM_PROTOCOLS, for a window that
+    never takes the keyboard (Qt::WindowDoesNotAcceptFocus, WM_HINTS
+    input=False). Call it before the first map: the window manager reads the
+    property when it manages the window, and Qt writes it only once, when it
+    creates the native window.
+
+    Qt lists WM_TAKE_FOCUS on every window it makes. With input=False that is
+    ICCCM's "globally active" model, and KWin (6.8: wantsInput()) counts it
+    as wanting focus: a click on the window makes it _NET_ACTIVE_WINDOW while
+    the X keyboard focus stays where it was. Without WM_TAKE_FOCUS it is the
+    "no input" model, which no window manager activates; Mutter already
+    treated the strips that way. True when the property no longer lists it."""
+    try:
+        from Xlib import X, Xatom
+
+        d = _get_display()
+        win = d.create_resource_object("window", int(wid))
+        protocols = d.intern_atom("WM_PROTOCOLS")
+        take_focus = d.intern_atom("WM_TAKE_FOCUS")
+        prop = win.get_full_property(protocols, Xatom.ATOM)
+        listed = [int(a) for a in prop.value] if prop is not None else []
+        if take_focus in listed:
+            win.change_property(protocols, Xatom.ATOM, 32,
+                                [a for a in listed if a != take_focus],
+                                X.PropModeReplace)
+            d.flush()
+        return True
+    except Exception:
+        _drop_display()
+        return False
+
+
 def premap_skip_lists(wid: int) -> bool:
     """Initial _NET_WM_STATE for a window that is realized but NOT yet
     mapped: skip-taskbar and skip-pager, and deliberately not ABOVE. The WM

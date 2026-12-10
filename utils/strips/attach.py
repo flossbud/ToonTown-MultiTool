@@ -152,7 +152,13 @@ class X11TransientAttach(AttachStrategy):
             for r in region])
 
     def prepare(self, surface, backend) -> None:
-        x11_transient.premap_skip_lists(int(surface.winId()))
+        wid = int(surface.winId())
+        x11_transient.premap_skip_lists(wid)
+        # Never the active window: a click on a strip must leave the game
+        # the focused window, or KWin names the strip active, the keys stay
+        # with the game, and key routing (which reads the active window)
+        # turns off until the player clicks a game again.
+        x11_transient.drop_take_focus(wid)
 
     def attach(self, surface, backend, game_wid: str) -> bool:
         # Qt deletes WM_TRANSIENT_FOR on every show(), and a fresh map lands
