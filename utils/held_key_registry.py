@@ -36,6 +36,9 @@ class HeldKey:
     # nothing). None means "not recorded" (paths that never dispatch through
     # the movement router) and keeps the legacy re-translate dispatch.
     sends: Optional[tuple[tuple[str, str], ...]] = None
+    # The window that had the focus at the keydown. It may have taken the
+    # key natively (no recorded send), and its engine holds it all the same.
+    focus: Optional[str] = None
 
 
 class HeldKeyRegistry:
@@ -48,14 +51,35 @@ class HeldKeyRegistry:
         self._entries[key] = HeldKey(key=key, kind=kind, pressed_at=pressed_at)
         return True
 
-    def record_sends(self, key: str, sends) -> None:
+    def record_sends(self, key: str, sends, focus: Optional[str] = None) -> None:
         """Attach the delivered (window_id, keysym) pairs to an existing
-        entry. No-op when the key is not held (a dispatch raced a drain) —
-        the drain already released everything the keydown sent."""
+        entry, and the window focused at the keydown. No-op when the key is
+        not held (a dispatch raced a drain) — the drain already released
+        everything the keydown sent."""
         entry = self._entries.get(key)
         if entry is None:
             return
-        self._entries[key] = replace(entry, sends=tuple(sends))
+        self._entries[key] = replace(entry, sends=tuple(sends),
+                                     focus=None if focus is None else str(focus))
+
+    def add_send(self, key: str, pair) -> bool:
+        """Record one more delivered (window_id, keysym) pair on a held key
+        (a key pressed again in a window), so its keyup goes there too.
+        False when the key is not held or the pair is already recorded."""
+        entry = self._entries.get(key)
+        if entry is None:
+            return False
+        sends = tuple(entry.sends or ())
+        if tuple(pair) in sends:
+            return False
+        self._entries[key] = replace(entry, sends=sends + (tuple(pair),))
+        return True
+
+    def get(self, key: str) -> Optional[HeldKey]:
+        return self._entries.get(key)
+
+    def entries(self) -> list[HeldKey]:
+        return list(self._entries.values())
 
     def release(self, key: str) -> Optional[HeldKey]:
         return self._entries.pop(key, None)

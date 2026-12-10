@@ -144,6 +144,10 @@ class HotkeyManager(QObject):
         # vk -> whether the system already holds the key down (its async key
         # state, which an LL hook reads before the current event is applied).
         self._async_key_down = None
+        # Set by the filter for the key-down it lets through when that is a
+        # repeat; read by on_global_key_press for the same event (pynput calls
+        # the filter, then on_press, on the hook thread).
+        self._win_native_repeat = False
 
         # hotkey_hook(mods: frozenset, keys: frozenset) -> action_id|None is a
         # PURE exact-set lookup against the current bindings. The manager
@@ -426,6 +430,7 @@ class HotkeyManager(QObject):
         try:
             vk = getattr(data, "vkCode", None)
             if msg in (_WM_KEYDOWN, _WM_SYSKEYDOWN):
+                self._win_native_repeat = False
                 at = self._clock()
                 held = self._win_held.get(vk)
                 repeat = (held is not None and self._win_last_down == vk
@@ -434,13 +439,16 @@ class HotkeyManager(QObject):
                 if repeat:
                     held.at = at
                     if not held.withheld:
+                        self._win_native_repeat = True
                         return True      # a native press repeats natively
                     keysym = held.keysym
                     # Withheld press: its repeats are withheld too, and go
-                    # to the router as before (the hold there dedups them).
+                    # to the router as repeats (a held key's hold dedups
+                    # them; a repeat of a press the router never took, or
+                    # one a drain released since, presses no toon).
                     if self.window_manager.should_capture_input():
                         try:
-                            self.key_event_queue.put(("keydown", keysym), timeout=0.05)
+                            self.key_event_queue.put(("keyrepeat", keysym), timeout=0.05)
                         except queue.Full:
                             print("[HotkeyManager] queue full, dropping suppressed keydown")
                     do_suppress = True
@@ -454,6 +462,7 @@ class HotkeyManager(QObject):
                     # too. A withheld key-down never reached the system,
                     # which is why the stop waits for those (_defer_stop).
                     self._win_held[vk] = _WinHeld(False, None, at)
+                    self._win_native_repeat = True
                     return True
                 else:
                     # A new press. A record still here lost its key-up; this
@@ -812,8 +821,11 @@ class HotkeyManager(QObject):
                 self._hotkey_down.discard(normalized)
                 self._hotkey_down.discard(hook_key)
             if normalized:
+                # Windows: the hook knows this key-down repeats a key still
+                # down; the router takes it as a press only for a key it holds.
+                kind = "keyrepeat" if self._win_native_repeat else "keydown"
                 try:
-                    self.key_event_queue.put(("keydown", normalized), timeout=0.05)
+                    self.key_event_queue.put((kind, normalized), timeout=0.05)
                     if _ITRACE and normalized in ("Return", "Escape"):
                         _itrace("hk_press", f"ENQUEUE keydown {normalized} "
                                             f"active={self.window_manager.active_window_id!r}")

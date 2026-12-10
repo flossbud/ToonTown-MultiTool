@@ -151,7 +151,7 @@ class TestWin32EventFilter:
         for _ in range(3):
             clock[0] += 0.05
             hk._win32_event_filter(_WM_KEYDOWN, _data(VK_A))
-            assert q.get_nowait() == ("keydown", "a")   # the router dedups it
+            assert q.get_nowait() == ("keyrepeat", "a")
         hk._win32_event_filter(_WM_KEYUP, _data(VK_A))
         assert q.get_nowait() == ("keyup", "a")
         assert hk.listener.suppressed == 5
@@ -198,7 +198,7 @@ class TestWin32EventFilter:
         withhold[0] = False
         clock[0] += 1.0                         # the slowest delay: 1 s
         hk._win32_event_filter(_WM_KEYDOWN, _data(VK_A))
-        assert q.get_nowait() == ("keydown", "a")
+        assert q.get_nowait() == ("keyrepeat", "a")
         assert hk.listener.suppressed == 2
 
     def test_a_repeat_while_capture_is_off_is_withheld_but_not_enqueued(self):
@@ -234,8 +234,27 @@ class TestWin32EventFilter:
         q.get_nowait()
         hk._async_key_down = lambda vk: True
         hk._win32_event_filter(_WM_KEYDOWN, _data(VK_A))
-        assert q.get_nowait() == ("keydown", "a")
+        assert q.get_nowait() == ("keyrepeat", "a")
         assert hk.listener.suppressed == 2
+
+    def test_a_native_repeat_is_marked_for_on_press(self):
+        """The filter lets a native repeat through and tells on_press (the
+        same event, the same thread) it is a repeat; a new press is not."""
+        hk, q, wm = _make_hk(suppress=lambda k: False)
+        hk.listener = _FakeListener()
+        hk._win32_event_filter(_WM_KEYDOWN, _data(VK_A))
+        assert hk._win_native_repeat is False
+        hk._win32_event_filter(_WM_KEYDOWN, _data(VK_A))
+        assert hk._win_native_repeat is True
+        hk._win32_event_filter(_WM_KEYUP, _data(VK_A))
+        hk._win32_event_filter(_WM_KEYDOWN, _data(VK_A))
+        assert hk._win_native_repeat is False
+
+    def test_a_key_already_down_when_the_hook_started_is_a_native_repeat(self):
+        hk, q, wm = _make_hk(suppress=lambda k: True, system_down={VK_A})
+        hk.listener = _FakeListener()
+        hk._win32_event_filter(_WM_KEYDOWN, _data(VK_A))
+        assert hk._win_native_repeat is True
 
     def test_suppressed_keydown_without_capture_neither_enqueues_nor_suppresses(self):
         # No game focused: pass the key natively, do not steal it.
@@ -326,6 +345,53 @@ class TestListenerOutlivesTheFocusWhileAWithheldKeyIsDown:
         hk._end_deferred_stop()
         assert not hk.is_listening and listener.stopped
 
+    def test_after_the_cap_the_key_passes_natively_and_nothing_is_left_down(self, monkeypatch):
+        """The cap ran out with the key still held: the hook is off, the
+        record gone. The key's next repeat reaches the other app natively (a
+        new press there: bit 30 clear) and the system holds it from then; a
+        hook started again meanwhile reads that and lets the key pass, so its
+        key-up follows natively and nothing is left down anywhere."""
+        hk, q, wm = self._hk(monkeypatch)
+        hk._win32_event_filter(_WM_KEYDOWN, _data(VK_A))
+        assert q.get_nowait() == ("keydown", "a")
+        wm.should_capture_input.return_value = False
+        clock = [1000.0]
+        monkeypatch.setattr("services.hotkey_manager.time.monotonic", lambda: clock[0])
+        hk._on_active_window_changed("other-app")
+        clock[0] += 31.0
+        hk._end_deferred_stop()
+        assert not hk.is_listening
+        assert hk._win_held == {} and not hk._suppressed_down
+        # The focus comes back to a game with the key still down.
+        hk._async_key_down = lambda vk: vk == VK_A
+        hk.listener = _StoppableListener()
+        hk.is_listening = True
+        wm.should_capture_input.return_value = True
+        assert hk._win32_event_filter(_WM_KEYDOWN, _data(VK_A)) is True
+        assert hk._win32_event_filter(_WM_KEYUP, _data(VK_A)) is True
+        assert hk.listener.suppressed == 0 and q.empty()
+
+    def test_the_focus_coming_back_mid_hold_keeps_the_key_withheld(self, monkeypatch):
+        """Back in a game during the deferral: the same listener goes on, the
+        key's repeats stay withheld and reach the router as repeats (no
+        press, it released the key when the focus left), and its key-up is
+        withheld too."""
+        hk, q, wm = self._hk(monkeypatch)
+        hk._win32_event_filter(_WM_KEYDOWN, _data(VK_A))
+        assert q.get_nowait() == ("keydown", "a")
+        listener = hk.listener
+        wm.should_capture_input.return_value = False
+        hk._on_active_window_changed("other-app")
+        wm.should_capture_input.return_value = True
+        hk._on_active_window_changed("game")
+        assert hk.listener is listener and not listener.stopped
+        for _ in range(3):
+            hk._win32_event_filter(_WM_KEYDOWN, _data(VK_A))
+            assert q.get_nowait() == ("keyrepeat", "a")
+        hk._win32_event_filter(_WM_KEYUP, _data(VK_A))
+        assert q.get_nowait() == ("keyup", "a")
+        assert listener.suppressed == 5 and hk._win_held == {}
+
     def test_the_focus_coming_back_ends_the_deferral(self, monkeypatch):
         hk, q, wm = self._hk(monkeypatch)
         hk._win32_event_filter(_WM_KEYDOWN, _data(VK_A))
@@ -391,6 +457,17 @@ class TestCallbacksNeverStopListener:
         result = hk.on_global_key_press(_FakeKey("w"))
         assert result is None  # False would raise StopException and kill the listener
         assert q.get_nowait() == ("keydown", "w")
+
+    def test_on_press_enqueues_a_repeat_the_hook_marked_as_a_repeat(self, monkeypatch):
+        """Windows: the filter tells on_press (the same event) that this
+        key-down repeats a key still down; the router then takes it as a
+        press only for a key it holds."""
+        import services.hotkey_manager as hm
+        monkeypatch.setattr(hm, "_keyboard_module", lambda: _FakeKbd)
+        hk, q, _ = _make_hk(suppress=lambda k: False, should_capture=True)
+        hk._win_native_repeat = True
+        hk.on_global_key_press(_FakeKey("w"))
+        assert q.get_nowait() == ("keyrepeat", "w")
 
     def test_on_release_returns_none_even_when_suppress_true(self, monkeypatch):
         import services.hotkey_manager as hm
