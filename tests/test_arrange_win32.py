@@ -114,14 +114,37 @@ class FakeApi:
         return True
 
 
-def backend(api, capability=None, **kw):
+def at_once(target):
+    """The move's thread, run at once: a game that takes the move straight
+    away."""
+    target()
+
+
+class Busy:
+    """The move's thread, held: a game that is not reading its messages.
+    release() lets the held calls return, in order."""
+
+    def __init__(self):
+        self.held = []
+
+    def __call__(self, target):
+        self.held.append(target)
+
+    def release(self):
+        held, self.held = self.held, []
+        for target in held:
+            target()
+
+
+def backend(api, capability=None, start=at_once, **kw):
     clock = [0.0]
 
     def sleep(s):
         clock[0] += s
 
     return W.Win32Backend(environ={}, api=api, capability=capability or (lambda h: "ok"),
-                          sleep=sleep, clock=lambda: clock[0], version=(10, 0, 26300), **kw)
+                          sleep=sleep, clock=lambda: clock[0], version=(10, 0, 26300),
+                          start=start, **kw)
 
 
 # ── pure parts ──────────────────────────────────────────────────────────────
@@ -253,8 +276,61 @@ def test_place_puts_the_visible_frame_there_without_activating_or_raising():
     assert b.place(1, (0, 0, 960, 564))
     (_, hwnd, rect, flags), = api.calls
     assert rect == (-7, 0, 974, 571)
-    assert flags == W.SWP_NOZORDER | W.SWP_NOACTIVATE | W.SWP_NOOWNERZORDER | W.SWP_ASYNCWINDOWPOS
+    assert flags == W.SWP_NOZORDER | W.SWP_NOACTIVATE | W.SWP_NOOWNERZORDER
+    assert not flags & W.SWP_ASYNCWINDOWPOS      # returns once the game took it
+    assert b.placed(1) is True
     assert b.outer_rect(1) == (0, 0, 960, 564)
+
+
+def test_the_call_runs_on_its_own_thread_set_per_monitor_aware():
+    import threading
+    api = FakeApi()
+    api.add(1, (300, 200, 800, 600))
+    seen = []
+    real = api.set_window_pos
+
+    def swp(*a):
+        seen.append(threading.current_thread().name)
+        return real(*a)
+
+    api.set_window_pos = swp
+    b = W.Win32Backend(environ={}, api=api, capability=lambda h: "ok",
+                       version=(10, 0, 26300))
+    before = api.dpi_calls
+    assert b.place(1, (0, 0, 960, 564))
+    assert b.wait_placed(1, 5.0) is True
+    assert seen == ["ttmt-arrange-move"]
+    assert api.dpi_calls >= before + 2           # the caller's thread and the move's
+
+
+def test_a_move_the_game_has_not_taken_is_pending_and_not_asked_again():
+    api = FakeApi()
+    api.add(1, (300, 200, 800, 600))
+    busy = Busy()
+    b = backend(api, start=busy)
+    assert b.place(1, (0, 0, 960, 564))
+    assert b.placed(1) is None
+    assert b.place(1, (960, 0, 960, 564))        # one move at a time per window
+    assert len(busy.held) == 1 and api.calls == []
+    busy.release()
+    assert b.placed(1) is True and b.outer_rect(1) == (0, 0, 960, 564)
+
+
+def test_a_window_forgotten_or_a_backend_closed_takes_its_move_with_it():
+    api = FakeApi()
+    api.add(1, (300, 200, 800, 600))
+    api.add(2, (300, 200, 800, 600))
+    api.win[2]["refuse"] = True
+    busy = Busy()
+    b = backend(api, start=busy)
+    b.place(1, (0, 0, 960, 564))
+    b.forget(1)
+    assert b.placed(1) is True                   # nothing outstanding any more
+    b.place(2, (0, 0, 960, 564))
+    b.close()
+    busy.release()                               # both calls return after the end
+    assert b._errors == {} and b._moves == {}
+    assert not b.place(1, (0, 0, 960, 564))      # a closed backend moves nothing
 
 
 def test_a_maximized_window_is_restored_first_and_measured_after():
@@ -284,7 +360,8 @@ def test_refusal_says_why():
     api.add(1, (300, 200, 800, 600))
     api.win[1]["refuse"] = True
     elevated = backend(api, capability=lambda h: "blocked")
-    assert not elevated.place(1, (0, 0, 960, 564))
+    elevated.place(1, (0, 0, 960, 564))
+    assert elevated.placed(1) is False
     assert "administrator" in elevated.refusal(1)
     plain = backend(api)
     plain.place(1, (0, 0, 960, 564))
@@ -358,11 +435,11 @@ def run(core, clock, seconds):
         clock.t += max(wait, 0.001)
 
 
-def rig(capability=lambda h: "ok"):
+def rig(capability=lambda h: "ok", start=at_once):
     api = FakeApi()
     clock = Clock()
     b = W.Win32Backend(environ={}, api=api, capability=capability, sleep=clock.sleep,
-                       clock=clock, version=(10, 0, 26300))
+                       clock=clock, version=(10, 0, 26300), start=start)
     lines = []
     core = ArrangeCore(b, clock=clock, sleep=clock.sleep, log=lines.append)
     return core, api, clock, lines
@@ -396,7 +473,7 @@ def test_an_elevated_game_is_refused_once_per_pass_with_the_reason():
     assert "toon 2" in refused[0] and "administrator" in refused[0]
     assert api.visible(1) == (0, 0, 960, 1128)
     swp = [c for c in api.calls if c[0] == "swp" and c[1] == 2]
-    assert len(swp) == 2                         # the try and the one retry, then nothing
+    assert len(swp) == 1                         # the call failed: refused at once
     core.arrange_now()
     run(core, clock, 3)
     assert len([line for line in lines if "refused" in line]) == 2
@@ -429,3 +506,118 @@ def test_a_maximized_game_is_restored_and_placed_and_fullscreen_is_not_touched()
     assert not api.win[1]["zoomed"]
     assert api.visible(2) == (0, 0, 1920, 1200)
     assert not any(c[1] == 2 for c in api.calls)
+
+
+# ── a game that is not reading its messages ─────────────────────────────────
+
+def busy_rig():
+    busy = Busy()
+    core, api, clock, lines = rig(start=busy)
+    api.add(1, (300, 200, 800, 600))
+    api.add(2, (500, 300, 800, 600))
+    core.set_windows(["1", "2"])
+    return busy, core, api, clock, lines
+
+
+def test_a_busy_game_is_pending_not_refused_and_judged_once_it_takes_the_move():
+    """The game's thread does not read its messages for a while: the move
+    waits for it, the window is pending (said once), and once the call
+    returns the window is where it was asked and watched."""
+    busy, core, api, clock, lines = busy_rig()
+    core.set_enabled(True)
+    run(core, clock, 3)
+    assert not any("refused" in line for line in lines)
+    pending = [line for line in lines if "pending" in line and "not answering" in line]
+    assert len(pending) == 2                     # one per window, once
+    assert core.wins["1"].pending is not None and core.wins["1"].expected is None
+    core.arrange_now()                           # another pass meanwhile
+    run(core, clock, 3)
+    assert len([c for c in api.calls if c[0] == "swp"]) == 0
+    assert len(busy.held) == 2                   # not asked again
+    assert len([line for line in lines if "not answering" in line]) == 2
+    busy.release()                               # the game reads its messages
+    run(core, clock, 1)
+    assert api.visible(1) == (0, 0, 960, 1128) and api.visible(2) == (960, 0, 1920, 1128)
+    for wid in ("1", "2"):
+        info = core.wins[wid]
+        assert info.pending is None and info.expected == api.visible(int(wid))[:2] + (960, 1128)
+    assert any("answered after" in line for line in lines)
+    assert not any("refused" in line for line in lines)
+
+
+def test_a_window_moved_by_hand_after_a_late_move_floats():
+    busy, core, api, clock, lines = busy_rig()
+    core.set_enabled(True)
+    run(core, clock, 3)
+    busy.release()
+    run(core, clock, 3)
+    l, t, r, b = BORDER
+    api.win[1]["window"] = (100 - l, 100 - t, 900 + r, 700 + b)   # the player moves it
+    run(core, clock, 3)
+    assert core.wins["1"].floating
+    core.set_main("")                            # a pass: leaves it where it was put
+    core.set_main("\\\\.\\DISPLAY1")
+    run(core, clock, 3)
+    assert api.visible(1) == (100, 100, 900, 700)
+
+
+def test_the_newest_wanted_rectangle_wins_when_the_late_move_returns():
+    busy, core, api, clock, lines = busy_rig()
+    api.add(3, (700, 300, 800, 600))
+    core.set_windows(["1", "2"])
+    core.set_enabled(True)
+    run(core, clock, 3)
+    core.set_windows(["1", "2", "3"])            # a third game: 1 is wanted elsewhere
+    run(core, clock, 3)
+    held = len(busy.held)
+    busy.release()                               # 1 and 2 land where the first pass said
+    run(core, clock, 3)
+    busy.release()                               # ...and are placed where they go now
+    run(core, clock, 3)
+    plan = layout.arrange([layout.Window(w) for w in ("1", "2", "3")], core.screens)
+    for wid in ("1", "2", "3"):
+        assert api.visible(int(wid))[:2] == plan[wid].rect[:2], (wid, held, lines)
+    assert not any("refused" in line for line in lines)
+
+
+def test_a_window_that_closes_while_pending_gets_no_verdict():
+    busy, core, api, clock, lines = busy_rig()
+    core.set_enabled(True)
+    run(core, clock, 3)
+    core.set_windows(["1"])                      # toon 2 closed
+    del api.win[2]
+    run(core, clock, 3)                          # toon 1 is wanted full width now
+    busy.release()
+    run(core, clock, 3)
+    busy.release()                               # ...and placed there
+    run(core, clock, 3)
+    assert "2" not in core.wins
+    assert not any("toon 2" in line and ("answered" in line or "refused" in line
+                                         or "settled" in line) for line in lines)
+    assert core.wins["1"].expected == (0, 0, 1920, 1128) == api.visible(1)
+
+
+def test_a_call_that_fails_refuses_at_once_with_its_reason():
+    core, api, clock, lines = rig(capability=lambda h: "blocked" if h == 2 else "ok")
+    api.add(1, (300, 200, 800, 600))
+    api.add(2, (500, 300, 800, 600))
+    api.win[2]["refuse"] = True
+    core.set_windows(["1", "2"])
+    core.set_enabled(True)
+    run(core, clock, 3)
+    refused = [line for line in lines if "refused" in line]
+    assert len(refused) == 1 and "administrator" in refused[0]
+    assert not any("pending" in line for line in lines)
+
+
+def test_switched_off_while_pending_then_on_after_the_call_returned():
+    busy, core, api, clock, lines = busy_rig()
+    core.set_enabled(True)
+    run(core, clock, 3)
+    core.set_enabled(False)
+    busy.release()                               # returns while off: no verdict
+    core.set_enabled(True)
+    run(core, clock, 3)
+    assert all(core.wins[w].pending is None and core.wins[w].expected is not None
+               for w in ("1", "2"))
+    assert not any("refused" in line for line in lines)
