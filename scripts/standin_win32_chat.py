@@ -937,12 +937,11 @@ class ChatCases:
                    f"before the hold {st}; chat gate {self.gate(t0, t1)}; each toon's first "
                    f"walk input, ms after the press: {starts}; first key-down of a held key: "
                    f"{reach}; key-downs {downs}")
-            # the stand-ins walk with the arrows: on WASD a toon is judged by
-            # the w reaching its window
-            moving = reach if keyset else starts
-            c.ok(f"[Uf] healer: {label} ends the wrong capture and every toon "
-                 f"{'gets the held key' if keyset else 'walks'} within 1 s of the press",
-                 all(s is not None and s < 1000 for s in moving.values())
+            # on WASD the app sends each toon the game's own key for w (Up),
+            # the focused one included once the capture ends: every toon walks
+            c.ok(f"[Uf] healer: {label} ends the wrong capture and every toon walks "
+                 "within 1 s of the press",
+                 all(s is not None and s < 1000 for s in starts.values())
                  and self.state()["fsm"] in ("ROUTE", "GRACE"),
                  f"walk starts {starts}; key reaches {reach}; now {self.state()}")
             if keyset:
