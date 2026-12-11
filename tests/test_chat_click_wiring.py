@@ -367,6 +367,35 @@ class TestFeatures:
         _up(svc, "Shift_L", t + 2.0)
         assert not [s for s in sent if s[2] == "Shift_L"]
 
+    def test_a_backspace_that_starts_the_capture_reaches_the_focused_line(self, clicky):
+        """Under the X11 grab every press reaches only the app, which sends
+        each non-movement key on to the focused game (BackSpace by its EDIT
+        branch). A BackSpace inside the arm starts a soft capture (verdict
+        SUPPRESS): it must still reach the focused line, and only there.
+        Case W m93 ("sd<BackSpace>ad" with the game's own keys WASD) sent
+        "sdad" without this."""
+        svc, sent = clicky
+        svc._focused_ttr_window = lambda: "t1"     # the grab is on at the press
+        t = time.monotonic()
+        _click(svc, t)
+        _drain(svc, t + 0.01)
+        sent.clear()
+        dec = svc._fsm_handle_keydown("BackSpace", t + 0.5, *_args(svc))
+        assert dec.kind is KeyClass.SUPPRESS
+        assert svc._chat_fsm.state is ChatState.CAPTURE_SOFT
+        assert sent == [("key", "t1", "BackSpace")]
+
+    def test_a_backspace_in_a_soft_capture_without_the_grab_is_left_native(self, clicky):
+        svc, sent = clicky
+        svc._focused_ttr_window = lambda: None     # grabs off: it went natively
+        t = time.monotonic()
+        _click(svc, t)
+        _drain(svc, t + 0.01)
+        sent.clear()
+        svc._fsm_handle_keydown("BackSpace", t + 0.5, *_args(svc))
+        assert svc._chat_fsm.state is ChatState.CAPTURE_SOFT
+        assert sent == []
+
     def test_without_softmods_a_shift_in_a_soft_capture_reaches_the_others(
             self, monkeypatch, tmp_path):
         monkeypatch.setenv("TTMT_CHAT_CLICK", "burst")
