@@ -47,9 +47,9 @@ Cases (--only takes the letters):
   U  chat, with a third stand-in: the four modes, what is typed, bound keys
      as letters, every way a line opens and closes, walking and chat
      together, the focus mid-line, the chat gate's healers, the frame rate
-     (scripts/standin_win32_chat.py; --chat-parts takes its letters). Not
-     in the default list: it reports findings still open, and takes about
-     four minutes. Run it with --only U
+     (scripts/standin_win32_chat.py; --chat-parts takes its letters). By
+     default only its parts with no finding open (that module's SETTLED);
+     --chat-parts abcdefgh runs every part, about four minutes
   A  Keep-Alive's key (one keep-alive cycle, as the keep-alive thread runs it)
   S  a Click Sync click on the stand-in's GUI button
   H  a key held while its disposition would change (Windows hook): a keyset
@@ -269,6 +269,7 @@ def role_app() -> int:
             "reason": getattr(routing, "reason", None),
             "stamp": svc._timing_stamp(),
             "listening": bool(wiring.hotkey_manager.is_listening),
+            "self": bool(wm.is_multitool_active()),
             "toons": [{"wid": t.window_id, "slot": t.slot, "keyset": t.keyset_id,
                        "click_sync": t.click_sync, "keep_alive": t.keep_alive}
                       for t in session.toons()],
@@ -282,6 +283,8 @@ def role_app() -> int:
             if svc.get_chat_enabled else None,
             "mode_b": "a" in svc.get_chat_block_list(),
         }
+
+    selfwin = {}
 
     def run_command():
         while True:
@@ -354,6 +357,21 @@ def role_app() -> int:
                     fired = dispatch_keep_alive_cycle(rest, list(range(len(ids))), wm,
                                                       keymaps, svc)
                     print(f"KEEPALIVE fired={fired} t={t0}", flush=True)
+                elif cmd == "SELFWIN":
+                    # A window of this process: focused, the app counts itself
+                    # in front (hotkeys are captured, no game is routed).
+                    w = selfwin.get("w")
+                    if w is None:
+                        from PySide6.QtWidgets import QWidget
+                        w = selfwin["w"] = QWidget()
+                        w.setWindowTitle("stand-in check: the app's own window")
+                        w.setGeometry(960, 600, 300, 120)
+                    if rest == "show":
+                        w.show()
+                        w.raise_()
+                    else:
+                        w.hide()
+                    print(f"DONE SELFWIN {int(w.winId())}", flush=True)
                 elif cmd == "POSTS":
                     print("POSTS " + json.dumps(posts), flush=True)
                 elif cmd == "CLEAR":
@@ -1590,9 +1608,10 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", default=None, help="result file (default: beside the logs)")
-    ap.add_argument("--only", default="FBKVMCTASHR", help="the cases to run, by letter")
+    ap.add_argument("--only", default="FBKVMCTUASHR", help="the cases to run, by letter")
     ap.add_argument("--fps", type=int, default=60, help="the stand-ins' frame rate")
-    ap.add_argument("--chat-parts", default="abcdefg", help="case U's parts, by letter")
+    ap.add_argument("--chat-parts", default=None,
+                    help="case U's parts, by letter (default: the settled ones)")
     ap.add_argument("--order-moves", type=int, default=10,
                     help="focus moves in C's order case")
     ap.add_argument("--display", default=None, help="the stand-ins' Panda3D load-display")
@@ -1684,14 +1703,14 @@ def main() -> int:
             run.chat_case(a, b)
         if "U" in args.only:
             c.log("== U: chat, the campaign (scripts/standin_win32_chat.py)")
-            from standin_win32_chat import ChatCases
+            from standin_win32_chat import SETTLED, ChatCases
             sds.append(Standin(3, logs, args.fps, args.display))
             third = sds[2]
             st = run.wait_windows(3)
             if c.ok("the app takes stand-in 3 for the game too", len(st.get("windows", [])) == 3,
                     json.dumps(st)[:300]) and run.focus(a):
                 ChatCases(run, (a, b, third), PlainWindow, run._focus_title).run_parts(
-                    args.chat_parts)
+                    args.chat_parts if args.chat_parts is not None else SETTLED)
             third.stop()
             sds.remove(third)
             run.sds = sds

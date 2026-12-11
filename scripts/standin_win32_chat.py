@@ -23,11 +23,19 @@ Parts (--chat-parts takes the letters):
   d  every way a line opens and closes, then the app's state against every
      window's and whether the next walk key walks every toon
   e  walking and chat together, Keep-Alive, Instant action, Click Sync and
-     a global hotkey (Shift+K) while a line is open
+     global hotkeys: Shift+K typed in a line (a letter there) and with the
+     app's own window focused (a hotkey), Ctrl+K from a line (a hotkey that
+     types nothing)
   f  the focus moving mid-line, a background line left open, the chat
      gate's wrong-capture healers (a bound hold, two bound holds, the TTL)
   g  the same line at 15 and 60 frames a second
+  h  global hotkeys whose modifier the focused toon's keyset binds, with no
+     line open
 A failing check is a finding: the case does not fix it.
+
+The default list runs the parts in SETTLED, whose findings are fixed: they
+must pass. The others report findings still open; --chat-parts abcdefgh
+runs every part.
 """
 from __future__ import annotations
 
@@ -44,7 +52,8 @@ VK = {
     "Home": (0x24, 0x47, True), "End": (0x23, 0x4F, True), "Delete": (0x2E, 0x53, True),
     "Left": (0x25, 0x4B, True), "Right": (0x27, 0x4D, True),
     "Up": (0x26, 0x48, True), "Down": (0x28, 0x50, True),
-    "Shift_L": (0xA0, 0x2A, False), "space": (0x20, 0x39, False),
+    "Shift_L": (0xA0, 0x2A, False), "Control_L": (0xA2, 0x1D, False),
+    "space": (0x20, 0x39, False),
     "KP_1": (0x61, 0x4F, False), "KP_2": (0x62, 0x50, False), "KP_3": (0x63, 0x51, False),
 }
 VK_NAMES = {0x0D: "Enter", 0x1B: "Esc", 0x08: "BS", 0x14: "Caps", 0x24: "Home", 0x23: "End",
@@ -53,6 +62,8 @@ VK_NAMES = {0x0D: "Enter", 0x1B: "Esc", 0x08: "BS", 0x14: "Caps", 0x24: "Home", 
             0x12: "Alt", 0x20: "Space", 0x61: "KP1", 0x62: "KP2", 0x63: "KP3",
             0xBA: ";", 0xBC: ",", 0xBD: "-", 0xBE: ".", 0xBF: "/", 0xDE: "'"}
 TOKEN = re.compile(r"<(\w+)>")
+# The parts with no finding open (see the docstring): --chat-parts' default.
+SETTLED = "ceg"
 WALK_HOLD = 0.5          # s: the walk key after a line
 WALK_MIN = 4.0           # a toon walks 8 in 0.5 s; less than this is "did not walk"
 CLOSED = "<opened and closed unsent>"   # judge(): the line opens, then closes unsent
@@ -702,7 +713,7 @@ class ChatCases:
         for sd in self.sds:
             self.ask(f"CLICKSYNC {sd.hwnd} 0", "DONE CLICKSYNC")
         self.settled("e", "Click Sync while a line is open")
-        # a global hotkey on Shift+K while typing
+        # a hotkey on a typeable chord (Shift+K): a letter inside a line
         self.ask('SETTING hotkey_bindings {"keepalive.toggle_all": "shift+k"}', "DONE SETTING")
         time.sleep(0.8)
         mark = len(self.app.all)
@@ -711,8 +722,93 @@ class ChatCases:
         self.judge_all("e", "a hotkey bound to Shift+K, OK Kid typed", t0, t1,
                        {n: "OK Kid" for n in (1, 2, 3)})
         c.ok("[Ue] the Shift+K hotkey does not fire from a chat line", not fired, fired)
+        # ... and a hotkey with no line open, fired by the router. With a game
+        # focused the Default set's Shift (map) is withheld before the hotkey
+        # matcher sees it (part h), so the app's own window has the focus.
+        self.hotkey_from_own_window("e", "Shift_L", "keepalive.toggle_all")
+        self.settled("e", "back from the app's own window")
+        # a chord with Ctrl fires from a line as before, and types nothing.
+        # Ctrl is the stand-ins' jump key, and they jump with a line open
+        # (whether the game's chat box lets a toon jump is not known here):
+        # the lines are judged, not the jumps.
+        self.ask('SETTING hotkey_bindings {"app.refresh": "ctrl+k"}', "DONE SETTING")
+        time.sleep(0.8)
+        mark = len(self.app.all)
+        t0 = now()
+        self.kb.tap("Return")
+        time.sleep(0.25)
+        self.kb.text("ab")
+        self.kb.key("Control_L", False)
+        time.sleep(0.03)
+        self.kb.tap("k")
+        time.sleep(0.03)
+        self.kb.key("Control_L", True)
+        time.sleep(0.1)
+        self.kb.text("c")
+        time.sleep(0.2)
+        self.kb.tap("Return")
+        time.sleep(0.8)
+        t1 = now()
+        fired = [x.split()[-1] for x in self.app.all[mark:] if x.startswith("HOTKEY ")]
+        c.ok("[Ue] a Ctrl+K hotkey fires once from a chat line", fired == ["app.refresh"], fired)
+        self.judge_all("e", "a hotkey bound to Ctrl+K, pressed between ab and c", t0, t1,
+                       {n: "abc" for n in (1, 2, 3)}, still=False)
+        c.info("[Ue] Ctrl+K in a line: jumps (Ctrl is the stand-ins' jump key)",
+               {sd.n: jumped(sd.records(t0, t1)) for sd in self.sds})
         self.ask('SETTING hotkey_bindings {}', "DONE SETTING")
         self.settled("e", "a hotkey while typing")
+
+    def hotkey_from_own_window(self, tag, mod, action):
+        import win32gui
+        c = self.c
+        hwnd = int(self.ask("SELFWIN show", "DONE SELFWIN").split()[-1])
+        try:
+            left, top, _r, _b = win32gui.GetWindowRect(hwnd)
+            self.inp.click(left + 90, top + 12)                 # its title bar
+            end = time.monotonic() + 5
+            while time.monotonic() < end and not self.app.status()["self"]:
+                time.sleep(0.2)
+            st = self.app.status()
+            if not c.ok(f"[U{tag}] the app's own window has the focus, and the app knows",
+                        self.inp.foreground() == hwnd and st["self"],
+                        f"foreground {self.inp.foreground()}, the window {hwnd}, "
+                        f"the app in front {st['self']}"):
+                return
+            mark = len(self.app.all)
+            self.kb.key(mod, False)
+            time.sleep(0.03)
+            self.kb.tap("k")
+            time.sleep(0.03)
+            self.kb.key(mod, True)
+            time.sleep(0.6)
+            fired = [x.split()[-1] for x in self.app.all[mark:] if x.startswith("HOTKEY ")]
+            c.ok(f"[U{tag}] the app's own window focused, no line: {mod.split('_')[0]}+K fires "
+                 "its hotkey once", fired == [action], fired)
+        finally:
+            self.ask("SELFWIN hide", "DONE SELFWIN")
+            self.run.focus(self.a)
+
+    # ── h: hotkeys on a modifier the keyset binds ────────────────────────
+    def part_h(self):
+        """With no line open the focused toon's keyset is routed, and the
+        Default set binds Shift (map), Ctrl (jump) and Alt (book)."""
+        c = self.c
+        self.ask('SETTING hotkey_bindings {"keepalive.toggle_all": "shift+k", '
+                 '"app.refresh": "ctrl+k"}', "DONE SETTING")
+        time.sleep(0.8)
+        for mod, action in (("Shift_L", "keepalive.toggle_all"), ("Control_L", "app.refresh")):
+            mark = len(self.app.all)
+            self.kb.key(mod, False)
+            time.sleep(0.03)
+            self.kb.tap("k")
+            time.sleep(0.03)
+            self.kb.key(mod, True)
+            time.sleep(0.6)
+            fired = [x.split()[-1] for x in self.app.all[mark:] if x.startswith("HOTKEY ")]
+            c.ok(f"[Uh] with no line open, {mod.split('_')[0]}+K (a modifier the keyset "
+                 f"binds) fires its hotkey once", fired == [action], fired)
+        self.ask('SETTING hotkey_bindings {}', "DONE SETTING")
+        self.settled("h", "hotkeys on a bound modifier")
 
     # ── f: focus ─────────────────────────────────────────────────────────
     def part_f(self):
@@ -861,7 +957,7 @@ class ChatCases:
     def run_parts(self, parts: str):
         self.mode("all_toons")
         self.by_typing(False)
-        for p in "abcdefg":
+        for p in "abcdefgh":
             if p not in parts:
                 continue
             self.c.log(f"-- U{p}")
@@ -870,7 +966,7 @@ class ChatCases:
             except Exception as e:  # noqa: BLE001
                 self.c.ok(f"[U{p}] the part ran to its end", False, f"{type(e).__name__}: {e}")
             finally:
-                for k in ("Up", "Left", "Shift_L", "w"):
+                for k in ("Up", "Left", "Shift_L", "Control_L", "w"):
                     if self.inp.os_down(k):
                         self.kb.key(k, True)
                 if p == "d":
