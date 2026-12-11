@@ -78,8 +78,13 @@ L  stand-ins launched through the app's own launch tab (--only L; not in
    lists the parts: an account that signs in, a wrong password, a queue,
    a two-factor code typed into the app's question with real keys, a
    party of four started with Play and arranged).
+A  stand-ins that serve the game's local API (--only A; not in the default
+   list yet; scripts/standin_api.py lists the parts): names, laff and
+   beans on the right windows through the app's PID join, the remembered
+   keyset back after a reopen, a rename in the same window.
 Every run ends by checking that the app role's tripwire (any connect or
-lookup that is not loopback is refused) is in place and never fired.
+lookup that is not loopback is refused) is in place and never fired; in
+every run the app role's render cache downloads through the check's stub.
 
 The stand-ins log what their engine did (see scripts/standin_game/game.py),
 and on X11 an "xev" record for each focus change and each key the server
@@ -138,6 +143,9 @@ def role_app() -> int:
     from PySide6.QtWidgets import QApplication
 
     app = QApplication([sys.argv[0]])
+    from standin_api import install_render_stub, role_api
+    install_render_stub()       # the render cache downloads through the check's stub
+    api_status = role_api()
     from Xlib import X
 
     from utils import xlib_backend
@@ -211,6 +219,7 @@ def role_app() -> int:
             "chat_mode": settings.get(CHAT_HANDLING_MODE, None),
             **chat_status(),
             **launch_status(),
+            **api_status(),
         }
 
     def run_command():
@@ -1245,7 +1254,7 @@ def main() -> int:
     servers: list = []
     sds: list[Standin] = []
     app = None
-    stub = launched = None
+    stub = launched = api_cases = None
     try:
         servers.append(subprocess.Popen(
             ["Xvfb", display, "-screen", "0", f"{SCREEN[0]}x{SCREEN[1]}x24", "-nolisten", "tcp"],
@@ -1355,6 +1364,17 @@ def main() -> int:
                                    kb=XTypist(x), has_focus=x.has_focus, geometry=x.origin)
             launched.run()
             launched.stop_standins()
+        if "A" in args.only:
+            c.log("== A: stand-ins that serve the game's local API (scripts/standin_api.py)")
+            from standin_api import ApiCases
+            line = next((ln for ln in app.all if ln.startswith("APP KEYSETS")), "")
+            ids = dict(x.split("=", 1) for x in line.split() if "=" in x)
+            api_cases = ApiCases(
+                c, app, lambda n, extra, origin: Standin(
+                    n, logs, args.fps, "p3tinydisplay", env=env, origin=origin, args=extra),
+                {"Default": ids.get("default"), "WASD": ids.get("wasd")})
+            api_cases.run()
+            api_cases.stop_all()
         st = app.status()
         c.ok("nothing left the machine: the app role's tripwire is in place and never fired",
              bool(st["tripwire"]["in_place"]) and not st["tripwire"]["fired"],
@@ -1365,6 +1385,8 @@ def main() -> int:
             for row in run.timing:
                 c.log("  " + json.dumps(row))
     finally:
+        if api_cases is not None:
+            api_cases.stop_all()
         if launched is not None:
             launched.stop_standins()
         if stub is not None:

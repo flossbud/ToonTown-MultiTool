@@ -6,6 +6,7 @@ too: the app takes a window there for the game by its WM_CLASS alone).
 
     python scripts/standin_game/game.py [--id N] [--size 640x480]
         [--origin X,Y] [--seconds S] [--log DIR] [--as-engine] [--stdin]
+        [--api NAME [--laff CUR/MAX] [--beans N]]
 
 What reads the keys is stock Panda3D, with no input layer of ours in
 between: direct.controls.ControlManager watches the keys on inputState
@@ -64,6 +65,12 @@ clock for every process on the machine), and "f", the engine's frame number.
              "x", "y", "cx", "cy", "flags" for WM_WINDOWPOSCHANGING /
              WM_WINDOWPOSCHANGED: the window rectangle asked for or taken
              (outer, desktop pixels) and the SWP_ flags
+  api        --api: the local API is listening ("port", or null when every
+             port of the game's range was taken), with what it serves
+  api-get    a request to it: "path", "code" (200, 503 while no toon is
+             in, 404), "auth" (a short hash of the Authorization header:
+             one app run sends one token), "ua" its User-Agent
+  api-name   NAME on stdin changed the toon it serves ("name", null: none)
   launch-env started as a launcher starts the game: TTR_GAMESERVER and
              TTR_PLAYCOOKIE as it got them, and its working folder ("cwd")
   opening    the engine is about to open its window; "opened" once it is
@@ -81,7 +88,18 @@ foreground), MARK <text>, POSE (log the pose now), GUI (log the GUI
 button's centre), STALL <ms> (the engine's thread does nothing for that
 long, as a game loading a zone: no frame and no window message read),
 FPS <n> (hold the engine to n frames a second from now on), CHATBYTYPING
-0|1 (whether a letter opens the chat line), QUIT.
+0|1 (whether a letter opens the chat line), NAME [<name>] (the toon the
+local API serves from now on; no name: none, as at the pick-a-toon
+screen), QUIT.
+
+--api NAME serves the game's local API as the app reads it
+(utils/ttr_api.py), from inside this process, so the app joins the port
+to this window through the process that listens, as it does for the game:
+GET /all.json on the first free port of 1547-1552, on 127.0.0.1 only,
+answering at once to any token (no approval prompt), with the toon's
+name, a made-up DNA string in the API's format (a dog's head), a head
+colour, laff (--laff, default 15/15) and beans (--beans, jar and bank).
+What it serves is our parser's view, not the game's exact JSON.
 
 ASSUMED THE SAME AS THE GAME (each line is something to check against the
 real game when that becomes possible):
@@ -418,6 +436,72 @@ class XEvents:
 
 # ── the stand-in ───────────────────────────────────────────────────────────
 
+API_PORTS = range(1547, 1553)          # the game's local API ports, as the app scans them
+API_DNA = "74" + "00" * 32             # 0x74 a toon, head 0 (a dog), the rest plain
+API_COLOR = "#8fa7c4"
+
+
+class LocalApi:
+    """The game's local API as the app reads it, inside this process (see
+    the module's docstring). Made-up data only."""
+
+    def __init__(self, name: str, laff: tuple, beans: int, log) -> None:
+        import hashlib
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        self.name, self.laff, self.beans, self.log = name, laff, beans, log
+        self.lock = threading.Lock()
+        self.server = None
+        self.port = None
+        api = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                code, body = api.answer(self.path)
+                token = self.headers.get("Authorization") or ""
+                api.log("api-get", path=self.path, code=code,
+                        auth=hashlib.sha256(token.encode()).hexdigest()[:8] if token else None,
+                        ua=self.headers.get("User-Agent"))
+                data = json.dumps(body).encode() if body is not None else b""
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *_a):
+                pass
+
+        for port in API_PORTS:
+            try:
+                self.server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+            except OSError:
+                continue
+            self.port = port
+            self.server.daemon_threads = True
+            threading.Thread(target=self.server.serve_forever, daemon=True).start()
+            break
+        self.log("api", port=self.port, **self.served())
+
+    def served(self) -> dict:
+        return {"name": self.name, "dna": API_DNA, "laff": list(self.laff), "beans": self.beans}
+
+    def set_name(self, name) -> None:
+        with self.lock:
+            self.name = name or None
+        self.log("api-name", name=self.name)
+
+    def answer(self, path: str):
+        with self.lock:
+            name = self.name
+        if path.split("?", 1)[0] != "/all.json":
+            return 404, None
+        if name is None:
+            return 503, None
+        return 200, {"toon": {"name": name, "style": API_DNA, "headColor": API_COLOR},
+                     "laff": {"current": self.laff[0], "max": self.laff[1]},
+                     "beans": {"jar": {"current": self.beans}, "bank": {"current": self.beans * 10}}}
+
+
 class Standin:
     def __init__(self, args) -> None:
         self.args = args
@@ -440,6 +524,7 @@ class Standin:
         self.chat_closed_frame = -1
         self.raw = None
         self.base = None
+        self.api = None
 
     def log(self, kind: str, **kw) -> None:
         f = -1
@@ -474,6 +559,8 @@ class Standin:
                   if k in os.environ}
         if launch:          # started by a launcher, as the game is
             self.log("launch-env", cwd=os.getcwd(), **launch)
+        if a.api:
+            self.api = LocalApi(a.api, a.laff, a.beans, self.log)
         self.log("opening")
         self.base = base = ShowBase()
         self.log("opened")
@@ -867,6 +954,9 @@ class Standin:
             elif cmd == "CHATBYTYPING":
                 self._chat_by_typing(rest.strip() == "1")
                 self.log("chat-by-typing", on=bool(self.args.chat_by_typing))
+            elif cmd == "NAME":
+                if self.api is not None:
+                    self.api.set_name(rest.strip() or None)
             elif cmd == "QUIT":
                 self.quit("asked")
 
@@ -929,14 +1019,15 @@ class Standin:
                 "size": list(self.args.size), "fps": self.args.fps,
                 "controls": self.controls, "walk": WALK, "gravity": GRAVITY,
                 "chat_by_typing": bool(self.args.chat_by_typing),
-                "raw_hook": bool(self.raw and self.raw.ok), **self.gui_centre()}
+                "raw_hook": bool(self.raw and self.raw.ok),
+                "api": self.api.port if self.api is not None else None, **self.gui_centre()}
         self.log("ready", **info)
         print(f"[Standin] id={self.args.id} hwnd={hwnd} pid={os.getpid()} "
               f"exe={os.path.basename(sys.executable)} class={cls} "
               f"panda={info['panda']} renderer={info['renderer']!r} "
               f"keys={'custom' if self.custom_keys else 'stock'} "
               f"walk=16/8/80/24 raw_hook={'on' if info['raw_hook'] else 'off'} "
-              f"log={self.log_path}", flush=True)
+              f"api={info['api']} log={self.log_path}", flush=True)
         base.taskMgr.add(self._pre, "standin-pre", sort=24)
         base.taskMgr.add(self._post, "standin-post", sort=31)
         base.win.setCloseRequestEvent("standin-close")
@@ -960,6 +1051,11 @@ def _origin(text: str):
     return int(x), int(y)
 
 
+def _laff(text: str):
+    cur, mx = text.split("/")
+    return int(cur), int(mx)
+
+
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     ap = argparse.ArgumentParser(description=__doc__,
@@ -976,6 +1072,10 @@ def main(argv=None) -> int:
     ap.add_argument("--as-engine", action="store_true",
                     help=f"run in a copy of Python named {ENGINE_NAME}")
     ap.add_argument("--stdin", action="store_true", help="take commands on stdin")
+    ap.add_argument("--api", default=None, metavar="NAME",
+                    help="serve the local API with a toon of this name")
+    ap.add_argument("--laff", type=_laff, default=(15, 15), help="CUR/MAX for --api")
+    ap.add_argument("--beans", type=int, default=40, help="jar beans for --api")
     ap.add_argument("--no-raw", action="store_true",
                     help="no raw message hook (Windows) or X event watcher (X11)")
     args = ap.parse_args(argv)
