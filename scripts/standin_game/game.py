@@ -45,8 +45,13 @@ clock for every process on the machine), and "f", the engine's frame number.
              centre in window pixels is in ready ("gx", "gy") and in gui-at
              (stdin GUI), the chat button's in "cx", "cy"
   chat       the chat line opened, closed or sent ("text"); "how" it opened:
-             chat (its key), groupChat, letter (chat by typing) or button
-             (the chat button, a mouse click)
+             chat (its key), groupChat, letter (chat by typing), button
+             (the chat button, a mouse click) or whisper (a click on a
+             whisper box: "to" is who the line answers, and the pointer);
+             a send or a close of a whisper line carries "to" as well
+  whisper    a whisper box: "state" shown (with "name", its rectangle "x",
+             "y", "w", "h" in window pixels, "seconds"), clicked (the
+             pointer) or gone (its time ran out)
   chat-text  the chat line's text changed (once a frame at most)
   chat-focus the open line lost or took the keyboard focus (a click
              elsewhere in the window can take it)
@@ -94,7 +99,12 @@ foreground), MARK <text>, POSE (log the pose now), GUI (log the GUI
 button's centre), STALL <ms> (the engine's thread does nothing for that
 long, as a game loading a zone: no frame and no window message read),
 FPS <n> (hold the engine to n frames a second from now on), CHATBYTYPING
-0|1 (whether a letter opens the chat line), NAME [<name>] (the toon the
+0|1 (whether a letter opens the chat line), WHISPER <name> [<seconds>]
+[<x>,<y>] (a whisper from <name> arrives: a plain labelled box at a random
+place, from --whisper-seed, or with its top left corner at x,y; it stays
+<seconds>, default 20, and a click on it opens the chat line as a whisper
+to <name>), CHATBUTTON [<x>,<y>] (the chat button's centre moves to x,y in
+window pixels; no point: back to its place; logs gui-at), NAME [<name>] (the toon the
 local API serves from now on; no name: none, as at the pick-a-toon
 screen), APPROVE / JAM / UNJAM (see --api-mode), QUIT.
 
@@ -158,6 +168,23 @@ real game when that becomes possible):
   Where a click elsewhere in the window leaves the line's focus is stock
   DirectEntry's. The line scrolls past its width and has no length limit;
   the game's limit is not known here.
+- Whispers (WHISPER on stdin). A whisper arrives as a box at a random
+  place in the window and stays a while (20 s here); a click on it opens
+  the chat line, with the keyboard focus, as a whisper to its sender, and
+  the box goes away. Enter sends the line to the sender and closes it;
+  Escape closes it unsent. Not known, and each could change what the app
+  must do: how long the game keeps a whisper on screen, and whether it
+  goes away when clicked or when answered; whether its box is a button
+  that takes the click alone or the click also reaches the scene under
+  it; whether a click elsewhere in the window closes the line or only
+  takes its focus (here: DirectEntry's, the line stays open); whether the
+  walk keys walk while a whisper line is open (here: they do, as for any
+  open line); whether clicking a whisper while a line is already open
+  turns that line into a whisper keeping its text (here: it does) or
+  opens a new one; whether chat by typing changes any of it (here: it
+  does not; a letter typed into an open line is a letter); whether
+  several whispers stack or replace each other (here: each is its own
+  box).
 - The frame rate. The engine's clock is held to --fps (60) frames a second.
 """
 from __future__ import annotations
@@ -741,7 +768,12 @@ class Standin:
                                    scale=0.06, text="button", command=self._gui_click)
         self.chat_button = DirectButton(parent=base.a2dTopRight, pos=(-0.28, 0, -0.34),
                                         scale=0.06, text="chat", command=self._chat_button)
+        self.chat_button_home = self.chat_button.getPos()
         self.chat_focus = None
+        self.chat_to = None          # who the open line answers (a whisper), or None
+        self.whispers = []           # the whisper boxes on screen
+        import random
+        self.whisper_rng = random.Random(self.args.whisper_seed)
         base.accept(self.controls["chat"], self._chat_key, ["chat"])
         if self.controls.get("groupChat"):
             base.accept(self.controls["groupChat"], self._chat_key, ["groupChat"])
@@ -770,18 +802,67 @@ class Standin:
         return {"gx": gx, "gy": gy, "cx": cx, "cy": cy,
                 "w": self.base.win.getXSize(), "h": self.base.win.getYSize()}
 
+    def whisper(self, name: str, seconds: float, at=None) -> None:
+        """A whisper from `name` arrives: a plain labelled box, in window
+        pixels (pixel2d: origin top left, y down), at `at` or at a seeded
+        random place clear of the window's edges."""
+        from direct.gui.DirectGui import DirectButton
+        base = self.base
+        ww, wh = base.win.getXSize(), base.win.getYSize()
+        w, h = 200, 44
+        if at is None:
+            x = self.whisper_rng.randint(8, max(8, ww - w - 8))
+            y = self.whisper_rng.randint(8, max(8, wh - h - 60))
+        else:
+            x, y = at
+        box = DirectButton(parent=base.pixel2d, pos=(x, 0, -y), scale=1,
+                           frameSize=(0, w, -h, 0), frameColor=(0.95, 0.93, 0.80, 1),
+                           relief=1, text=f"whisper from {name}", text_scale=14,
+                           text_pos=(w / 2, -h / 2 - 5), text_fg=(0.1, 0.1, 0.1, 1))
+        entry = {"box": box, "name": name, "rect": (x, y, w, h)}
+        box["command"] = self._whisper_click
+        box["extraArgs"] = [entry]
+        self.whispers.append(entry)
+        self.log("whisper", state="shown", name=name, x=x, y=y, w=w, h=h, seconds=seconds)
+
+        def gone(task, entry=entry):
+            if entry in self.whispers:
+                self.whispers.remove(entry)
+                entry["box"].destroy()
+                self.log("whisper", state="gone", name=entry["name"])
+            return task.done
+        base.taskMgr.doMethodLater(seconds, gone, f"whisper-gone-{id(entry)}")
+
+    def _whisper_click(self, entry) -> None:
+        if entry not in self.whispers:
+            return
+        self.whispers.remove(entry)
+        entry["box"].destroy()
+        self.log("whisper", state="clicked", name=entry["name"], **self._pointer())
+        if self.chat_open:
+            # The open line becomes a whisper to the sender, its text kept.
+            self.chat_to = entry["name"]
+            self.entry["focus"] = 1
+            self.log("chat", state="retarget", how="whisper", to=entry["name"],
+                     text=self.entry.get(), **self._pointer())
+            return
+        self.chat_to = entry["name"]
+        self._chat_open_now("whisper", "", to=entry["name"], **self._pointer())
+
     def _chat_key(self, which) -> None:
         f = self._frame()
         if self.chat_open or f == self.chat_closed_frame:
             return                                     # the entry's own Enter sends it
         self._chat_open_now(which, "")
 
-    def _chat_open_now(self, how, text) -> None:
+    def _chat_open_now(self, how, text, **extra) -> None:
         self.chat_open = True
+        if how != "whisper":
+            self.chat_to = None
         self.entry.show()
         self.entry.enterText(text)
         self.entry["focus"] = 1
-        self.log("chat", state="open", how=how, text=text)
+        self.log("chat", state="open", how=how, text=text, **extra)
 
     def _chat_close(self, why, text) -> None:
         self.chat_open = False
@@ -789,7 +870,11 @@ class Standin:
         self.entry["focus"] = 0
         self.entry.enterText("")
         self.entry.hide()
-        self.log("chat", state=why, text=text)
+        to, self.chat_to = self.chat_to, None
+        if to is not None:
+            self.log("chat", state=why, text=text, to=to)
+        else:
+            self.log("chat", state=why, text=text)
 
     def _chat_send(self, text) -> None:
         if self.chat_open:
@@ -1012,6 +1097,23 @@ class Standin:
                 ClockObject.getGlobalClock().setFrameRate(n)
                 self.args.fps = n
                 self.log("fps", fps=n)
+            elif cmd == "WHISPER":
+                parts = rest.split()
+                if parts:
+                    seconds = float(parts[1]) if len(parts) > 1 else 20.0
+                    at = None
+                    if len(parts) > 2:
+                        ax, ay = parts[2].split(",")
+                        at = (int(ax), int(ay))
+                    self.whisper(parts[0], seconds, at)
+            elif cmd == "CHATBUTTON":
+                if rest.strip():
+                    px, py = (int(v) for v in rest.strip().split(","))
+                    w, h = self.base.win.getXSize(), self.base.win.getYSize()
+                    self.chat_button.setPos(self.base.render2d, px / w * 2 - 1, 0, 1 - py / h * 2)
+                else:
+                    self.chat_button.setPos(self.chat_button_home)
+                self.log("gui-at", **self.gui_centre())
             elif cmd == "CHATBYTYPING":
                 self._chat_by_typing(rest.strip() == "1")
                 self.log("chat-by-typing", on=bool(self.args.chat_by_typing))
@@ -1132,6 +1234,8 @@ def main(argv=None) -> int:
     ap.add_argument("--fps", type=int, default=60)
     ap.add_argument("--controls", default=None, help="a game-style settings.json")
     ap.add_argument("--chat-by-typing", action="store_true", help="a letter opens the chat line")
+    ap.add_argument("--whisper-seed", type=int, default=1,
+                    help="the seed of the places whispers arrive at")
     ap.add_argument("--display", default=None, help="Panda3D load-display (e.g. p3tinydisplay)")
     ap.add_argument("--as-engine", action="store_true",
                     help=f"run in a copy of Python named {ENGINE_NAME}")

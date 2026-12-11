@@ -910,6 +910,28 @@ def role_chat(svc, wm, session, settings, keymaps, ids: dict, stock: dict):
             return dec
 
         fsm.on_keydown = timed_down
+        real_up = fsm.on_keyup
+        last_ctx: dict = {}
+
+        def timed_up(key, t, ctx):
+            print(f"FSMIN {now():.3f} up {key} {t:.4f}", flush=True)
+            return real_up(key, t, ctx)
+
+        def ctx_note(ctx):
+            # The context the gate classified with, when it changes: case W
+            # replays the key stream through the gate offline.
+            k = (tuple(sorted(ctx.bound_keys)), bool(ctx.mode_b))
+            if last_ctx.get("k") != k:
+                last_ctx["k"] = k
+                print(f"FSMCTX {now():.3f} {int(k[1])} {' '.join(k[0])}", flush=True)
+
+        def timed_down_ctx(key, t, ctx):
+            ctx_note(ctx)
+            print(f"FSMIN {now():.3f} down {key} {t:.4f}", flush=True)
+            return timed_down(key, t, ctx)
+
+        fsm.on_keydown = timed_down_ctx
+        fsm.on_keyup = timed_up
 
     ttr_json = os.path.join(os.environ.get("TTMT_CONFIG_DIR", "."), "ttr-settings.json")
 
