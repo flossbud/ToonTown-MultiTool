@@ -29,6 +29,9 @@ clock for every process on the machine), and "f", the engine's frame number.
   polled     a change in MouseWatcher.is_button_down (what a poll sees)
   input      a change in inputState (forward, reverse, turnLeft,
              turnRight, jump): what the walker reads
+  controls   the walk keys changed (CONTROLS on stdin)
+  walk       the walk keys that type (letters, space) were taken off the
+             walker ("off": the chat line opened) or put back ("on")
   speeds     the walker's speed and turn rate when they change
   pose       x, y, z, h of the box, every frame while it changes, with "ft",
              the frame's time on the engine clock
@@ -104,7 +107,10 @@ FPS <n> (hold the engine to n frames a second from now on), CHATBYTYPING
 place, from --whisper-seed, or with its top left corner at x,y; it stays
 <seconds>, default 20, and a click on it opens the chat line as a whisper
 to <name>), CHATBUTTON [<x>,<y>] (the chat button's centre moves to x,y in
-window pixels; no point: back to its place; logs gui-at), NAME [<name>] (the toon the
+window pixels; no point: back to its place; logs gui-at), CONTROLS
+stock|<json> (the walk keys from now on, as --controls gives them: a
+"controls"-style object with any of forward, reverse, left, right, jump;
+"stock" puts the stock ones back; logs controls), NAME [<name>] (the toon the
 local API serves from now on; no name: none, as at the pick-a-toon
 screen), APPROVE / JAM / UNJAM (see --api-mode), QUIT.
 
@@ -165,6 +171,12 @@ real game when that becomes possible):
   keys still walk while the line is open (stock Panda3D: the line takes
   the characters, the walker still reads the buttons, and the arrows move
   the caret as well); whether the game stops the walk then is not known.
+  With walk keys that type (WASD, space for jump, from --controls or
+  CONTROLS) the walker stops reading those keys while the line is open,
+  and reads them again when it closes: the line takes the letters, as it
+  must for anyone to type a w. Assumed: the game must do something of the
+  kind, and whether a walk key held as the line closes walks on at once is
+  not known (here it does not, until pressed again).
   Where a click elsewhere in the window leaves the line's focus is stock
   DirectEntry's. The line scrolls past its width and has no length limit;
   the game's limit is not known here.
@@ -734,18 +746,7 @@ class Standin:
                              for k in ("forward", "reverse", "left", "right", "jump"))
         self.cm = ControlManager(enable=stock_walk)
         if not stock_walk:
-            # ControlManager.enable() with the keys from --controls, the
-            # same calls with other names.
-            ist = self.cm.inputStateTokens
-            c = self.controls
-            for action, key in (("forward", c["forward"]), ("reverse", c["reverse"]),
-                                ("turnLeft", c["left"]), ("turnRight", c["right"])):
-                ist.append(inputState.watchWithModifiers(action, key, inputSource=inputState.ArrowKeys))
-            if c["jump"] in ("control", "shift", "alt"):
-                ist.append(inputState.watch("jump", c["jump"], c["jump"] + "-up"))
-            else:
-                ist.append(inputState.watchWithModifiers("jump", c["jump"]))
-            self.cm.isEnabled = 1
+            self._walk_watch()
         walker = GravityWalker(gravity=GRAVITY, legacyLifter=False)
         walker.setWallBitMask(self.wall_mask)
         walker.setFloorBitMask(self.floor_mask)
@@ -755,6 +756,54 @@ class Standin:
         self.cm.use("walk", self.marker)
         walker.placeOnFloor()
         self.walker = walker
+
+    @staticmethod
+    def _types(key: str) -> bool:
+        """A walk key the chat line would take as a character."""
+        return len(key) == 1 or key == "space"
+
+    def _letter_walk(self) -> bool:
+        return any(self._types(self.controls[k])
+                   for k in ("forward", "reverse", "left", "right", "jump"))
+
+    def _walk_watch(self) -> None:
+        """ControlManager.enable() with the keys from the controls: the same
+        calls with other names. While the chat line is open the keys that
+        type are left out (see the docstring's notes)."""
+        from direct.showbase.InputStateGlobal import inputState
+        ist = self.cm.inputStateTokens
+        c = self.controls
+        line = self.chat_open
+        for action, key in (("forward", c["forward"]), ("reverse", c["reverse"]),
+                            ("turnLeft", c["left"]), ("turnRight", c["right"])):
+            if not (line and self._types(key)):
+                ist.append(inputState.watchWithModifiers(action, key, inputSource=inputState.ArrowKeys))
+        if c["jump"] in ("control", "shift", "alt"):
+            ist.append(inputState.watch("jump", c["jump"], c["jump"] + "-up"))
+        elif not (line and self._types(c["jump"])):
+            ist.append(inputState.watchWithModifiers("jump", c["jump"]))
+        self.cm.isEnabled = 1
+
+    def _walk_rewatch(self) -> None:
+        """Drop every walk watch (and what it had set: a release alone keeps
+        the state) and watch the walk keys again."""
+        from direct.showbase.InputStateGlobal import inputState
+        for token in self.cm.inputStateTokens:
+            token.release()
+        self.cm.inputStateTokens = []
+        for name in ("forward", "reverse", "turnLeft", "turnRight"):
+            inputState.set(name, False, inputSource=inputState.ArrowKeys)
+        inputState.set("jump", False)
+        self._walk_watch()
+
+    def set_controls(self, given: dict) -> None:
+        for key in ("forward", "reverse", "left", "right", "jump"):
+            if key in given:
+                self.controls[key] = given[key]
+        self.custom_keys = any(self.controls[k] != STOCK_CONTROLS[k] for k in self.controls)
+        self._walk_rewatch()
+        self.log("controls", **{k: self.controls[k]
+                                for k in ("forward", "reverse", "left", "right", "jump")})
 
     def _chat(self) -> None:
         from direct.gui.DirectGui import DirectButton, DirectEntry
@@ -863,6 +912,9 @@ class Standin:
         self.entry.enterText(text)
         self.entry["focus"] = 1
         self.log("chat", state="open", how=how, text=text, **extra)
+        if self._letter_walk():
+            self._walk_rewatch()
+            self.log("walk", state="off")
 
     def _chat_close(self, why, text) -> None:
         self.chat_open = False
@@ -870,6 +922,9 @@ class Standin:
         self.entry["focus"] = 0
         self.entry.enterText("")
         self.entry.hide()
+        if self._letter_walk():
+            self._walk_rewatch()
+            self.log("walk", state="on")
         to, self.chat_to = self.chat_to, None
         if to is not None:
             self.log("chat", state=why, text=text, to=to)
@@ -1114,6 +1169,9 @@ class Standin:
                 else:
                     self.chat_button.setPos(self.chat_button_home)
                 self.log("gui-at", **self.gui_centre())
+            elif cmd == "CONTROLS":
+                rest = rest.strip()
+                self.set_controls(dict(STOCK_CONTROLS) if rest == "stock" else json.loads(rest))
             elif cmd == "CHATBYTYPING":
                 self._chat_by_typing(rest.strip() == "1")
                 self.log("chat-by-typing", on=bool(self.args.chat_by_typing))

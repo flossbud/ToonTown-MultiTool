@@ -20,26 +20,46 @@ what the game may do differently). Every cell is judged on four things:
      believed it closed (keys routed as play), "phantom" the time the
      gate believed a line open that was not; and the app's state at the
      end against every window's
-  4  afterwards one press of forward (Up on the Default set, w on WASD,
+  4  afterwards one press of forward (the focused toon's set's: Up or w,
      held 0.5 s) walks every toon it walks in a clean state (a baseline
      taken per layout), each within 300 ms
 When the app is still wrong after that, the forward key is held 1 s (what
 a player does) and then nothing is pressed until the gate's TTL: how long
 the wrong state lasts, and what ended it.
 
+Layouts. With the game's stock keys (the arrows, Ctrl to jump) set 0
+("Default") holds them and "WASD" is a remap onto them: arrows,
+wasd, arrows+bgwasd, wasd+bgarrows, passthru. With the client's own keys
+WASD (forward w, jump space; the stand-ins take CONTROLS, the app imports
+them into set 0 as it does a game's settings.json, and the second set
+becomes the arrows): wasd0 (every toon on set 0), wasd0+bgarrows (the
+focused toon on set 0, the others on the arrows), arrows+bgwasd0 (the
+reverse). There a toon on set 0 gets its own letter back, so the focused
+toon's text survives a w routed as play while the others walk on it.
+Chat by typing is not run with the client's own WASD: the app's parser
+takes letter controls to mean it is off (utils/ttr_settings.py), and
+whether the game allows both is not known.
+
 Parts (--whisper-parts takes the letters):
-  m  the matrix: every reply on every layout (15 x 5 = 75 rows), the
+  m  the matrix: every reply on every layout (15 x 8 = 120 rows), the
      other factors (chat mode, typing speed, the delay before the first
      key, Click Sync, chat by typing) assigned so every pair of levels of
      any two factors appears in some row (greedy pairwise, seeded);
      --whisper-rows takes a slice (e.g. 0-9)
-  s  sequences, each in three settings: Escape, nothing typed then a
+  f  one family in full: the client's own WASD, focused_only, chat by
+     typing off, Click Sync on, nine replies typed fast and slowly, on the
+     three WASD-client layouts (54 cells)
+  s  sequences, each in four settings (the fourth: wasd0+bgarrows,
+     focused_only, Click Sync on): Escape, nothing typed then a
      walk, half a reply then a click elsewhere, a whisper on a background
      toon's window, two whispers in a row, a whisper never clicked, a
      whisper clicked while a keyboard-opened line is open, a walk at once
      after the send
   k  Click Sync on: the click on the whisper lands in the other toons on
-     nothing, on another whisper, and on the chat button
+     nothing, on another whisper, and on the chat button. The lines the
+     mirrored click opens there are a question for the real game (does
+     the box take the click alone; is the chat button meant to open every
+     toon's line), so k's checks are INFO, with the reason
 A failing check is a finding: the case does not fix it.
 """
 from __future__ import annotations
@@ -51,18 +71,25 @@ import random
 import time
 
 from standin_chat import TOKEN, WALK_MIN, ChatCases, open_now, turned
-from standin_common import bare, jumped, now, walked
+from standin_common import WASD, bare, jumped, now, walked
 
-# The layouts: each stand-in's keyset ("Default": the arrows, "WASD"), or
-# "pass" for passthru. Stand-in 1 is the focused one.
+# The layouts: each stand-in's keyset, or "pass" for passthru. Stand-in 1
+# is the focused one. With the stock client "Default" (set 0) is the arrows
+# and "WASD" a remap; in the wasd0 layouts the client's own keys are WASD,
+# "Default" (set 0) holds them and "Arrows" is the remap (see the docstring).
 LAYOUTS = {
     "arrows": ("Default", "Default", "Default"),
     "wasd": ("WASD", "WASD", "WASD"),
     "arrows+bgwasd": ("Default", "WASD", "Default"),
     "wasd+bgarrows": ("WASD", "Default", "WASD"),
     "passthru": ("Default", "Default", "pass"),
+    "wasd0": ("Default", "Default", "Default"),
+    "wasd0+bgarrows": ("Default", "Arrows", "Arrows"),
+    "arrows+bgwasd0": ("Arrows", "Default", "Default"),
 }
+OWN_WASD = frozenset({"wasd0", "wasd0+bgarrows", "arrows+bgwasd0"})
 FORWARD = {"Default": "Up", "WASD": "w"}
+FORWARD_OWN_WASD = {"Default": "w", "Arrows": "Up"}
 MODES = ("focused_only", "all_toons", "keyset_dynamic", "per_toon")
 # (typed, what the line must send)
 REPLIES = (
@@ -75,6 +102,8 @@ REPLIES = (
     ("Hi 2U", "Hi 2U"),                 # capitals (Shift: the map) and a digit
     ("sd<BackSpace>ad", "sad"),         # a BackSpace among bound keys
 )
+# Part f's replies (the client's own WASD, focused_only, Click Sync on).
+FAMILY = ("ok", "sure", "what", "wait", "sad", "was", "see you", "Hi", "k")
 SPEEDS = {"normal": (0.045, 0.07), "fast": (0.03, 0.03), "slow": (0.06, 1.24)}
 DELAYS = (0.08, 3.0)
 # The one-shot actions of both sets, by the engine's button name.
@@ -127,8 +156,16 @@ def pairwise_rows(seed: int = 7) -> list:
     def key(fa, a, fb, b):
         return (fa, a, fb, b) if order[fa] < order[fb] else (fb, b, fa, a)
 
+    vals = dict(factors)
+    own = {i for i, lay in enumerate(vals["layout"]) if lay in OWN_WASD}
+
+    def allowed(fa, a, fb, b):
+        # Chat by typing is not run with the client's own WASD (docstring).
+        pair = {fa: a, fb: b}
+        return not (pair.get("layout") in own and pair.get("typing") == 1)
+
     uncovered = {key(fa, a, fb, b) for i, fa in enumerate(names) for fb in names[i + 1:]
-                 for a in range(sizes[fa]) for b in range(sizes[fb])}
+                 for a in range(sizes[fa]) for b in range(sizes[fb]) if allowed(fa, a, fb, b)}
     use = {f: [0] * sizes[f] for f in names}
     rng = random.Random(seed)
     rows: list = []
@@ -137,7 +174,8 @@ def pairwise_rows(seed: int = 7) -> list:
         for f in names:
             if f in row:
                 continue
-            row[f] = max(range(sizes[f]), key=lambda v: (
+            row[f] = max((v for v in range(sizes[f])
+                          if all(allowed(g, row[g], f, v) for g in row)), key=lambda v: (
                 sum(key(g, row[g], f, v) in uncovered for g in row), -use[f][v], rng.random()))
         for i, fa in enumerate(names):
             for fb in names[i + 1:]:
@@ -153,9 +191,8 @@ def pairwise_rows(seed: int = 7) -> list:
     while uncovered:
         fa, a, fb, b = min(uncovered)
         fill({fa: a, fb: b})
-    vals = dict(factors)
     out = [{f: vals[f][row[f]] for f in names} for row in rows]
-    out.sort(key=lambda r: (r["typing"], r["sync"]))
+    out.sort(key=lambda r: (r["layout"] in OWN_WASD, r["typing"], r["sync"]))
     for i, r in enumerate(out):
         r["id"] = f"m{i:02d}"
     return out
@@ -190,13 +227,33 @@ class WhisperCases(ChatCases):
             if getattr(sd, "_tail", None) is None:
                 sd._tail = Tail(sd.path)
                 sd.records = sd._tail.records
-        self.cur = {"layout": None, "mode": None, "sync": None, "typing": None}
+        self.cur = {"layout": None, "mode": None, "sync": None, "typing": None, "own": False}
         self.baseline: dict = {}
         self.table: list = []
         self.clicks: list = []      # (press time, stand-in) of the cell's clicks
 
     # ── settings ─────────────────────────────────────────────────────────
+    def client_keys(self, own: bool):
+        """The game's own keys: WASD (own) or the stock arrows, in every
+        stand-in (CONTROLS) and in the app (set 0 imported, the second set
+        the other remap, its settings.json rewritten)."""
+        t0 = now()
+        for sd in self.sds:
+            sd.send("CONTROLS " + (json.dumps(WASD) if own else "stock"))
+        sets = self.ask(f"CLIENTKEYS {'wasd' if own else 'stock'}", "DONE CLIENTKEYS")
+        end = time.monotonic() + 3
+        while time.monotonic() < end and not all(
+                any(r["k"] == "controls" for r in sd.records(t0)) for sd in self.sds):
+            time.sleep(0.05)
+        got = {sd.n: [r for r in sd.records(t0) if r["k"] == "controls"][-1:] for sd in self.sds}
+        self.c.info(f"[W] the client's own keys: {'WASD' if own else 'the stock arrows'}",
+                    f"stand-ins {got}; app {sets}")
+        self.cur["own"] = own
+        self.cur["layout"] = None                       # the keysets are set again
+
     def setup(self, layout, mode, sync, typing):
+        if self.cur["own"] != (layout in OWN_WASD):
+            self.client_keys(layout in OWN_WASD)
         if self.cur["layout"] != layout:
             for sd, ks in zip(self.sds, LAYOUTS[layout]):     # a keyset choice ends passthru
                 self.keyset(sd, "Default" if ks == "pass" else ks)
@@ -215,8 +272,9 @@ class WhisperCases(ChatCases):
             self.cur["typing"] = typing
 
     def forward_of(self, sd) -> str:
-        ks = LAYOUTS[self.cur["layout"]][sd.n - 1]
-        return FORWARD.get(ks, "Up")
+        layout = self.cur["layout"]
+        ks = LAYOUTS[layout][sd.n - 1]
+        return (FORWARD_OWN_WASD if layout in OWN_WASD else FORWARD).get(ks, "Up")
 
     def clean(self, focus=None) -> dict:
         """Every line closed, the focus on stand-in 1 (or focus), the gate
@@ -418,16 +476,19 @@ class WhisperCases(ChatCases):
             heal = self.heal(focused)
         label = row["label"]
         tag = f"[W{row['id']}] {label}"
-        c.ok(f"{tag}: (1) the whisper sends {wants}", text_ok, f"{how}; whisper window "
+        def as_info(name, cond, detail=""):
+            c.info(f"{name} ({'yes' if cond else 'NO'}; INFO: {row['info']})", detail)
+        ok = as_info if row.get("info") else c.ok
+        ok(f"{tag}: (1) the whisper sends {wants}", text_ok, f"{how}; whisper window "
              f"stand-in {wsd.n}; its chat {[(r['state'], r.get('how'), r.get('to'), r['text']) for r in recs if r['k'] == 'chat']}")
-        c.ok(f"{tag}: (2) the other windows get nothing"
+        ok(f"{tag}: (2) the other windows get nothing"
              + (" but the walk" if others_walk else ""), not o_bad,
              "; ".join(f"stand-in {n}: {self.brief(g)}" for n, g in others.items()))
-        c.ok(f"{tag}: (3) afterwards the app's chat state matches every window's", end_ok,
+        ok(f"{tag}: (3) afterwards the app's chat state matches every window's", end_ok,
              f"missed {missed:.0f} ms, phantom {phantom:.0f} ms; app at the end {st_end}; "
              f"windows open {windows_end}; chat gate {self.gate(t_click - 50, t3)}"
              + (f"; then {heal}" if heal else ""))
-        c.ok(f"{tag}: (4) then {w['key']} held 0.5 s walks every toon it walks in a clean "
+        ok(f"{tag}: (4) then {w['key']} held 0.5 s walks every toon it walks in a clean "
              f"state, at once", walk_ok, f"{json.dumps(w['toons'])}; baseline {base}")
         c.info(f"{tag}: the gate's verdicts", self.verdicts(t_click - 50, t_end))
         sev = max([s for f, s in SEVERITY if f in flags] or [0])
@@ -437,6 +498,8 @@ class WhisperCases(ChatCases):
             "delay": row.get("delay", ""), "whisper": how if not text_ok else "exact",
             "others": "; ".join(f"{n}: {self.brief(g)}" for n, g in others.items()
                                 if self.brief(g) != "nothing"),
+            "moves": {n: [g["walked"], g["turned"], g["jumped"]] for n, g in others.items()},
+            "fsm_end": st_end["fsm"],
             "missed_ms": round(missed), "phantom_ms": round(phantom),
             "end": "ok" if end_ok else f"app {self.short_state(st_end)} vs open {windows_end}",
             "walk": "ok" if walk_ok else json.dumps({n: (v["walked"], v["start"])
@@ -534,6 +597,18 @@ class WhisperCases(ChatCases):
                                    f"{'on' if row['typing'] else 'off'}"))
             self.safe(row, self.reply_act(self.a, seq, row["speed"], row["delay"]))
 
+    # ── f: the client's own WASD, one family in full ─────────────────────
+    def part_f(self):
+        for li, layout in enumerate(("wasd0", "wasd0+bgarrows", "arrows+bgwasd0")):
+            for speed in ("fast", "slow"):
+                for ri, seq in enumerate(FAMILY):
+                    row = {"id": f"f{li}{speed[0]}{ri}", "layout": layout,
+                           "mode": "focused_only", "sync": 1, "typing": 0, "speed": speed,
+                           "delay": 0.08,
+                           "label": (f"{layout}, focused_only, {seq!r} {speed}, first key 80 ms "
+                                     f"after the click, Click Sync on, chat by typing off")}
+                    self.safe(row, self.reply_act(self.a, seq, speed, 0.08))
+
     def safe(self, row, act, **kw):
         try:
             self.cell(row, act, **kw)
@@ -542,7 +617,7 @@ class WhisperCases(ChatCases):
                       f"{type(e).__name__}: {e}")
             self.table.append({"id": row["id"], "label": row["label"], "flags": ["ERROR"],
                                "severity": 0, "error": f"{type(e).__name__}: {e}"})
-            for k in ("Up", "Left", "Shift_L", "Control_L", "w"):
+            for k in ("Up", "Left", "Shift_L", "Control_L", "w", "a", "s", "d", "space"):
                 try:
                     if self.inp.os_down(k):
                         self.kb.key(k, True)
@@ -552,12 +627,13 @@ class WhisperCases(ChatCases):
 
     # ── s: sequences ─────────────────────────────────────────────────────
     def part_s(self):
-        settings = (("arrows+bgwasd", "focused_only", 0), ("wasd", "all_toons", 0),
-                    ("arrows", "per_toon", 1))
-        for i, (layout, mode, typing) in enumerate(settings):
-            base = {"layout": layout, "mode": mode, "sync": 0, "typing": typing,
+        settings = (("arrows+bgwasd", "focused_only", 0, 0), ("wasd", "all_toons", 0, 0),
+                    ("arrows", "per_toon", 1, 0), ("wasd0+bgarrows", "focused_only", 0, 1))
+        for i, (layout, mode, typing, sync) in enumerate(settings):
+            base = {"layout": layout, "mode": mode, "sync": sync, "typing": typing,
                     "speed": "normal", "delay": 0.08}
-            where = f"{layout}, {mode}, chat by typing {'on' if typing else 'off'}"
+            where = (f"{layout}, {mode}, chat by typing {'on' if typing else 'off'}"
+                     + (", Click Sync on" if sync else ""))
 
             def r(k, text):
                 return dict(base, id=f"s{i}{k}", label=f"{text} ({where})")
@@ -674,7 +750,10 @@ class WhisperCases(ChatCases):
         chat_at = (r3["cx"] - 100, r3["cy"] - 22)
         for i, mode in enumerate(("focused_only", "all_toons")):
             base = {"layout": "arrows", "mode": mode, "sync": 1, "typing": 0,
-                    "speed": "normal", "delay": 0.08, "bg_lines_ok": False}
+                    "speed": "normal", "delay": 0.08, "bg_lines_ok": False,
+                    "info": "the lines a mirrored click opens are a question for the real "
+                            "game (does the box take the click alone; should the chat button "
+                            "open every toon's line), not a finding"}
 
             def r(k, text):
                 return dict(base, id=f"k{i}{k}", label=f"Click Sync on, {text} ({mode})")
@@ -713,7 +792,7 @@ class WhisperCases(ChatCases):
     # ── the run ──────────────────────────────────────────────────────────
     def run_whisper(self, parts: str, rows=None):
         c = self.c
-        for p in "msk":
+        for p in "mfsk":
             if p not in parts:
                 continue
             c.log(f"-- W{p}")

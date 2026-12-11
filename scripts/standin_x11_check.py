@@ -75,7 +75,7 @@ U  chat, with a third stand-in: the Windows check's case U, the same parts
    open on X11 (that side's SETTLED); --chat-parts abcdefgh runs every
    part.
 W  whispers, with a third stand-in (--only W; not in the default list:
-   a campaign of findings, about 13 minutes): the Windows check's case
+   a campaign of findings, about 35 minutes): the Windows check's case
    W (scripts/standin_whisper.py; --whisper-parts and --whisper-rows).
 L  stand-ins launched through the app's own launch tab: a stub login
    server on 127.0.0.1, an empty manifest, an engine folder whose
@@ -1211,7 +1211,7 @@ def main() -> int:
     ap.add_argument("--out", default=None, help="result file (default: beside the logs)")
     ap.add_argument("--only", default="FBKCGUL", help="the cases to run, by letter")
     ap.add_argument("--chat-parts", default=None, help="case U's parts, by letter")
-    ap.add_argument("--whisper-parts", default="msk", help="case W's parts, by letter")
+    ap.add_argument("--whisper-parts", default="mfsk", help="case W's parts, by letter")
     ap.add_argument("--whisper-rows", default=None, help="case W's matrix rows (e.g. 0-9)")
     ap.add_argument("--fps", type=int, default=60, help="the stand-ins' frame rate")
     ap.add_argument("--order-moves", type=int, default=10,
