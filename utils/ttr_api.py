@@ -92,6 +92,10 @@ def _fetch_toon(port: int, timeout: float = 5.0) -> dict | None:
 # ── port → window_id cache ────────────────────────────────────────────────────
 _port_to_wid: dict = {}
 _port_to_wid_fingerprint = None
+# The processes the last join saw: (port -> host PID, window -> host PID).
+# Empty when the probe failed. Read by the partial fallback, which must
+# never pair a port and a window whose processes are both known.
+_port_to_wid_pids: tuple = ({}, {})
 _port_to_wid_lock = threading.Lock()
 
 
@@ -172,7 +176,7 @@ def _build_port_to_window_id(current_window_ids: list, active_ports: set | None 
     Build and cache a stable mapping of API port -> window ID.
     Only recomputes if current_window_ids has changed since last call.
     """
-    global _port_to_wid, _port_to_wid_fingerprint
+    global _port_to_wid, _port_to_wid_fingerprint, _port_to_wid_pids
 
     windows_fp = frozenset(current_window_ids) if current_window_ids else frozenset()
     active_ports_fp = frozenset(active_ports) if active_ports else frozenset()
@@ -223,8 +227,10 @@ def _build_port_to_window_id(current_window_ids: list, active_ports: set | None 
                             port_to_host_pid[port] = pid
         except subprocess.TimeoutExpired:
             _debug_log("port_pid_timeout", "[TTR API] Port->PID probe timed out; skipping this cycle.")
+            _port_to_wid_pids = ({}, {})
             return {}
         except Exception:
+            _port_to_wid_pids = ({}, {})
             return {}
 
         _debug_log(
@@ -301,15 +307,17 @@ def _build_port_to_window_id(current_window_ids: list, active_ports: set | None 
 
         _port_to_wid = result
         _port_to_wid_fingerprint = fingerprint
+        _port_to_wid_pids = (dict(port_to_host_pid), dict(wid_to_host_pid))
         return dict(result)
 
 
 def invalidate_port_to_wid_cache():
     """Force port->window_id to be rebuilt on next fetch."""
-    global _port_to_wid, _port_to_wid_fingerprint
+    global _port_to_wid, _port_to_wid_fingerprint, _port_to_wid_pids
     with _port_to_wid_lock:
         _port_to_wid = {}
         _port_to_wid_fingerprint = None
+        _port_to_wid_pids = ({}, {})
     with _last_debug_logged_lock:
         _last_debug_logged.clear()
 
@@ -491,12 +499,29 @@ def get_toon_names_by_slot(num_slots: int, current_window_ids: list = None):
 
     expected_mappings = min(len(found_names), len(current_window_ids or []))
     if current_window_ids and found_names and len(port_to_wid) < expected_mappings:
+        port_pid, wid_pid = ({}, {})
+        if port_to_wid:
+            # The join paired some: its two PID lists are comparable (not
+            # two namespaces), so its misses are real.
+            with _port_to_wid_lock:
+                port_pid, wid_pid = _port_to_wid_pids
         mapped_ports = set(port_to_wid)
         mapped_wids = set(port_to_wid.values())
         remaining_ports = [p for p in sorted(found_names.keys()) if p not in mapped_ports]
         remaining_wids = [wid for wid in current_window_ids if wid not in mapped_wids]
-        for port, wid in zip(remaining_ports, remaining_wids):
-            port_to_wid[port] = wid
+        # In order, as before, but never a port and a window whose processes
+        # are both known: the join pairs those when they are one process, so
+        # left over they are two (a game past the session's windows would
+        # lend its toon to a window whose own API does not answer). A pair
+        # with an unknown side is the only guess there is, and is kept, as
+        # is every pair when the join paired nothing.
+        for port in remaining_ports:
+            for wid in remaining_wids:
+                if port_pid.get(port) is not None and wid_pid.get(wid) is not None:
+                    continue
+                port_to_wid[port] = wid
+                remaining_wids.remove(wid)
+                break
 
         _debug_log(
             "port_to_wid_fallback",
