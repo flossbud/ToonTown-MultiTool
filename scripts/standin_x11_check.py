@@ -194,7 +194,7 @@ def role_app() -> int:
     svc = session.input_service
     chat_status, chat_command = role_chat(svc, wm, session, settings, keymaps,
                                           {"WASD": wasd_id, "Default": default_id}, STOCK)
-    launch_status, launch_command = role_launcher(wm, settings)
+    launch_status, launch_command = role_launcher(wm, settings, session)
     print(f"APP KEYSETS imported={applied} default={default_id} wasd={wasd_id} "
           f"sets={json.dumps(keymaps.get_sets('ttr'))}", flush=True)
 
@@ -1288,7 +1288,7 @@ def main() -> int:
         app_env = dict(env, TTMT_CONFIG_DIR=cfg)
         if "L" in args.only:
             from standin_launch import LOGIN_URL_ENV, launch_fixture
-            stub, accounts = launch_fixture()
+            stub, accounts = launch_fixture(os.path.join(work, "toons.json"))
             app_env.update({LOGIN_URL_ENV: stub.url, "NO_PROXY": "127.0.0.1,localhost",
                             "no_proxy": "127.0.0.1,localhost"})
         if args.trace:
@@ -1359,7 +1359,8 @@ def main() -> int:
                          ["--size", f"{SIZE[0]}x{SIZE[1]}",
                           "--origin", f"{ORIGINS[2][0]},{ORIGINS[2][1]}", "--log", logs,
                           "--seconds", "600", "--fps", str(args.fps),
-                          "--display", "p3tinydisplay"])
+                          "--display", "p3tinydisplay",
+                          "--api-from", os.path.join(work, "toons.json")])
             launched = LaunchCases(c, app, stub, engine, accounts, logs,
                                    kb=XTypist(x), has_focus=x.has_focus, geometry=x.origin)
             launched.run()
