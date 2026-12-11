@@ -286,6 +286,10 @@ class RestartCases:
         # a. discovery
         if w["found_ms"] is None:
             flags.append(f"a: the app never listed exactly the games {st.get('windows')}")
+        if w["named_ms"] is None and w["found_ms"] is not None:
+            have = {s["wid"] for s in st.get("seats", []) if s.get("name")}
+            flags.append(f"b: no name in 15 s for "
+                         f"{[sd.api_name for sd in self.games if sd.api_name and str(sd.hwnd) not in have]}")
         order = [self.label(x) for x in st.get("windows", [])]
         info.append(f"a: up {w['up_ms']} ms after start; listed {w['found_ms']} ms after up; "
                     f"named {w['named_ms']} ms; strips {w['strips_ms']} ms; order {order}")
