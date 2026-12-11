@@ -33,6 +33,13 @@ INSTANT_ACTION_TAP_GAP_S = 0.0
 # charge key (book, throw) pressed again would act twice.
 REPRESS_ACTIONS = frozenset({"forward", "reverse", "left", "right", "jump"})
 
+# The chat gate's healers: it ends a capture because what is held cannot be
+# chat (a bound tap or hold, two bound keys held together, or no typing for
+# its TTL). The keys still down then are pressed for the background toons
+# at once (_press_held_after_demote), as REPRESS_ACTIONS decides. A close by
+# the player (send, Escape) or a focus move is not a demote.
+DEMOTE_CAUSES = frozenset({"demote_tap", "demote_hold", "demote_chord", "ttl"})
+
 WASD_KEYS     = frozenset({'w', 'a', 's', 'd'})
 MOVEMENT_KEYS = WASD_KEYS | frozenset({'Up', 'Down', 'Left', 'Right', 'space'})
 ARROW_KEYS    = frozenset({'Up', 'Down', 'Left', 'Right'})
@@ -2033,6 +2040,63 @@ class InputService(QObject):
                 self._fsm_close_bg_chat(close_key)
                 self.chat_state_changed.emit(False)
                 self._resync_grabs_for_input_capture(False)
+                if tr.cause in DEMOTE_CAUSES:
+                    self._press_held_after_demote(enabled, assignments,
+                                                  skip_key=pressed_key)
+
+    def _press_held_after_demote(self, enabled, assignments, skip_key=None) -> None:
+        """The chat gate demoted a capture (DEMOTE_CAUSES): the player is
+        playing, not typing. Each key still down whose press the capture
+        kept from the background toons (it went to the focused window
+        alone) is pressed for them now, in each background window whose
+        toon's keyset makes it a REPRESS_ACTIONS action, and held there
+        until its key-up (recorded on the hold, which releases exactly
+        what it pressed). The focused window already has the key natively;
+        when its toon's keyset sends another key for it (WASD w goes out
+        as the game's Up), the game took the native key as nothing, so
+        that key is pressed there too, as a press in routing would have.
+        skip_key: the key whose press caused the demote; the caller routes
+        it as a fresh press."""
+        if self.keymap_manager is None:
+            return
+        from utils.game_registry import GameRegistry
+        registry = GameRegistry.instance()
+        active = self.window_manager.get_active_window()
+        window_ids = self.window_manager.get_window_ids()
+        now = time.monotonic()
+        for key in list(self._fsm_seen_down):
+            if key == skip_key or self.holds.contains(key):
+                continue
+            if self._key_phys_state(key) is False:
+                continue
+            targets, focus_out = set(), None
+            for i, on in enumerate(enabled):
+                if not on or i >= len(window_ids):
+                    continue
+                game = registry.get_game_for_window(str(window_ids[i])) or "ttr"
+                set_idx = assignments[i] if i < len(assignments) else 0
+                action, out = self._toon_binding(game, set_idx, key)
+                if action not in REPRESS_ACTIONS:
+                    continue
+                if window_ids[i] != active:
+                    targets.add(window_ids[i])
+                elif out and out != key:
+                    focus_out = self._resolve_keysym(out)
+            if (not targets and not focus_out) \
+                    or not self.holds.acquire(key, HoldKind.MOVEMENT, now):
+                continue
+            # No longer a letter in a line: its key-up releases the hold.
+            self.bg_typing_held.discard(key)
+            self._line_typed.pop(key, None)
+            sent = list(self._send_logical_action_km("keydown", key, enabled, assignments,
+                                                     only_windows=targets))
+            if focus_out:
+                self._send_via_backend("keydown", active, focus_out)
+                sent.append((active, focus_out))
+            self.holds.record_sends(key, sent, active)
+            if self.logging_enabled:
+                self.input_log.emit(f"[Input] '{key}' pressed for the background toons: "
+                                    "it was held when the chat capture was demoted")
 
     def _fsm_close_bg_chat(self, key: str) -> None:
         """Orphan guard: a mirrored bg chat box must never outlive the
