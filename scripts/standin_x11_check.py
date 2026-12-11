@@ -33,9 +33,15 @@ C  the focus moves while Up is held (title-bar clicks, as a player does):
      one that lost the focus keeps walking until the release (its engine
      drops the key at its FocusOut; the app presses it again after that);
    - to a toon on another keyset, to a passthru toon, from a passthru toon,
-     to a plain window (every toon stops; the plain window gets no Up),
-     there and back (no toon pressed again), from a plain window (the app
-     presses no toon);
+     to a plain window (every toon stops), there and back (no toon pressed
+     again), from a plain window (the app presses no toon);
+   - after a move to a passthru toon or a plain window the app no longer
+     holds the keyboard, and the server repeats the key still held into the
+     window that has the focus, as it does with no app running (finding
+     X1). That is reported as INFO, not checked: holding those repeats back
+     would mean keeping the whole keyboard from another application. On
+     Windows the hook keeps a key's disposition from its key-down and
+     swallows them. What is checked is that nothing is left down there;
    - order: in --order-moves moves between the two games, the window that
      lost the focus was pressed again after its FocusOut every time, never
      before; no move drained a held key and the app never saw no window
@@ -52,7 +58,9 @@ G  the app's own keyboard grab (X11 only; while a game window has the focus
    - Up goes down 20 ms after a click from a plain window into a game: both
      toons walk from the press to the release without stopping;
    - Up goes down with the click (inside the time from the game's FocusIn
-     to the app's grab): the same;
+     to the app's grab, so before the app had the keyboard): the clicked
+     toon walks the same; the key is the focused window's alone (a native
+     key), so the background toon stays still;
    - another client holds the keyboard when the focus reaches a game (the
      app's grab is refused): once it lets go, the app takes the keyboard
      within 3 s without a focus change; with the focused toon on WASD, w
@@ -730,6 +738,52 @@ class Run:
              f"{[(r['e'], round(r['t'] - t0)) for r in xkeys(recs, 'Up')][:12]}; focus "
              f"{xfocus(recs)}; still held {held_now(sd)}")
 
+    X1 = ("X11 by design (finding X1): once the app lets the keyboard go, the server "
+          "repeats a key still held into the window that has the focus, as with no app "
+          "running; holding them back would keep the whole keyboard from another "
+          "application. On Windows the hook keeps the key's disposition and swallows them")
+
+    def _passthru_gained(self, sd: Standin, t0, tm, t1):
+        """The passthru window that gained the focus while Up was held: the
+        app sends it nothing and it ends stopped (checked); the server's
+        repeats of the held key reach it natively (X1, INFO)."""
+        c = self.c
+        downs, ups = self._app_keys(sd, t0 - 1, t1 + 700)
+        recs = sd.records(tm, t1 + 700)
+        sp = speeds(recs)
+        got = xkeys(recs, "Up")
+        c.ok("[C] (to passthru) the passthru window that gained it gets nothing from the app "
+             "and ends stopped",
+             not downs and not ups and (not sp or sp[-1] == 0.0)
+             and "arrow_up" not in held_now(sd),
+             f"app key-downs {[round(s[0] - t0) for s in downs]}, key-ups "
+             f"{[round(s[0] - t0) for s in ups]} ms; last speed {sp[-1] if sp else None}; "
+             f"still held {held_now(sd)}")
+        c.info("[C] (to passthru) the passthru window that gained it: the held Up's repeats "
+               "(" + self.X1 + ")",
+               f"walked {walked(sd, tm + 500, t1)} from the move to the release; "
+               f"{len(got)} native: {[(r['e'], round(r['t'] - tm)) for r in got][:8]} "
+               f"(ms after the move)")
+
+    def _plain_after_ungrab(self, case: str, plain: "PlainWindow", tm, released_there: bool):
+        """The plain window that gained the focus while Up was held: the
+        server's repeats reach it (X1, INFO), the app sends it nothing, and
+        when Up comes up while it has the focus it gets the release, so
+        nothing is left down in it. (When the focus leaves it first, it gets
+        a FocusOut and no release, as with no app running.)"""
+        c = self.c
+        got = plain.since(tm, "Up")
+        native = [e for e in got if not e["sent"]]
+        c.ok(f"[C] ({case}) nothing from the app reaches the plain window"
+             + (", and Up is not left down in it" if released_there else ""),
+             not [e for e in got if e["sent"]]
+             and (not released_there or not native or native[-1]["e"] == "KeyRelease"),
+             f"{len(got)}, the last {got[-1]['e'] if got else None}; sent by a client "
+             f"{sum(1 for e in got if e['sent'])}")
+        c.info(f"[C] ({case}) the plain window gets the held Up's repeats (" + self.X1 + ")",
+               f"{len(got)}: {[(e['e'], e['sent'], round(e['t'] - tm)) for e in got][:8]}"
+               f" (ms after the move)")
+
     def focus_move_cases(self, a: Standin, b: Standin):
         c, app, x = self.c, self.app, self.x
         plain = PlainWindow(self.display, *PLAIN_AT)
@@ -754,13 +808,7 @@ class Run:
                 if c.ok("[C] (to passthru) the focus moved", moved):
                     self._window_verdict("to passthru", "the keyset window that lost the focus",
                                          a, t0, tm, t1, keeps=True, pressed=True)
-                    self._window_verdict("to passthru", "the passthru window that gained it",
-                                         b, t0, tm, t1, keeps=False, pressed=False)
-                    got = xkeys(b.records(tm, t1 + 700), "Up")
-                    c.ok("[C] (to passthru) the passthru window gets no Up at all (the key "
-                         "went down while the app held the keyboard)", not got,
-                         f"{len(got)} native: {[(r['e'], round(r['t'] - tm)) for r in got][:12]}"
-                         f" (ms after the move)")
+                    self._passthru_gained(b, t0, tm, t1)
             app.ask(f"PASSTHRU {b.hwnd} 0", "DONE PASSTHRU")
             # passthru -> keyset: the passthru toon stops, the keyset toon keeps walking
             app.ask(f"PASSTHRU {a.hwnd} 1", "DONE PASSTHRU")
@@ -794,10 +842,7 @@ class Run:
                              f"forward {inputs(recs, 'forward')}; stopped "
                              f"{None if off is None else round(off - tm)} ms after the move; "
                              f"app key-ups {len(ups)}; walked {walked(sd, tm + 600, t1)} after")
-                    got = plain.since(tm, "Up")
-                    c.ok("[C] (to a plain window) the plain window gets no Up", not got,
-                         f"{len(got)}: {[(e['e'], e['sent'], round(e['t'] - tm)) for e in got][:12]}"
-                         f" (ms after the move)")
+                    self._plain_after_ungrab("to a plain window", plain, tm, True)
             # game -> non-game -> the same game, the key still down
             if c.ok("[C] (there and back) stand-in 1 has the focus", self.focus(a)):
                 t0 = x.key("Up", False)
@@ -828,9 +873,7 @@ class Run:
                              f"back at {round(t_back - t0)}, release at {round(t1 - t0)}); walked "
                              f"{late} after the return; native Up after the return "
                              f"{len(xkeys(recs, 'Up'))}; engine {buttons(recs)}")
-                    got = plain.since(t_out, "Up")
-                    c.ok("[C] (there and back) the plain window gets no Up", not got,
-                         f"{len(got)}: {[(e['e'], e['sent'], round(e['t'] - t_out)) for e in got][:12]}")
+                    self._plain_after_ungrab("there and back", plain, t_out, False)
                     c.ok("[C] (there and back) the server does not hold Up at the end",
                          not x.os_down("Up"))
             # non-game -> game with the key still down: the app presses no toon
@@ -1021,17 +1064,22 @@ class Run:
                 t1 = x.key("Up", True)
                 self.settle(0.8)
                 sends = app.sends()
-                for sd in (a, b):
-                    role = "clicked" if sd is a else "background"
-                    dist = walked(sd, t0 - 1, t1 + 700)
-                    offs = self._offs(sd, t0, t1 - 5)
-                    c.ok(f"[G] (walk with the click into the game) Up goes down with the click "
-                         f"on stand-in 1's title bar and is held 1.5 s: the {role} box walks "
-                         f"about 24 without stopping",
-                         21.0 <= dist <= 26.0 and not offs
-                         and self._ends_stopped(sd, t0, t1 + 700),
-                         f"walked {dist}; from the Up press (the release at {round(t1 - t0)}): "
-                         f"{timeline(sd, t0, t1 + 700)}; app sends {self._sent(sends, sd, t0)}")
+                dist = walked(a, t0 - 1, t1 + 700)
+                offs = self._offs(a, t0, t1 - 5)
+                c.ok("[G] (walk with the click into the game) Up goes down with the click "
+                     "on stand-in 1's title bar and is held 1.5 s: the clicked box walks "
+                     "about 24 without stopping",
+                     21.0 <= dist <= 26.0 and not offs and self._ends_stopped(a, t0, t1 + 700),
+                     f"walked {dist}; from the Up press (the release at {round(t1 - t0)}): "
+                     f"{timeline(a, t0, t1 + 700)}; app sends {self._sent(sends, a, t0)}")
+                dist = walked(b, t0 - 1, t1 + 700)
+                got = self._sent(sends, b, t0)
+                c.ok("[G] (walk with the click into the game) the same: the background box "
+                     "stays still (Up went down before the app had the keyboard, so it is the "
+                     "focused window's key alone) and the app sends it nothing",
+                     dist < 0.5 and not got and self._ends_stopped(b, t0, t1 + 700),
+                     f"walked {dist}; from the Up press (the release at {round(t1 - t0)}): "
+                     f"{timeline(b, t0, t1 + 700)}; app sends {got}")
         finally:
             plain.close()
         # 4. another client holds the keyboard when the focus reaches a game;
