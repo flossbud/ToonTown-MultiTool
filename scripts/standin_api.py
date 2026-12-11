@@ -43,6 +43,15 @@ The parts:
               the ports the PID join could not place with the windows it
               could not place, in list order, even when both processes are
               known and differ
+  approval    (back to four game windows) a game whose API holds each
+              request until the player approves (--api-mode approve):
+              unnamed and lending nothing while it waits, the app's other
+              toons stay shown and the app answers at once; approved while
+              a request is held, the name arrives with that answer
+  jam         an approved, named toon whose port stops answering (JAM, as
+              the game's port locks): its name drops out without changing
+              its keyset, nothing is lent, the app answers at once; once
+              the port answers again (UNJAM) the name comes back
 """
 from __future__ import annotations
 
@@ -57,6 +66,7 @@ import zlib
 from standin_common import now
 
 NAME_A, NAME_B, NAME_C, NAME_E = "Stand-in A", "Stand-in B", "Stand-in C", "Stand-in E"
+NAME_D = "Stand-in D"
 LAFF_A, LAFF_B = (37, 42), (15, 20)
 BEANS_A, BEANS_B = 120, 7
 API_DNA = "74" + "00" * 32              # as scripts/standin_game/game.py serves it
@@ -170,9 +180,9 @@ class ApiCases:
             time.sleep(0.2)
         return False
 
-    def started(self, n, name, laff, beans, origin):
+    def started(self, n, name, laff, beans, origin, mode="ok"):
         sd = self.start(n, ["--api", name, "--laff", f"{laff[0]}/{laff[1]}",
-                            "--beans", str(beans)], origin)
+                            "--beans", str(beans), "--api-mode", mode], origin)
         self.sds.append(sd)
         return sd
 
@@ -279,7 +289,115 @@ class ApiCases:
              f"seen {self.brief(first)}, named after {named} ms: {self.brief(t)}; "
              f"B {self.brief(tb)}")
         self.rename(a2, wasd, default)
-        self.fifth({**{w: None for w in self.base}, str(a2.hwnd): NAME_A, str(b.hwnd): NAME_B})
+        e = self.fifth({**{w: None for w in self.base}, str(a2.hwnd): NAME_A,
+                        str(b.hwnd): NAME_B})
+        # Back to four game windows: the two without the API, B, and one more.
+        for sd in (a2, e):
+            sd.stop()
+            self.wait_gone(sd.hwnd)
+        d = self.approval(b)
+        if d is not None:
+            self.jam(b, d)
+
+    def watch(self, seconds: float, own: dict, every: float = 0.25) -> dict:
+        """STATUS for `seconds`: the slowest answer (ms), each window's names
+        as seen in order, and every name shown on a window that is not its
+        game's (`own`: window -> its game's toon, None for none)."""
+        slowest, names, wrong = 0.0, {}, {}
+        t0 = now()
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            a = now()
+            st = self.app.status()
+            slowest = max(slowest, now() - a)
+            for t in st.get("toons", []):
+                w, name = str(t["wid"]), t.get("name")
+                seq = names.setdefault(w, [])
+                if not seq or seq[-1][0] != name:
+                    seq.append((name, round(now() - t0)))
+                if name is not None and w in own and name != own[w]:
+                    wrong.setdefault((w, name), round(now() - t0))
+            time.sleep(every)
+        return {"slowest": round(slowest), "names": names, "wrong": wrong}
+
+    def first_ask(self, sd, since, limit=20.0):
+        end = time.monotonic() + limit
+        while time.monotonic() < end:
+            r = next((r for r in sd.records(since) if r["k"] == "api-ask"), None)
+            if r is not None:
+                return r
+            time.sleep(0.1)
+        return None
+
+    def approval(self, b):
+        c = self.c
+        own = {**{w: None for w in self.base}, str(b.hwnd): NAME_B}
+        t0 = now()
+        d = self.started(8, NAME_D, (25, 30), 9, (330, 180), mode="approve")
+        own[str(d.hwnd)] = NAME_D
+        w = self.watch(12.0, own)
+        dn = w["names"].get(str(d.hwnd), [])
+        bn = w["names"].get(str(b.hwnd), [])
+        asks = [r for r in d.records(t0) if r["k"] == "api-ask"]
+        c.ok("[A] approval: while the game waits for the player's approval it shows no name and "
+             "lends nothing, B stays shown, and the app answers at once",
+             bool(asks) and all(n is None for n, _ in dn) and not w["wrong"]
+             and [n for n, _ in bn] == [NAME_B] and w["slowest"] < 1000,
+             f"D asked {len(asks)} times in 12 s; D's names {dn}; B's {bn}; wrong {w['wrong']}; "
+             f"slowest STATUS {w['slowest']} ms")
+        # Approved while a request is held, as a player clicks the prompt. An
+        # unapproved port is asked again on the next full scan only (the
+        # windows change, or 30 s after the last).
+        tw = now()
+        ask = self.first_ask(d, tw, limit=45.0)
+        if ask is None:
+            c.ok("[A] approval: a request arrives to approve", False, "none in 45 s")
+            return d
+        c.info("[A] approval: the app asked the waiting game again",
+               f"{round(ask['t'] - tw)} ms after the watch; {len(asks)} asks in its first 12 s")
+        time.sleep(1.5)
+        ta = now()
+        d.send("APPROVE")
+        t = self.wait_toon(d.hwnd, lambda t: t.get("name") == NAME_D, limit=10)
+        named = round(now() - ta)
+        time.sleep(0.5)
+        # Each request is logged once it ends; the one that arrived at the ask
+        # began `held` ms before its record (the earlier ones were let go at
+        # APPROVE too, to clients long gone).
+        first = next((r for r in d.records(ask["t"] - 1) if r["k"] == "api-get"
+                      and abs(r["t"] - r["held"] - ask["t"]) < 100), {})
+        c.ok("[A] approval: approved while a request is held, that request is answered and the "
+             "name arrives with it",
+             t.get("name") == NAME_D and first.get("answered") is True and named < 3000,
+             f"named {named} ms after APPROVE; the held request: held {first.get('held')} ms, "
+             f"answered {first.get('answered')}; D {self.brief(t)}")
+        return d
+
+    def jam(self, b, d):
+        c = self.c
+        own = {**{w: None for w in self.base}, str(b.hwnd): NAME_B, str(d.hwnd): NAME_D}
+        before = self.toon(b.hwnd)
+        t0 = now()
+        b.send("JAM")
+        w = self.watch(15.0, own)
+        bn = w["names"].get(str(b.hwnd), [])
+        dn = w["names"].get(str(d.hwnd), [])
+        after = self.toon(b.hwnd)
+        asks = [r for r in b.records(t0) if r["k"] == "api-ask"]
+        c.ok("[A] jam: B's port stops answering: its name drops out, its keyset stays, nothing "
+             "is lent, D stays shown, and the app answers at once",
+             bn and bn[-1][0] is None and after.get("keyset") == before.get("keyset")
+             and not w["wrong"] and [n for n, _ in dn] == [NAME_D] and w["slowest"] < 1000,
+             f"B asked {len(asks)} times, none answered; B's names {bn}; keyset "
+             f"{before.get('keyset')} -> {after.get('keyset')}; D's {dn}; wrong {w['wrong']}; "
+             f"slowest STATUS {w['slowest']} ms")
+        tu = now()
+        b.send("UNJAM")
+        t = self.wait_toon(b.hwnd, lambda t: t.get("name") == NAME_B, limit=45)
+        back = round(now() - tu)
+        c.ok("[A] jam: once the port answers again the name comes back, on the same keyset",
+             t.get("name") == NAME_B and t.get("keyset") == before.get("keyset"),
+             f"back {back} ms after UNJAM: {self.brief(t)}")
 
     def rename(self, sd, wasd, default) -> None:
         c = self.c
@@ -335,3 +453,4 @@ class ApiCases:
              not wrong, f"watched {watch:.0f} s from E's start; wrong: "
              f"{[f'{w} showed {n!r} from {ms} ms' for (w, n), ms in sorted(wrong.items())]}; "
              f"each window's own: {own}")
+        return e
