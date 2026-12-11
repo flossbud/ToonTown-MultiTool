@@ -75,7 +75,8 @@ L  stand-ins launched through the app's own launch tab (--only L; not in
    the default list yet): a stub login server on 127.0.0.1, an empty
    manifest, an engine folder whose TTREngine starts the stand-in game
    (scripts/standin_launch.py says how nothing can leave the machine and
-   lists the parts: an account that signs in, a wrong password, a queue).
+   lists the parts: an account that signs in, a wrong password, a queue,
+   a two-factor code typed into the app's question with real keys).
 Every run ends by checking that the app role's tripwire (any connect or
 lookup that is not loopback is refused) is in place and never fired.
 
@@ -1342,13 +1343,15 @@ def main() -> int:
             c.log("== L: a stand-in launched through the app's launcher "
                   "(scripts/standin_launch.py)")
             from standin_launch import LaunchCases, engine_vars, write_engine
+            from standin_x11_chat import XTypist
             engine = os.path.join(work, "engine")
             write_engine(engine, os.path.join(engine_copy, "TTREngine"), GAME, engine_vars(),
                          ["--size", f"{SIZE[0]}x{SIZE[1]}",
                           "--origin", f"{ORIGINS[2][0]},{ORIGINS[2][1]}", "--log", logs,
                           "--seconds", "600", "--fps", str(args.fps),
                           "--display", "p3tinydisplay"])
-            launched = LaunchCases(c, app, stub, engine, accounts, logs)
+            launched = LaunchCases(c, app, stub, engine, accounts, logs,
+                                   kb=XTypist(x), has_focus=x.has_focus)
             launched.run()
             launched.stop_standins()
         st = app.status()
