@@ -1,0 +1,237 @@
+"""The real app for the stand-in checks: main.py run in this process, with
+nothing leaving the machine and a command line on stdin. Case Q (the app
+starts, quits and restarts while games are open; scripts/standin_restart.py)
+starts this in place of the checks' app role, so what starts and quits is
+the product's own path: main.py, the instance guard, the Launchpad with its
+tray, strips and arranger, and its shutdown.
+
+Before main.py runs:
+  - the tripwire (scripts/standin_launch.py) refuses any connect, send or
+    name lookup in Python's sockets that is not loopback (the toon renders
+    and the update check use them), and web panels are off
+    (TTMT_WEB_PANELS=0; they are the app's only Qt networking). The X11
+    check also runs everything in a network namespace with loopback only;
+  - QApplication is wrapped so that a bridge object is made on the main
+    thread when the app makes its QApplication; stdin lines reach it queued,
+    so every command runs on the app's main thread;
+  - create_arranger is wrapped so the arranger's place() calls are recorded.
+
+Commands, one per line on stdin; answers on stdout:
+  STATUS                 STATUS {json}
+  MOVES <since>          MOVES [[t, window, rect, ok], ...]
+  QUIT tray              the tray menu's "Quit MultiTool" action is triggered
+  QUIT strip <window>    the strip home menu's "Quit MultiTool" row, on that
+                         toon's strip (the handler its click calls)
+  KEYSET <window> <id>   the toon's keyset, as its strip's keyset menu sets it
+  PASSTHRU <window> 0|1  the toon's passthru, as its strip sets it
+  KEYSETS                KEYSETS [set, ...]: the game "ttr"'s keysets
+  ADDKEYSET <name>       DONE ADDKEYSET <id>: a keyset with the WASD walk keys
+Lines of its own: APPMAIN TRIPWIRE {...} first, APPMAIN UP pid=<pid> once the
+main window exists, APPMAIN EXIT code=<code> when main.py returns.
+
+A test fixture: nothing here is part of the app.
+"""
+from __future__ import annotations
+
+import json
+import os
+import runpy
+import sys
+import threading
+import traceback
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+sys.path.insert(0, ROOT)
+
+from standin_common import now  # noqa: E402
+from standin_launch import TRIPWIRE  # noqa: E402
+
+MAIN_WINDOW = "MultiToonToolMainWindow"
+MOVES: list = []
+MOVES_LOCK = threading.Lock()
+BRIDGE = None
+
+
+def out(text: str) -> None:
+    sys.stdout.write(text + "\n")              # one write: never split by another thread
+    sys.stdout.flush()
+
+
+def find_window():
+    from PySide6.QtWidgets import QApplication
+    for w in QApplication.topLevelWidgets():
+        if w.objectName() == MAIN_WINDOW and hasattr(w, "session"):
+            return w
+    return None
+
+
+def status(w) -> dict:
+    from standin_windows import arrange_strips_state
+    st: dict = {"pid": os.getpid(), "tripwire": TRIPWIRE.status(), "t": now()}
+    if w is None:
+        st["window"] = None
+        return st
+    g = w.frameGeometry()
+    st["window"] = {"visible": w.isVisible(), "minimized": w.isMinimized(),
+                    "xid": int(w.winId()), "geom": [g.x(), g.y(), g.width(), g.height()]}
+    wm, session = w.window_manager, w.session
+    svc = session.input_service
+    st["windows"] = [str(x) for x in wm.get_window_ids()]
+    st["launch_order"] = bool(wm.launch_order())
+    st["seats"] = [{"wid": t.window_id, "slot": t.slot, "keyset": t.keyset_id,
+                    "passthru": t.passthru, "name": t.name} for t in session.toons()]
+    st.update(arrange_strips_state(getattr(w, "arranger", None), getattr(w, "strips", None)))
+    try:
+        st["holds"] = [[h.key, [list(p) for p in (h.sends or ())], h.focus]
+                       for h in list(svc.holds.entries())]
+    except RuntimeError:
+        st["holds"] = None
+    thread = getattr(svc, "thread", None)
+    st["input"] = {"running": bool(getattr(svc, "running", False)),
+                   "alive": bool(thread is not None and thread.is_alive())}
+    tray = getattr(w, "tray", None)
+    try:
+        from PySide6.QtWidgets import QSystemTrayIcon
+        st["tray"] = {"available": QSystemTrayIcon.isSystemTrayAvailable(),
+                      "shown": bool(tray is not None and tray.tray.isVisible())}
+    except Exception as e:  # noqa: BLE001
+        st["tray"] = repr(e)
+    try:
+        st["cards"] = json.loads(json.dumps(w.launch_tab.launch_overview(), default=str))
+    except Exception as e:  # noqa: BLE001
+        st["cards"] = repr(e)
+    return st
+
+
+def handle(line: str) -> None:
+    w = BRIDGE.window if BRIDGE is not None else None
+    cmd, _, rest = line.strip().partition(" ")
+    try:
+        if cmd == "STATUS":
+            out("STATUS " + json.dumps(status(w), default=str))
+        elif cmd == "MOVES":
+            since = float(rest) if rest else 0.0
+            with MOVES_LOCK:
+                moves = [m for m in MOVES if m[0] >= since]
+            out("MOVES " + json.dumps(moves))
+        elif cmd == "QUIT":
+            how, _, wid = rest.partition(" ")
+            out(f"DONE QUIT {how}")                # before: the quit may not come back
+            if how == "tray":
+                w.tray.quit_action.trigger()
+            elif how == "strip":
+                from utils.strips.popovers import home as home_mod
+                w.strips._home_row(wid, home_mod.QUIT)
+            else:
+                out(f"ERROR QUIT {how}?")
+        elif cmd == "KEYSET":
+            wid, keyset = rest.split()
+            w.session.set_keyset(wid, keyset)
+            out(f"DONE KEYSET {wid} {keyset}")
+        elif cmd == "PASSTHRU":
+            wid, on = rest.split()
+            w.session.set_passthru(wid, on == "1")
+            out(f"DONE PASSTHRU {wid} {on}")
+        elif cmd == "KEYSETS":
+            out("KEYSETS " + json.dumps(w.keymap_manager.get_sets("ttr"), default=str))
+        elif cmd == "ADDKEYSET":
+            from standin_common import WASD
+            sid = w.keymap_manager.add_set("ttr", rest or "WASD", WASD)
+            out(f"DONE ADDKEYSET {sid}")
+        else:
+            out(f"ERROR unknown command {cmd!r}")
+    except Exception as e:  # noqa: BLE001
+        out(f"ERROR {cmd}: {e!r} " + traceback.format_exc().replace("\n", " | ")[-600:])
+
+
+def install_bridge(app) -> None:
+    """On the main thread, inside the app's own QApplication(): the object
+    stdin lines are handed to, and a look every 200 ms for the main window."""
+    global BRIDGE
+    from PySide6.QtCore import QObject, QTimer, Signal
+
+    class Bridge(QObject):
+        line = Signal(str)
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.window = None
+            self.line.connect(handle)
+            self.timer = QTimer(self)
+            self.timer.timeout.connect(self.look)
+            self.timer.start(200)
+
+        def look(self) -> None:
+            if self.window is None:
+                self.window = find_window()
+                if self.window is not None:
+                    self.timer.stop()
+                    out(f"APPMAIN UP pid={os.getpid()}")
+
+    BRIDGE = Bridge()
+
+    def read() -> None:
+        for raw in sys.stdin:
+            BRIDGE.line.emit(raw.rstrip("\n"))   # queued to the main thread
+
+    threading.Thread(target=read, daemon=True).start()
+
+
+def wrap_qapplication() -> None:
+    import PySide6.QtWidgets as qw
+    real = qw.QApplication
+
+    class CheckedApplication(real):
+        def __init__(self, *a, **k) -> None:
+            super().__init__(*a, **k)
+            install_bridge(self)
+
+    qw.QApplication = CheckedApplication
+
+
+def wrap_arranger() -> None:
+    import utils.arrange.controller as ac
+    real = ac.create_arranger
+
+    def create_arranger(*a, **k):
+        arranger = real(*a, **k)
+        backend = getattr(arranger, "_backend", None)
+        if backend is not None:
+            real_place = backend.place
+
+            def place(wid, outer):
+                ok = real_place(wid, outer)
+                with MOVES_LOCK:
+                    MOVES.append((now(), str(wid), list(outer), bool(ok)))
+                return ok
+            backend.place = place
+        return arranger
+
+    ac.create_arranger = create_arranger
+
+
+def main() -> int:
+    TRIPWIRE.install()
+    out("APPMAIN TRIPWIRE " + json.dumps(TRIPWIRE.status()))
+    if not (TRIPWIRE.in_place() and TRIPWIRE.selftest):
+        out("ERROR the tripwire is not in place: main.py is not started")
+        return 2
+    os.environ["TTMT_WEB_PANELS"] = "0"
+    os.environ["TTMT_NO_VENV_REEXEC"] = "1"
+    os.environ["TTMT_NO_ELEVATE"] = "1"
+    wrap_qapplication()
+    wrap_arranger()
+    sys.argv = [os.path.join(ROOT, "main.py")]
+    code = 0
+    try:
+        runpy.run_path(os.path.join(ROOT, "main.py"), run_name="__main__")
+    except SystemExit as e:
+        code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+    out(f"APPMAIN EXIT code={code} tripwire={json.dumps(TRIPWIRE.status())}")
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
