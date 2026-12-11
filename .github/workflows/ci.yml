@@ -138,9 +138,6 @@ jobs:
   test-windows-standin:
     runs-on: windows-latest
     timeout-minutes: 25
-    # New, and it has not run on a Windows runner yet: it must not turn the
-    # run red until it has passed once. Remove this line after that.
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v6
 
