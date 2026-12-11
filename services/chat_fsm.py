@@ -143,10 +143,29 @@ class ChatFsmConfig:
     #   goes to no background window. Today it is MODIFIER there, which the
     #   dispatcher sends to every background window: Shift for a capital in
     #   a mouse-opened line is the map key in the other toons.
+    # click_lapse / click_caret_demote: a capture click_burst made of ONE
+    #   letter is provisional until a second typeable key, a BackSpace or a
+    #   chord follows. click_lapse (seconds, 0 off): with nothing more by
+    #   then it lapses to ROUTE (cause "click_lapse"), and a chat chord
+    #   within capture_ttl after that is a send, never an open.
+    #   click_caret_demote: in such a capture a caret key held t_demote
+    #   demotes as a bound letter does (cause "demote_caret"). Without
+    #   either, a stray letter after a click leaves an arrows player's
+    #   other toons standing until the TTL (Up alone never demotes).
+    #
+    # DISPROVEN for shipping on a timer (case W, 2026-12-11): click_arms. It
+    # holds a WASD player's walk keys from the other toons for up to
+    # t_demote after EVERY click (taps never reach them), the cost the
+    # 2026-07-03 note below removed at 200 ms after each send ("visibly
+    # sluggish"); a player who clicks through every battle with Click Sync
+    # on would pay it constantly. Kept for the day the game window can be
+    # read (a look confirms the line in one sample instead of a hold).
     click_arms: bool = False
     click_burst: bool = False
     click_unmirror: bool = False
     soft_mods_nowhere: bool = False
+    click_lapse: float = 0.0
+    click_caret_demote: bool = False
     click_first: float = 4.0     # armed this long after the click for the first key,
     click_gap: float = 2.0       # then this long after each typeable key
 
@@ -245,6 +264,10 @@ class ChatFsm:
         # bound Shifts it held back -> whether a key went down under them.
         self._armed_until: Optional[float] = None
         self._held_shift: dict = {}
+        # A capture click_burst made of one letter (when), and when such a
+        # capture lapsed (click_lapse): a chord within the TTL is a send.
+        self._provisional_since: Optional[float] = None
+        self._lapsed_at: Optional[float] = None
 
     # ── public state ─────────────────────────────────────────────────────
 
@@ -348,6 +371,7 @@ class ChatFsm:
         if key == "BackSpace":
             trs = self._note_typing_evidence(now)
             self._open_had_typing = True
+            self._provisional_since = None
             if self._state is ChatState.CAPTURE_SOFT:
                 return KeyDecision(KeyClass.SUPPRESS, trs)
             return KeyDecision(KeyClass.EDIT, trs)
@@ -367,6 +391,7 @@ class ChatFsm:
         if not is_bound and _is_printable_char(key):
             self._note_typing_evidence(now)
         self._open_had_typing = True
+        self._provisional_since = None
         if self._state is ChatState.CAPTURE_SOFT:
             return KeyDecision(KeyClass.SUPPRESS)
         return KeyDecision(KeyClass.TYPING)
@@ -381,7 +406,10 @@ class ChatFsm:
                 # such configs and the keymap editor should flag it).
                 return KeyDecision(KeyClass.MOVEMENT)
             self._armed_until = None
-            if armed and cfg.click_burst:
+            lapsed = (self._lapsed_at is not None
+                      and now - self._lapsed_at <= cfg.capture_ttl)
+            self._lapsed_at = None
+            if (armed or lapsed) and cfg.click_burst:
                 # A click came first: the line it may have opened is sent.
                 self._last_chord_at = now
                 self._context_active = False
@@ -394,13 +422,15 @@ class ChatFsm:
                 return KeyDecision(KeyClass.MOVEMENT)  # CC book in play
             self._context_active = False
             self._armed_until = None
+            self._lapsed_at = None
             return KeyDecision(KeyClass.ESCAPE_CLEAR)
 
         if key == "BackSpace":
             trs = self._note_typing_evidence(now)
             if armed and cfg.click_burst and not self.in_capture:
-                return KeyDecision(KeyClass.SUPPRESS,
-                                   trs + self._go(ChatState.CAPTURE_SOFT, "click_burst", now))
+                trs = trs + self._go(ChatState.CAPTURE_SOFT, "click_burst", now)
+                self._provisional_since = now
+                return KeyDecision(KeyClass.SUPPRESS, trs)
             return KeyDecision(KeyClass.EDIT, trs)
 
         if is_bound:
@@ -412,10 +442,11 @@ class ChatFsm:
             return KeyDecision(KeyClass.MOVEMENT)
 
         if _is_printable_char(key) and armed and cfg.click_burst:
-            self._note_typing_evidence(now)
+            trs = self._note_typing_evidence(now)
             self._open_had_typing = True
-            return KeyDecision(KeyClass.SUPPRESS,
-                               self._go(ChatState.CAPTURE_SOFT, "click_burst", now))
+            trs = trs + self._go(ChatState.CAPTURE_SOFT, "click_burst", now)
+            self._provisional_since = now
+            return KeyDecision(KeyClass.SUPPRESS, trs)
 
         if _is_printable_char(key):
             if armed:
@@ -463,6 +494,10 @@ class ChatFsm:
             demote = self._gameplay_demote_cause(now, ctx)
             if demote:
                 transitions.extend(self._go(ChatState.GRACE, demote, now))
+            elif (cfg.click_lapse and self._provisional_since is not None
+                    and now - self._provisional_since >= cfg.click_lapse):
+                transitions.extend(self._go(ChatState.ROUTE, "click_lapse", now))
+                self._lapsed_at = now
             elif (self._last_chat_evidence
                     and now - self._last_chat_evidence > cfg.capture_ttl):
                 transitions.extend(self._go(ChatState.GRACE, "ttl", now))
@@ -492,6 +527,7 @@ class ChatFsm:
         it (or routed movement would type into it) and run the orphan guard
         for bg_chat_open."""
         self._armed_until = None
+        self._lapsed_at = None
         if self.in_capture:
             return self._go(ChatState.GRACE, "focus_switch", now)
         return ()
@@ -531,6 +567,8 @@ class ChatFsm:
         self._unbound_printable_down.clear()
         self._context_active = False
         self._armed_until = None
+        self._lapsed_at = None
+        self._provisional_since = None
 
     def _matches_chord(self, key: str, ctx: ChatCtx) -> bool:
         held = set(self._mods_down)
@@ -573,12 +611,16 @@ class ChatFsm:
         (diagonal movement)."""
         cfg = self.config
         concurrent = []
+        caret = (cfg.click_caret_demote and self._provisional_since is not None
+                 and self._state is ChatState.CAPTURE_SOFT)
         for key, t0 in self._down.items():
             if key not in ctx.bound_keys:
                 continue
             held = now - t0
             if key not in CHAT_EDIT_KEYS and held >= cfg.t_demote:
                 return "demote_hold"
+            if caret and held >= cfg.t_demote:
+                return "demote_caret"
             if held >= cfg.chord_min_hold:
                 concurrent.append(t0)
         if len(concurrent) >= 2:
@@ -594,7 +636,9 @@ class ChatFsm:
         self._state = new
         self._state_entered = now
         self._armed_until = None
+        self._provisional_since = None
         if new in (ChatState.CAPTURE, ChatState.CAPTURE_SOFT):
+            self._lapsed_at = None
             self._last_chat_evidence = now
         else:
             self._context_active = False

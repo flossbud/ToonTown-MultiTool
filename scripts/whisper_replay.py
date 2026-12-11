@@ -11,12 +11,14 @@ whisper-table.jsonl is case W's table (scripts/standin_whisper.py), with
 each cell's times and clicks.
 
 Each cell's key stream, from its first click to the end of the walk after
-it, goes through a fresh gate under seven configurations: the shipped one
-(base), click_arms (A), click_burst (B), both (AB), ABU, ABUS and BUS, the click handed to
+it, goes through a fresh gate under each configuration: the shipped one
+(base), click_arms (A), click_burst (B), both (AB), ABU, ABUS, BUS and its
+variants, the click handed to
 on_click when the button came up, the gate ticked every 5 ms; ABU adds
 click_unmirror (a click inside a keyboard-opened line ends the mirror),
 ABUS soft_mods_nowhere (no modifier to the others inside a soft capture),
-BUS is ABUS without click_arms (no bound key held back after a click). The base
+BUS is ABUS without click_arms (no bound key held back after a click),
+and BUS+i / BUS+ii / BUS+i+ii add click_lapse (2 s) and click_caret_demote. The base
 replay's verdicts are checked against the ones the app logged (a mismatch
 means the replay is not the app, and that row says so). Per cell and
 configuration:
@@ -57,6 +59,12 @@ CONFIGS = {
     "ABUS": {"click_arms": True, "click_burst": True, "click_unmirror": True,
              "soft_mods_nowhere": True},
     "BUS": {"click_burst": True, "click_unmirror": True, "soft_mods_nowhere": True},
+    "BUS+i": {"click_burst": True, "click_unmirror": True, "soft_mods_nowhere": True,
+              "click_lapse": 2.0},
+    "BUS+ii": {"click_burst": True, "click_unmirror": True, "soft_mods_nowhere": True,
+               "click_caret_demote": True},
+    "BUS+i+ii": {"click_burst": True, "click_unmirror": True, "soft_mods_nowhere": True,
+                 "click_lapse": 2.0, "click_caret_demote": True},
 }
 CLICK_UP_MS = 70.0         # the check's clicks: the button comes up ~60 ms after the press
 
