@@ -235,3 +235,113 @@ class TestSoftModsNowhere:
         f, c = ChatFsm(ChatFsmConfig(soft_mods_nowhere=True)), ctx()
         f.on_keydown("Return", 10.0, c)                 # keyboard open: CAPTURE
         assert f.on_keydown("Shift_L", 10.1, c).kind is KeyClass.MODIFIER
+
+
+def ticks(f, c, t0, t1, step=0.05):
+    out, t = [], t0
+    while t <= t1 + 1e-9:
+        out.extend(f.on_tick(t, c).transitions)
+        t += step
+    return out
+
+
+class TestProvisionalCapture:
+    """A capture click_burst made of one letter: click_lapse and
+    click_caret_demote (ruling 3: a stray letter after a click must not
+    leave an arrows player's other toons standing until the TTL)."""
+
+    def lapse(self):
+        return fsm(burst=True, click_lapse=2.0)
+
+    def test_one_letter_then_nothing_lapses_to_route(self):
+        f, c = self.lapse(), ctx(ARROWS)
+        f.on_click(10.0)
+        assert f.on_keydown("x", 10.5, c).kind is KeyClass.SUPPRESS
+        f.on_keyup("x", 10.6, c)
+        assert ticks(f, c, 10.6, 12.45) == []
+        trs = ticks(f, c, 12.5, 12.6)
+        assert [(t.old, t.new, t.cause) for t in trs] == [
+            (ChatState.CAPTURE_SOFT, ChatState.ROUTE, "click_lapse")]
+
+    def test_an_enter_within_the_ttl_after_the_lapse_is_a_send(self):
+        f, c = self.lapse(), ctx(ARROWS)
+        f.on_click(10.0)
+        tap(f, "x", 10.5, c)
+        ticks(f, c, 10.6, 12.6)
+        assert f.state is ChatState.ROUTE
+        assert f.on_keydown("Return", 20.0, c).kind is KeyClass.CHORD_SEND
+        assert f.on_keydown("Return", 20.5, c).kind is KeyClass.CHORD_OPEN
+
+    def test_an_enter_past_the_ttl_after_the_lapse_opens(self):
+        f, c = self.lapse(), ctx(ARROWS)
+        f.on_click(10.0)
+        tap(f, "x", 10.5, c)
+        ticks(f, c, 10.6, 12.6)
+        assert f.on_keydown("Return", 12.6 + 15.5, c).kind is KeyClass.CHORD_OPEN
+
+    def test_escape_after_the_lapse_ends_the_send_reading(self):
+        f, c = self.lapse(), ctx(ARROWS)
+        f.on_click(10.0)
+        tap(f, "x", 10.5, c)
+        ticks(f, c, 10.6, 12.6)
+        tap(f, "Escape", 13.0, c)
+        assert f.on_keydown("Return", 14.0, c).kind is KeyClass.CHORD_OPEN
+
+    def test_a_second_letter_makes_the_capture_stay(self):
+        f, c = self.lapse(), ctx(ARROWS)
+        f.on_click(10.0)
+        tap(f, "o", 10.5, c)
+        tap(f, "k", 11.8, c)                      # a slow typist, 1.3 s a key
+        assert ticks(f, c, 11.9, 20.0) == []
+        assert f.state is ChatState.CAPTURE_SOFT
+
+    def test_a_backspace_makes_the_capture_stay(self):
+        f, c = self.lapse(), ctx(ARROWS)
+        f.on_click(10.0)
+        tap(f, "x", 10.5, c)
+        tap(f, "BackSpace", 11.0, c)
+        assert ticks(f, c, 11.1, 14.0) == []
+
+    def test_a_burst_capture_never_lapses(self):
+        f, c = self.lapse(), ctx(ARROWS)
+        tap(f, "h", 10.0, c)
+        tap(f, "i", 10.1, c)                      # the burst, no click
+        assert f.state is ChatState.CAPTURE_SOFT
+        assert ticks(f, c, 10.2, 14.0) == []
+
+    def test_held_up_waits_for_the_lapse(self):
+        f, c = self.lapse(), ctx(ARROWS)
+        f.on_click(10.0)
+        tap(f, "x", 10.5, c)
+        assert f.on_keydown("Up", 11.0, c).kind is KeyClass.SUPPRESS
+        trs = ticks(f, c, 11.0, 12.6)
+        assert [t.cause for t in trs] == ["click_lapse"]
+
+    def caret(self):
+        return fsm(burst=True, click_caret_demote=True)
+
+    def test_a_caret_key_held_demotes_a_one_letter_capture(self):
+        f, c = self.caret(), ctx(ARROWS)
+        f.on_click(10.0)
+        tap(f, "x", 10.5, c)
+        f.on_keydown("Up", 11.0, c)
+        assert ticks(f, c, 11.0, 11.7) == []
+        trs = ticks(f, c, 11.75, 11.8)
+        assert [(t.new, t.cause) for t in trs] == [(ChatState.GRACE, "demote_caret")]
+
+    def test_a_caret_key_held_after_two_letters_edits(self):
+        f, c = self.caret(), ctx(ARROWS)
+        f.on_click(10.0)
+        tap(f, "o", 10.5, c)
+        tap(f, "k", 10.7, c)
+        f.on_keydown("Left", 11.0, c)
+        assert ticks(f, c, 11.0, 13.0) == []
+        assert f.state is ChatState.CAPTURE_SOFT
+
+    def test_off_by_default_held_up_never_demotes(self):
+        f, c = fsm(burst=True), ctx(ARROWS)
+        f.on_click(10.0)
+        tap(f, "x", 10.5, c)
+        f.on_keydown("Up", 11.0, c)
+        assert ticks(f, c, 11.0, 20.0) == []
+        assert f.state is ChatState.CAPTURE_SOFT
