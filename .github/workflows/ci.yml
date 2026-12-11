@@ -171,11 +171,11 @@ jobs:
           if-no-files-found: warn
 
   # The same on X11 (scripts/standin_x11_check.py): an Xvfb display of its
-  # own with openbox, two stand-ins on Panda3D's software renderer, the
-  # app's input objects from source, keys and clicks through XTEST. The
-  # runner's own Python in a venv; the stand-ins run in a copy of that
-  # interpreter named like the game's engine. pynput needs evdev, built
-  # here (gcc, python3-dev). The Qt runtime list is test-linux.yml's
+  # own with openbox, two stand-ins (three for chat) on Panda3D's software
+  # renderer, the app's input objects from source, keys and clicks through
+  # XTEST. The runner's own Python in a venv; the stand-ins run in a copy
+  # of that interpreter named like the game's engine. pynput needs evdev,
+  # built here (gcc, python3-dev). The Qt runtime list is test-linux.yml's
   # QT_LIBS. panda3d is a test-only dependency, installed here and not in
   # requirements.txt. CI only.
   test-linux-standin:
