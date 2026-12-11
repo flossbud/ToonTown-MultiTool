@@ -2307,6 +2307,13 @@ class InputService(QObject):
         elif dec.kind is KeyClass.SUPPRESS:
             if key not in self.bg_typing_held:
                 self.bg_typing_held.add(key)
+            if key == "BackSpace":
+                # Kept from the others, not from the focused line: a
+                # BackSpace that starts a capture (TTMT_CHAT_CLICK burst) was
+                # pressed under the X11 grab, which takes every press, and
+                # the passthrough above leaves BackSpace to its EDIT branch.
+                # No-op once the grabs are off (then it went natively).
+                self._send_backspace_to_focused()
         else:
             # CHORD_SEND / CHORD_CLOSE / ESCAPE_CLEAR: terminal — never fall
             # through to typing or ACTION broadcast (an unbound Escape must
