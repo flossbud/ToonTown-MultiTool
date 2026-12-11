@@ -47,9 +47,10 @@ Cases (--only takes the letters):
   U  chat, with a third stand-in: the four modes, what is typed, bound keys
      as letters, every way a line opens and closes, walking and chat
      together, the focus mid-line, the chat gate's healers, the frame rate
-     (scripts/standin_win32_chat.py; --chat-parts takes its letters). By
-     default only its parts with no finding open (that module's SETTLED);
-     --chat-parts abcdefgh runs every part, about four minutes
+     (scripts/standin_chat.py, its Windows side scripts/standin_win32_chat.py;
+     --chat-parts takes its letters). By default only its parts with no
+     finding open (the Windows side's SETTLED); --chat-parts abcdefgh runs
+     every part, about four minutes
   A  Keep-Alive's key (one keep-alive cycle, as the keep-alive thread runs it)
   S  a Click Sync click on the stand-in's GUI button
   H  a key held while its disposition would change (Windows hook): a keyset
@@ -145,13 +146,13 @@ def role_app() -> int:
 
     win32gui.PostMessage = timed_post            # the backend looks it up per call
 
-    from services.keep_alive import dispatch_keep_alive_cycle
     from services.toon_session import ToonSession
     from services.window_manager import WindowManager
+    from standin_chat import print_hotkey, role_chat
     from utils.hotkey_wiring import HotkeyWiring
     from utils.keymap_manager import KeymapManager
     from utils.profile_manager import ProfileManager
-    from utils.settings_keys import (CHAT_HANDLING_MODE, CLICK_SYNC_ENABLED,
+    from utils.settings_keys import (CLICK_SYNC_ENABLED,
                                      KEEP_ALIVE_CONSENT_ACKNOWLEDGED, KEEP_ALIVE_ENABLED)
     from utils.settings_manager import SettingsManager
     from utils.ttr_settings import apply_ttr_controls_to_set
@@ -173,43 +174,10 @@ def role_app() -> int:
     wiring = HotkeyWiring(
         window_manager=wm, settings_manager=settings,
         input_service=session.input_service, key_event_queue=session.key_event_queue,
-        on_action=lambda a: print(f"HOTKEY {now():.3f} {a}", flush=True),
-        exclude_actions=launchpad_hotkeys.HIDDEN)
+        on_action=print_hotkey, exclude_actions=launchpad_hotkeys.HIDDEN)
     svc = session.input_service
-    # The chat gate's transitions and verdicts, on the stand-ins' clock
-    # (instrument only: each call is passed on unchanged).
-    real_apply = svc._fsm_apply_transitions
-
-    def timed_apply(transitions, *a, **kw):
-        for tr in transitions:
-            print(f"FSM {now():.3f} {tr.old.name}->{tr.new.name} {tr.cause}", flush=True)
-        return real_apply(transitions, *a, **kw)
-
-    svc._fsm_apply_transitions = timed_apply
-    fsm = svc._chat_fsm
-    if fsm is not None:
-        real_down = fsm.on_keydown
-
-        def timed_down(key, t, ctx):
-            dec = real_down(key, t, ctx)
-            print(f"FSMKEY {now():.3f} {key} {dec.kind.name} {fsm.state.name}", flush=True)
-            return dec
-
-        fsm.on_keydown = timed_down
-    # The game's settings.json as the app reads it for chat (chat by typing,
-    # the chat chords): a game-style file in the config folder, read by the
-    # app's own parser on every key, as the shipped window wires it.
-    from utils.ttr_settings import parse_ttr_settings, resolve_chat_block_list
-    ttr_json = os.path.join(os.environ.get("TTMT_CONFIG_DIR", "."), "ttr-settings.json")
-
-    def write_ttr_settings(by_typing: bool):
-        with open(ttr_json, "w", encoding="utf-8") as f:
-            json.dump({"controls": {**STOCK, "chat": "enter", "groupChat": "alt-enter",
-                                    "automatic-chat-input": by_typing}}, f)
-
-    write_ttr_settings(False)
-    svc.get_chat_block_list = lambda: resolve_chat_block_list(parse_ttr_settings(ttr_json))
-    svc.get_chat_open_chords = lambda: parse_ttr_settings(ttr_json).chat_open_chords
+    chat_status, chat_command = role_chat(svc, wm, session, settings, keymaps,
+                                          {"WASD": wasd_id, "Default": default_id}, STOCK)
     print(f"APP KEYSETS imported={applied} default={default_id} wasd={wasd_id} "
           f"sets={json.dumps(keymaps.get_sets('ttr'))}", flush=True)
 
@@ -269,22 +237,9 @@ def role_app() -> int:
             "reason": getattr(routing, "reason", None),
             "stamp": svc._timing_stamp(),
             "listening": bool(wiring.hotkey_manager.is_listening),
-            "self": bool(wm.is_multitool_active()),
-            "toons": [{"wid": t.window_id, "slot": t.slot, "keyset": t.keyset_id,
-                       "click_sync": t.click_sync, "keep_alive": t.keep_alive}
-                      for t in session.toons()],
-            "chat_mode": settings.get(CHAT_HANDLING_MODE, None),
             "arrange": arrange_state(),
-            "fsm": svc._chat_fsm.state.name if svc._chat_fsm is not None else None,
-            "chat_active": bool(svc.global_chat_active),
-            "soft": bool(svc._phantom_active),
-            "bg_chat_open": sorted(svc._bg_chat_open),
-            "chat_enabled": list(svc.get_chat_enabled()[:len(wm.get_window_ids())])
-            if svc.get_chat_enabled else None,
-            "mode_b": "a" in svc.get_chat_block_list(),
+            **chat_status(),
         }
-
-    selfwin = {}
 
     def run_command():
         while True:
@@ -294,15 +249,10 @@ def role_app() -> int:
                 return
             cmd, _, rest = line.partition(" ")
             try:
-                if cmd == "STATUS":
+                if chat_command(cmd, rest):
+                    pass
+                elif cmd == "STATUS":
                     print("STATUS " + json.dumps(status()), flush=True)
-                elif cmd == "KEYSET":
-                    wid, name = rest.split()
-                    named = next((e["id"] for e in keymaps.get_sets("ttr")
-                                  if e["name"] == name), None)
-                    session.set_keyset(wid, wasd_id if name == "WASD" else
-                                       default_id if name == "Default" else named)
-                    print("DONE KEYSET", flush=True)
                 elif cmd == "ADDSET":
                     name, _, keys = rest.partition(" ")
                     print(f"DONE ADDSET {keymaps.add_set('ttr', name, json.loads(keys))}",
@@ -316,29 +266,6 @@ def role_app() -> int:
                     keymaps.delete_set("ttr", next(i for i, e in enumerate(sets)
                                                    if e["name"] == rest))
                     print("DONE DELSET", flush=True)
-                elif cmd == "PASSTHRU":
-                    wid, on = rest.split()
-                    session.set_passthru(wid, on == "1")
-                    print("DONE PASSTHRU", flush=True)
-                elif cmd == "CLICKSYNC":
-                    wid, on = rest.split()
-                    session.set_click_sync(wid, on == "1")
-                    print("DONE CLICKSYNC", flush=True)
-                elif cmd == "INSTANT":
-                    wid, on = rest.split()
-                    session.set_instant_action(wid, on == "1")
-                    print("DONE INSTANT", flush=True)
-                elif cmd == "CHATBYTYPING":
-                    write_ttr_settings(rest.strip() == "1")
-                    print(f"DONE CHATBYTYPING {'a' in svc.get_chat_block_list()}", flush=True)
-                elif cmd == "API":
-                    # Which per-toon chat controls the session offers.
-                    print("API " + json.dumps(sorted(n for n in dir(session)
-                                                     if "chat" in n.lower())), flush=True)
-                elif cmd == "SETTING":
-                    key, value = rest.split(" ", 1)
-                    settings.set(key, json.loads(value))
-                    print("DONE SETTING", flush=True)
                 elif cmd == "BIND":
                     name, action, key = rest.split()
                     sets = keymaps.get_sets("ttr")
@@ -351,27 +278,6 @@ def role_app() -> int:
                     elif rest == "now":
                         arranger["a"].arrange_now()
                     print("DONE ARRANGE", flush=True)
-                elif cmd == "KEEPALIVE":
-                    ids = wm.get_window_ids()
-                    t0 = now()
-                    fired = dispatch_keep_alive_cycle(rest, list(range(len(ids))), wm,
-                                                      keymaps, svc)
-                    print(f"KEEPALIVE fired={fired} t={t0}", flush=True)
-                elif cmd == "SELFWIN":
-                    # A window of this process: focused, the app counts itself
-                    # in front (hotkeys are captured, no game is routed).
-                    w = selfwin.get("w")
-                    if w is None:
-                        from PySide6.QtWidgets import QWidget
-                        w = selfwin["w"] = QWidget()
-                        w.setWindowTitle("stand-in check: the app's own window")
-                        w.setGeometry(960, 600, 300, 120)
-                    if rest == "show":
-                        w.show()
-                        w.raise_()
-                    else:
-                        w.hide()
-                    print(f"DONE SELFWIN {int(w.winId())}", flush=True)
                 elif cmd == "POSTS":
                     print("POSTS " + json.dumps(posts), flush=True)
                 elif cmd == "CLEAR":
@@ -1702,14 +1608,14 @@ def main() -> int:
             c.log("== T: chat")
             run.chat_case(a, b)
         if "U" in args.only:
-            c.log("== U: chat, the campaign (scripts/standin_win32_chat.py)")
-            from standin_win32_chat import SETTLED, ChatCases
+            c.log("== U: chat, the campaign (scripts/standin_chat.py)")
+            from standin_win32_chat import SETTLED, chat_cases
             sds.append(Standin(3, logs, args.fps, args.display))
             third = sds[2]
             st = run.wait_windows(3)
             if c.ok("the app takes stand-in 3 for the game too", len(st.get("windows", [])) == 3,
                     json.dumps(st)[:300]) and run.focus(a):
-                ChatCases(run, (a, b, third), PlainWindow, run._focus_title).run_parts(
+                chat_cases(run, (a, b, third), PlainWindow, run._focus_title).run_parts(
                     args.chat_parts if args.chat_parts is not None else SETTLED)
             third.stop()
             sds.remove(third)

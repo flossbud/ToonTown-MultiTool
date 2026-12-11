@@ -3,11 +3,11 @@ in the focused and a background window, keysets, and the focus moving while
 a key is held. The X11 counterpart of scripts/standin_win32_check.py; the
 case letters mean the same there.
 
-    python scripts/standin_x11_check.py --xvfb [--out FILE] [--only FBKCG]
-        [--order-moves 10] [--fps 60] [--trace]
+    python scripts/standin_x11_check.py --xvfb [--out FILE] [--only FBKCGU]
+        [--chat-parts abcdefgh] [--order-moves 10] [--fps 60] [--trace]
 
 It starts its own Xvfb (on a free display from :141 up, never :0 or the
-display it was started from) with openbox, two stand-ins
+display it was started from) with openbox, two stand-ins (three for case U)
 (scripts/standin_game/game.py --as-engine: a process named TTREngine whose
 window has the game's WM_CLASS, on Panda3D's software renderer) and the
 app's own objects (WindowManager, ToonSession with the X11 key grabber and
@@ -66,6 +66,11 @@ G  the app's own keyboard grab (X11 only; while a game window has the focus
      within 3 s without a focus change; with the focused toon on WASD, w
      then walks it and not the background toon, Up the background toon
      and not it.
+U  chat, with a third stand-in: the Windows check's case U, the same parts
+   (scripts/standin_chat.py, its X11 side scripts/standin_x11_chat.py;
+   --chat-parts takes its letters). By default the parts with no finding
+   open on X11 (that side's SETTLED); --chat-parts abcdefgh runs every
+   part.
 
 The stand-ins log what their engine did (see scripts/standin_game/game.py),
 and on X11 an "xev" record for each focus change and each key the server
@@ -102,7 +107,7 @@ from standin_common import (  # noqa: E402  shared with the Windows check
 
 SCREEN = (1400, 760)
 # The clients' top left: openbox puts each title bar above its client.
-ORIGINS = ((10, 40), (650, 40))
+ORIGINS = ((10, 40), (650, 40), (330, 318))
 PLAIN_AT = (330, 560)
 FIRST_DISPLAY = 141
 GAME_MARKERS = ("Toontown Rewritten", "Corporate Clash")
@@ -140,10 +145,12 @@ def role_app() -> int:
 
     from services.toon_session import ToonSession
     from services.window_manager import WindowManager
+    from standin_chat import print_hotkey, role_chat
     from utils.hotkey_wiring import HotkeyWiring
     from utils.keymap_manager import KeymapManager
     from utils.profile_manager import ProfileManager
-    from utils.settings_keys import CHAT_HANDLING_MODE
+    from utils.settings_keys import (CHAT_HANDLING_MODE, CLICK_SYNC_ENABLED,
+                                     KEEP_ALIVE_CONSENT_ACKNOWLEDGED, KEEP_ALIVE_ENABLED)
     from utils.settings_manager import SettingsManager
     from utils.ttr_settings import apply_ttr_controls_to_set
     from utils.widgets.launchpad import hotkeys as launchpad_hotkeys
@@ -153,6 +160,9 @@ def role_app() -> int:
     applied = apply_ttr_controls_to_set(keymaps, 0, STOCK)
     wasd_id = keymaps.add_set("ttr", "WASD", WASD)
     default_id = keymaps.get_sets("ttr")[0]["id"]
+    settings.set(KEEP_ALIVE_ENABLED, True)
+    settings.set(KEEP_ALIVE_CONSENT_ACKNOWLEDGED, True)
+    settings.set(CLICK_SYNC_ENABLED, True)
     profiles = ProfileManager()
     wm = WindowManager(settings)
     wm.start()
@@ -161,8 +171,10 @@ def role_app() -> int:
     wiring = HotkeyWiring(
         window_manager=wm, settings_manager=settings,
         input_service=session.input_service, key_event_queue=session.key_event_queue,
-        on_action=lambda _a: None, exclude_actions=launchpad_hotkeys.HIDDEN)
+        on_action=print_hotkey, exclude_actions=launchpad_hotkeys.HIDDEN)
     svc = session.input_service
+    chat_status, chat_command = role_chat(svc, wm, session, settings, keymaps,
+                                          {"WASD": wasd_id, "Default": default_id}, STOCK)
     print(f"APP KEYSETS imported={applied} default={default_id} wasd={wasd_id} "
           f"sets={json.dumps(keymaps.get_sets('ttr'))}", flush=True)
 
@@ -184,9 +196,8 @@ def role_app() -> int:
             "reason": getattr(routing, "reason", None),
             "stamp": svc._timing_stamp(),
             "listening": bool(wiring.hotkey_manager.is_listening),
-            "toons": [{"wid": t.window_id, "slot": t.slot, "keyset": t.keyset_id}
-                      for t in session.toons()],
             "chat_mode": settings.get(CHAT_HANDLING_MODE, None),
+            **chat_status(),
         }
 
     def run_command():
@@ -197,18 +208,14 @@ def role_app() -> int:
                 return
             cmd, _, rest = line.partition(" ")
             try:
-                if cmd == "STATUS":
+                if chat_command(cmd, rest):
+                    pass
+                elif cmd == "STATUS":
                     print("STATUS " + json.dumps(status()), flush=True)
-                elif cmd == "KEYSET":
-                    wid, name = rest.split()
-                    session.set_keyset(wid, wasd_id if name == "WASD" else default_id)
-                    print("DONE KEYSET", flush=True)
-                elif cmd == "PASSTHRU":
-                    wid, on = rest.split()
-                    session.set_passthru(wid, on == "1")
-                    print("DONE PASSTHRU", flush=True)
                 elif cmd == "SENDS":
-                    print("SENDS " + json.dumps(sends), flush=True)
+                    since = float(rest) if rest else None
+                    print("SENDS " + json.dumps([s for s in sends if since is None
+                                                 or s[0] >= since]), flush=True)
                 elif cmd == "CLEAR":
                     sends.clear()
                     print("CLEARED", flush=True)
@@ -232,6 +239,9 @@ def role_app() -> int:
 class XApp(App):
     def sends(self) -> list:
         return json.loads(self.ask("SENDS", "SENDS ")[len("SENDS "):])
+
+    def sends_since(self, t0) -> list:
+        return json.loads(self.ask(f"SENDS {t0}", "SENDS ")[len("SENDS "):])
 
 
 class XInput:
@@ -1171,7 +1181,8 @@ def main() -> int:
     ap.add_argument("--xvfb", action="store_true",
                     help="run on an Xvfb display of its own (the only mode)")
     ap.add_argument("--out", default=None, help="result file (default: beside the logs)")
-    ap.add_argument("--only", default="FBKCG", help="the cases to run, by letter")
+    ap.add_argument("--only", default="FBKCGU", help="the cases to run, by letter")
+    ap.add_argument("--chat-parts", default=None, help="case U's parts, by letter")
     ap.add_argument("--fps", type=int, default=60, help="the stand-ins' frame rate")
     ap.add_argument("--order-moves", type=int, default=10,
                     help="focus moves in C's order case")
@@ -1295,6 +1306,21 @@ def main() -> int:
         if "G" in args.only:
             c.log("== G: the app's own keyboard grab (X11 only)")
             run.grab_cases(a, b)
+        if "U" in args.only:
+            c.log("== U: chat, the campaign (scripts/standin_chat.py)")
+            from standin_x11_chat import SETTLED, chat_cases
+            sds.append(Standin(3, logs, args.fps, "p3tinydisplay", env=env, origin=ORIGINS[2]))
+            third = sds[2]
+            st = run.wait_windows(3)
+            if c.ok("the app takes stand-in 3 for the game too", len(st.get("windows", [])) == 3,
+                    json.dumps(st)[:300]) and run.focus(a):
+                chat_cases(run, (a, b, third), PlainWindow).run_parts(
+                    args.chat_parts if args.chat_parts is not None else SETTLED)
+            third.stop()
+            sds.remove(third)
+            run.sds = sds
+            run.wait_windows(2)
+            run.focus(a)
         if run.timing:
             c.log("== timing (ms; app = the XTEST key to the app's XSendEvent, engine = that "
                   "to the frame that moves or stops the box)")
