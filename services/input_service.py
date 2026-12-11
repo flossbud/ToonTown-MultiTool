@@ -2314,6 +2314,12 @@ class InputService(QObject):
                             item = event_queue.get_nowait()
                             if _ITRACE:
                                 drained.append(item)
+                            if item[0] == "hotkey" and not self._line_open():
+                                # Not a letter in a line: the hotkey still
+                                # fires (the key went where the focus was).
+                                fire = item[1][2]
+                                if fire is not None:
+                                    fire()
                         except queue.Empty:
                             break
                     if _ITRACE and drained:
@@ -2363,6 +2369,17 @@ class InputService(QObject):
                         action, key = event_queue.get_nowait()
                     except queue.Empty:
                         break
+
+                    if action == "hotkey":
+                        # A typeable hotkey chord (HotkeyManager): a hotkey
+                        # unless this key meets an open line, where it is a
+                        # letter like any other.
+                        key, first, fire = key
+                        if not self._line_open():
+                            if fire is not None:
+                                fire()
+                            continue
+                        action = "keydown" if first else "keyrepeat"
 
                     if action == "keyrepeat":
                         if not self._repeat_continues_a_press(key):
@@ -2631,6 +2648,17 @@ class InputService(QObject):
             self._fsm_handle_keyup(key, at, enabled, assignments, movement_keys)
         self._release_focused_passthrough(key)
         return bool(self._dispatch_keyup(key, enabled, assignments))
+
+    def _line_open(self) -> bool:
+        """The app believes a chat line is open in the focused game (the
+        chat gate in CAPTURE or CAPTURE_SOFT; the legacy flags without it)."""
+        return bool(self.global_chat_active or self._phantom_active)
+
+    def routes_hotkeys(self) -> bool:
+        """True while the run loop takes the key queue in order: HotkeyManager
+        then hands it the typeable hotkey chords (chat_fsm.chord_types)."""
+        thread = self.thread
+        return bool(self.running and thread is not None and thread.is_alive())
 
     def should_send_input(self):
         active = self.window_manager.get_active_window()

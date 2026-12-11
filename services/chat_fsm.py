@@ -163,6 +163,20 @@ def _is_typeable(key: str) -> bool:
     return _is_printable_char(key) or key in _TYPEABLE_MULTICHAR
 
 
+def chord_types(mods, keys) -> bool:
+    """A hotkey chord that is typing when a chat line is open: its keys are
+    typeable (printable, or space) and Shift is its only modifier, if any.
+    mods: modifier families ("shift", "ctrl", "alt", "super"); keys: the
+    chord's non-modifier keys.
+
+    HotkeyManager hands such a chord to the router instead of firing it, and
+    the router fires it only when no line is open (InputService, "hotkey"
+    events); inside a line it is typed like any other letter. A chord with
+    Ctrl, Alt or Win, or with a key that is not typeable, fires as before."""
+    return (bool(keys) and set(mods) <= {"shift"}
+            and all(_is_typeable(k) for k in keys))
+
+
 class ChatFsm:
     def __init__(self, config: Optional[ChatFsmConfig] = None) -> None:
         self.config = config or ChatFsmConfig()

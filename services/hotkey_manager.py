@@ -4,12 +4,14 @@ It respects the WindowManager's active window to prevent keylogging
 when the user is focused on a different application.
 """
 
+import functools
 import sys
 import time
 import queue
 import threading
 from PySide6.QtCore import QObject, Signal
 
+from services.chat_fsm import chord_types
 from utils import chord_capture_state
 from utils.key_registry import PYNPUT_NAME_MAP_BASE
 from utils.input_trace import trace as _itrace, ENABLED as _ITRACE
@@ -117,8 +119,16 @@ class HotkeyManager(QObject):
 
     def __init__(self, window_manager, key_event_queue, suppress_predicate=None,
                  hotkey_hook=None, fire_hotkeys: bool = False,
-                 hotkey_repeat_ok=frozenset(), vk_keysym_lookup=None):
+                 hotkey_repeat_ok=frozenset(), vk_keysym_lookup=None,
+                 router_running=None):
         super().__init__()
+        # router_running() -> bool: True while the router (InputService's run
+        # loop) takes this queue in key order. A typeable chord (chat_fsm.
+        # chord_types) this listener would fire then goes to the router as a
+        # "hotkey" event: fired there if no chat line is open, typed into the
+        # lines if one is. Otherwise (no router, or it is stopped) it fires
+        # here as before: no line is believed open without the router.
+        self._router_running = router_running
         self.window_manager = window_manager
         self.key_event_queue = key_event_queue
         self.suppress_predicate = suppress_predicate
@@ -174,6 +184,10 @@ class HotkeyManager(QObject):
         # must be skipped too. Cleared in _stop_listener (a focus-out can stop
         # the listener before the physical release arrives).
         self._hotkey_down = set()
+        # Keys whose press went to the router as a "hotkey" event: their
+        # repeats go the same way (not first presses), and their release is
+        # enqueued like any key's (the router may have typed them).
+        self._router_hotkey_down = set()
         # Held canonical NON-MODIFIER keys (ctrl-char presses tracked under
         # their mapped letter), feeding the hook's full-set consult. Cleared
         # in _stop_listener like _hotkey_down.
@@ -222,6 +236,17 @@ class HotkeyManager(QObject):
             except Exception as e:  # noqa: BLE001 - never block construction
                 self._darwin_capture_ready = False
                 print(f"[HotkeyManager] macOS keycode_context shim failed: {e}")
+
+    def _hotkey_to_router(self, mods, keys) -> bool:
+        """A matched chord goes to the router (see router_running) when it
+        is typeable and the router is taking the queue."""
+        running = self._router_running
+        if running is None or not chord_types(mods, keys):
+            return False
+        try:
+            return bool(running())
+        except Exception:  # noqa: BLE001
+            return False
 
     def set_hotkey_provider_armed(self, armed: bool) -> None:
         """Flip to provider mode (see _hotkey_tap_fallback). Called by main
@@ -676,6 +701,7 @@ class HotkeyManager(QObject):
         # stopped is delivered natively and never clears its entry; a stale
         # entry would wrongly eat a future native keyup after restart).
         self._hotkey_down.clear()
+        self._router_hotkey_down.clear()
         self._held_keys.clear()
         self._suppressed_down.clear()
         self._win_held.clear()
@@ -794,8 +820,6 @@ class HotkeyManager(QObject):
                 if action_id is not None:
                     if _ITRACE:
                         _itrace("hk_press", f"HOTKEY {action_id} ({hook_key})")
-                    first = hook_key not in self._hotkey_down
-                    self._hotkey_down.add(hook_key)
                     fire = self._fire_hotkeys
                     if not fire and self._hotkey_tap_fallback:
                         # Provider mode: fire ONLY what the provider can
@@ -807,6 +831,25 @@ class HotkeyManager(QObject):
                         fire = (two_key_match
                                 or normalized in self._suppressed_down
                                 or hook_key in self._suppressed_down)
+                    chord_keys = held if two_key_match else frozenset({hook_key})
+                    if fire and self._hotkey_to_router(mods, chord_keys):
+                        # A typeable chord: whether it is a hotkey or a letter
+                        # in a chat line is the router's call, made in key
+                        # order against the line state that key meets.
+                        first = hook_key not in self._router_hotkey_down
+                        self._router_hotkey_down.add(hook_key)
+                        emit = None
+                        if first or action_id in self._hotkey_repeat_ok:
+                            emit = functools.partial(self.hotkey_triggered.emit, action_id)
+                        try:
+                            self.key_event_queue.put(
+                                ("hotkey", (normalized, first, emit)), timeout=0.05)
+                        except queue.Full:
+                            print("[HotkeyManager] Warning: key event queue full after "
+                                  "timeout, dropping a hotkey")
+                        return None
+                    first = hook_key not in self._hotkey_down
+                    self._hotkey_down.add(hook_key)
                     if fire and (
                             first or action_id in self._hotkey_repeat_ok):
                         # Cross-thread emission auto-queues to the GUI-thread
@@ -820,6 +863,8 @@ class HotkeyManager(QObject):
                 # the game is stuck with a stranded held key.
                 self._hotkey_down.discard(normalized)
                 self._hotkey_down.discard(hook_key)
+                self._router_hotkey_down.discard(normalized)
+                self._router_hotkey_down.discard(hook_key)
             if normalized:
                 # Windows: the hook knows this key-down repeats a key still
                 # down; the router takes it as a press only for a key it holds.
@@ -870,6 +915,10 @@ class HotkeyManager(QObject):
                 self._held_keys.discard(hook_key)
                 if len(normalized) == 1 and ord(normalized) < 32:
                     self._held_keys.discard(chr(ord(normalized) + 96))
+                # A press the router decided: its release goes to the router
+                # like any key's (enqueued below), typed or not.
+                self._router_hotkey_down.discard(normalized)
+                self._router_hotkey_down.discard(hook_key)
                 if normalized in self._hotkey_down or hook_key in self._hotkey_down:
                     self._hotkey_down.discard(normalized)
                     self._hotkey_down.discard(hook_key)
