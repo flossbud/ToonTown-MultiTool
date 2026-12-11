@@ -18,9 +18,12 @@ on_click when the button came up, the gate ticked every 5 ms; ABU adds
 click_unmirror (a click inside a keyboard-opened line ends the mirror),
 ABUS soft_mods_nowhere (no modifier to the others inside a soft capture),
 BUS is ABUS without click_arms (no bound key held back after a click),
-and BUS+i / BUS+ii / BUS+i+ii add click_lapse (2 s) and click_caret_demote. The base
-replay's verdicts are checked against the ones the app logged (a mismatch
-means the replay is not the app, and that row says so). Per cell and
+and BUS+i / BUS+ii / BUS+i+ii add click_lapse (2 s) and click_caret_demote
+(BUS+i+ii is what TTMT_CHAT_CLICK=1 runs). The replay of the option the app
+ran with (--app; base by default) is checked against the verdicts the app
+logged (a mismatch means the replay is not the app, and that row says so).
+When the app ran with the switch on, its log has the clicks it handed the
+gate (FSMIN ... click), and every option replays with those times. Per cell and
 configuration:
   others   the keys of the reply the gate sends toward the other toons
            (MOVEMENT, TYPING, MODIFIER, EDIT, ACTION; what each toon then
@@ -100,10 +103,16 @@ def ctx_at(ctxs, ms):
 def replay(row, ins, ctxs, off, cfg):
     t0_ms = row["t_click"] - 100
     t1_ms = row["t_walk_end"] + 50
-    events = [(t, "key", ev, key, ms) for ms, ev, key, t in ins if t0_ms <= ms <= t1_ms]
-    for press, _n in row.get("clicks", []):
-        ms = press + CLICK_UP_MS
-        events.append((ms / 1000.0 - off, "click", None, None, ms))
+    events = [(t, "key", ev, key, ms) for ms, ev, key, t in ins
+              if ev != "click" and t0_ms <= ms <= t1_ms]
+    if any(ev == "click" for _ms, ev, _k, _t in ins):
+        # The app handed its gate the clicks (TTMT_CHAT_CLICK): their times.
+        events += [(t, "click", None, None, ms) for ms, ev, _k, t in ins
+                   if ev == "click" and t0_ms <= ms <= t1_ms]
+    else:
+        for press, _n in row.get("clicks", []):
+            ms = press + CLICK_UP_MS
+            events.append((ms / 1000.0 - off, "click", None, None, ms))
     events.sort(key=lambda e: e[0])
     f = ChatFsm(ChatFsmConfig(**cfg))
     out = {"others": [], "held": [], "opens": 0, "decisions": [], "late": [],
@@ -163,6 +172,9 @@ def main() -> int:
     ap.add_argument("--log", required=True)
     ap.add_argument("--table", required=True)
     ap.add_argument("--out", default=None)
+    ap.add_argument("--app", default="base", choices=sorted(CONFIGS),
+                    help="the option the app ran with, whose replay is checked against "
+                         "the app's own verdicts (base: TTMT_CHAT_CLICK off; BUS+i+ii: on)")
     args = ap.parse_args()
     ins, ctxs, verdicts = read_log(args.log)
     if not ins:
@@ -179,8 +191,8 @@ def main() -> int:
         res = {name: replay(row, ins, ctxs, off, cfg) for name, cfg in CONFIGS.items()}
         logged = [(k, kind) for ms, k, kind, _s in verdicts
                   if row["t_click"] - 100 <= ms <= row["t_walk_end"] + 50]
-        mismatch = sum(1 for a, b in zip(res["base"]["decisions"], logged) if a != b) \
-            + abs(len(res["base"]["decisions"]) - len(logged))
+        mine = res[args.app]["decisions"]
+        mismatch = sum(1 for a, b in zip(mine, logged) if a != b) + abs(len(mine) - len(logged))
         cols = []
         for name, r in res.items():
             stuck = (r["end"] in ("CAPTURE", "CAPTURE_SOFT")
@@ -196,7 +208,7 @@ def main() -> int:
             if name in ("A", "AB") and late:
                 cost.append((row["id"], name, late))
         lines.append(f"{row['id']} | {row.get('label', '')} | replay "
-                     f"{'= app' if not mismatch else f'DIFFERS from the app by {mismatch}'} | "
+                     f"{args.app} {'= app' if not mismatch else f'DIFFERS from the app by {mismatch}'} | "
                      + " | ".join(cols))
     lines.append("")
     lines.append(f"clock offset (check ms / 1000 - gate s): {off:.4f}")

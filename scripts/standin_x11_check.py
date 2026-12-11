@@ -221,6 +221,7 @@ def role_app() -> int:
             "grab_ok": bool(getattr(g, "_grab_ok", False)),
             "reason": getattr(routing, "reason", None),
             "stamp": svc._timing_stamp(),
+            "click_stamp": svc.chat_click_stamp,
             "listening": bool(wiring.hotkey_manager.is_listening),
             "chat_mode": settings.get(CHAT_HANDLING_MODE, None),
             **chat_status(),
@@ -1212,6 +1213,9 @@ def main() -> int:
     ap.add_argument("--only", default="FBKCGUL", help="the cases to run, by letter")
     ap.add_argument("--chat-parts", default=None, help="case U's parts, by letter")
     ap.add_argument("--whisper-parts", default="mfsk", help="case W's parts, by letter")
+    ap.add_argument("--chat-click", default="0",
+                    help="the app's TTMT_CHAT_CLICK (the click as chat evidence): 0 (off, the "
+                         "default), 1 (every feature) or a comma list")
     ap.add_argument("--whisper-rows", default=None, help="case W's matrix rows (e.g. 0-9)")
     ap.add_argument("--fps", type=int, default=60, help="the stand-ins' frame rate")
     ap.add_argument("--order-moves", type=int, default=10,
@@ -1293,7 +1297,7 @@ def main() -> int:
                f"{ready and ready['raw_hook']}")
         cfg = os.path.join(work, "config")
         os.makedirs(cfg, exist_ok=True)
-        app_env = dict(env, TTMT_CONFIG_DIR=cfg)
+        app_env = dict(env, TTMT_CONFIG_DIR=cfg, TTMT_CHAT_CLICK=args.chat_click)
         if "L" in args.only:
             from standin_launch import LOGIN_URL_ENV, launch_fixture
             stub, accounts = launch_fixture(os.path.join(work, "toons.json"))
@@ -1313,6 +1317,7 @@ def main() -> int:
         c.ok("the app takes stand-in 1 for the game (by its process name and window class)",
              str(sds[0].hwnd) in map(str, st.get("windows", [])), json.dumps(st)[:300])
         c.info("the app's start-up stamp", st.get("stamp", ""))
+        c.info("the app's click stamp (TTMT_CHAT_CLICK)", st.get("click_stamp", ""))
         if not c.ok("stand-in 1 has the focus, strict routing is on and the app holds the "
                     "keyboard", run.focus(sds[0]), json.dumps(app.status())[:300]):
             return 1

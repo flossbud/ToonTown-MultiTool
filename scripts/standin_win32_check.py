@@ -244,6 +244,7 @@ def role_app() -> int:
             "grabbed": sorted(getattr(g, "_grabbed_keysyms", None) or []),
             "reason": getattr(routing, "reason", None),
             "stamp": svc._timing_stamp(),
+            "click_stamp": svc.chat_click_stamp,
             "listening": bool(wiring.hotkey_manager.is_listening),
             "arrange": arrange_state(),
             **chat_status(),
@@ -1502,6 +1503,7 @@ def other_copy_running() -> str:
 
 
 CODE_STAMP_FILES = ("services/input_service.py", "services/chat_fsm.py",
+                    "services/chat_click_source.py", "utils/win32_mouse_capture.py",
                     "services/chat_handling.py", "services/toon_session.py",
                     "services/hotkey_manager.py", "utils/keymap_manager.py",
                     "utils/win32_backend.py")
@@ -1530,6 +1532,9 @@ def main() -> int:
     ap.add_argument("--chat-parts", default=None,
                     help="case U's parts, by letter (default: the settled ones)")
     ap.add_argument("--whisper-parts", default="mfsk", help="case W's parts, by letter")
+    ap.add_argument("--chat-click", default="0",
+                    help="the app's TTMT_CHAT_CLICK (the click as chat evidence): 0 (off, the "
+                         "default), 1 (every feature) or a comma list")
     ap.add_argument("--whisper-rows", default=None, help="case W's matrix rows (e.g. 0-9)")
     ap.add_argument("--order-moves", type=int, default=10,
                     help="focus moves in C's order case")
@@ -1571,7 +1576,7 @@ def main() -> int:
                f"raw hook {ready and ready['raw_hook']}")
         cfg = os.path.join(work, "config")
         os.makedirs(cfg, exist_ok=True)
-        env = dict(os.environ, TTMT_CONFIG_DIR=cfg,
+        env = dict(os.environ, TTMT_CONFIG_DIR=cfg, TTMT_CHAT_CLICK=args.chat_click,
                    PYTHON_KEYRING_BACKEND="keyring.backends.null.Keyring")
         app = App([sys.executable, os.path.abspath(__file__), "--role", "app"], env,
                   os.path.join(logs, "app.log"))
@@ -1584,6 +1589,7 @@ def main() -> int:
         c.ok("the app takes stand-in 1 for the game (by its process name)",
              str(sds[0].hwnd) in map(str, st.get("windows", [])), json.dumps(st)[:300])
         c.info("the app's start-up stamp", st.get("stamp", ""))
+        c.info("the app's click stamp (TTMT_CHAT_CLICK)", st.get("click_stamp", ""))
         c.info("the app code this run uses (sha256, first 12 hex of each file)", code_stamp())
         if not c.ok("stand-in 1 has the foreground and strict routing is on", run.focus(sds[0]),
                     json.dumps(app.status())[:300]):

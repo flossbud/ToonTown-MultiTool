@@ -9,7 +9,7 @@ import time
 from functools import lru_cache
 from PySide6.QtCore import QObject, Signal
 
-from services.chat_fsm import ChatCtx, ChatFsm, ChatState, KeyClass
+from services.chat_fsm import ChatCtx, ChatFsm, ChatFsmConfig, ChatState, KeyClass, click_config
 from utils.cc_isolation import MOVEMENT_ACTIONS as _MOVEMENT_ACTIONS
 from utils.held_key_registry import HoldKind, HeldKeyRegistry
 from utils.key_registry import NAMED_KEYSYMS_FROM_REGISTRY, PASSTHROUGH_KEYSYMS
@@ -38,7 +38,15 @@ REPRESS_ACTIONS = frozenset({"forward", "reverse", "left", "right", "jump"})
 # its TTL). The keys still down then are pressed for the background toons
 # at once (_press_held_after_demote), as REPRESS_ACTIONS decides. A close by
 # the player (send, Escape) or a focus move is not a demote.
-DEMOTE_CAUSES = frozenset({"demote_tap", "demote_hold", "demote_chord", "ttl"})
+# With TTMT_CHAT_CLICK (services/chat_fsm.py): a capture that rested on one
+# letter after a click lapses (click_lapse) or a caret key held in it demotes
+# (demote_caret); the keys held then are the player's too.
+DEMOTE_CAUSES = frozenset({"demote_tap", "demote_hold", "demote_chord", "ttl",
+                           "click_lapse", "demote_caret"})
+# A click waits this long after its button came up for the focus change it
+# caused to reach the gate (the window list polls; the slot is queued), then
+# is dropped: not a click in the focused game window.
+CLICK_FOCUS_WAIT_S = 0.5
 
 WASD_KEYS     = frozenset({'w', 'a', 's', 'd'})
 MOVEMENT_KEYS = WASD_KEYS | frozenset({'Up', 'Down', 'Left', 'Right', 'space'})
@@ -193,7 +201,29 @@ class InputService(QObject):
         # working. FSM mode: the properties reflect/force FSM state. The
         # legacy path (and this switch) is deleted after one beta cycle.
         self._fsm_enabled = os.environ.get("TTMT_CHAT_FSM", "1") != "0"
-        self._chat_fsm: ChatFsm | None = ChatFsm() if self._fsm_enabled else None
+        # TTMT_CHAT_CLICK (off by default): a left click in the focused game
+        # window is evidence for the gate (services/chat_fsm.py, "the click").
+        # "1" turns on burst,unmirror,softmods,lapse,caret; a comma list picks.
+        # Not default-on until it has been tried in the real game. Stamped as
+        # "[Input] chat_click=..." at run(); chat_fsm.CLICK_FEATURES has what
+        # each does, and the one known cost (Enter soon after a click is a send).
+        click_kw, self._chat_click_text = click_config(os.environ.get("TTMT_CHAT_CLICK"))
+        if not self._fsm_enabled:
+            click_kw, self._chat_click_text = {}, "off"
+        self._chat_fsm: ChatFsm | None = (
+            ChatFsm(ChatFsmConfig(**click_kw)) if self._fsm_enabled else None)
+        self._chat_click_source = None
+        if click_kw:
+            from services.chat_click_source import ChatClickSource
+            self._chat_click_source = ChatClickSource()
+        # Clicks drained from the source, waiting for the focus they caused:
+        # [press point, release point, release time, the active window the
+        # hit test ran for, whether the release point was in it].
+        self._click_pending: list = []
+        self._chat_click_died_said = False
+        # The [Input] chat_click line as last said (run() completes it with
+        # the capture's start); read by status reports, never starts anything.
+        self.chat_click_stamp = f"[Input] chat_click={self._chat_click_text}"
         self._legacy_global_chat_active = False
         self._legacy_phantom_active = False
         # Window ids of background chat boxes WE opened by mirroring an
@@ -2084,6 +2114,12 @@ class InputService(QObject):
                 if tr.cause in DEMOTE_CAUSES:
                     self._press_held_after_demote(enabled, assignments,
                                                   skip_key=pressed_key)
+            elif tr.cause == "click_in_capture":
+                # TTMT_CHAT_CLICK unmirror: a click inside a line the keyboard
+                # opened (a whisper's reply, the chat button) may have made
+                # it a line the others must not get; the capture goes on as
+                # the focused toon's alone and the lines WE opened close.
+                self._fsm_close_bg_chat("Escape")
 
     def _press_held_after_demote(self, enabled, assignments, skip_key=None) -> None:
         """The chat gate demoted a capture (DEMOTE_CAUSES): the player is
@@ -2105,11 +2141,26 @@ class InputService(QObject):
         active = self.window_manager.get_active_window()
         window_ids = self.window_manager.get_window_ids()
         now = time.monotonic()
+        movement_keys = None
         for key in list(self._fsm_seen_down):
             if key == skip_key or self.holds.contains(key):
                 continue
             if self._key_phys_state(key) is False:
                 continue
+            if key in MODIFIER_KEYS and self._chat_fsm.config.soft_mods_nowhere:
+                if movement_keys is None:
+                    movement_keys = self._movement_keys()
+                if key not in movement_keys:
+                    # A plain modifier that a soft capture kept from every
+                    # window (TTMT_CHAT_CLICK softmods), or one the capture's
+                    # entry released there: routing holds it down in each
+                    # background window, so it goes down there now and its
+                    # key-up releases it. A bound one is a game control and
+                    # goes by its action below. (Without softmods: as before.)
+                    if self.holds.acquire(key, HoldKind.MODIFIER, now):
+                        self.bg_typing_held.discard(key)
+                        self._send_modifier_to_bg("keydown", key, enabled, assignments)
+                    continue
             targets, focus_out = set(), None
             for i, on in enumerate(enabled):
                 if not on or i >= len(window_ids):
@@ -2292,6 +2343,79 @@ class InputService(QObject):
         self._fsm_seen_down.clear()
         self._line_typed.clear()
 
+    def _chat_click_stamp(self) -> str:
+        """The [Input] line naming the click features in force
+        (TTMT_CHAT_CLICK) and whether the mouse capture for them started:
+        live validation of the click begins by confirming it. Starts the
+        capture (run(), the service's own thread)."""
+        src = self._chat_click_source
+        if src is None:
+            line = f"[Input] chat_click={self._chat_click_text}"
+        else:
+            self._click_pending.clear()
+            self._chat_click_died_said = False
+            started = src.start()
+            line = (f"[Input] chat_click={self._chat_click_text} "
+                    f"capture={'started' if started else 'FAILED (no clicks reach the gate)'}")
+        self.chat_click_stamp = line
+        return line
+
+    def _fsm_drain_clicks(self, now, enabled, assignments) -> None:
+        """TTMT_CHAT_CLICK: hand the gate each left click made in the focused
+        managed game window (services/chat_click_source.py), once the focus
+        change the click caused has reached the gate (_fsm_handle_focus_change
+        has seen that window), so that change cannot undo what the click
+        set. A click waits CLICK_FOCUS_WAIT_S for it, then is dropped: it
+        was not in the focused game window (another app, a strip, a window
+        that never took the focus). A press and release apart is a drag."""
+        from services.chat_click_source import is_click, window_hit
+        src = self._chat_click_source
+        if src.died and not self._chat_click_died_said:
+            self._chat_click_died_said = True
+            msg = "[Input] chat_click capture died: no clicks reach the gate"
+            print(msg, flush=True)
+            self.input_log.emit(msg)
+        while True:
+            try:
+                press, release, t = src.queue.get_nowait()
+            except queue.Empty:
+                break
+            if is_click(press, release):
+                self._click_pending.append([press, release, t, None, False])
+        if not self._click_pending:
+            return
+        active = self.window_manager.get_active_window()
+        active = str(active) if active else None
+        managed = active is not None and active in {
+            str(w) for w in self.window_manager.get_window_ids()}
+        settled = self._fsm_prev_game_window in (None, active)
+        while self._click_pending:
+            item = self._click_pending[0]
+            if now - item[2] > CLICK_FOCUS_WAIT_S:
+                self._click_pending.pop(0)   # stale, or never in the focused game
+                continue
+            if not (managed and settled):
+                return                  # wait: the focus may still be moving
+            if item[3] != active:       # one hit test per focused window
+                item[3] = active
+                item[4] = window_hit(active, *item[1],
+                                     geometry=self._window_geometry) is True
+            if not item[4]:
+                return
+            self._click_pending.pop(0)
+            trs = self._chat_fsm.on_click(now)
+            if _ITRACE:
+                _itrace("fsm", f"click win={active} at={item[1]} "
+                               f"state={self._chat_fsm.state.name}")
+            if trs:
+                self._fsm_apply_transitions(trs, enabled, assignments)
+
+    def _window_geometry(self, wid):
+        try:
+            return self.window_manager.get_window_geometry(wid)
+        except Exception:  # noqa: BLE001
+            return None
+
     def _fsm_handle_focus_change(self, window_id) -> None:
         """Managed-focus-switch-mid-capture guard (see call site)."""
         if not self._fsm_enabled:
@@ -2407,6 +2531,9 @@ class InputService(QObject):
         stamp = self._timing_stamp()
         print(stamp, flush=True)
         self.input_log.emit(stamp)
+        stamp = self._chat_click_stamp()
+        print(stamp, flush=True)
+        self.input_log.emit(stamp)
         bs_press_time  = None
         bs_last_repeat = 0.0
         # key -> when its key-up was drained (held: not sent yet)
@@ -2502,6 +2629,9 @@ class InputService(QObject):
                     window_ids = self.window_manager.get_window_ids()
 
                 self._run_focus_moves(enabled, assignments, window_ids)
+
+                if self._chat_click_source is not None:
+                    self._fsm_drain_clicks(now, enabled, assignments)
 
                 while not event_queue.empty():
                     try:
@@ -2779,6 +2909,8 @@ class InputService(QObject):
 
                 self._wait_for_key(event_queue, self.LOOP_TICK)
         finally:
+            if self._chat_click_source is not None:
+                self._chat_click_source.stop()
             self.release_all_keys()
 
     def _release_key(self, key, at, enabled, assignments, movement_keys) -> bool:
