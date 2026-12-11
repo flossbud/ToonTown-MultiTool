@@ -7,6 +7,7 @@ too: the app takes a window there for the game by its WM_CLASS alone).
     python scripts/standin_game/game.py [--id N] [--size 640x480]
         [--origin X,Y] [--seconds S] [--log DIR] [--as-engine] [--stdin]
         [--api NAME | --api-from FILE] [--laff CUR/MAX] [--beans N]
+        [--api-mode ok|approve|jam]
 
 What reads the keys is stock Panda3D, with no input layer of ours in
 between: direct.controls.ControlManager watches the keys on inputState
@@ -68,8 +69,13 @@ clock for every process on the machine), and "f", the engine's frame number.
   api        --api: the local API is listening ("port", or null when every
              port of the game's range was taken), with what it serves
   api-get    a request to it: "path", "code" (200, 503 while no toon is
-             in, 404), "auth" (a short hash of the Authorization header:
-             one app run sends one token), "ua" its User-Agent
+             in, 404; null when it was never answered), "auth" (a short
+             hash of the Authorization header: one app run sends one
+             token), "ua" its User-Agent, "held" the ms it was held before
+             the answer (approval, jam), "answered" whether the answer
+             reached the client
+  api-ask    a request arrived (before any hold)
+  api-mode   APPROVE, JAM or UNJAM changed how it answers
   api-name   NAME on stdin changed the toon it serves ("name", null: none)
   launch-env started as a launcher starts the game: TTR_GAMESERVER and
              TTR_PLAYCOOKIE as it got them, and its working folder ("cwd")
@@ -90,7 +96,7 @@ long, as a game loading a zone: no frame and no window message read),
 FPS <n> (hold the engine to n frames a second from now on), CHATBYTYPING
 0|1 (whether a letter opens the chat line), NAME [<name>] (the toon the
 local API serves from now on; no name: none, as at the pick-a-toon
-screen), QUIT.
+screen), APPROVE / JAM / UNJAM (see --api-mode), QUIT.
 
 --api NAME serves the game's local API as the app reads it
 (utils/ttr_api.py), from inside this process, so the app joins the port
@@ -105,6 +111,12 @@ the game does: FILE maps a play cookie to a toon name (the stand-in
 check's login stub writes it as it lets an account in), and the stand-in
 looks up the TTR_PLAYCOOKIE the launcher gave it; an unknown cookie
 serves no toon.
+--api-mode approve holds every request, unanswered, until APPROVE on
+stdin (the game's approval prompt, without the prompt), then answers the
+held ones and every one after at once. --api-mode jam (or JAM on stdin)
+holds every request and never answers it, as the game's port does once
+it has locked (UNJAM ends it); the connection stays open until the client
+gives up.
 
 ASSUMED THE SAME AS THE GAME (each line is something to check against the
 real game when that becomes possible):
@@ -450,28 +462,44 @@ class LocalApi:
     """The game's local API as the app reads it, inside this process (see
     the module's docstring). Made-up data only."""
 
-    def __init__(self, name: str, laff: tuple, beans: int, log) -> None:
+    HOLD_S = 300.0                     # a held request is let go after this
+
+    def __init__(self, name: str, laff: tuple, beans: int, log, mode: str = "ok") -> None:
         import hashlib
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         self.name, self.laff, self.beans, self.log = name, laff, beans, log
         self.lock = threading.Lock()
+        self.changed = threading.Condition(self.lock)
+        self.approved = mode != "approve"
+        self.jammed = mode == "jam"
         self.server = None
         self.port = None
         api = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
-                code, body = api.answer(self.path)
+                t0 = time.monotonic()
+                api.log("api-ask", path=self.path)
+                go = api.wait_turn()
+                held = round((time.monotonic() - t0) * 1000)
+                code, body = api.answer(self.path) if go else (None, None)
+                answered = False
+                if code is not None:
+                    data = json.dumps(body).encode() if body is not None else b""
+                    try:
+                        self.send_response(code)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(data)))
+                        self.end_headers()
+                        self.wfile.write(data)
+                        self.wfile.flush()
+                        answered = True
+                    except OSError:
+                        pass                         # the client gave up meanwhile
                 token = self.headers.get("Authorization") or ""
                 api.log("api-get", path=self.path, code=code,
                         auth=hashlib.sha256(token.encode()).hexdigest()[:8] if token else None,
-                        ua=self.headers.get("User-Agent"))
-                data = json.dumps(body).encode() if body is not None else b""
-                self.send_response(code)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
+                        ua=self.headers.get("User-Agent"), held=held, answered=answered)
 
             def log_message(self, *_a):
                 pass
@@ -485,10 +513,30 @@ class LocalApi:
             self.server.daemon_threads = True
             threading.Thread(target=self.server.serve_forever, daemon=True).start()
             break
-        self.log("api", port=self.port, **self.served())
+        self.log("api", port=self.port, mode=mode, **self.served())
 
     def served(self) -> dict:
         return {"name": self.name, "dna": API_DNA, "laff": list(self.laff), "beans": self.beans}
+
+    def wait_turn(self) -> bool:
+        """Hold a request while unapproved or jammed. False: let go unanswered."""
+        end = time.monotonic() + self.HOLD_S
+        with self.changed:
+            while self.jammed or not self.approved:
+                left = end - time.monotonic()
+                if left <= 0:
+                    return False
+                self.changed.wait(min(left, 1.0))
+        return True
+
+    def set_mode(self, cmd: str) -> None:
+        with self.changed:
+            if cmd == "APPROVE":
+                self.approved = True
+            elif cmd in ("JAM", "UNJAM"):
+                self.jammed = cmd == "JAM"
+            self.changed.notify_all()
+        self.log("api-mode", cmd=cmd)
 
     def set_name(self, name) -> None:
         with self.lock:
@@ -571,9 +619,9 @@ class Standin:
                     name = json.load(f).get(os.environ.get("TTR_PLAYCOOKIE", ""))
             except (OSError, ValueError) as e:
                 self.log("api-from", error=f"{type(e).__name__}: {e}")
-            self.api = LocalApi(name, a.laff, a.beans, self.log)
+            self.api = LocalApi(name, a.laff, a.beans, self.log, a.api_mode)
         elif a.api:
-            self.api = LocalApi(a.api, a.laff, a.beans, self.log)
+            self.api = LocalApi(a.api, a.laff, a.beans, self.log, a.api_mode)
         self.log("opening")
         self.base = base = ShowBase()
         self.log("opened")
@@ -970,6 +1018,9 @@ class Standin:
             elif cmd == "NAME":
                 if self.api is not None:
                     self.api.set_name(rest.strip() or None)
+            elif cmd in ("APPROVE", "JAM", "UNJAM"):
+                if self.api is not None:
+                    self.api.set_mode(cmd)
             elif cmd == "QUIT":
                 self.quit("asked")
 
@@ -1091,6 +1142,8 @@ def main(argv=None) -> int:
                     help="serve the local API with the toon FILE names for TTR_PLAYCOOKIE")
     ap.add_argument("--laff", type=_laff, default=(15, 15), help="CUR/MAX for --api")
     ap.add_argument("--beans", type=int, default=40, help="jar beans for --api")
+    ap.add_argument("--api-mode", choices=("ok", "approve", "jam"), default="ok",
+                    help="answer at once, after APPROVE, or never (see above)")
     ap.add_argument("--no-raw", action="store_true",
                     help="no raw message hook (Windows) or X event watcher (X11)")
     args = ap.parse_args(argv)
