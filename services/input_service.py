@@ -42,7 +42,10 @@ REPRESS_ACTIONS = frozenset({"forward", "reverse", "left", "right", "jump"})
 # letter after a click lapses (click_lapse) or a caret key held in it demotes
 # (demote_caret); the keys held then are the player's too.
 DEMOTE_CAUSES = frozenset({"demote_tap", "demote_hold", "demote_chord", "ttl",
-                           "click_lapse", "demote_caret"})
+                           "click_lapse", "demote_caret", "demote_updown"})
+# TTMT_CHAT_CLICK updown: the walk actions that make a held Up or Down the
+# focused toon's movement (ChatCtx.focused_moves).
+UPDOWN_WALK = frozenset({"forward", "reverse"})
 # A click waits this long after its button came up for the focus change it
 # caused to reach the gate (the window list polls; the slot is queued), then
 # is dropped: not a click in the focused game window.
@@ -203,7 +206,7 @@ class InputService(QObject):
         self._fsm_enabled = os.environ.get("TTMT_CHAT_FSM", "1") != "0"
         # TTMT_CHAT_CLICK (off by default): a left click in the focused game
         # window is evidence for the gate (services/chat_fsm.py, "the click").
-        # "1" turns on burst,unmirror,softmods,lapse,caret; a comma list picks.
+        # "1" turns on burst,unmirror,softmods,lapse,caret,updown; a comma list picks.
         # Not default-on until it has been tried in the real game. Stamped as
         # "[Input] chat_click=..." at run(); chat_fsm.CLICK_FEATURES has what
         # each does, and the one known cost (Enter soon after a click is a send).
@@ -221,6 +224,7 @@ class InputService(QObject):
         # hit test ran for, whether the release point was in it].
         self._click_pending: list = []
         self._chat_click_died_said = False
+        self._fsm_focused_moves = frozenset()  # ChatCtx.focused_moves (updown)
         # The [Input] chat_click line as last said (run() completes it with
         # the capture's start); read by status reports, never starts anything.
         self.chat_click_stamp = f"[Input] chat_click={self._chat_click_text}"
@@ -2059,7 +2063,8 @@ class InputService(QObject):
         settings.json-backed chord/mode lookups the classifier only needs on
         keydowns — on_tick/on_keyup read bound_keys alone."""
         if not full:
-            return ChatCtx(bound_keys=movement_keys)
+            return ChatCtx(bound_keys=movement_keys,
+                           focused_moves=self._fsm_focused_moves)
         game = self._foreground_game()
         chords = ChatCtx.__dataclass_fields__["open_chords"].default
         mode_b = False
@@ -2075,7 +2080,32 @@ class InputService(QObject):
                 mode_b = "a" in self.get_chat_block_list()
             except Exception:
                 mode_b = False
-        return ChatCtx(bound_keys=movement_keys, open_chords=chords, mode_b=mode_b)
+        if self._chat_fsm.config.click_updown_demote:
+            self._fsm_focused_moves = self._focused_updown()
+        return ChatCtx(bound_keys=movement_keys, open_chords=chords, mode_b=mode_b,
+                       focused_moves=self._fsm_focused_moves)
+
+    def _focused_updown(self) -> frozenset:
+        """Up and Down where the focused toon's own keyset walks with them
+        (TTMT_CHAT_CLICK updown). Worked out at each keydown (the full
+        context) and kept for the ticks and key-ups after it, so the ~200 Hz
+        tick reads no keymap. Empty for a window outside the session."""
+        if self.keymap_manager is None:
+            return frozenset()
+        try:
+            from utils.game_registry import GameRegistry
+            active = self.window_manager.get_active_window()
+            window_ids = self.window_manager.get_window_ids()
+            if active not in window_ids:
+                return frozenset()
+            i = window_ids.index(active)
+            assignments = self._get_assignments(self.get_enabled_toons())
+            set_idx = assignments[i] if i < len(assignments) else 0
+            game = GameRegistry.instance().get_game_for_window(str(active)) or "ttr"
+            return frozenset(k for k in ("Up", "Down")
+                             if self._toon_binding(game, set_idx, k)[0] in UPDOWN_WALK)
+        except Exception:  # noqa: BLE001
+            return frozenset()
 
     def _fsm_apply_transitions(self, transitions, enabled, assignments,
                                pressed_key=None) -> None:
