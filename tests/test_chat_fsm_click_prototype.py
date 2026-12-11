@@ -345,3 +345,70 @@ class TestProvisionalCapture:
         f.on_keydown("Up", 11.0, c)
         assert ticks(f, c, 11.0, 20.0) == []
         assert f.state is ChatState.CAPTURE_SOFT
+
+
+class TestUpDownDemote:
+    """click_updown_demote (ruling P2): in ANY capture, Up or Down held
+    t_demote ends it when the focused toon walks with it (ChatCtx.
+    focused_moves). An arrows toon in a game whose own keys are WASD cannot
+    move in a capture at all, so a capture left behind by a reply stood
+    until the TTL. Left and Right stay caret keys."""
+
+    MOVES = frozenset({"Up", "Down"})
+
+    def c(self, moves=MOVES):
+        return ChatCtx(bound_keys=ARROWS | WASD, focused_moves=moves)
+
+    def opened(self, f, c):
+        assert f.on_keydown("Return", 10.0, c).kind is KeyClass.CHORD_OPEN
+        f.on_keyup("Return", 10.05, c)
+        for i, k in enumerate("sad"):
+            tap(f, k, 10.2 + 0.1 * i, c)
+        assert f.state is ChatState.CAPTURE
+
+    def test_a_held_up_ends_a_keyboard_opened_capture(self):
+        f, c = fsm(click_updown_demote=True), self.c()
+        self.opened(f, c)
+        f.on_keydown("Up", 11.0, c)
+        assert ticks(f, c, 11.0, 11.7) == []
+        trs = ticks(f, c, 11.75, 11.8)
+        assert [(t.old, t.new, t.cause) for t in trs] == [
+            (ChatState.CAPTURE, ChatState.GRACE, "demote_updown")]
+
+    def test_a_held_down_ends_a_soft_capture(self):
+        f, c = fsm(burst=True, click_updown_demote=True), self.c()
+        f.on_click(10.0)
+        tap(f, "o", 10.5, c)
+        tap(f, "k", 10.6, c)                      # two letters: not provisional
+        assert f.state is ChatState.CAPTURE_SOFT
+        f.on_keydown("Down", 11.0, c)
+        trs = ticks(f, c, 11.0, 11.8)
+        assert [(t.new, t.cause) for t in trs] == [(ChatState.GRACE, "demote_updown")]
+
+    def test_a_short_up_is_the_line_s_own(self):
+        f, c = fsm(click_updown_demote=True), self.c()
+        self.opened(f, c)
+        f.on_keydown("Up", 11.0, c)
+        f.on_keyup("Up", 11.5, c)
+        assert ticks(f, c, 11.0, 13.0) == []
+        assert f.state is ChatState.CAPTURE
+
+    def test_left_and_right_stay_caret_keys(self):
+        f, c = fsm(click_updown_demote=True), self.c(frozenset({"Up", "Down", "Left"}))
+        self.opened(f, c)
+        f.on_keydown("Left", 11.0, c)
+        assert ticks(f, c, 11.0, 14.0) == []
+        assert f.state is ChatState.CAPTURE
+
+    def test_not_when_the_focused_toon_does_not_walk_with_it(self):
+        f, c = fsm(click_updown_demote=True), self.c(frozenset())
+        self.opened(f, c)
+        f.on_keydown("Up", 11.0, c)
+        assert ticks(f, c, 11.0, 14.0) == []
+
+    def test_off_without_the_flag(self):
+        f, c = fsm(), self.c()
+        self.opened(f, c)
+        f.on_keydown("Up", 11.0, c)
+        assert ticks(f, c, 11.0, 14.0) == []
+        assert f.state is ChatState.CAPTURE

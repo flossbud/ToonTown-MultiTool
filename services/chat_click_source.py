@@ -97,6 +97,14 @@ def platform_capture_factory():
             def clicks_only(_on_move, on_click):
                 # No motion callback: pynput still runs its hook procedure
                 # for every mouse event, but calls nothing of ours for one.
+                # Measured on Windows 10, Python 3.12 (2026-12-11): idle, no
+                # CPU; the procedure 0.035 ms median, 0.3 ms at most; it
+                # waits only for the GIL and the capture's own lock (never
+                # for the input service, Qt or I/O). Behind a CPU-bound
+                # Python thread the GIL wait is 16 ms median, 114 ms at
+                # worst, and every mouse event in the system waits with it
+                # (the pointer stalls). That is the number to weigh before
+                # this switch is ever on by default.
                 from pynput import mouse
                 return mouse.Listener(on_click=on_click)
             return Win32MouseCapture(on_event, on_died=on_died, listener_factory=clicks_only)

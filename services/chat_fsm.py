@@ -106,6 +106,9 @@ class ChatCtx:
         (frozenset({"alt"}), "Return"),
     )
     mode_b: bool = False                             # TTR chat-by-typing resolved on
+    # Up and Down when the FOCUSED toon's own keyset binds them as movement
+    # (filled by the caller only for ChatFsmConfig.click_updown_demote).
+    focused_moves: frozenset = frozenset()
 
 
 @dataclass(frozen=True)
@@ -121,10 +124,10 @@ class ChatFsmConfig:
     grace_s: float = 1.5         # post-capture cooldown (bookkeeping only; routing
     #                              is fully live in GRACE — see DISPROVEN note below)
     capture_ttl: float = 15.0    # hands-off backstop; also composition-context expiry
-    # PROTOTYPE, whisper campaign (case W of the stand-in checks): a click in
-    # the focused game window as evidence that a chat line may have opened
-    # (a whisper clicked, the chat button). Off by default and not wired in
-    # the app: on_click() is called by nothing in the shipped paths.
+    # The whisper campaign (case W of the stand-in checks): a click in the
+    # focused game window as evidence that a chat line may have opened (a
+    # whisper clicked, the chat button). Off by default; wired behind
+    # TTMT_CHAT_CLICK (CLICK_FEATURES below; services/chat_click_source.py).
     # click_arms: while armed, a bound TYPEABLE key (a letter, a digit,
     #   space) is held back from the other toons (SUPPRESS); arrows and other
     #   bound non-typeable keys route as before. A bound Shift is held back
@@ -152,6 +155,14 @@ class ChatFsmConfig:
     #   demotes as a bound letter does (cause "demote_caret"). Without
     #   either, a stray letter after a click leaves an arrows player's
     #   other toons standing until the TTL (Up alone never demotes).
+    # click_updown_demote: in ANY capture, Up or Down held t_demote demotes
+    #   (cause "demote_updown") when the focused toon's own set binds it as
+    #   movement (ChatCtx.focused_moves). A toon on the arrows in a game whose
+    #   own keys are WASD cannot move at all in a capture (its arrows go to
+    #   the game natively, which ignores them), so a capture with no line
+    #   left after a reply stood until the TTL (case W, 17 s). Left and Right
+    #   stay caret keys. Cost: Up or Down held 0.75 s inside a real line
+    #   ends the app's belief (the burst rule takes it back at two letters).
     #
     # DISPROVEN for shipping on a timer (case W, 2026-12-11): click_arms. It
     # holds a WASD player's walk keys from the other toons for up to
@@ -166,7 +177,12 @@ class ChatFsmConfig:
     soft_mods_nowhere: bool = False
     click_lapse: float = 0.0
     click_caret_demote: bool = False
-    click_first: float = 4.0     # armed this long after the click for the first key,
+    click_updown_demote: bool = False
+    # 5 s (ruling P1, 2026-12-11): over case W's 220 cells, 4 s left 14 in a
+    # capture, 5 s leaves 3 (a slow reply of bound letters only, "sad" at
+    # 1.3 s a key, has its Enter read as a send); 6 s left 2, not worth the
+    # wider window below.
+    click_first: float = 5.0     # armed this long after the click for the first key,
     click_gap: float = 2.0       # then this long after each typeable key
 
 
@@ -174,8 +190,8 @@ class ChatFsmConfig:
 # (or "on") turns on every feature below; a comma list picks some. Each
 # names its ChatFsmConfig field. click_arms is not offered (DISPROVEN above).
 # The app's [Input] stamp names the features in force ("[Input]
-# chat_click=burst,unmirror,softmods,lapse,caret capture=started").
-# Known and kept (2026-12-11): with burst, an Enter within click_first (4 s)
+# chat_click=burst,unmirror,softmods,lapse,caret,updown capture=started").
+# Known and kept (2026-12-11): with burst, an Enter within click_first (5 s)
 # of a click, nothing typed since, reads as a send, not an open: "click
 # something, then Enter to talk" opens the line in the focused game alone,
 # the others' lines stay shut. The safe side of a wrong guess: what is said
@@ -186,6 +202,7 @@ CLICK_FEATURES = {
     "softmods": {"soft_mods_nowhere": True},
     "lapse": {"click_lapse": 2.0},
     "caret": {"click_caret_demote": True},
+    "updown": {"click_updown_demote": True},
 }
 
 
@@ -663,6 +680,9 @@ class ChatFsm:
                 return "demote_hold"
             if caret and held >= cfg.t_demote:
                 return "demote_caret"
+            if (cfg.click_updown_demote and key in ("Up", "Down")
+                    and key in ctx.focused_moves and held >= cfg.t_demote):
+                return "demote_updown"
             if held >= cfg.chord_min_hold:
                 concurrent.append(t0)
         if len(concurrent) >= 2:

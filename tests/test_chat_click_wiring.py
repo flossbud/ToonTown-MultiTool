@@ -34,10 +34,15 @@ class TestSwitch:
 
     def test_on_is_every_feature(self):
         kw, text = click_config("1")
-        assert text == "burst,unmirror,softmods,lapse,caret"
+        assert text == "burst,unmirror,softmods,lapse,caret,updown"
         assert kw == {"click_burst": True, "click_unmirror": True,
                       "soft_mods_nowhere": True, "click_lapse": 2.0,
-                      "click_caret_demote": True}
+                      "click_caret_demote": True, "click_updown_demote": True}
+
+    def test_the_first_key_s_arm_is_five_seconds(self):
+        """Ruling P1: 5 s, not 4 (case W: 14 cells left in a capture -> 3)."""
+        from services.chat_fsm import ChatFsmConfig
+        assert ChatFsmConfig().click_first == 5.0
 
     def test_a_list_picks_and_names_the_rest(self):
         kw, text = click_config("burst, unmirror,arms,nonsense")
@@ -50,7 +55,8 @@ class TestSwitch:
         svc, _, _ = _build_service(monkeypatch, tmp_path)
         cfg = svc._chat_fsm.config
         assert not (cfg.click_arms or cfg.click_burst or cfg.click_unmirror
-                    or cfg.soft_mods_nowhere or cfg.click_lapse or cfg.click_caret_demote)
+                    or cfg.soft_mods_nowhere or cfg.click_lapse or cfg.click_caret_demote
+                    or cfg.click_updown_demote)
         assert svc._chat_click_source is None
         assert svc._chat_click_stamp() == "[Input] chat_click=off"
 
@@ -62,7 +68,7 @@ class TestSwitch:
         svc._chat_click_source = ChatClickSource(capture_factory=lambda on_event, on_died:
                                                  caps.append(_FakeCapture(True)) or caps[-1])
         assert svc._chat_click_stamp() == (
-            "[Input] chat_click=burst,unmirror,softmods,lapse,caret capture=started")
+            "[Input] chat_click=burst,unmirror,softmods,lapse,caret,updown capture=started")
         svc._chat_click_source = ChatClickSource(capture_factory=lambda on_event, on_died:
                                                  _FakeCapture(False))
         assert svc._chat_click_stamp().endswith("capture=FAILED (no clicks reach the gate)")
@@ -305,7 +311,7 @@ class TestFeatures:
 
     def test_an_enter_soon_after_a_click_with_nothing_typed_is_a_send(self, clicky):
         """Kept on purpose (ruling 4): "click something, press Enter to
-        talk within 4 s" reads as a send, said by the focused toon alone."""
+        talk within 5 s" reads as a send, said by the focused toon alone."""
         svc, sent = clicky
         t = time.monotonic()
         _click(svc, t)
@@ -386,3 +392,87 @@ def test_switch_off_a_plain_modifier_is_not_pressed_at_a_demote(monkeypatch, tmp
     assert not svc._chat_fsm.in_capture
     assert ("keydown", "t2", "Up") in sent     # the demote did press what it presses
     assert ("keydown", "t2", "Control_L") not in sent
+
+
+# ── updown: a held Up or Down the focused toon walks with ends any capture ────
+
+def _own_wasd(svc, focused_set=1):
+    """The game's own keys are WASD (set 0) and the second set walks with
+    the arrows (jump on Control_L); t1, focused, is on `focused_set`, t2 on
+    set 0: the row where a reply's letters went missing and the toons
+    stood after it."""
+    km = svc.keymap_manager
+    for action, key in {"forward": "w", "reverse": "s", "left": "a", "right": "d",
+                        "jump": "space"}.items():
+        km.update_set_key("ttr", 0, action, key)
+    km.add_set("ttr", "Arrows", {"forward": "Up", "reverse": "Down", "left": "Left",
+                                 "right": "Right", "jump": "Control_L"})
+    svc.get_keymap_assignments = lambda: [focused_set, 0]
+
+
+class TestUpDown:
+    def test_a_held_up_ends_a_keyboard_opened_capture_and_its_mirrors(self, clicky):
+        """The orphan guard runs as for a bound letter held: the line the
+        app opened in t2 is closed, and the focused toon walks (its Up goes
+        out as the game's own w)."""
+        svc, sent = clicky
+        _own_wasd(svc)
+        t = time.monotonic()
+        svc.global_chat_active = True          # a keyboard-opened capture
+        svc._bg_chat_open = {"t2"}             # its mirror in t2
+        sent.clear()
+        _down(svc, "Up", t)
+        _tick(svc, t, t + 0.7)
+        # in the line: Up is a caret key, mirrored into t2's line, no walk
+        assert svc._chat_fsm.in_capture and sent == [("key", "t2", "Up")]
+        sent.clear()
+        _tick(svc, t + 0.75, t + 0.85)
+        assert svc._chat_fsm.state is ChatState.GRACE
+        assert [s for s in sent if s[1] == "t2"] == [("key", "t2", "Escape")]
+        assert svc._bg_chat_open == set()
+        assert ("keydown", "t1", "w") in sent
+        sent.clear()
+        _up(svc, "Up", t + 1.5)
+        assert ("keyup", "t1", "w") in sent
+
+    def test_the_same_as_a_held_bound_letter(self, clicky):
+        """The reverse row (t1 on WASD): w held ends the capture by the
+        existing rule, and closes the same lines."""
+        svc, sent = clicky
+        _own_wasd(svc, focused_set=0)
+        t = time.monotonic()
+        svc.global_chat_active = True
+        svc._bg_chat_open = {"t2"}
+        sent.clear()
+        _down(svc, "w", t)
+        _tick(svc, t, t + 0.85)
+        assert svc._chat_fsm.state is ChatState.GRACE
+        assert ("key", "t2", "Escape") in sent and svc._bg_chat_open == set()
+
+    def test_up_held_by_a_wasd_toon_stays_a_caret_key(self, clicky):
+        svc, sent = clicky
+        _own_wasd(svc, focused_set=0)
+        t = time.monotonic()
+        svc.global_chat_active = True
+        _down(svc, "Up", t)
+        _tick(svc, t, t + 3.0)
+        assert svc._chat_fsm.state is ChatState.CAPTURE
+
+    def test_left_held_stays_a_caret_key(self, clicky):
+        svc, _ = clicky
+        _own_wasd(svc)
+        t = time.monotonic()
+        svc.global_chat_active = True
+        _down(svc, "Left", t)
+        _tick(svc, t, t + 3.0)
+        assert svc._chat_fsm.state is ChatState.CAPTURE
+
+    def test_left_out_by_name_it_is_off(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("TTMT_CHAT_CLICK", "burst,unmirror,softmods,lapse,caret")
+        svc, _, _ = _build_service(monkeypatch, tmp_path)
+        _own_wasd(svc)
+        t = time.monotonic()
+        svc.global_chat_active = True
+        _down(svc, "Up", t)
+        _tick(svc, t, t + 3.0)
+        assert svc._chat_fsm.state is ChatState.CAPTURE
