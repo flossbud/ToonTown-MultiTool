@@ -508,3 +508,116 @@ class TestListenerWiring:
         hk, _, _ = _make_hk()
         hk._start_listener()
         assert "win32_event_filter" not in captured
+
+
+# ── A hotkey on a modifier the hook withholds ───────────────────────────────
+#
+# A keyset that binds Shift, Ctrl or Alt (the Default set: map, jump, book)
+# has the hook withhold them, and suppress_event() keeps a withheld key-down
+# from on_press, so the hotkey match never saw the modifier: Shift+K and
+# Ctrl+K matched as a bare K and never fired from a game (case U part h on
+# Windows). The match now reads the withheld modifiers from the hook's record.
+
+VK_LSHIFT, VK_LCONTROL, VK_W, VK_K = 0xA0, 0xA2, 0x57, 0x4B
+_HOOK_KEYSYMS = {VK_LSHIFT: "Shift_L", VK_LCONTROL: "Control_L", VK_W: "w", VK_K: "k"}
+_BOUND = {"Shift_L", "Control_L", "w"}       # the keyset's keys; K is not one
+
+
+def _bindings(mods, keys):
+    if keys == frozenset({"k"}) and mods == frozenset({"shift"}):
+        return "keepalive.toggle_all"
+    if keys == frozenset({"k"}) and mods == frozenset({"ctrl"}):
+        return "app.refresh"
+    return None
+
+
+def _withholding_hk(router=True):
+    wm = MagicMock()
+    wm.should_capture_input.return_value = True
+    q: queue.Queue = queue.Queue()
+    hk = HotkeyManager(wm, q, suppress_predicate=lambda k: k in _BOUND,
+                       vk_keysym_lookup=_HOOK_KEYSYMS.get, hotkey_hook=_bindings,
+                       fire_hotkeys=True, router_running=lambda: router)
+    hk._async_key_down = lambda vk: False
+    hk.listener = _FakeListener()
+    fired: list = []
+    hk.hotkey_triggered.connect(fired.append)
+    return hk, q, fired
+
+
+def _letter(char, vk):
+    return SimpleNamespace(char=char, name=None, vk=vk)
+
+
+def _press(hk, vk, key=None):
+    """The hook thread's order: the filter, then on_press if not withheld."""
+    hk._win32_event_filter(_WM_KEYDOWN, _data(vk))
+    if key is not None and not hk._win_held[vk].withheld:
+        hk.on_global_key_press(key)
+
+
+def _drain(q):
+    out = []
+    while not q.empty():
+        out.append(q.get_nowait())
+    return out
+
+
+class TestHotkeyOnWithheldModifier:
+    def test_withheld_ctrl_k_fires_its_hotkey_and_k_is_not_sent(self):
+        hk, q, fired = _withholding_hk()
+        _press(hk, VK_LCONTROL)
+        _press(hk, VK_K, _letter("k", VK_K))
+        assert hk.listener.suppressed == 1          # Ctrl only; K was native
+        assert fired == ["app.refresh"]
+        # The router got the withheld Ctrl (the toons jump: accepted), and
+        # no K.
+        assert _drain(q) == [("keydown", "Control_L")]
+
+    def test_withheld_shift_k_goes_to_the_router_as_a_hotkey(self):
+        hk, q, fired = _withholding_hk()
+        _press(hk, VK_LSHIFT)
+        _press(hk, VK_K, _letter("k", VK_K))
+        items = _drain(q)
+        assert items[0] == ("keydown", "Shift_L")
+        kind, (key, first, emit) = items[1]
+        assert (kind, key, first) == ("hotkey", "k", True)
+        assert fired == []                          # the router decides
+        emit()
+        assert fired == ["keepalive.toggle_all"]
+
+    def test_no_router_fires_withheld_shift_k_here(self):
+        hk, q, fired = _withholding_hk(router=False)
+        _press(hk, VK_LSHIFT)
+        _press(hk, VK_K, _letter("k", VK_K))
+        assert fired == ["keepalive.toggle_all"]
+        assert _drain(q) == [("keydown", "Shift_L")]
+
+    def test_after_the_withheld_modifier_is_up_k_is_a_key_again(self):
+        hk, q, fired = _withholding_hk()
+        _press(hk, VK_LCONTROL)
+        hk._win32_event_filter(_WM_KEYUP, _data(VK_LCONTROL))
+        _press(hk, VK_K, _letter("k", VK_K))
+        assert fired == []
+        assert _drain(q) == [("keydown", "Control_L"), ("keyup", "Control_L"),
+                             ("keydown", "k")]
+
+    def test_a_withheld_key_that_is_no_modifier_adds_none(self):
+        hk, q, fired = _withholding_hk()
+        _press(hk, VK_W)
+        _press(hk, VK_K, _letter("k", VK_K))
+        assert fired == []
+        assert _drain(q) == [("keydown", "w"), ("keydown", "k")]
+
+    def test_a_stopped_listener_forgets_the_withheld_modifier(self):
+        hk, q, fired = _withholding_hk()
+        _press(hk, VK_LCONTROL)
+        hk.is_listening = True
+        hk._stop_listener()
+        assert hk._mods_down() == frozenset()
+
+    def test_a_native_modifier_still_counts(self):
+        hk, q, fired = _withholding_hk()
+        hk.on_global_key_press(SimpleNamespace(char=None, name="ctrl_r", vk=0xA3))
+        _press(hk, VK_K, _letter("k", VK_K))
+        assert fired == ["app.refresh"]

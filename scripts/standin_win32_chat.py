@@ -28,7 +28,7 @@ VK_NAMES = {0x0D: "Enter", 0x1B: "Esc", 0x08: "BS", 0x14: "Caps", 0x24: "Home", 
             0x12: "Alt", 0x20: "Space", 0x61: "KP1", 0x62: "KP2", 0x63: "KP3",
             0xBA: ";", 0xBC: ",", 0xBD: "-", 0xBE: ".", 0xBF: "/", 0xDE: "'"}
 # The parts with no finding open on Windows: --chat-parts' default.
-SETTLED = "bceg"
+SETTLED = "bcegh"
 
 
 def vk_name(vk: int) -> str:

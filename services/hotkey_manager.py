@@ -99,6 +99,17 @@ _MOD_FAMILY = {
     "shift_l": "shift", "shift_r": "shift", "shift": "shift",
     "cmd": "super", "cmd_l": "super", "cmd_r": "super",
 }
+_MODS = ("ctrl", "alt", "shift", "super")
+# Keymap keysym of a modifier key -> its family, for the modifiers the
+# Windows hook withholds (a keyset binds them: the Default set's Shift, Ctrl
+# and Alt). suppress_event() keeps a withheld key from on_press, so they never
+# reach pressed_keys; the hotkey match reads them from _win_held instead.
+_KEYSYM_MOD_FAMILY = {
+    "Shift_L": "shift", "Shift_R": "shift",
+    "Control_L": "ctrl", "Control_R": "ctrl",
+    "Alt_L": "alt", "Alt_R": "alt",
+    "Super_L": "super", "Super_R": "super",
+}
 
 
 class HotkeyManager(QObject):
@@ -761,6 +772,22 @@ class HotkeyManager(QObject):
                 return chr(vk + 32)      # 'a'..'z' (lowercase, chord canonical)
         return None
 
+    def _mods_down(self) -> frozenset:
+        """The modifier families held for a hotkey match: those on_press saw
+        go down, and on Windows those the hook is withholding. A withheld
+        key-down never reaches on_press (suppress_event()), so with a keyset
+        that binds Shift, Ctrl or Alt a chord on it matched as the bare key
+        and never fired from a game. The withheld ones are read from
+        _win_held, the hook's own record of each key from its key-down to its
+        key-up (cleared with the listener), on this same hook thread."""
+        down = set(self.pressed_keys)
+        for held in list(self._win_held.values()):
+            if held.withheld:
+                fam = _KEYSYM_MOD_FAMILY.get(held.keysym)
+                if fam:
+                    down.add(fam)
+        return frozenset(m for m in _MODS if m in down)
+
     def on_global_key_press(self, key):
         # Even though we stop the listener, double check capturing rules
         if not self.window_manager.should_capture_input():
@@ -791,8 +818,7 @@ class HotkeyManager(QObject):
             # so without it modifier presses would enter _held_keys and
             # poison the full-set consult.
             if normalized and not fam and self._hotkey_hook is not None:
-                mods = frozenset(m for m in ("ctrl", "alt", "shift", "super")
-                                 if m in self.pressed_keys)
+                mods = self._mods_down()
                 # Ctrl chords surface as control chars ('\x08' for ctrl+h);
                 # map back to the letter so the binding table ('h') matches.
                 # Accepted limitation: shifted symbols (shift+2 = '@') are not
