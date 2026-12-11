@@ -3,7 +3,7 @@ in the focused and a background window, keysets, and the focus moving while
 a key is held. The X11 counterpart of scripts/standin_win32_check.py; the
 case letters mean the same there.
 
-    python scripts/standin_x11_check.py --xvfb [--out FILE] [--only FBKCGU]
+    python scripts/standin_x11_check.py --xvfb [--out FILE] [--only FBKCGUL]
         [--chat-parts abcdefgh] [--order-moves 10] [--fps 60] [--trace]
 
 It starts its own Xvfb (on a free display from :141 up, never :0 or the
@@ -45,7 +45,10 @@ C  the focus moves while Up is held (title-bar clicks, as a player does):
    - order: in --order-moves moves between the two games, the window that
      lost the focus was pressed again after its FocusOut every time, never
      before; no move drained a held key and the app never saw no window
-     with the focus.
+     with the focus. That "drained" line is load-sensitive: with this
+     machine's load average at 11 to 13 it failed in one of two C-only runs
+     (one move drained a held key) and failed once more in a full run at
+     load 11; it has not failed at lower loads.
    The expectations are the Windows check's. Where X11 differs, the case
    fails and the failure is a finding to report, not to fix here.
 G  the app's own keyboard grab (X11 only; while a game window has the focus
@@ -71,13 +74,13 @@ U  chat, with a third stand-in: the Windows check's case U, the same parts
    --chat-parts takes its letters). By default the parts with no finding
    open on X11 (that side's SETTLED); --chat-parts abcdefgh runs every
    part.
-L  stand-ins launched through the app's own launch tab (--only L; not in
-   the default list yet): a stub login server on 127.0.0.1, an empty
-   manifest, an engine folder whose TTREngine starts the stand-in game
-   (scripts/standin_launch.py says how nothing can leave the machine and
-   lists the parts: an account that signs in, a wrong password, a queue,
-   a two-factor code typed into the app's question with real keys, a
-   party of four started with Play and arranged).
+L  stand-ins launched through the app's own launch tab: a stub login
+   server on 127.0.0.1, an empty manifest, an engine folder whose
+   TTREngine starts the stand-in game (scripts/standin_launch.py says how
+   nothing can leave the machine and lists the parts: an account that
+   signs in, a wrong password, a queue, a two-factor code typed into the
+   app's question with real keys, a party of four started with Play and
+   arranged).
 A  stand-ins that serve the game's local API (--only A; not in the default
    list yet; scripts/standin_api.py lists the parts): names, laff and
    beans on the right windows through the app's PID join, the remembered
@@ -1203,7 +1206,7 @@ def main() -> int:
     ap.add_argument("--xvfb", action="store_true",
                     help="run on an Xvfb display of its own (the only mode)")
     ap.add_argument("--out", default=None, help="result file (default: beside the logs)")
-    ap.add_argument("--only", default="FBKCGU", help="the cases to run, by letter")
+    ap.add_argument("--only", default="FBKCGUL", help="the cases to run, by letter")
     ap.add_argument("--chat-parts", default=None, help="case U's parts, by letter")
     ap.add_argument("--fps", type=int, default=60, help="the stand-ins' frame rate")
     ap.add_argument("--order-moves", type=int, default=10,
