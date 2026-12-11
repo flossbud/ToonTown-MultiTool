@@ -43,6 +43,10 @@ The parts, one account each:
   queued     the stub queues the login once: the card shows the place and
              the wait, the worker asks again with its queueToken about 10 s
              later and is let in, and the game runs as above
+  two-factor the stub asks for a code: the ToonGuard card asks the player;
+             cancelled there, the card is idle and nothing is sent; then
+             the code typed with real keys into the card goes out with the
+             stub's token and the game runs
 and through all of it the tripwire never fires.
 """
 from __future__ import annotations
@@ -203,6 +207,8 @@ TRIPWIRE = Tripwire()
 # ── the login stub (the check's process) ───────────────────────────────────
 
 BANNER_WRONG = "That username or password is wrong."
+BANNER_2FA = "Enter the code your authenticator shows."
+BANNER_BAD_CODE = "That code is wrong."
 QUEUE_POSITION, QUEUE_ETA = 3, 20
 
 
@@ -210,12 +216,17 @@ class LoginStub:
     """The login API's stand-in on 127.0.0.1, for made-up accounts only.
     `accounts`: username -> password. `queued`: username -> how many answers
     a login of it waits in the queue ("delayed", with a queueToken) before
-    it is let in; the worker polls with that token."""
+    it is let in; the worker polls with that token. `codes`: username -> the
+    two-factor code it needs ("partial", with a responseToken; the worker
+    answers with appToken and authToken)."""
 
-    def __init__(self, accounts: dict, queued: dict | None = None) -> None:
+    def __init__(self, accounts: dict, queued: dict | None = None,
+                 codes: dict | None = None) -> None:
         self.accounts = dict(accounts)
         self.queued = dict(queued or {})
+        self.codes = dict(codes or {})
         self.tokens: dict = {}                # queueToken -> [username, answers left]
+        self.auth: dict = {}                  # responseToken -> username
         self.requests: list = []
         self.issued: list = []
         self._lock = threading.Lock()
@@ -261,6 +272,13 @@ class LoginStub:
                    "fields": sorted(form), "username": user}
             if path.path != "/api/login":
                 ans = {"success": "false", "banner": "Not found."}
+            elif "appToken" in form or "authToken" in form:
+                who = self.auth.pop(form.get("authToken", ""), None)
+                rec["username"] = who
+                rec["code_matched"] = bool(who) and form.get("appToken") == self.codes.get(who)
+                rec["code"] = [form.get("appToken"), self.codes.get(who)]   # made up: shown
+                ans = self._let_in(who) if rec["code_matched"] else {
+                    "success": "false", "banner": BANNER_BAD_CODE}
             elif "queueToken" in form:
                 entry = self.tokens.get(form["queueToken"])
                 rec["username"] = entry[0] if entry else None
@@ -275,6 +293,10 @@ class LoginStub:
                 rec["password_matched"] = self.accounts.get(user) == form.get("password")
                 if not rec["password_matched"]:
                     ans = {"success": "false", "banner": BANNER_WRONG}
+                elif user in self.codes:
+                    token = secrets.token_hex(12)
+                    self.auth[token] = user
+                    ans = {"success": "partial", "banner": BANNER_2FA, "responseToken": token}
                 elif self.queued.get(user):
                     token = secrets.token_hex(12)
                     self.tokens[token] = [user, self.queued[user]]
@@ -296,13 +318,16 @@ class LoginStub:
 def launch_fixture() -> tuple:
     """The stub and the accounts the app stores, by role: "ok" signs in,
     "wrong" is stored with a password the stub does not know, "queued"
-    waits in the queue once. Made-up names and random passwords."""
+    waits in the queue once, "twofa" needs a code (the stub's codes[user]).
+    Made-up names, random passwords and code."""
     known = {name: secrets.token_hex(8)
-             for name in ("standin-one", "standin-two", "standin-three")}
-    stub = LoginStub(known, queued={"standin-three": 1})
+             for name in ("standin-one", "standin-two", "standin-three", "standin-four")}
+    code = "".join(str(secrets.randbelow(10)) for _ in range(6))
+    stub = LoginStub(known, queued={"standin-three": 1}, codes={"standin-four": code})
     accounts = {"ok": ("standin-one", known["standin-one"]),
                 "wrong": ("standin-two", secrets.token_hex(8)),
-                "queued": ("standin-three", known["standin-three"])}
+                "queued": ("standin-three", known["standin-three"]),
+                "twofa": ("standin-four", known["standin-four"])}
     return stub, accounts
 
 
@@ -452,16 +477,26 @@ def role_launcher(wm, settings):
             return real_log(msg, level)
 
         tab._update_status, tab.log = update, log
+
+        def surface(_game, _account_id):
+            win.show()                  # as the Launchpad's show_for brings its window up
+            win.raise_()
+            win.activateWindow()
+
+        tab.set_dialog_surface_provider(surface)
         st["win"] = win
         return tab
 
     def popup_state():
+        from PySide6.QtWidgets import QApplication
         host = getattr(st["win"], "toon_popup_host", None)
         card = host.current() if host is not None else None
         if card is None:
             return None
+        focus = QApplication.focusWidget()
         return {"title": card.title(), "body": card.body_text(),
-                "keys": [[k.text, k.value] for k in card._specs]}
+                "keys": [[k.text, k.value] for k in card._specs],
+                "focus": (focus.accessibleName() or type(focus).__name__) if focus else None}
 
     def status() -> dict:
         tab = st["tab"]
@@ -476,6 +511,7 @@ def role_launcher(wm, settings):
         return {"tripwire": TRIPWIRE.status(),
                 "launch": {"seam": seam_state(), "refused": st["refused"],
                            "tab": tab is not None,
+                           "host_wid": int(st["win"].winId()) if st["win"] is not None else None,
                            "probe_pending": bool(tab and tab.cred_manager.keyring_probe_pending),
                            "cards": cards, "popup": popup_state(), "events": st["events"]}}
 
@@ -558,9 +594,11 @@ class LaunchCases:
     `engine` the engine folder (write_engine), `accounts` the stored
     (user, password) by role (launch_fixture)."""
 
-    def __init__(self, c, app, stub, engine: str, accounts: dict, log_dir: str) -> None:
+    def __init__(self, c, app, stub, engine: str, accounts: dict, log_dir: str,
+                 kb=None, has_focus=None) -> None:
         self.c, self.app, self.stub, self.engine = c, app, stub, engine
         self.accounts, self.logs = accounts, log_dir
+        self.kb, self.has_focus = kb, has_focus        # real keys, for the code
         self.aids: dict = {}
         self.pids: list = []
 
@@ -646,16 +684,27 @@ class LaunchCases:
             time.sleep(0.3)
         return self.card(aid), ready, pid, seen
 
-    def quit_game(self, label, aid, pid) -> None:
+    def quit_game(self, label, aid, pid, ready) -> None:
+        t0 = now()
         line = self.app.ask(f"QUITGAME {aid}", "DONE QUITGAME")
         end = time.monotonic() + 10
         while time.monotonic() < end and pid and _alive(pid):
-            time.sleep(0.2)
-        time.sleep(1.0)
+            time.sleep(0.1)
+        gone = round(now() - t0)
+        hwnd = str(ready["hwnd"]) if ready else None
+        dropped = None
+        end = time.monotonic() + 15
+        while time.monotonic() < end and hwnd:
+            st = self.app.status()
+            if hwnd not in map(str, st["windows"]):
+                dropped = round(now() - t0)
+                break
+            time.sleep(0.1)
         st = self.app.status()
         self.c.info(f"[L] {label}: after the launcher's kill",
-                    f"{line}; stand-in alive {bool(pid and _alive(pid))}; card "
-                    f"{st['launch']['cards'].get(aid, {}).get('state')}; windows {st['windows']}")
+                    f"{line}; the process gone at {gone} ms; its window left the app's list "
+                    f"{f'at {dropped} ms' if dropped is not None else 'not within 15 s'}; card "
+                    f"{st['launch']['cards'].get(aid, {}).get('state')}")
 
     # ── the parts ────────────────────────────────────────────────────────
     def preflight(self) -> bool:
@@ -717,7 +766,7 @@ class LaunchCases:
              bool(ready) and str(ready["hwnd"]) in map(str, st["windows"]),
              f"windows {st['windows']}; stand-in {ready and ready['hwnd']}; "
              f"{round(t1 - t0)} ms from the launch")
-        self.quit_game("signs in", aid, pid)
+        self.quit_game("signs in", aid, pid, ready)
 
     def judge_engine(self, label, user, ready, pid) -> None:
         c = self.c
@@ -805,7 +854,85 @@ class LaunchCases:
                      for m in seen),
              f"{states}; queue messages {seen}")
         self.judge_engine("queued", user, ready, pid)
-        self.quit_game("queued", aid, pid)
+        self.quit_game("queued", aid, pid, ready)
+
+    def wait_popup(self, title, limit=15.0):
+        end = time.monotonic() + limit
+        while time.monotonic() < end:
+            popup = self.app.status()["launch"]["popup"]
+            if popup and popup["title"] == title:
+                return popup
+            time.sleep(0.2)
+        return self.app.status()["launch"]["popup"]
+
+    def twofa(self) -> None:
+        c, aid, user = self.c, self.aids["twofa"], self.accounts["twofa"][0]
+        title = "Enter your ToonGuard code"
+        # Cancelled at the card: no code goes out, the card is idle again.
+        t0, launched = self.launch(aid)
+        popup = self.wait_popup(title)
+        c.info("[L] two-factor: the question", json.dumps(popup))
+        c.ok("[L] two-factor: the stub asks for a code and the toon look's ToonGuard card asks "
+             "the player, naming the account, with the server's words",
+             launched and bool(popup) and popup["title"] == title and user in popup["body"]
+             and BANNER_2FA in popup["body"], json.dumps(popup))
+        line = self.app.ask("ANSWER ", "DONE ANSWER")          # Cancel's value is ""
+        time.sleep(1.0)
+        states, logs, logins = self.since(t0, aid)
+        card = self.card(aid)
+        c.ok("[L] two-factor, cancelled at the card: the card is idle again (\"2FA "
+             "cancelled\"), no code went to the stub and nothing launched",
+             line.startswith("DONE ANSWER True") and card.get("state") == "idle"
+             and card.get("message") == "2FA cancelled" and len(logins) == 1
+             and logins[0]["answer"] == "partial"
+             and not any("process started" in t for t in logs),
+             f"{states}; card {card}; requests {logins}")
+        if self.kb is None or self.has_focus is None:
+            c.info("[L] two-factor with a code", "skipped: no keyboard on this platform yet")
+            return
+        # The code typed with real keys into the card's field once its caret
+        # shows (the card has the focus while it flies in: keys typed then
+        # are the card's, not the field's), then Return.
+        t0, launched = self.launch(aid)
+        popup = self.wait_popup(title)
+        t_up = now()
+        wid = self.app.status()["launch"]["host_wid"]
+        end = time.monotonic() + 5
+        while time.monotonic() < end:
+            popup = self.app.status()["launch"]["popup"] or popup
+            if self.has_focus(wid) and popup.get("focus") == "ToonGuard code":
+                break
+            time.sleep(0.05)
+        x_focus = self.has_focus(wid)
+        focused = x_focus and popup.get("focus") == "ToonGuard code"
+        c.info("[L] two-factor with a code: the field took the focus",
+               f"{round(now() - t_up)} ms after the card was seen up (polled every 200 ms)")
+        code = self.stub.codes[user]
+        if focused:
+            self.kb.text(code)
+            self.kb.tap("Return")
+        card, ready, pid, _seen = self.until_running(aid, t0)
+        states, logs, logins = self.since(t0, aid)
+        c.info("[L] two-factor with a code: the card's states", f"{states}; log {logs}")
+        c.ok("[L] two-factor with a code: the launch tab's window came up for the question and "
+             "has the keyboard, in the card's code field (the code is typed with real keys)",
+             bool(popup) and popup["title"] == title and focused,
+             f"popup {popup and popup['title']}; window {wid} has the X focus {x_focus}; "
+             f"focus in the window {popup and popup.get('focus')!r} (when typing began)")
+        sent = [r for r in logins if "appToken" in r["fields"]]
+        c.ok("[L] two-factor with a code: the worker sent the typed code with the stub's "
+             "responseToken and was let in",
+             len(logins) == 2 and logins[0]["answer"] == "partial" and len(sent) == 1
+             and sent[0]["username"] == user and sent[0].get("code_matched") is True
+             and sent[0]["answer"] == "true", f"requests {logins}")
+        c.ok("[L] two-factor with a code: the card goes logging in, needs the code, logging "
+             "in, launching, loading, running",
+             states == ["logging_in", "need_2fa", "logging_in", "launching", "loading",
+                        "running"], f"{states}")
+        if not (ready and pid):
+            return
+        self.judge_engine("two-factor", user, ready, pid)
+        self.quit_game("two-factor", aid, pid, ready)
 
     def run(self) -> None:
         if not self.preflight():
@@ -813,6 +940,7 @@ class LaunchCases:
         self.signs_in()
         self.wrong_password()
         self.queued()
+        self.twofa()
         st = self.app.status()
         self.c.ok("[L] nothing left the machine: the tripwire never fired",
                   not st["tripwire"]["fired"], json.dumps(st["tripwire"]["fired"])[:400])
