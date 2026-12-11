@@ -23,10 +23,10 @@ Cases (--only takes the letters):
   B  two stand-ins: the same keys reach the background window
   K  keysets: the background window on "WASD"; a key posted as Ctrl while
      no Ctrl is physically held (space -> the game's jump)
-  V  hidden keysets: a key only a hidden set binds reaches the focused
-     window natively and moves no toon; a key in a hidden set and a visible
-     one follows the visible one; a visible set no toon is on stays
-     withheld; set 0 hidden stays withheld; a hidden set cannot be chosen
+  V  sets no toon is on: a key only a hidden set binds reaches the focused
+     window natively and moves no toon; so does the key of a visible set no
+     toon is on; a key in a free set and in a set a toon is on follows the
+     one in use; set 0 hidden stays withheld; a hidden set cannot be chosen
   M  Ctrl physically held while arrows are posted, released before and after
      the arrow: what each engine threw, and whether the box did what was meant
   C  the focus moves in the middle of a held key: to the other stand-in on
@@ -665,9 +665,10 @@ class Run:
 
     # V: hidden keysets
     def hidden_sets_case(self, a: Standin, b: Standin):
-        """No toon sits on a hidden set, so a key only a hidden set binds is
-        neither withheld nor routed. Set 0 (the game client's own bindings)
-        is routed even when hidden. Stand-in 1 (focused) stays on Default,
+        """Only set 0 and the sets a toon is on are routed: a key only a set
+        no toon is on binds (hidden, or visible and unused) is neither
+        withheld nor routed. Set 0 (the game client's own bindings) is
+        routed even when hidden. Stand-in 1 (focused) stays on Default,
         stand-in 2 goes on Spare; Unused is visible with no toon on it."""
         c, inp, app = self.c, self.inp, self.app
         for name, keys in (("Hidden", HIDDEN_SET), ("Spare", SPARE_SET),
@@ -684,9 +685,10 @@ class Run:
         c.ok("[V] a hidden set cannot be chosen: stand-in 1 stays on its set",
              now_on.get(str(a.hwnd)) == before.get(str(a.hwnd)), f"before {before}, now {now_on}")
         grabbed = set(st["grabbed"])
-        free, kept = {"i", "j", "l", "u"}, {"k", "m", "b", "c", "e", "f", "Up", "g", "t"}
-        c.ok("[V] withheld: not the hidden set's own keys; the visible sets' keys, with or "
-             "without a toon on them; a key in the hidden set and in set 0 (g, t)",
+        free, kept = {"i", "j", "l", "u", "m"}, {"k", "b", "c", "e", "f", "Up", "g", "t"}
+        c.ok("[V] withheld: not the hidden set's own keys, nor m (only Unused binds it, no "
+             "toon on it); the keys of the sets a toon is on; a key in the hidden set and in "
+             "set 0 (g, t)",
              not (free & grabbed) and kept <= grabbed,
              f"freed but withheld {sorted(free & grabbed)}; missing {sorted(kept - grabbed)}; "
              f"withheld {sorted(grabbed)}")
@@ -713,10 +715,11 @@ class Run:
         self.settle(0.6)
         ra = a.records(t0 - 1, t1 + 500)
         da, db = walked(a, t0 - 1, t1 + 500), walked(b, t0 - 1, t1 + 500)
-        c.ok("[V] m (forward of Unused, visible, no toon on it) stays withheld: no toon walks, "
-             "the focused window gets no m",
-             da < 0.5 and db < 0.5 and not key_msgs(ra, ord("M"), "injected"),
-             f"walked {da} / {db}; focused messages {sources(ra)}")
+        c.ok("[V] m (forward of Unused, visible, no toon on it) is free: it reaches the "
+             "focused window natively and no toon walks",
+             da < 0.5 and db < 0.5 and count(ra, "down", "m") >= 1
+             and bool(key_msgs(ra, ord("M"), "injected")),
+             f"walked {da} / {db}; focused engine {buttons(ra)}, messages {sources(ra)}")
         app.ask("HIDE Default 1", "DONE HIDE")
         self.settle(0.6)
         st = app.status()

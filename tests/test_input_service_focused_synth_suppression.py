@@ -63,9 +63,9 @@ def _make_svc(monkeypatch, grabber, active="100", ids=("100", "200")):
     monkeypatch.setattr("utils.logical_actions.supports", lambda game, action: True)
 
     km = MagicMock()
-    km.get_action_in_set.side_effect = lambda game, set_idx, key: _ACTION_FOR_KEY.get(key)
+    km.get_action_in_set.side_effect = lambda game, set_idx, key, in_use=frozenset(): _ACTION_FOR_KEY.get(key)
     km.get_key_for_action.side_effect = lambda game, set_idx, action: _OUTBOUND_FOR_ACTION.get(action)
-    km.get_keys_for_game.side_effect = lambda game: frozenset(_ACTION_FOR_KEY)
+    km.get_keys_for_game.side_effect = lambda game, in_use=frozenset(): frozenset(_ACTION_FOR_KEY)
 
     svc = InputService(
         window_manager=_WM(active=active, ids=ids),

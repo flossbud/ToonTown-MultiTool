@@ -178,7 +178,7 @@ def test_router_notes_blocked_bg_movement(monkeypatch):
     c = _Clock()
     s = _svc({"w2": Capability.BLOCKED_UIPI}, c)
     km = MagicMock()
-    km.get_action_in_set.side_effect = lambda game, idx, key: "forward" if key == "w" else None
+    km.get_action_in_set.side_effect = lambda game, idx, key, in_use=frozenset(): "forward" if key == "w" else None
     km.get_key_for_action.return_value = "w"
     s.keymap_manager = km
     s._resolve_keysym = lambda k: k
@@ -201,7 +201,7 @@ def test_router_foreground_target_not_recorded(monkeypatch):
     c = _Clock()
     s = _svc({"w1": Capability.BLOCKED_UIPI}, c, active="w1")
     km = MagicMock()
-    km.get_action_in_set.side_effect = lambda game, idx, key: "forward" if key == "w" else None
+    km.get_action_in_set.side_effect = lambda game, idx, key, in_use=frozenset(): "forward" if key == "w" else None
     km.get_key_for_action.return_value = "w"
     s.keymap_manager = km
     s._resolve_keysym = lambda k: k

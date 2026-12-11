@@ -22,7 +22,7 @@ class _FakeKeymap:
     def __init__(self, sets):
         self._sets = sets
 
-    def get_action_in_set(self, game, set_idx, key):
+    def get_action_in_set(self, game, set_idx, key, in_use=frozenset()):
         for a in logical_actions.actions_for(game):
             if self._sets[game][set_idx].get(a) == key:
                 return a
@@ -31,7 +31,7 @@ class _FakeKeymap:
     def get_key_for_action(self, game, set_idx, action):
         return self._sets[game][set_idx].get(action)
 
-    def get_keys_for_game(self, game):
+    def get_keys_for_game(self, game, in_use=frozenset()):
         return frozenset(k for s in self._sets[game] for k in s.values())
 
 

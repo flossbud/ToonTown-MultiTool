@@ -282,14 +282,15 @@ def test_focus_ttr_installs_grabs_and_sets_flag(monkeypatch, tmp_path):
 
 
 def test_focus_ttr_install_passes_keymap_union_as_route_keys(monkeypatch, tmp_path):
-    """The TTR install must hand the grabber EVERY key bound in any of the
-    game's sets (not just the 8 preset movement keys), so a rebound
+    """The TTR install must hand the grabber EVERY key bound in the sets
+    toons are on (not just the 8 preset movement keys), so a rebound
     non-movement key (jump=Alt_R) is suppressed from the focused window on
-    Windows instead of leaking its native meaning (alt = book)."""
+    Windows instead of leaking its native meaning (alt = book). Here the
+    second toon is on the set that rebinds them."""
     svc, km = _make_service(
         monkeypatch, tmp_path, active_wid="ttr-1",
-        windows=["ttr-1"], games={"ttr-1": "ttr"},
-        assignments=[0], settings={STRICT_TTR_SEPARATION: True},
+        windows=["ttr-1", "ttr-2"], games={"ttr-1": "ttr", "ttr-2": "ttr"},
+        assignments=[0, 1], settings={STRICT_TTR_SEPARATION: True},
     )
     km.add_set("ttr")
     km.update_set_key("ttr", 1, "jump", "Alt_R")
@@ -301,7 +302,7 @@ def test_focus_ttr_install_passes_keymap_union_as_route_keys(monkeypatch, tmp_pa
     assert route_keys is not None
     assert "Alt_R" in route_keys
     assert "Shift_R" in route_keys
-    assert route_keys == km.get_keys_for_game("ttr")
+    assert route_keys == km.get_keys_for_game("ttr", svc._sets_in_use("ttr"))
     assert svc._strict_ttr_active() is True
 
 
