@@ -509,6 +509,7 @@ class LocalApi:
 
     def __init__(self, name: str, laff: tuple, beans: int, log, mode: str = "ok") -> None:
         import hashlib
+        import socket
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         self.name, self.laff, self.beans, self.log = name, laff, beans, log
         self.lock = threading.Lock()
@@ -547,9 +548,22 @@ class LocalApi:
             def log_message(self, *_a):
                 pass
 
+        class Server(ThreadingHTTPServer):
+            # The first FREE port, as the game takes it. HTTPServer binds
+            # with SO_REUSEADDR, which on Windows lets a second process
+            # listen on a port another one holds (both binds succeed, one of
+            # them answers, the port's owner PID names the other): so no
+            # reuse, and an exclusive bind on Windows.
+            allow_reuse_address = False
+
+            def server_bind(self):
+                if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                    self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                super().server_bind()
+
         for port in API_PORTS:
             try:
-                self.server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+                self.server = Server(("127.0.0.1", port), Handler)
             except OSError:
                 continue
             self.port = port
