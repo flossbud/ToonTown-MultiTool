@@ -93,6 +93,12 @@ N  game windows come and go (--only N; scripts/standin_windows.py): the
    and closed in nine scripts (--n-scripts), and each step is judged for
    layout, identity, routing, strips and names; a table, worst first, at
    the end and in case-n-table.jsonl beside the result.
+Q  the app starts, quits and restarts while games are open (--only Q;
+   scripts/standin_restart.py): after the role app's own checks it is
+   stopped and the real app (main.py, through scripts/standin_app_main.py:
+   the tripwire first, web panels off) is started, quit by each polite way
+   and started again, in the scripts of --q-scripts; a table in
+   case-q-table.jsonl. Run it in a network namespace with loopback only.
 Every run ends by checking that the app role's tripwire (any connect or
 lookup that is not loopback is refused) is in place and never fired; in
 every run the app role's render cache downloads through the check's stub.
@@ -1225,6 +1231,7 @@ def main() -> int:
     ap.add_argument("--chat-click", default="0",
                     help="the app's TTMT_CHAT_CLICK (the click as chat evidence): 0 (off, the "
                          "default), 1 (every feature) or a comma list")
+    ap.add_argument("--q-scripts", default="12356", help="case Q's scripts")
     ap.add_argument("--n-scripts", default="123456789", help="case N's scripts, by number")
     ap.add_argument("--whisper-rows", default=None, help="case W's matrix rows (e.g. 0-9)")
     ap.add_argument("--fps", type=int, default=60, help="the stand-ins' frame rate")
@@ -1434,6 +1441,32 @@ def main() -> int:
         c.ok("nothing left the machine: the app role's tripwire is in place and never fired",
              bool(st["tripwire"]["in_place"]) and not st["tripwire"]["fired"],
              json.dumps(st["tripwire"])[:400])
+        if "Q" in args.only:
+            c.log("== Q: the app starts, quits and restarts while games are open "
+                  "(scripts/standin_restart.py)")
+            from standin_restart import RestartCases
+            from standin_windows import FrameWatch, XWin
+            app.stop()                         # the real app takes over: one app at a time
+            app = None
+            for sd in sds:
+                sd.stop()
+            sds.clear()
+            run.sds = sds
+            try:                               # /proc/self/net: this process's namespace
+                with open("/proc/self/net/dev") as f:
+                    nets = [ln.split(":")[0].strip() for ln in f.read().splitlines()[2:]]
+            except OSError:
+                nets = []
+            c.info("Q the check's network interfaces", f"{nets} (loopback only when its "
+                   "runner started it in a network namespace)")
+            q_cases = RestartCases(
+                c, x, XWin(x), FrameWatch(display), lambda n, extra, origin: Standin(
+                    n, logs, args.fps, "p3tinydisplay", env=env, origin=origin, args=extra),
+                logs, work, env, "x11")
+            try:
+                q_cases.run(args.q_scripts)
+            finally:
+                q_cases.stop_all()
         if run.timing:
             c.log("== timing (ms; app = the XTEST key to the app's XSendEvent, engine = that "
                   "to the frame that moves or stops the box)")

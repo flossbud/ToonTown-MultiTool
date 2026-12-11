@@ -49,6 +49,33 @@ SAME_SCAN_MS = 2300
 
 # ── the app role's side ────────────────────────────────────────────────────
 
+def arrange_strips_state(arranger, strips) -> dict:
+    """The arranger's view of every window and each float strip's state, as
+    the checks report them (case N's app role, case Q's real app)."""
+    out: dict = {}
+    core = arranger.core() if arranger is not None else None
+    if core is not None:
+        wins = {}
+        for wid, info in list(core.wins.items()):
+            wins[wid] = {"floating": info.floating, "home": info.home,
+                         "target": info.target, "expected": info.expected,
+                         "pending": info.pending is not None, "refused": info.refused,
+                         "fs": info.fullscreen_skipped, "hidden": info.hidden}
+        out["arrange"] = {"enabled": core.enabled, "passes": core.passes,
+                          "order": list(core.order), "wins": wins, "main": core.main,
+                          "screens": [[s.id, list(s.area), s.primary]
+                                      for s in list(core.screens)]}
+    if strips is not None:
+        out["strips"] = {}
+        for wid, s in strips.follower.surfaces().items():
+            g = s.frameGeometry()
+            out["strips"][str(wid)] = {"shown": s.isVisible(), "presented": s.is_presented(),
+                                       "geom": [g.x(), g.y(), g.width(), g.height()],
+                                       "game": s.game_window(), "xid": int(s.winId()),
+                                       "seat": strips.seat_of(str(wid))}
+    return out
+
+
 def role_windows(svc, wm, session, settings, keymaps):
     """(status, command) for the app role: NSETUP starts the arranger as the
     launchpad does (create_arranger) and the float strips (StripController);
@@ -78,28 +105,7 @@ def role_windows(svc, wm, session, settings, keymaps):
         return f"available={a.available()} enabled={a.enabled()} launch_order={wm.launch_order()}"
 
     def status() -> dict:
-        out: dict = {}
-        a = st["arranger"]
-        core = a.core() if a is not None else None
-        if core is not None:
-            wins = {}
-            for wid, info in list(core.wins.items()):
-                wins[wid] = {"floating": info.floating, "home": info.home,
-                             "target": info.target, "expected": info.expected,
-                             "pending": info.pending is not None, "refused": info.refused,
-                             "fs": info.fullscreen_skipped, "hidden": info.hidden}
-            out["arrange"] = {"enabled": core.enabled, "passes": core.passes,
-                              "order": list(core.order), "wins": wins, "main": core.main,
-                              "screens": [[s.id, list(s.area), s.primary]
-                                          for s in list(core.screens)]}
-        strips = st["strips"]
-        if strips is not None:
-            out["strips"] = {}
-            for wid, s in strips.follower.surfaces().items():
-                g = s.frameGeometry()
-                out["strips"][str(wid)] = {"shown": s.isVisible(), "presented": s.is_presented(),
-                                           "geom": [g.x(), g.y(), g.width(), g.height()],
-                                           "game": s.game_window(), "xid": int(s.winId())}
+        out = arrange_strips_state(st["arranger"], st["strips"])
         try:
             out["holds"] = [[h.key, [list(p) for p in (h.sends or ())], h.focus]
                             for h in list(svc.holds.entries())]
@@ -498,6 +504,9 @@ class WinDisplay:
     # -- the hand (as XInput) --------------------------------------------
     def has_focus(self, wid) -> bool:
         return int(self.u.GetForegroundWindow() or 0) == int(wid)
+
+    def focus_window(self) -> int:
+        return int(self.u.GetForegroundWindow() or 0)
 
     def title_point(self, wid) -> tuple:
         o = self.outer(wid)

@@ -75,6 +75,11 @@ Cases (--only takes the letters):
      closed in the scripts of --n-scripts (S: a game thread busy while its
      move is pending), each step judged for layout, identity, routing and
      strips (names: X11 only for now); a table at the end
+  Q  the app starts, quits and restarts while games are open (--only Q;
+     scripts/standin_restart.py): the role app is stopped and the real
+     app (main.py through scripts/standin_app_main.py: the tripwire first,
+     web panels off) is started, quit and started again with stand-ins
+     open, in the scripts of --q-scripts; a table in case-q-table.jsonl
 A failing case is a finding: the result file has the log lines for it.
 
 Notes:
@@ -1536,6 +1541,7 @@ def main() -> int:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", default=None, help="result file (default: beside the logs)")
     ap.add_argument("--only", default="FBKVMCTUASHR", help="the cases to run, by letter")
+    ap.add_argument("--q-scripts", default="12356", help="case Q's scripts")
     ap.add_argument("--n-scripts", default="123456789S", help="case N's scripts (S: a busy "
                     "game thread, Windows only)")
     ap.add_argument("--fps", type=int, default=60, help="the stand-ins' frame rate")
@@ -1695,6 +1701,26 @@ def main() -> int:
                 n_cases.run(args.n_scripts)
             finally:
                 n_cases.stop_all()
+        if "Q" in args.only:
+            c.log("== Q: the app starts, quits and restarts while games are open "
+                  "(scripts/standin_restart.py)")
+            from standin_restart import RestartCases
+            from standin_windows import WinDisplay
+            app.stop()                         # the real app takes over: one app at a time
+            app = None
+            for sd in sds:
+                sd.stop()
+            sds.clear()
+            run.sds = sds
+            disp = WinDisplay(inp)
+            q_cases = RestartCases(
+                c, disp, disp, disp, lambda n, extra, origin: Standin(
+                    n, logs, args.fps, args.display, origin=origin, args=extra),
+                logs, logs, dict(os.environ), "win32")
+            try:
+                q_cases.run(args.q_scripts)
+            finally:
+                q_cases.stop_all()
         if run.timing:
             c.log("== timing (ms; app = SendInput to the app's PostMessage, queue = PostMessage "
                   "to the engine taking it off its queue, frame = that to the frame that moves "
