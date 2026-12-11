@@ -64,6 +64,8 @@ clock for every process on the machine), and "f", the engine's frame number.
              "x", "y", "cx", "cy", "flags" for WM_WINDOWPOSCHANGING /
              WM_WINDOWPOSCHANGED: the window rectangle asked for or taken
              (outer, desktop pixels) and the SWP_ flags
+  launch-env started as a launcher starts the game: TTR_GAMESERVER and
+             TTR_PLAYCOOKIE as it got them, and its working folder ("cwd")
   opening    the engine is about to open its window; "opened" once it is
              open, "built" once the scene is ready (before "ready", and
              before the first frame: until then it reads no messages)
@@ -468,6 +470,10 @@ class Standin:
             prc.append(f"x-wm-class {TITLE}")
         loadPrcFileData("standin", "\n".join(prc) + "\n")
         from direct.showbase.ShowBase import ShowBase
+        launch = {k: os.environ[k] for k in ("TTR_GAMESERVER", "TTR_PLAYCOOKIE")
+                  if k in os.environ}
+        if launch:          # started by a launcher, as the game is
+            self.log("launch-env", cwd=os.getcwd(), **launch)
         self.log("opening")
         self.base = base = ShowBase()
         self.log("opened")
