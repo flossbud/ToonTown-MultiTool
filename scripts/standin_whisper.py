@@ -48,9 +48,11 @@ Parts (--whisper-parts takes the letters):
      --whisper-rows takes a slice (e.g. 0-9)
   f  one family in full: the client's own WASD, focused_only, chat by
      typing off, Click Sync on, nine replies typed fast and slowly, on the
-     three WASD-client layouts (54 cells)
-  s  sequences, each in four settings (the fourth: wasd0+bgarrows,
-     focused_only, Click Sync on): Escape, nothing typed then a
+     three WASD-client layouts (54 cells), arrows+bgwasd0 first (f0..):
+     there the reply's w a s d and space go to the others as play and the
+     focused toon, whose set binds none of them, loses them
+  s  sequences, each in five settings (the last two: wasd0+bgarrows and
+     arrows+bgwasd0, focused_only, Click Sync on): Escape, nothing typed then a
      walk, half a reply then a click elsewhere, a whisper on a background
      toon's window, two whispers in a row, a whisper never clicked, a
      whisper clicked while a keyboard-opened line is open, a walk at once
@@ -599,7 +601,10 @@ class WhisperCases(ChatCases):
 
     # ── f: the client's own WASD, one family in full ─────────────────────
     def part_f(self):
-        for li, layout in enumerate(("wasd0", "wasd0+bgarrows", "arrows+bgwasd0")):
+        # The focused toon on the arrows with the others on the client's own
+        # WASD first: there the reply's bound letters never reach the
+        # focused game, and the Enter after them can leave a capture behind.
+        for li, layout in enumerate(("arrows+bgwasd0", "wasd0+bgarrows", "wasd0")):
             for speed in ("fast", "slow"):
                 for ri, seq in enumerate(FAMILY):
                     row = {"id": f"f{li}{speed[0]}{ri}", "layout": layout,
@@ -628,7 +633,8 @@ class WhisperCases(ChatCases):
     # ── s: sequences ─────────────────────────────────────────────────────
     def part_s(self):
         settings = (("arrows+bgwasd", "focused_only", 0, 0), ("wasd", "all_toons", 0, 0),
-                    ("arrows", "per_toon", 1, 0), ("wasd0+bgarrows", "focused_only", 0, 1))
+                    ("arrows", "per_toon", 1, 0), ("wasd0+bgarrows", "focused_only", 0, 1),
+                    ("arrows+bgwasd0", "focused_only", 0, 1))
         for i, (layout, mode, typing, sync) in enumerate(settings):
             base = {"layout": layout, "mode": mode, "sync": sync, "typing": typing,
                     "speed": "normal", "delay": 0.08}
@@ -805,9 +811,13 @@ class WhisperCases(ChatCases):
             except Exception as e:  # noqa: BLE001
                 c.ok(f"[W{p}] the part ran to its end", False, f"{type(e).__name__}: {e}")
             c.info(f"[W{p}] took", f"{round(time.monotonic() - t0)} s")
-        self.setup("arrows", "focused_only", 0, 0)
-        self.clean()
-        self.write_table()
+        try:
+            self.setup("arrows", "focused_only", 0, 0)
+            self.clean()
+        except Exception as e:  # noqa: BLE001
+            c.ok("[W] the windows were left clean", False, f"{type(e).__name__}: {e}")
+        finally:
+            self.write_table()      # what ran, whatever broke after it
 
     def write_table(self):
         c = self.c
