@@ -246,7 +246,8 @@ def test_no_withheld_key_is_eaten(monkeypatch, tmp_path, setup, active):
     for key in withheld:
         expected = set()
         for win, set_idx in zip(rig.windows, rig.assignments):
-            action = rig.km.get_action_in_set("ttr", set_idx, key)
+            action = rig.km.get_action_in_set("ttr", set_idx, key,
+                                              rig.svc._sets_in_use("ttr"))
             if action is not None:
                 expected.add(("keydown", win,
                               rig.km.get_key_for_action("ttr", 0, action)))

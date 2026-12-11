@@ -27,7 +27,7 @@ class _FakeKeymap:
     def get_default(self, game):
         return dict(self._sets[game][0])
 
-    def get_action_in_set(self, game, set_idx, key):
+    def get_action_in_set(self, game, set_idx, key, in_use=frozenset()):
         s = self._sets[game][set_idx]
         for a in logical_actions.actions_for(game):
             if s.get(a) == key:
@@ -40,7 +40,7 @@ class _FakeKeymap:
     def get_all_keys(self):
         return frozenset({"w", "a", "s", "d", "Up", "Down", "Left", "Right", "space"})
 
-    def get_keys_for_game(self, game):
+    def get_keys_for_game(self, game, in_use=frozenset()):
         # Game-agnostic stub: foreground-scoped classifier asks per-game.
         return self.get_all_keys()
 

@@ -229,7 +229,8 @@ def hooked(stage, request):
     grabber._should_consume = stage.input._should_consume_grabbed_key
     grabber._on_grabs_changed = stage.input._on_grabs_changed
     stage.input._key_grabber = grabber
-    stage.movement = sorted(stage.keymaps.get_keys_for_game("ttr"))
+    stage.movement = sorted(stage.keymaps.get_keys_for_game(
+        "ttr", stage.input._sets_in_use("ttr")))
     assert stage.movement
     return stage
 

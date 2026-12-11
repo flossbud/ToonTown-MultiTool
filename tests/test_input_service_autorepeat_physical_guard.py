@@ -84,11 +84,11 @@ def test_helper_true_only_on_positive_down():
 class _FakeKeymap:
     _set = {"forward": "w", "reverse": "s", "left": "a", "right": "d"}
     def get_default(self, game): return dict(self._set)
-    def get_action_in_set(self, game, set_idx, key):
+    def get_action_in_set(self, game, set_idx, key, in_use=frozenset()):
         return next((a for a, k in self._set.items() if k == key), None)
     def get_key_for_action(self, game, set_idx, action): return self._set.get(action)
     def get_all_keys(self): return frozenset({"w", "a", "s", "d"})
-    def get_keys_for_game(self, game): return self.get_all_keys()
+    def get_keys_for_game(self, game, in_use=frozenset()): return self.get_all_keys()
 
 
 class _FakeWM:

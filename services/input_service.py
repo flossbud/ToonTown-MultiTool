@@ -223,6 +223,10 @@ class InputService(QObject):
         # it) and its window, focused, gets its keys natively: no grabs.
         # None: no toon is on passthru.
         self.get_passthru = None
+        # The sets toons are on, by game: {game: positions} (ToonSession
+        # wires it after construction, published with the assignments). None:
+        # worked out here from the enabled slots (see _sets_in_use).
+        self.get_sets_in_use = None
 
         self.holds = HeldKeyRegistry()
         # Focus moves (window that lost the focus, window that gained it),
@@ -693,7 +697,8 @@ class InputService(QObject):
             route_keys = None
             if self.keymap_manager is not None:
                 try:
-                    route_keys = self.keymap_manager.get_keys_for_game(game)
+                    route_keys = self.keymap_manager.get_keys_for_game(
+                        game, self._sets_in_use(game))
                 except Exception:
                     route_keys = None
             return _Routing(("install", canonical, passthrough, True, route_keys),
@@ -1266,7 +1271,41 @@ class InputService(QObject):
         game = self._foreground_game()
         if game is None:
             return frozenset()
-        return self.keymap_manager.get_keys_for_game(game)
+        return self.keymap_manager.get_keys_for_game(game, self._sets_in_use(game))
+
+    def _sets_in_use(self, game: str) -> frozenset:
+        """The positions of `game`'s sets that a toon is on: set 0, and the
+        set of every enabled toon (in a listed game window, not on
+        passthru) of that game. The keys of any other set are free: not
+        withheld from the focused window and not routed, so they go to the
+        focused game like normal typing (KeymapManager.get_keys_for_game).
+        The withheld keys, the classifier and the translation all read this,
+        so a key is routed exactly when it is withheld.
+
+        The session publishes it with the assignments it is worked out from
+        (get_sets_in_use), and asks for the grabs to be decided again
+        whenever it changes. Without a session it is worked out here from
+        the enabled slots, their sets and their windows' games."""
+        get = self.get_sets_in_use
+        if get is not None:
+            try:
+                return frozenset(get().get(game, ())) | {0}
+            except Exception:  # noqa: BLE001
+                return frozenset({0})
+        in_use = {0}
+        try:
+            enabled = self.get_enabled_toons()
+            assignments = self._get_assignments(enabled)
+            window_ids = self.window_manager.get_window_ids()
+            from utils.game_registry import GameRegistry
+            registry = GameRegistry.instance()
+            for i, on in enumerate(enabled):
+                if on and i < len(window_ids) and i < len(assignments) \
+                        and registry.get_game_for_window(str(window_ids[i])) == game:
+                    in_use.add(assignments[i])
+        except Exception:  # noqa: BLE001
+            pass
+        return frozenset(in_use)
 
     def _get_assignments(self, enabled) -> list:
         """Return per-toon set indices."""
@@ -1742,9 +1781,10 @@ class InputService(QObject):
         (utils/cc_isolation.py), for other actions CC's default binding."""
         from utils import logical_actions, cc_isolation
         km = self.keymap_manager
-        toon_action = km.get_action_in_set(toon_game, set_idx, key)
+        in_use = self._sets_in_use(toon_game)
+        toon_action = km.get_action_in_set(toon_game, set_idx, key, in_use)
         if toon_action is None and set_idx != 0:
-            default_action = km.get_action_in_set(toon_game, 0, key)
+            default_action = km.get_action_in_set(toon_game, 0, key, in_use)
             if default_action is not None and default_action not in _MOVEMENT_ACTIONS \
                     and not km.get_key_for_action(toon_game, set_idx, default_action):
                 toon_action = default_action
@@ -1940,7 +1980,8 @@ class InputService(QObject):
 
             if self.keymap_manager and toon_game is not None:
                 is_toon_movement_key = (
-                    self.keymap_manager.get_action_in_set(toon_game, set_idx, key) is not None
+                    self.keymap_manager.get_action_in_set(
+                        toon_game, set_idx, key, self._sets_in_use(toon_game)) is not None
                 )
                 # Movement-class keys ride the keydown path in _send_logical_action_km,
                 # which produces native typed input in Panda3D chat anyway.

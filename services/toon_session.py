@@ -343,6 +343,10 @@ class ToonSession(QObject):
         self._slot_rapid_fire = [False] * MAX_TOONS
         self._slot_instant_action = [False] * MAX_TOONS
         self._slot_passthru = [False] * MAX_TOONS
+        # {game: frozenset of set positions past 0} an enabled toon is on:
+        # with set 0, which is always routed (the reader adds it), what
+        # InputService routes; the keys of every other set are free.
+        self._slot_in_use: dict = {}
 
         self._key_event_queue: queue.Queue = queue.Queue(maxsize=200)
 
@@ -392,6 +396,7 @@ class ToonSession(QObject):
         # without it (the classic window's) never taps.
         self._input_service.get_instant_action = self._get_instant_action
         self._input_service.get_passthru = self._get_passthru
+        self._input_service.get_sets_in_use = self._get_sets_in_use
         input_log = getattr(self._input_service, "input_log", None)
         if input_log is not None:
             input_log.connect(self._on_input_log)
@@ -804,6 +809,9 @@ class ToonSession(QObject):
     def _get_passthru(self):
         return self._slot_passthru
 
+    def _get_sets_in_use(self):
+        return self._slot_in_use
+
     def _get_chat_handling_mode(self) -> str:
         from utils.settings_keys import (
             CHAT_HANDLING_MODE, CHAT_HANDLING_MODE_DEFAULT,
@@ -937,6 +945,7 @@ class ToonSession(QObject):
         instant = [False] * MAX_TOONS
         passthru = [False] * MAX_TOONS
         instant_on = self.instant_action_available()
+        in_use: dict = {}
         for wid in self._order:
             toon = self._toons[wid]
             slot = toon.slot
@@ -947,16 +956,22 @@ class ToonSession(QObject):
             passthru[slot] = toon.passthru
             chat[slot] = not toon.passthru         # the per_toon mode's raw flag
             assignments[slot] = self._keysets.index(toon.game, toon.keyset_id)
+            if enabled[slot] and assignments[slot] != 0:
+                in_use.setdefault(toon.game, set()).add(assignments[slot])
             modes[slot] = self._keysets.name(toon.game, toon.keyset_id)
             keep_alive[slot] = toon.keep_alive
             rapid_fire[slot] = toon.rapid_fire and toon.keep_alive
             instant[slot] = instant_on and toon.instant_action and toon.game == GAME_TTR
+        in_use = {game: frozenset(sets) for game, sets in in_use.items()}
         # What the router reads of the toons to decide the focused window's
-        # grabs (InputService._routing_decision): passthru, and the keyset of
-        # the toon in each slot.
-        routing_inputs = (tuple(passthru), tuple(assignments))
+        # grabs (InputService._routing_decision): passthru, the keyset of the
+        # toon in each slot, and the sets any toon is on (the keys of a set
+        # no toon is on are not withheld: _sets_in_use).
+        routing_inputs = (tuple(passthru), tuple(assignments), in_use)
         routing_changed = routing_inputs != (tuple(self._slot_passthru),
-                                             tuple(self._slot_assignments))
+                                             tuple(self._slot_assignments),
+                                             self._slot_in_use)
+        self._slot_in_use = in_use
         self._slot_enabled = enabled
         self._slot_chat = chat
         self._slot_assignments = assignments

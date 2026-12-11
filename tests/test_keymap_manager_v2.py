@@ -68,15 +68,15 @@ class TestReadAPI:
 
     def test_get_action_in_set_ttr(self, tmp_path):
         mgr, _ = _make_manager_with_file(tmp_path)
-        assert mgr.get_action_in_set("ttr", 0, "Up") == "forward"
-        assert mgr.get_action_in_set("ttr", 0, "w") is None
-        assert mgr.get_action_in_set("ttr", 0, "space") == "jump"
-        assert mgr.get_action_in_set("ttr", 0, "nonexistent") is None
+        assert mgr.get_action_in_set("ttr", 0, "Up", frozenset()) == "forward"
+        assert mgr.get_action_in_set("ttr", 0, "w", frozenset()) is None
+        assert mgr.get_action_in_set("ttr", 0, "space", frozenset()) == "jump"
+        assert mgr.get_action_in_set("ttr", 0, "nonexistent", frozenset()) is None
 
     def test_get_action_in_set_cc(self, tmp_path):
         mgr, _ = _make_manager_with_file(tmp_path)
-        assert mgr.get_action_in_set("cc", 0, "Shift_L") == "sprint"
-        assert mgr.get_action_in_set("cc", 0, "Escape") == "book"
+        assert mgr.get_action_in_set("cc", 0, "Shift_L", frozenset()) == "sprint"
+        assert mgr.get_action_in_set("cc", 0, "Escape", frozenset()) == "book"
 
     def test_get_key_for_action(self, tmp_path):
         mgr, _ = _make_manager_with_file(tmp_path)
@@ -414,42 +414,53 @@ class TestClientModifierTwin:
 
     def test_other_side_resolves_in_the_default_set_only(self, tmp_path, monkeypatch):
         km = self._km(tmp_path, monkeypatch)
-        assert km.get_action_in_set("ttr", 0, "Control_R") == "jump"
-        assert km.get_action_in_set("ttr", 1, "Control_R") is None
+        assert km.get_action_in_set("ttr", 0, "Control_R", frozenset({1})) == "jump"
+        assert km.get_action_in_set("ttr", 1, "Control_R", frozenset({1})) is None
 
     def test_other_side_counts_as_a_bound_key(self, tmp_path, monkeypatch):
         km = self._km(tmp_path, monkeypatch)
-        assert "Control_R" in km.get_keys_for_game("ttr")
+        assert "Control_R" in km.get_keys_for_game("ttr", frozenset())
 
     def test_explicit_binding_disables_the_alias(self, tmp_path, monkeypatch):
+        """A toon is on set 1, which binds Control_R in its own right."""
         km = self._km(tmp_path, monkeypatch)
         km.update_set_key("ttr", 1, "jump", "Control_R")
-        assert km.get_action_in_set("ttr", 0, "Control_R") is None
-        assert km.get_action_in_set("ttr", 1, "Control_R") == "jump"
+        on_1 = frozenset({1})
+        assert km.get_action_in_set("ttr", 0, "Control_R", on_1) is None
+        assert km.get_action_in_set("ttr", 1, "Control_R", on_1) == "jump"
+        assert "Control_R" in km.get_keys_for_game("ttr", on_1)
+
+    def test_a_free_sets_binding_does_not_disable_the_alias(self, tmp_path, monkeypatch):
+        """No toon is on set 1, so its Control_R is not withheld: it would
+        reach the focused client, which takes Control_R as its 'control'. The
+        alias stands, and the key is withheld and routed as the Default
+        set's."""
+        km = self._km(tmp_path, monkeypatch)
+        km.update_set_key("ttr", 1, "jump", "Control_R")
+        assert km.get_action_in_set("ttr", 0, "Control_R", frozenset()) == "jump"
+        assert "Control_R" in km.get_keys_for_game("ttr", frozenset())
 
     def test_a_hidden_sets_binding_does_not_disable_the_alias(self, tmp_path, monkeypatch):
-        """A key only a hidden set binds is not withheld, so it would reach
-        the focused client, which takes Control_R as its 'control': the alias
-        stands, and the key is withheld and routed as the Default set's."""
+        """The same for a hidden set, as no toon can be on one."""
         km = self._km(tmp_path, monkeypatch)
         km.update_set_key("ttr", 1, "jump", "Control_R")
         assert km.set_hidden("ttr", km.id_at("ttr", 1), True)
-        assert km.get_action_in_set("ttr", 0, "Control_R") == "jump"
-        assert "Control_R" in km.get_keys_for_game("ttr")
+        assert km.get_action_in_set("ttr", 0, "Control_R", frozenset()) == "jump"
+        assert "Control_R" in km.get_keys_for_game("ttr", frozenset())
 
     def test_a_hidden_default_set_keeps_its_alias(self, tmp_path, monkeypatch):
         km = self._km(tmp_path, monkeypatch)
         assert km.set_hidden("ttr", km.id_at("ttr", 0), True)
-        assert "Control_R" in km.get_keys_for_game("ttr")
-        assert km.get_action_in_set("ttr", 0, "Control_R") == "jump"
+        assert "Control_R" in km.get_keys_for_game("ttr", frozenset({1}))
+        assert km.get_action_in_set("ttr", 0, "Control_R", frozenset({1})) == "jump"
 
     def test_no_alias_when_the_default_set_does_not_use_that_modifier(self, tmp_path, monkeypatch):
         km = self._km(tmp_path, monkeypatch)
         km.update_set_key("ttr", 0, "jump", "space")
-        assert km.get_action_in_set("ttr", 0, "Control_R") is None
-        assert "Control_R" not in km.get_keys_for_game("ttr")
+        assert km.get_action_in_set("ttr", 0, "Control_R", frozenset({1})) is None
+        assert "Control_R" not in km.get_keys_for_game("ttr", frozenset({1}))
 
     def test_corporate_clash_is_not_aliased(self, tmp_path, monkeypatch):
         km = self._km(tmp_path, monkeypatch)
         km.update_set_key("cc", 0, "jump", "Control_L")
-        assert km.get_action_in_set("cc", 0, "Control_R") is None
+        assert km.get_action_in_set("cc", 0, "Control_R", frozenset()) is None

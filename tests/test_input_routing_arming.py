@@ -156,13 +156,14 @@ def _build_rig(platform, monkeypatch, tmp_path, grabber):
     wm._detection_enabled = True
     q: queue.Queue = queue.Queue()
     n = lambda: max(1, len(wm.get_window_ids()))      # noqa: E731
+    on_set: dict[int, int] = {}              # toon index -> its set (else set 0)
     svc = InputService(
         window_manager=wm,
         get_enabled_toons=lambda: [True] * n(),
         get_movement_modes=lambda: ["both"] * n(),
         get_event_queue_func=lambda: q,
         settings_manager=Settings(),
-        get_keymap_assignments=lambda: [0] * n(),
+        get_keymap_assignments=lambda: [on_set.get(i, 0) for i in range(n())],
         keymap_manager=KeymapManager(),
         capability_provider=lambda _w: Capability.OK,
     )
@@ -186,7 +187,8 @@ def _build_rig(platform, monkeypatch, tmp_path, grabber):
         shown.remove(wid)
 
     return types.SimpleNamespace(platform=platform, wm=wm, svc=svc, hm=hm,
-                                 grabber=grabber, focus=focus, show=show, hide=hide)
+                                 grabber=grabber, focus=focus, show=show, hide=hide,
+                                 on_set=on_set)
 
 
 def _armed(rig) -> bool:
@@ -296,10 +298,11 @@ def test_a_keyset_edit_while_a_game_has_the_focus_changes_the_keys_it_withholds(
     rig.focus(GAME)
     assert _armed(rig)
     before = rig.grabber.route_keys
-    assert before == km.get_keys_for_game("ttr")
+    assert before == km.get_keys_for_game("ttr", rig.svc._sets_in_use("ttr"))
     km.update_set_key("ttr", 0, action, key)         # the game keeps the focus
     assert _armed(rig)
-    assert rig.grabber.route_keys == km.get_keys_for_game("ttr"), (
+    assert rig.grabber.route_keys == km.get_keys_for_game(
+        "ttr", rig.svc._sets_in_use("ttr")), (
         "the grabber still withholds the keys of the keysets as they were")
     assert now_in <= rig.grabber.route_keys
     assert not (now_out & rig.grabber.route_keys)
@@ -316,16 +319,21 @@ def test_a_keyset_edit_that_changes_nothing_withheld_touches_nothing(rig):
 
 
 
-# ── hidden sets ────────────────────────────────────────────────────────────
+# ── sets no toon is on ─────────────────────────────────────────────────────
 #
-# No toon sits on a hidden set, so a key only a hidden set binds is neither
-# withheld nor routed: it goes on like a key no set binds. Set 0 is the
-# exception: its keys are the game client's own bindings, so they stay
-# withheld (and routed) when it is hidden. The keys withheld and the keys the
-# router classifies as movement stay one set throughout.
+# Only set 0 and the sets toons are on are routed. A key of any other set,
+# hidden or not, is neither withheld nor routed: it goes to the focused game
+# like normal typing. Set 0 is the exception: its keys are the game client's
+# own bindings, so they stay withheld (and routed) with no toon on it and
+# when it is hidden. The keys withheld and the keys the router classifies as
+# movement stay one set throughout, and every change of which sets toons are
+# on decides the grabs again at once (the session asks: recheck_focused).
 
 _IJKL = {"forward": "i", "reverse": "k", "left": "j", "right": "l", "jump": "u",
          "book": "o", "gags": "p", "tasks": "y", "map": "h", "action": "n"}
+# A WASD set; its other actions keep the game's defaults (shared with set 0).
+_WASD = {"forward": "w", "reverse": "s", "left": "a", "right": "d"}
+WASD_KEYS = set(_WASD.values())
 
 
 def _focused_game(rig):
@@ -335,30 +343,107 @@ def _focused_game(rig):
     assert _armed(rig)
 
 
-def test_hiding_a_set_frees_its_keys_and_the_classifier_follows(rig):
+def _two_games_first_focused(rig):
+    rig.show(GAME)
+    rig.show(SECOND)
+    rig.wm.assign_windows()
+    rig.focus(GAME)
+    assert _armed(rig)
+    assert [str(w) for w in rig.wm.get_window_ids()] == [GAME, SECOND]
+
+
+def _one_set(rig):
+    assert rig.svc._movement_keys() == rig.grabber.route_keys
+
+
+def test_a_set_no_toon_is_on_is_free_and_the_classifier_follows(rig):
+    km = rig.svc.keymap_manager
+    km.add_set("ttr", keys=_IJKL)
+    _focused_game(rig)
+    assert not (set(_IJKL.values()) & rig.grabber.route_keys)
+    _one_set(rig)
+
+
+def test_a_toon_moving_onto_the_wasd_set_has_its_keys_withheld_at_once(rig):
+    km = rig.svc.keymap_manager
+    km.add_set("ttr", keys=_WASD)
+    _two_games_first_focused(rig)
+    assert not (WASD_KEYS & rig.grabber.route_keys)
+    rig.on_set[1] = 1                       # the other toon goes onto WASD
+    rig.svc.recheck_focused()               # the session asks on every change
+    assert _armed(rig)
+    assert WASD_KEYS <= rig.grabber.route_keys
+    _one_set(rig)
+
+
+def test_a_toon_moving_off_the_wasd_set_frees_its_keys_at_once(rig):
+    km = rig.svc.keymap_manager
+    km.add_set("ttr", keys=_WASD)
+    rig.on_set[1] = 1
+    _two_games_first_focused(rig)
+    assert WASD_KEYS <= rig.grabber.route_keys
+    del rig.on_set[1]                        # back to set 0
+    rig.svc.recheck_focused()
+    assert _armed(rig)
+    assert not (WASD_KEYS & rig.grabber.route_keys)
+    _one_set(rig)
+
+
+def test_the_game_of_the_toon_on_the_wasd_set_closing_frees_its_keys(rig):
+    """The downside the user accepted: its keys now reach the focused game."""
+    km = rig.svc.keymap_manager
+    km.add_set("ttr", keys=_WASD)
+    rig.on_set[1] = 1
+    _two_games_first_focused(rig)
+    assert WASD_KEYS <= rig.grabber.route_keys
+    rig.hide(SECOND)
+    rig.wm.assign_windows()                  # the list changes: decided again
+    assert [str(w) for w in rig.wm.get_window_ids()] == [GAME]
+    assert _armed(rig)
+    assert not (WASD_KEYS & rig.grabber.route_keys)
+    _one_set(rig)
+
+
+def test_a_key_shared_with_a_set_still_in_use_stays_withheld(rig):
+    km = rig.svc.keymap_manager
+    km.add_set("ttr", keys={**_WASD, "jump": "space", "tasks": "y"})  # space: set 0's jump too
+    rig.on_set[1] = 1
+    _two_games_first_focused(rig)
+    assert {"space", "y"} <= rig.grabber.route_keys
+    del rig.on_set[1]
+    rig.svc.recheck_focused()
+    assert "space" in rig.grabber.route_keys          # set 0 binds it
+    assert "y" not in rig.grabber.route_keys          # only the free set did
+    _one_set(rig)
+
+
+def test_the_focused_toon_on_the_wasd_set_keeps_it_withheld(rig):
+    km = rig.svc.keymap_manager
+    km.add_set("ttr", keys=_WASD)
+    rig.on_set[0] = 1
+    _focused_game(rig)
+    assert WASD_KEYS <= rig.grabber.route_keys
+    _one_set(rig)
+
+
+def test_a_hidden_set_is_free(rig):
     km = rig.svc.keymap_manager
     sid = km.add_set("ttr", keys=_IJKL)
     _focused_game(rig)
-    ijkl = set(_IJKL.values())
-    assert ijkl <= rig.grabber.route_keys            # visible, though no toon is on it
-    assert rig.svc._movement_keys() == rig.grabber.route_keys
     assert km.set_hidden("ttr", sid, True)            # the game keeps the focus
     assert _armed(rig)
-    assert not (ijkl & rig.grabber.route_keys)
-    assert not (ijkl & rig.svc._movement_keys())
-    assert rig.svc._movement_keys() == rig.grabber.route_keys
-    assert km.set_hidden("ttr", sid, False)
-    assert ijkl <= rig.grabber.route_keys
-    assert rig.svc._movement_keys() == rig.grabber.route_keys
+    assert not (set(_IJKL.values()) & rig.grabber.route_keys)
+    _one_set(rig)
 
 
-def test_a_key_in_a_hidden_set_and_a_visible_one_stays_withheld(rig):
+def test_a_key_in_a_free_set_and_one_in_use_stays_withheld(rig):
     km = rig.svc.keymap_manager
-    hidden = km.add_set("ttr", keys=_IJKL)
-    km.add_set("ttr", keys={**_IJKL, "forward": "x", "left": "i"})
-    _focused_game(rig)
-    assert km.set_hidden("ttr", hidden, True)
+    km.add_set("ttr", keys=_IJKL)                                     # free
+    km.add_set("ttr", keys={**_IJKL, **_WASD, "jump": "i"})           # i is jump here
+    rig.on_set[1] = 2
+    _two_games_first_focused(rig)
     assert "i" in rig.grabber.route_keys and "i" in rig.svc._movement_keys()
+    assert "k" not in rig.grabber.route_keys          # only the free set binds k
 
 
 def test_hiding_set_0_leaves_its_keys_withheld_and_touches_nothing(rig):
