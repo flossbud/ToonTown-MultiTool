@@ -602,6 +602,15 @@ class ChatCases:
         self.ask('SETTING hotkey_bindings {"keepalive.toggle_all": "shift+k"}', "DONE SETTING")
         time.sleep(0.8)
         mark = len(self.app.all)
+        # A limit of posting keys, not a finding: a background game (Panda3D,
+        # and the stand-in) takes a letter's case from the live Shift state
+        # when it reads the posted key, so a key the app posts after the
+        # player let go of Shift comes out lower case. Seen once on Windows
+        # (a VM slowed after an update restart): the typist held K 170 ms
+        # (33 ms as a rule) and the app posted the second K to the background
+        # windows 220 ms after its press, after Shift was up, and both
+        # background lines sent 'OK kid'. Part e alone passed twice right
+        # after. It shows only when the app is that late.
         t0, t1 = self.line("OK Kid")
         fired = [x for x in self.app.all[mark:] if x.startswith("HOTKEY ")]
         self.judge_all("e", "a hotkey bound to Shift+K, OK Kid typed", t0, t1,
