@@ -95,6 +95,11 @@ class App(Proc):
         return json.loads(self.ask("POSTS", "POSTS ")[len("POSTS "):])
 
 
+# A stand-in quits by itself after this long, so a check that died leaves no
+# game window behind for good. Case W alone runs about 35 minutes.
+STANDIN_SECONDS = 3600
+
+
 class Standin(Proc):
     def __init__(self, n, logs, fps, display=None, env=None, origin=None, args=None):
         self.n = n
@@ -102,7 +107,7 @@ class Standin(Proc):
         extra = (["--display", display] if display else []) + list(args or [])
         super().__init__([sys.executable, GAME, "--as-engine", "--stdin", "--id", str(n),
                           "--size", f"{SIZE[0]}x{SIZE[1]}", "--origin", f"{ox},{oy}",
-                          "--log", logs, "--seconds", "1200", "--fps", str(fps)] + extra,
+                          "--log", logs, "--seconds", str(STANDIN_SECONDS), "--fps", str(fps)] + extra,
                          dict(os.environ if env is None else env),
                          os.path.join(logs, f"standin-{n}.out"))
         line = self.expect("[Standin]", limit=60)
