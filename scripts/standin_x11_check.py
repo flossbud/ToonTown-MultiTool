@@ -71,12 +71,11 @@ U  chat, with a third stand-in: the Windows check's case U, the same parts
    --chat-parts takes its letters). By default the parts with no finding
    open on X11 (that side's SETTLED); --chat-parts abcdefgh runs every
    part.
-L  a stand-in launched through the app's own launcher (--only L; not in
-   the default list yet): one account, a stub login server on 127.0.0.1,
-   an empty manifest, an engine folder whose TTREngine starts the stand-in
-   game (scripts/standin_launch.py says how nothing can leave the machine).
-   Its card goes logging in, launching, loading, running by its window; the
-   stand-in got the stub's cookie; the launched process owns the window.
+L  stand-ins launched through the app's own launch tab (--only L; not in
+   the default list yet): a stub login server on 127.0.0.1, an empty
+   manifest, an engine folder whose TTREngine starts the stand-in game
+   (scripts/standin_launch.py says how nothing can leave the machine and
+   lists the parts: an account that signs in, a wrong password, a queue).
 Every run ends by checking that the app role's tripwire (any connect or
 lookup that is not loopback is refused) is in place and never fired.
 
@@ -96,7 +95,6 @@ import argparse
 import json
 import os
 import queue
-import secrets
 import shutil
 import subprocess
 import sys
@@ -1278,9 +1276,8 @@ def main() -> int:
         os.makedirs(cfg, exist_ok=True)
         app_env = dict(env, TTMT_CONFIG_DIR=cfg)
         if "L" in args.only:
-            from standin_launch import LOGIN_URL_ENV, LoginStub
-            account = ("standin-one", secrets.token_hex(8))
-            stub = LoginStub({account[0]: account[1]})
+            from standin_launch import LOGIN_URL_ENV, launch_fixture
+            stub, accounts = launch_fixture()
             app_env.update({LOGIN_URL_ENV: stub.url, "NO_PROXY": "127.0.0.1,localhost",
                             "no_proxy": "127.0.0.1,localhost"})
         if args.trace:
@@ -1347,13 +1344,13 @@ def main() -> int:
             from standin_launch import LaunchCases, engine_vars, write_engine
             engine = os.path.join(work, "engine")
             write_engine(engine, os.path.join(engine_copy, "TTREngine"), GAME, engine_vars(),
-                         ["--id", "L1", "--size", f"{SIZE[0]}x{SIZE[1]}",
+                         ["--size", f"{SIZE[0]}x{SIZE[1]}",
                           "--origin", f"{ORIGINS[2][0]},{ORIGINS[2][1]}", "--log", logs,
                           "--seconds", "600", "--fps", str(args.fps),
                           "--display", "p3tinydisplay"])
-            launched = LaunchCases(c, app, stub, engine, account, logs, "L1")
+            launched = LaunchCases(c, app, stub, engine, accounts, logs)
             launched.run()
-            launched.stop_standin()
+            launched.stop_standins()
         st = app.status()
         c.ok("nothing left the machine: the app role's tripwire is in place and never fired",
              bool(st["tripwire"]["in_place"]) and not st["tripwire"]["fired"],
@@ -1365,7 +1362,7 @@ def main() -> int:
                 c.log("  " + json.dumps(row))
     finally:
         if launched is not None:
-            launched.stop_standin()
+            launched.stop_standins()
         if stub is not None:
             stub.stop()
         if app is not None:
