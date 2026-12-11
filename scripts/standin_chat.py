@@ -935,6 +935,17 @@ def role_chat(svc, wm, session, settings, keymaps, ids: dict, stock: dict):
 
         fsm.on_keydown = timed_down_ctx
         fsm.on_keyup = timed_up
+        real_click = fsm.on_click
+
+        def timed_click(t):
+            # A click the app handed the gate (TTMT_CHAT_CLICK): case W's
+            # replay takes these times when the log has them.
+            print(f"FSMIN {now():.3f} click - {t:.4f}", flush=True)
+            trs = real_click(t)
+            print(f"FSMCLICK {now():.3f} {fsm.state.name}", flush=True)
+            return trs
+
+        fsm.on_click = timed_click
 
     ttr_json = os.path.join(os.environ.get("TTMT_CONFIG_DIR", "."), "ttr-settings.json")
 

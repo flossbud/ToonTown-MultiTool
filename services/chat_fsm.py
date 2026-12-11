@@ -170,6 +170,48 @@ class ChatFsmConfig:
     click_gap: float = 2.0       # then this long after each typeable key
 
 
+# TTMT_CHAT_CLICK, the switch for the click evidence (off by default): "1"
+# (or "on") turns on every feature below; a comma list picks some. Each
+# names its ChatFsmConfig field. click_arms is not offered (DISPROVEN above).
+# The app's [Input] stamp names the features in force ("[Input]
+# chat_click=burst,unmirror,softmods,lapse,caret capture=started").
+# Known and kept (2026-12-11): with burst, an Enter within click_first (4 s)
+# of a click, nothing typed since, reads as a send, not an open: "click
+# something, then Enter to talk" opens the line in the focused game alone,
+# the others' lines stay shut. The safe side of a wrong guess: what is said
+# then is said by the focused toon only.
+CLICK_FEATURES = {
+    "burst": {"click_burst": True},
+    "unmirror": {"click_unmirror": True},
+    "softmods": {"soft_mods_nowhere": True},
+    "lapse": {"click_lapse": 2.0},
+    "caret": {"click_caret_demote": True},
+}
+
+
+def click_config(spec: Optional[str]) -> tuple:
+    """TTMT_CHAT_CLICK's value -> (ChatFsmConfig keyword arguments, the
+    stamp's text: "off" or the features in force, unknown names after
+    "ignored")."""
+    spec = (spec or "").strip().lower()
+    if spec in ("", "0", "off", "no", "false"):
+        return {}, "off"
+    names = list(CLICK_FEATURES) if spec in ("1", "on", "yes", "true", "all") else \
+        [n.strip() for n in spec.split(",") if n.strip()]
+    kwargs: dict = {}
+    used, ignored = [], []
+    for n in names:
+        if n in CLICK_FEATURES and n not in used:
+            kwargs.update(CLICK_FEATURES[n])
+            used.append(n)
+        elif n not in CLICK_FEATURES:
+            ignored.append(n)
+    text = ",".join(used) or "off"
+    if ignored:
+        text += f" (ignored: {','.join(ignored)})"
+    return kwargs, text
+
+
 # DISPROVEN (live Fedora validation, 2026-07-03): GRACE tap-deferral — bound
 # printable taps hold-confirmed for GRACE_DEFER=200ms during the post-close
 # window — as trailing-chat protection. With both toons on the Default
