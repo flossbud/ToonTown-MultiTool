@@ -96,10 +96,10 @@ class App(Proc):
 
 
 class Standin(Proc):
-    def __init__(self, n, logs, fps, display=None, env=None, origin=None):
+    def __init__(self, n, logs, fps, display=None, env=None, origin=None, args=None):
         self.n = n
         ox, oy = origin or ORIGINS[n - 1]
-        extra = ["--display", display] if display else []
+        extra = (["--display", display] if display else []) + list(args or [])
         super().__init__([sys.executable, GAME, "--as-engine", "--stdin", "--id", str(n),
                           "--size", f"{SIZE[0]}x{SIZE[1]}", "--origin", f"{ox},{oy}",
                           "--log", logs, "--seconds", "1200", "--fps", str(fps)] + extra,
@@ -108,6 +108,8 @@ class Standin(Proc):
         line = self.expect("[Standin]", limit=60)
         fields = dict(x.split("=", 1) for x in line.split()[1:] if "=" in x)
         self.hwnd, self.pid = int(fields["hwnd"]), int(fields["pid"])
+        api = fields.get("api", "None")
+        self.api_port = int(api) if api.isdigit() else None      # --api: its port
         self.path = os.path.join(logs, f"standin-{n}.jsonl")
 
     def records(self, t0=None, t1=None) -> list:

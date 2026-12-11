@@ -918,7 +918,9 @@ def role_chat(svc, wm, session, settings, keymaps, ids: dict, stock: dict):
         return {
             "self": bool(wm.is_multitool_active()),
             "toons": [{"wid": t.window_id, "slot": t.slot, "keyset": t.keyset_id,
-                       "click_sync": t.click_sync, "keep_alive": t.keep_alive}
+                       "click_sync": t.click_sync, "keep_alive": t.keep_alive,
+                       "name": t.name, "species": t.species, "dna": t.dna,
+                       "laff": t.laff, "max_laff": t.max_laff, "beans": t.beans}
                       for t in session.toons()],
             "chat_mode": settings.get(CHAT_HANDLING_MODE, None),
             "fsm": svc._chat_fsm.state.name if svc._chat_fsm is not None else None,
