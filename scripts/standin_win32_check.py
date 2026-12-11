@@ -52,12 +52,13 @@ Cases (--only takes the letters):
      finding open (the Windows side's SETTLED); --chat-parts abcdefgh runs
      every part, about four minutes
   W  whispers, with a third stand-in (--only W; not in the default list: a
-     campaign of findings, about 13 minutes): a reply typed into a line a
+     campaign of findings, about 35 minutes): a reply typed into a line a
      click on a whisper opened, which the app never sees open, judged on
      the whisper sent, what the other windows got, the app's belief
-     against the truth and the walk after it; a matrix (pairwise), the
-     sequences around it and Click Sync (scripts/standin_whisper.py;
-     --whisper-parts and --whisper-rows)
+     against the truth and the walk after it; a matrix (pairwise), one
+     family in full with the client's own keys WASD, the sequences around
+     it and Click Sync (scripts/standin_whisper.py; --whisper-parts and
+     --whisper-rows)
   A  Keep-Alive's key (one keep-alive cycle, as the keep-alive thread runs it)
   S  a Click Sync click on the stand-in's GUI button
   H  a key held while its disposition would change (Windows hook): a keyset
@@ -1528,7 +1529,7 @@ def main() -> int:
     ap.add_argument("--fps", type=int, default=60, help="the stand-ins' frame rate")
     ap.add_argument("--chat-parts", default=None,
                     help="case U's parts, by letter (default: the settled ones)")
-    ap.add_argument("--whisper-parts", default="msk", help="case W's parts, by letter")
+    ap.add_argument("--whisper-parts", default="mfsk", help="case W's parts, by letter")
     ap.add_argument("--whisper-rows", default=None, help="case W's matrix rows (e.g. 0-9)")
     ap.add_argument("--order-moves", type=int, default=10,
                     help="focus moves in C's order case")

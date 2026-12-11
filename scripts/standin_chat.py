@@ -884,7 +884,10 @@ def role_chat(svc, wm, session, settings, keymaps, ids: dict, stock: dict):
     own parser on every key as the shipped window wires it, and returns
     (status, handle): status() the chat fields for STATUS, handle(cmd,
     rest) True when it answered cmd. ids: the keyset ids by name ("WASD",
-    "Default")."""
+    "Default"). CLIENTKEYS wasd|stock gives the game other keys of its own
+    (the stand-ins take CONTROLS alongside): set 0 takes them as the app
+    imports a game's settings.json, and the second set, "WASD" with the
+    stock keys, becomes the arrows (KEYSET name "Arrows") with WASD's."""
     import os
     import sys
 
@@ -935,12 +938,16 @@ def role_chat(svc, wm, session, settings, keymaps, ids: dict, stock: dict):
 
     ttr_json = os.path.join(os.environ.get("TTMT_CONFIG_DIR", "."), "ttr-settings.json")
 
+    game = {"controls": dict(stock), "by_typing": False}
+
     def write_ttr_settings(by_typing: bool):
+        game["by_typing"] = by_typing
         with open(ttr_json, "w", encoding="utf-8") as f:
-            json.dump({"controls": {**stock, "chat": "enter", "groupChat": "alt-enter",
+            json.dump({"controls": {**game["controls"], "chat": "enter", "groupChat": "alt-enter",
                                     "automatic-chat-input": by_typing}}, f)
 
     write_ttr_settings(False)
+    ids = dict(ids, Arrows=ids.get("WASD"))
     svc.get_chat_block_list = lambda: resolve_chat_block_list(parse_ttr_settings(ttr_json))
     svc.get_chat_open_chords = lambda: parse_ttr_settings(ttr_json).chat_open_chords
     selfwin: dict = {}
@@ -985,6 +992,19 @@ def role_chat(svc, wm, session, settings, keymaps, ids: dict, stock: dict):
         elif cmd == "CHATBYTYPING":
             write_ttr_settings(rest.strip() == "1")
             print(f"DONE CHATBYTYPING {'a' in svc.get_chat_block_list()}", flush=True)
+        elif cmd == "CLIENTKEYS":
+            from standin_common import WASD
+            from utils.ttr_settings import apply_ttr_controls_to_set
+            own = rest.strip() == "wasd"
+            game["controls"] = dict(WASD if own else stock)
+            apply_ttr_controls_to_set(keymaps, 0, game["controls"])
+            second = ({"forward": "Up", "reverse": "Down", "left": "Left", "right": "Right",
+                       "jump": "Control_L"} if own else
+                      {"forward": "w", "reverse": "s", "left": "a", "right": "d", "jump": "space"})
+            for action, key in second.items():
+                keymaps.update_set_key_by_id("ttr", ids["WASD"], action, key)
+            write_ttr_settings(game["by_typing"])
+            print(f"DONE CLIENTKEYS {json.dumps(keymaps.get_sets('ttr'))}", flush=True)
         elif cmd == "API":
             # Which per-toon chat controls the session offers.
             print("API " + json.dumps(sorted(n for n in dir(session)
