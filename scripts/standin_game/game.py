@@ -6,7 +6,7 @@ too: the app takes a window there for the game by its WM_CLASS alone).
 
     python scripts/standin_game/game.py [--id N] [--size 640x480]
         [--origin X,Y] [--seconds S] [--log DIR] [--as-engine] [--stdin]
-        [--api NAME [--laff CUR/MAX] [--beans N]]
+        [--api NAME | --api-from FILE] [--laff CUR/MAX] [--beans N]
 
 What reads the keys is stock Panda3D, with no input layer of ours in
 between: direct.controls.ControlManager watches the keys on inputState
@@ -100,6 +100,11 @@ answering at once to any token (no approval prompt), with the toon's
 name, a made-up DNA string in the API's format (a dog's head), a head
 colour, laff (--laff, default 15/15) and beans (--beans, jar and bank).
 What it serves is our parser's view, not the game's exact JSON.
+--api-from FILE serves the toon of the account it was launched for, as
+the game does: FILE maps a play cookie to a toon name (the stand-in
+check's login stub writes it as it lets an account in), and the stand-in
+looks up the TTR_PLAYCOOKIE the launcher gave it; an unknown cookie
+serves no toon.
 
 ASSUMED THE SAME AS THE GAME (each line is something to check against the
 real game when that becomes possible):
@@ -559,7 +564,15 @@ class Standin:
                   if k in os.environ}
         if launch:          # started by a launcher, as the game is
             self.log("launch-env", cwd=os.getcwd(), **launch)
-        if a.api:
+        if a.api_from:
+            name = None
+            try:
+                with open(a.api_from, encoding="utf-8") as f:
+                    name = json.load(f).get(os.environ.get("TTR_PLAYCOOKIE", ""))
+            except (OSError, ValueError) as e:
+                self.log("api-from", error=f"{type(e).__name__}: {e}")
+            self.api = LocalApi(name, a.laff, a.beans, self.log)
+        elif a.api:
             self.api = LocalApi(a.api, a.laff, a.beans, self.log)
         self.log("opening")
         self.base = base = ShowBase()
@@ -1074,6 +1087,8 @@ def main(argv=None) -> int:
     ap.add_argument("--stdin", action="store_true", help="take commands on stdin")
     ap.add_argument("--api", default=None, metavar="NAME",
                     help="serve the local API with a toon of this name")
+    ap.add_argument("--api-from", default=None, metavar="FILE",
+                    help="serve the local API with the toon FILE names for TTR_PLAYCOOKIE")
     ap.add_argument("--laff", type=_laff, default=(15, 15), help="CUR/MAX for --api")
     ap.add_argument("--beans", type=int, default=40, help="jar beans for --api")
     ap.add_argument("--no-raw", action="store_true",

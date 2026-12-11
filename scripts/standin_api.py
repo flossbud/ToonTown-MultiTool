@@ -34,6 +34,15 @@ The parts:
               stdin) puts that window back on the first keyset; the name
               dropping out (no toon) changes nothing; A's name back brings
               its WASD back
+  fifth       a fifth game window that serves the API, beside two game
+              windows whose API does not answer: the session reads four
+              toons (MAX_TOONS), and every name it shows must be the
+              window's own game's. FAILs today: whichever game is past the
+              four lends its toon to a window whose API does not answer.
+              utils/ttr_api.get_toon_names_by_slot's partial fallback pairs
+              the ports the PID join could not place with the windows it
+              could not place, in list order, even when both processes are
+              known and differ
 """
 from __future__ import annotations
 
@@ -47,7 +56,7 @@ import zlib
 
 from standin_common import now
 
-NAME_A, NAME_B, NAME_C = "Stand-in A", "Stand-in B", "Stand-in C"
+NAME_A, NAME_B, NAME_C, NAME_E = "Stand-in A", "Stand-in B", "Stand-in C", "Stand-in E"
 LAFF_A, LAFF_B = (37, 42), (15, 20)
 BEANS_A, BEANS_B = 120, 7
 API_DNA = "74" + "00" * 32              # as scripts/standin_game/game.py serves it
@@ -187,6 +196,7 @@ class ApiCases:
         c, app = self.c, self.app
         st = app.status()
         base = [str(w) for w in st["windows"]]
+        self.base = base
         wire, renders = st.get("tripwire", {}), st.get("renders", {})
         if not c.ok("[A] nothing can leave the machine: the app role's tripwire is in place and "
                     "its render cache downloads through the check's stub",
@@ -269,6 +279,7 @@ class ApiCases:
              f"seen {self.brief(first)}, named after {named} ms: {self.brief(t)}; "
              f"B {self.brief(tb)}")
         self.rename(a2, wasd, default)
+        self.fifth({**{w: None for w in self.base}, str(a2.hwnd): NAME_A, str(b.hwnd): NAME_B})
 
     def rename(self, sd, wasd, default) -> None:
         c = self.c
@@ -290,3 +301,37 @@ class ApiCases:
         t = self.wait_toon(sd.hwnd, lambda t: t.get("keyset") == wasd, limit=3)
         c.ok("[A] rename: A's name back in that window brings its WASD back",
              t.get("name") == NAME_A and t.get("keyset") == wasd, f"{self.brief(t)}")
+
+    def fifth(self, own: dict, watch: float = 40.0) -> None:
+        """A fifth game window serving the API: the session reads the toons
+        of four (MAX_TOONS; which four follows the window list, here by
+        screen cell or launch order). Watched over full scans (every port is
+        rescanned when the session's windows change, else at most every
+        30 s), every name shown must be the window's own game's. `own`:
+        window -> the toon its game serves (None: it serves none)."""
+        c, app = self.c, self.app
+        t0 = now()
+        e = self.started(7, NAME_E, (11, 11), 3, (330, 180))
+        own = {**own, str(e.hwnd): NAME_E}
+        wrong: dict = {}
+        end = time.monotonic() + watch
+        while time.monotonic() < end:
+            for t in app.status().get("toons", []):
+                w, name = str(t["wid"]), t.get("name")
+                if name is not None and name != own.get(w):
+                    wrong.setdefault((w, name), round(now() - t0))
+            time.sleep(0.25)
+        st = app.status()
+        seated = [str(t["wid"]) for t in st.get("toons", [])]
+        out = [w for w in own if w in map(str, st["windows"]) and w not in seated]
+        c.info("[A] fifth: the five game windows and the session's four",
+               f"windows {st['windows']}; the session's toons "
+               f"{[(str(t['wid']), t.get('name')) for t in st.get('toons', [])]}; past the "
+               f"four: {[(w, own.get(w)) for w in out]}; E {e.hwnd} (port {e.api_port}) "
+               f"asked {len([r for r in e.records() if r['k'] == 'api-get'])} times")
+        c.ok("[A] fifth: with five game windows, every name the session shows is the window's "
+             "own game's (a game past the four does not lend its toon to a window whose API "
+             "does not answer)",
+             not wrong, f"watched {watch:.0f} s from E's start; wrong: "
+             f"{[f'{w} showed {n!r} from {ms} ms' for (w, n), ms in sorted(wrong.items())]}; "
+             f"each window's own: {own}")

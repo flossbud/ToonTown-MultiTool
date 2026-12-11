@@ -35,7 +35,10 @@ product's popup card.
 The parts, one account each:
   signs in   the card goes logging in, launching, loading, running (by its
              window, not the timeout); the stand-in got the cookie and game
-             server the stub issued; the launched process is the window's
+             server the stub issued; the launched process is the window's;
+             the card shows the toon that game serves (the stand-in's local
+             API, --api-from: each launch serves its account's toon), and
+             still does once the game is closed
   wrong password  the stub refuses it: the card fails with the server's
              words, the account is kept as a refused sign-in ("Fix login"),
              the login-failed popup card is up and its key answers it, and
@@ -50,8 +53,9 @@ The parts, one account each:
   party      four accounts: the cards dragged into a new order, picked in
              another, Play. They sign in in card order 650 ms apart, each
              game runs with its own cookie, the windows join the app's list
-             in card order, and Arrange (started as the Launchpad starts
-             it) tiles them in that order
+             in card order, Arrange (started as the Launchpad starts it)
+             tiles them in that order, and each card whose game is among
+             the session's four toons (MAX_TOONS) shows its own toon
 and through all of it the tripwire never fires.
 """
 from __future__ import annotations
@@ -219,17 +223,23 @@ QUEUE_POSITION, QUEUE_ETA = 3, 20
 
 class LoginStub:
     """The login API's stand-in on 127.0.0.1, for made-up accounts only.
-    `accounts`: username -> password. `queued`: username -> how many answers
+    `accounts`: username -> password. `toons`: username -> the toon its game
+    serves; each cookie issued is written to `toon_file` with that name (the
+    stand-in's --api-from). `queued`: username -> how many answers
     a login of it waits in the queue ("delayed", with a queueToken) before
     it is let in; the worker polls with that token. `codes`: username -> the
     two-factor code it needs ("partial", with a responseToken; the worker
     answers with appToken and authToken)."""
 
     def __init__(self, accounts: dict, queued: dict | None = None,
-                 codes: dict | None = None) -> None:
+                 codes: dict | None = None, toons: dict | None = None,
+                 toon_file: str | None = None) -> None:
         self.accounts = dict(accounts)
         self.queued = dict(queued or {})
         self.codes = dict(codes or {})
+        self.toons = dict(toons or {})            # username -> the toon its game shows
+        self.toon_file = toon_file                # cookie -> toon name, for --api-from
+        self.cookie_toons: dict = {}
         self.tokens: dict = {}                # queueToken -> [username, answers left]
         self.auth: dict = {}                  # responseToken -> username
         self.requests: list = []
@@ -268,6 +278,12 @@ class LoginStub:
     def _let_in(self, user: str) -> dict:
         cookie = secrets.token_hex(16)
         self.issued.append({"username": user, "gameserver": GAMESERVER, "cookie": cookie})
+        if self.toon_file and user in self.toons:
+            self.cookie_toons[cookie] = self.toons[user]
+            tmp = self.toon_file + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self.cookie_toons, f)
+            os.replace(tmp, self.toon_file)       # before the answer: the game reads it at start
         return {"success": "true", "gameserver": GAMESERVER, "cookie": cookie}
 
     def answer(self, path, form: dict) -> dict:
@@ -320,17 +336,22 @@ class LoginStub:
         self.server.server_close()
 
 
-def launch_fixture() -> tuple:
+def launch_fixture(toon_file: str | None = None) -> tuple:
     """The stub and the accounts the app stores, by role: "ok" signs in,
     "wrong" is stored with a password the stub does not know, "queued"
     waits in the queue once, "twofa" needs a code (the stub's codes[user]),
-    "p1".."p4" are a party that signs in at once. Made-up names, random
-    passwords and code."""
+    "p1".."p4" are a party that signs in at once. Each account's game
+    serves a toon of its own (written to `toon_file`, see LoginStub).
+    Made-up names, random passwords and code."""
     party = [f"standin-p{i}" for i in range(1, 5)]
     known = {name: secrets.token_hex(8)
              for name in ["standin-one", "standin-two", "standin-three", "standin-four", *party]}
     code = "".join(str(secrets.randbelow(10)) for _ in range(6))
-    stub = LoginStub(known, queued={"standin-three": 1}, codes={"standin-four": code})
+    toons = {"standin-one": "Stand-in One", "standin-three": "Stand-in Three",
+             "standin-four": "Stand-in Four",
+             **{name: f"Stand-in P{i}" for i, name in enumerate(party, start=1)}}
+    stub = LoginStub(known, queued={"standin-three": 1}, codes={"standin-four": code},
+                     toons=toons, toon_file=toon_file)
     accounts = {"ok": ("standin-one", known["standin-one"]),
                 "wrong": ("standin-two", secrets.token_hex(8)),
                 "queued": ("standin-three", known["standin-three"]),
@@ -431,11 +452,13 @@ def install_memory_keyring():
     return backend
 
 
-def role_launcher(wm, settings):
+def role_launcher(wm, settings, session=None):
     """The launcher in the app role, when the check passes a stub's address.
     Returns (status, command): status() is merged into STATUS, command(cmd,
     rest) handles ACCOUNT, ENGINE, TAB, LAUNCH, QUITGAME, ANSWER, ORDER, PICK,
-    ARRANGE and PLAY, and returns whether it did."""
+    ARRANGE and PLAY, and returns whether it did. With `session`, the tab
+    gets the toons the session reads from the games (its capture sink), as
+    the Launchpad wires it."""
     url = os.environ.get(LOGIN_URL_ENV, "")
     if not url:
         return (lambda: {"tripwire": TRIPWIRE.status()}), (lambda _c, _r: False)
@@ -492,6 +515,8 @@ def role_launcher(wm, settings):
             win.activateWindow()
 
         tab.set_dialog_surface_provider(surface)
+        if session is not None:
+            session.set_toon_capture_sink(tab.capture_toon)   # as the Launchpad wires it
         st["win"] = win
         return tab
 
@@ -531,9 +556,12 @@ def role_launcher(wm, settings):
             creds = tab.cred_manager
             for aid, slot in tab._slots.get("ttr", {}).items():
                 proc = getattr(slot.launcher, "_game_process", None) if slot.launcher else None
+                entry = tab.grandstand.entry_for("ttr", aid)
                 cards[aid] = {"state": str(slot.state), "message": slot.message,
                               "running": bool(slot.launcher and slot.launcher.is_running()),
                               "pid": getattr(proc, "pid", None),
+                              "toon": getattr(entry, "toon_name", None),
+                              "species": getattr(entry, "species", None),
                               "login_failed": bool(creds.is_login_failed(aid)),
                               "login_failed_reason": creds.login_failed_reason(aid)}
         return {"tripwire": TRIPWIRE.status(),
@@ -689,6 +717,25 @@ class LaunchCases:
     def card(self, aid) -> dict:
         return self.app.status()["launch"]["cards"].get(aid, {})
 
+    def toon_of(self, role) -> str | None:
+        return self.stub.toons.get(self.accounts[role][0])
+
+    def wait_card_toons(self, want: dict, limit=20.0) -> dict:
+        """Wait until each card (aid -> toon name) shows its toon; returns
+        the cards as last read."""
+        end = time.monotonic() + limit
+        cards = {}
+        while time.monotonic() < end:
+            cards = self.app.status()["launch"]["cards"]
+            if all(cards.get(a, {}).get("toon") == n for a, n in want.items()):
+                break
+            time.sleep(0.25)
+        return cards
+
+    def window_toon(self, hwnd) -> dict:
+        return next((t for t in self.app.status().get("toons", [])
+                     if str(t["wid"]) == str(hwnd)), {})
+
     def stop_standins(self) -> None:
         """The launched stand-ins, by pid, if each is still the stand-in."""
         for pid in self.pids:
@@ -817,7 +864,21 @@ class LaunchCases:
              bool(ready) and str(ready["hwnd"]) in map(str, st["windows"]),
              f"windows {st['windows']}; stand-in {ready and ready['hwnd']}; "
              f"{round(t1 - t0)} ms from the launch")
+        toon = self.toon_of("ok")
+        cards = self.wait_card_toons({aid: toon})
+        card = cards.get(aid, {})
+        wt = self.window_toon(ready["hwnd"]) if ready else {}
+        c.ok("[L] signs in: the account's card shows the toon its game serves (the game's API "
+             "on the window, the window's process to the account)",
+             card.get("toon") == toon and str(card.get("species")).lower() == "dog"
+             and wt.get("name") == toon,
+             f"card toon {card.get('toon')!r} species {card.get('species')!r}; the window's "
+             f"toon {wt.get('name')!r}; wanted {toon!r}; {round(now() - t0)} ms from the launch")
         self.quit_game("signs in", aid, pid, ready)
+        card = self.card(aid)
+        c.ok("[L] signs in: once the game is closed the card still shows that toon",
+             card.get("state") == "idle" and card.get("toon") == toon,
+             f"card {card.get('state')} toon {card.get('toon')!r}")
 
     def judge_engine(self, label, user, ready, pid) -> None:
         c = self.c
@@ -1062,6 +1123,20 @@ class LaunchCases:
              and lst[:len(self.base)] == self.base,
              f"list {lst}; the party's windows {wins} at {pos}; shown {shown} ms after Play")
         self.arranged(lst, wins)
+        # The session reads the toons of the first four game windows
+        # (MAX_TOONS): the party's games among them show theirs on the cards.
+        seated = [str(t["wid"]) for t in app.status().get("toons", [])]
+        inside = [a for a, w in zip(want, wins) if w in seated]
+        toons = {aid: self.stub.toons[names[aid]] for aid in inside}
+        cards = self.wait_card_toons(toons)
+        c.ok("[L] party: each card whose game is among the session's four toons shows its own "
+             "account's toon (several games at once, each window's process to its account)",
+             bool(inside) and all(cards.get(a, {}).get("toon") == n for a, n in toons.items()),
+             f"{[(names[a], cards.get(a, {}).get('toon')) for a in inside]}; the session's "
+             f"toons {seated}")
+        c.info("[L] party: the games past the session's four (no toon read for them while "
+               "four windows come first)",
+               f"{[(names[a], w, cards.get(a, {}).get('toon')) for a, w in zip(want, wins) if a not in inside]}")
         for k, aid in enumerate(want):
             self.quit_game(f"party {k + 1}", aid, got[aid][2], got[aid][1])
 
