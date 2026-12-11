@@ -25,14 +25,25 @@ app role, its own process, and there:
     copy of Python named TTREngine: one process, the one the launcher
     starts and registers, owning the window. It contacts nothing.
 
-The stub knows only the accounts the check gives it and answers in the
-shape the app's login parser reads (success "true" with gameserver and
-cookie, or "false" with a banner). No branding.
+The stub knows only the made-up accounts the check gives it and answers
+in the shape the app's login parser reads: success "true" with gameserver
+and cookie, "false" with a banner, "delayed" with a queueToken, place and
+wait. No branding. The tab sits in a window that owns the toon look's
+popup host, as the Launchpad hosts it, so a failure or a question is the
+product's popup card.
 
-The first slice: one account, launched. Its card goes logging in,
-launching, loading, running (by its window, not the timeout); the stand-in
-got the cookie and game server the stub issued; the launched process is
-the window's; the tripwire never fired.
+The parts, one account each:
+  signs in   the card goes logging in, launching, loading, running (by its
+             window, not the timeout); the stand-in got the cookie and game
+             server the stub issued; the launched process is the window's
+  wrong password  the stub refuses it: the card fails with the server's
+             words, the account is kept as a refused sign-in ("Fix login"),
+             the login-failed popup card is up and its key answers it, and
+             no engine starts
+  queued     the stub queues the login once: the card shows the place and
+             the wait, the worker asks again with its queueToken about 10 s
+             later and is let in, and the game runs as above
+and through all of it the tripwire never fires.
 """
 from __future__ import annotations
 
@@ -191,13 +202,23 @@ TRIPWIRE = Tripwire()
 
 # ── the login stub (the check's process) ───────────────────────────────────
 
-class LoginStub:
-    """The login API's stand-in on 127.0.0.1, for made-up accounts only."""
+BANNER_WRONG = "That username or password is wrong."
+QUEUE_POSITION, QUEUE_ETA = 3, 20
 
-    def __init__(self, accounts: dict) -> None:
-        self.accounts = dict(accounts)        # username -> password
+
+class LoginStub:
+    """The login API's stand-in on 127.0.0.1, for made-up accounts only.
+    `accounts`: username -> password. `queued`: username -> how many answers
+    a login of it waits in the queue ("delayed", with a queueToken) before
+    it is let in; the worker polls with that token."""
+
+    def __init__(self, accounts: dict, queued: dict | None = None) -> None:
+        self.accounts = dict(accounts)
+        self.queued = dict(queued or {})
+        self.tokens: dict = {}                # queueToken -> [username, answers left]
         self.requests: list = []
         self.issued: list = []
+        self._lock = threading.Lock()
         stub = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -228,38 +249,70 @@ class LoginStub:
         host, port = self.server.server_address[:2]
         return f"http://{host}:{port}/api/login?format=json"
 
+    def _let_in(self, user: str) -> dict:
+        cookie = secrets.token_hex(16)
+        self.issued.append({"username": user, "gameserver": GAMESERVER, "cookie": cookie})
+        return {"success": "true", "gameserver": GAMESERVER, "cookie": cookie}
+
     def answer(self, path, form: dict) -> dict:
-        user = form.get("username")
-        rec = {"t": round(now(), 3), "path": path.path, "query": path.query,
-               "fields": sorted(form), "username": user}
-        if path.path != "/api/login":
-            ans = {"success": "false", "banner": "Not found."}
-        elif user is not None:
-            rec["password_matched"] = self.accounts.get(user) == form.get("password")
-            if rec["password_matched"]:
-                cookie = secrets.token_hex(16)
-                ans = {"success": "true", "gameserver": GAMESERVER, "cookie": cookie}
-                self.issued.append({"username": user, "gameserver": GAMESERVER,
-                                    "cookie": cookie})
+        with self._lock:
+            user = form.get("username")
+            rec = {"t": round(now(), 3), "path": path.path, "query": path.query,
+                   "fields": sorted(form), "username": user}
+            if path.path != "/api/login":
+                ans = {"success": "false", "banner": "Not found."}
+            elif "queueToken" in form:
+                entry = self.tokens.get(form["queueToken"])
+                rec["username"] = entry[0] if entry else None
+                if entry is None:
+                    ans = {"success": "false", "banner": "Unknown place in the queue."}
+                else:
+                    entry[1] -= 1
+                    ans = self._let_in(entry[0]) if entry[1] <= 0 else {
+                        "success": "delayed", "queueToken": form["queueToken"],
+                        "position": max(1, QUEUE_POSITION - 1), "eta": QUEUE_ETA // 2}
+            elif user is not None:
+                rec["password_matched"] = self.accounts.get(user) == form.get("password")
+                if not rec["password_matched"]:
+                    ans = {"success": "false", "banner": BANNER_WRONG}
+                elif self.queued.get(user):
+                    token = secrets.token_hex(12)
+                    self.tokens[token] = [user, self.queued[user]]
+                    ans = {"success": "delayed", "queueToken": token,
+                           "position": QUEUE_POSITION, "eta": QUEUE_ETA}
+                else:
+                    ans = self._let_in(user)
             else:
-                ans = {"success": "false", "banner": "That username or password is wrong."}
-        else:
-            ans = {"success": "false", "banner": "Unknown request."}
-        rec["answer"] = ans["success"]
-        self.requests.append(rec)
-        return ans
+                ans = {"success": "false", "banner": "Unknown request."}
+            rec["answer"] = ans["success"]
+            self.requests.append(rec)
+            return ans
 
     def stop(self) -> None:
         self.server.shutdown()
         self.server.server_close()
 
 
+def launch_fixture() -> tuple:
+    """The stub and the accounts the app stores, by role: "ok" signs in,
+    "wrong" is stored with a password the stub does not know, "queued"
+    waits in the queue once. Made-up names and random passwords."""
+    known = {name: secrets.token_hex(8)
+             for name in ("standin-one", "standin-two", "standin-three")}
+    stub = LoginStub(known, queued={"standin-three": 1})
+    accounts = {"ok": ("standin-one", known["standin-one"]),
+                "wrong": ("standin-two", secrets.token_hex(8)),
+                "queued": ("standin-three", known["standin-three"])}
+    return stub, accounts
+
+
 # ── the engine stub (the check's process) ──────────────────────────────────
 
 def write_engine(folder: str, engine_copy: str, game_py: str, env: dict, args: list) -> str:
     """The engine folder the launcher starts: TTREngine, a script that execs
-    the stand-in game in the copy of Python named TTREngine (so the process
-    the launcher starts is the stand-in's). Linux; returns its path."""
+    the stand-in game in the copy of Python named TTREngine, so the process
+    the launcher starts and registers is the stand-in's. Each launch logs as
+    stand-in "L<pid>" (standin-L<pid>.jsonl). Linux; returns its path."""
     os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, "TTREngine")
     q = shlex.quote
@@ -267,7 +320,8 @@ def write_engine(folder: str, engine_copy: str, game_py: str, env: dict, args: l
              "# The stand-in check's engine: the stand-in game, started as the launcher",
              "# starts the game. It contacts nothing."]
     lines += [f"export {k}={q(v)}" for k, v in env.items()]
-    lines.append("exec " + " ".join(q(a) for a in [engine_copy, game_py, *args]) + " </dev/null")
+    lines.append("exec " + " ".join(q(a) for a in [engine_copy, game_py, *args])
+                 + ' --id "L$$" </dev/null')
     with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
     os.chmod(path, 0o755)
@@ -275,6 +329,9 @@ def write_engine(folder: str, engine_copy: str, game_py: str, env: dict, args: l
 
 
 # ── the app role's side ────────────────────────────────────────────────────
+
+HOST_AT, HOST_SIZE = (760, 330), (600, 400)
+
 
 def say(text: str) -> None:
     """One line of the role's answer in one write, on a line of its own:
@@ -344,8 +401,8 @@ def install_memory_keyring():
 def role_launcher(wm, settings):
     """The launcher in the app role, when the check passes a stub's address.
     Returns (status, command): status() is merged into STATUS, command(cmd,
-    rest) handles ACCOUNT, ENGINE, TAB, LAUNCH, QUITGAME and returns
-    whether it did."""
+    rest) handles ACCOUNT, ENGINE, TAB, LAUNCH, QUITGAME, POPUP, ANSWER and
+    returns whether it did."""
     url = os.environ.get(LOGIN_URL_ENV, "")
     if not url:
         return (lambda: {"tripwire": TRIPWIRE.status()}), (lambda _c, _r: False)
@@ -355,7 +412,7 @@ def role_launcher(wm, settings):
         f"manifest_stub={seam['manifest_stub']} mirror_stub={seam['mirror_stub']} "
         f"tripwire={TRIPWIRE.status()['in_place']} selftest={TRIPWIRE.selftest}")
     install_memory_keyring()
-    st = {"tab": None, "events": [], "refused": None}
+    st = {"tab": None, "win": None, "events": [], "refused": None}
 
     def event(kind, **kw):
         st["events"].append({"t": round(now(), 3), "k": kind, **kw})
@@ -369,8 +426,20 @@ def role_launcher(wm, settings):
         return False
 
     def build_tab():
+        """The launch tab in a window that owns the toon look's popup host,
+        as the Launchpad hosts it: failures and questions are its cards."""
+        from PySide6.QtWidgets import QVBoxLayout, QWidget
         from tabs.launch_tab import LaunchTab
+        from utils.toonkit import PopupHost
+        from utils.widgets.launchpad import popups  # noqa: F401  (registers the popups)
+        win = QWidget()
+        win.setWindowTitle("Stand-in check: the launch tab")
         tab = LaunchTab(settings_manager=settings, window_manager=wm, toon_look=True)
+        QVBoxLayout(win).addWidget(tab)
+        win.toon_popup_host = PopupHost(win)
+        win.resize(*HOST_SIZE)
+        win.move(*HOST_AT)
+        win.show()
         real_update, real_log = tab._update_status, tab.log
 
         def update(game, account_id, state, message, raw=None):
@@ -383,20 +452,32 @@ def role_launcher(wm, settings):
             return real_log(msg, level)
 
         tab._update_status, tab.log = update, log
+        st["win"] = win
         return tab
+
+    def popup_state():
+        host = getattr(st["win"], "toon_popup_host", None)
+        card = host.current() if host is not None else None
+        if card is None:
+            return None
+        return {"title": card.title(), "body": card.body_text(),
+                "keys": [[k.text, k.value] for k in card._specs]}
 
     def status() -> dict:
         tab = st["tab"]
         cards = {}
         if tab is not None:
+            creds = tab.cred_manager
             for aid, slot in tab._slots.get("ttr", {}).items():
                 cards[aid] = {"state": str(slot.state), "message": slot.message,
-                              "running": bool(slot.launcher and slot.launcher.is_running())}
+                              "running": bool(slot.launcher and slot.launcher.is_running()),
+                              "login_failed": bool(creds.is_login_failed(aid)),
+                              "login_failed_reason": creds.login_failed_reason(aid)}
         return {"tripwire": TRIPWIRE.status(),
                 "launch": {"seam": seam_state(), "refused": st["refused"],
                            "tab": tab is not None,
                            "probe_pending": bool(tab and tab.cred_manager.keyring_probe_pending),
-                           "cards": cards, "events": st["events"]}}
+                           "cards": cards, "popup": popup_state(), "events": st["events"]}}
 
     def command(cmd, rest) -> bool:
         if cmd == "ACCOUNT":
@@ -427,6 +508,13 @@ def role_launcher(wm, settings):
             if killed:
                 slot.launcher.kill()
             say(f"DONE QUITGAME {killed}")
+        elif cmd == "ANSWER":
+            host = getattr(st["win"], "toon_popup_host", None)
+            card = host.current() if host is not None else None
+            key = card.key(rest) if card is not None else None
+            if key is not None:
+                key.click()                 # the card's own key, as a click presses it
+            say(f"DONE ANSWER {key is not None}")
         else:
             return False
         return True
@@ -461,23 +549,26 @@ def _alive(pid: int) -> bool:
         return False
 
 
+def _steps(states: list) -> list:
+    return [s for i, s in enumerate(states) if i == 0 or states[i - 1] != s]
+
+
 class LaunchCases:
-    """Case L. `stub` is the LoginStub whose address the app role got;
-    `engine` the engine folder (write_engine); `account` (user, password)."""
+    """Case L. `stub` is the LoginStub whose address the app role got,
+    `engine` the engine folder (write_engine), `accounts` the stored
+    (user, password) by role (launch_fixture)."""
 
-    STATES = ["logging_in", "launching", "loading", "running"]
-
-    def __init__(self, c, app, stub, engine: str, account: tuple, log_dir: str,
-                 standin_id: str) -> None:
+    def __init__(self, c, app, stub, engine: str, accounts: dict, log_dir: str) -> None:
         self.c, self.app, self.stub, self.engine = c, app, stub, engine
-        self.user, self.password = account
-        self.logs, self.sid = log_dir, standin_id
-        self.pid = None
+        self.accounts, self.logs = accounts, log_dir
+        self.aids: dict = {}
+        self.pids: list = []
 
-    def records(self) -> list:
-        path = os.path.join(self.logs, f"standin-{self.sid}.jsonl")
+    # ── what the stand-ins and the role show ─────────────────────────────
+    def records(self, pid) -> list:
+        path = os.path.join(self.logs, f"standin-L{pid}.jsonl")
         out = []
-        if os.path.exists(path):
+        if pid and os.path.exists(path):
             with open(path, encoding="utf-8") as f:
                 for line in f:
                     try:
@@ -486,23 +577,88 @@ class LaunchCases:
                         pass
         return out
 
-    def first(self, kind):
-        return next((r for r in self.records() if r["k"] == kind), None)
+    def first(self, pid, kind):
+        return next((r for r in self.records(pid) if r["k"] == kind), None)
 
-    def stop_standin(self) -> None:
-        """The launched stand-in, by its pid, if it is still the stand-in."""
-        pid = self.pid
-        if not pid or not _alive(pid):
-            return
-        try:
-            exe = os.readlink(f"/proc/{pid}/exe")
-            cmd = open(f"/proc/{pid}/cmdline", "rb").read().decode("utf-8", "replace")
-        except OSError:
-            return
-        if os.path.basename(exe) == "TTREngine" and "standin_game" in cmd:
-            os.kill(pid, 9)
+    def since(self, t0, aid) -> tuple:
+        """The card's states (in a row, once), the tab's log lines and the
+        stub's requests since t0."""
+        events = [e for e in self.app.status()["launch"]["events"] if e["t"] >= t0 - 1]
+        states = _steps([e["state"] for e in events if e["k"] == "card" and e["account"] == aid])
+        logs = [e["text"] for e in events if e["k"] == "log"]
+        return states, logs, [r for r in self.stub.requests if r["t"] >= t0 - 1]
 
-    def run(self) -> None:
+    @staticmethod
+    def started_pid(logs) -> int | None:
+        for t in logs:
+            if "process started (PID" in t:
+                try:
+                    return int(t.split("(PID ", 1)[1].split(")", 1)[0])
+                except (IndexError, ValueError):
+                    return None
+        return None
+
+    def card(self, aid) -> dict:
+        return self.app.status()["launch"]["cards"].get(aid, {})
+
+    def stop_standins(self) -> None:
+        """The launched stand-ins, by pid, if each is still the stand-in."""
+        for pid in self.pids:
+            if not pid or not _alive(pid):
+                continue
+            try:
+                exe = os.readlink(f"/proc/{pid}/exe")
+                with open(f"/proc/{pid}/cmdline", "rb") as f:
+                    cmd = f.read().decode("utf-8", "replace")
+            except OSError:
+                continue
+            if os.path.basename(exe) == "TTREngine" and "standin_game" in cmd:
+                os.kill(pid, 9)
+
+    def launch(self, aid) -> tuple:
+        t0 = now()
+        ok = self.app.ask(f"LAUNCH {aid}", "DONE LAUNCH").startswith("DONE LAUNCH True")
+        return t0, ok
+
+    def until_running(self, aid, t0, limit=45.0) -> tuple:
+        """Wait for the card to run with its stand-in's window in the app's
+        list (or fail), from the launch at t0. Returns (card, ready record,
+        pid, queue messages seen)."""
+        ready = pid = None
+        seen = []
+        end = time.monotonic() + limit
+        while time.monotonic() < end:
+            st = self.app.status()
+            card = st["launch"]["cards"].get(aid, {})
+            if card.get("state") == "queued" and card.get("message") not in seen:
+                seen.append(card.get("message"))
+            if pid is None:
+                pid = self.started_pid([e["text"] for e in st["launch"]["events"]
+                                        if e["k"] == "log" and e["t"] >= t0 - 1])
+                if pid:
+                    self.pids.append(pid)
+            ready = ready or (self.first(pid, "ready") if pid else None)
+            if ready and card.get("state") == "running" \
+                    and str(ready["hwnd"]) in map(str, st["windows"]):
+                return card, ready, pid, seen
+            if card.get("state") == "failed":
+                return card, ready, pid, seen
+            time.sleep(0.3)
+        return self.card(aid), ready, pid, seen
+
+    def quit_game(self, label, aid, pid) -> None:
+        line = self.app.ask(f"QUITGAME {aid}", "DONE QUITGAME")
+        end = time.monotonic() + 10
+        while time.monotonic() < end and pid and _alive(pid):
+            time.sleep(0.2)
+        time.sleep(1.0)
+        st = self.app.status()
+        self.c.info(f"[L] {label}: after the launcher's kill",
+                    f"{line}; stand-in alive {bool(pid and _alive(pid))}; card "
+                    f"{st['launch']['cards'].get(aid, {}).get('state')}; windows {st['windows']}")
+
+    # ── the parts ────────────────────────────────────────────────────────
+    def preflight(self) -> bool:
         c, app = self.c, self.app
         st = app.status()
         seam = st.get("launch", {}).get("seam", {})
@@ -512,94 +668,151 @@ class LaunchCases:
         if not c.ok("[L] the app role's tripwire is in place and refused its own test "
                     f"({DOC_ADDRESS}) before any packet",
                     bool(wire.get("in_place") and wire.get("selftest")), json.dumps(wire)[:300]):
-            return
+            return False
         if not c.ok("[L] the login seam took: the worker reads a loopback address (the "
                     "stub's), the patcher an empty manifest and no mirror",
                     bool(seam.get("loopback") and seam.get("manifest_stub")
                          and seam.get("mirror_stub")) and seam.get("url") == self.stub.url,
                     f"{seam}; stub {self.stub.url}"):
-            return
-        line = app.ask(f"ACCOUNT {self.user} {self.password}", "DONE ACCOUNT")
-        aid = line.split()[2] if len(line.split()) > 2 else ""
-        c.info("[L] the account, added through the app's credentials store", line)
+            return False
+        for role, (user, password) in self.accounts.items():
+            line = app.ask(f"ACCOUNT {user} {password}", "DONE ACCOUNT")
+            parts = line.split()
+            self.aids[role] = parts[2] if len(parts) > 2 else ""
+        c.info("[L] the accounts, added through the app's credentials store",
+               json.dumps({r: (self.accounts[r][0], a) for r, a in self.aids.items()}))
         app.ask(f"ENGINE {self.engine}", "DONE ENGINE")
-        if not c.ok("[L] the launch tab is built (the seam asserted again first)",
+        if not c.ok("[L] the launch tab is built in a window with the toon look's popups "
+                    "(the seam asserted again first)",
                     app.ask("TAB", "DONE TAB", limit=60).startswith("DONE TAB True"),
                     json.dumps(app.status().get("launch", {}).get("refused"))):
-            return
+            return False
         end = time.monotonic() + 20
         while time.monotonic() < end and app.status()["launch"]["probe_pending"]:
             time.sleep(0.2)
-        t0 = now()
-        launched = app.ask(f"LAUNCH {aid}", "DONE LAUNCH").startswith("DONE LAUNCH True")
-        c.ok("[L] the launch starts (the seam asserted before the worker)", launched)
-        ready = None
-        end = time.monotonic() + 45
-        while time.monotonic() < end:
-            ready = ready or self.first("ready")
-            st = app.status()
-            card = st["launch"]["cards"].get(aid, {})
-            if ready and card.get("state") == "running" \
-                    and str(ready["hwnd"]) in map(str, st["windows"]):
-                break
-            if card.get("state") == "failed":
-                break
-            time.sleep(0.3)
+        return all(self.aids.values())
+
+    def signs_in(self) -> None:
+        c, aid, user = self.c, self.aids["ok"], self.accounts["ok"][0]
+        t0, launched = self.launch(aid)
+        c.ok("[L] signs in: the launch starts (the seam asserted before the worker)", launched)
+        card, ready, pid, _seen = self.until_running(aid, t0)
         t1 = now()
-        self.pid = ready and ready.get("pid")
-        st = app.status()
-        launch = st["launch"]
-        events = [e for e in launch["events"] if e["t"] >= t0 - 1]
-        cards = [e["state"] for e in events if e["k"] == "card" and e["account"] == aid]
-        steps = [s for i, s in enumerate(cards) if i == 0 or cards[i - 1] != s]
-        logs = [e["text"] for e in events if e["k"] == "log"]
-        c.info("[L] the card's states", f"{steps}; log {logs}")
-        logins = [r for r in self.stub.requests if r["t"] >= t0 - 1]
-        c.ok("[L] the stub got one login, for the account, with its password, and issued "
-             "one cookie",
-             len(logins) == 1 and logins[0]["username"] == self.user
-             and logins[0].get("password_matched") is True and len(self.stub.issued) == 1,
-             f"requests {logins}; issued {len(self.stub.issued)}")
-        c.ok("[L] the card goes logging in, launching, loading, running",
-             steps == self.STATES, f"{steps}")
-        c.ok("[L] running because its window came (not the 30 s timeout)",
+        st = self.app.status()
+        states, logs, logins = self.since(t0, aid)
+        c.info("[L] signs in: the card's states", f"{states}; log {logs}")
+        c.ok("[L] signs in: the stub got one login, for the account, with its password, and "
+             "issued one cookie",
+             len(logins) == 1 and logins[0]["username"] == user
+             and logins[0].get("password_matched") is True
+             and sum(1 for i in self.stub.issued if i["username"] == user) == 1,
+             f"requests {logins}")
+        c.ok("[L] signs in: the card goes logging in, launching, loading, running",
+             states == ["logging_in", "launching", "loading", "running"], f"{states}")
+        c.ok("[L] signs in: running because its window came (not the 30 s timeout)",
              any("window detected" in t for t in logs) and not any("timed out" in t for t in logs),
              "; ".join(t for t in logs if "marking running" in t) or "no promotion line")
-        started = next((t for t in logs if "process started (PID" in t), "")
-        pid_logged = None
-        if started:
-            try:
-                pid_logged = int(started.split("(PID ", 1)[1].split(")", 1)[0])
-            except (IndexError, ValueError):
-                pid_logged = None
-        env = self.first("launch-env")
+        self.judge_engine("signs in", user, ready, pid)
+        c.ok("[L] signs in: the app takes the launched window for the game",
+             bool(ready) and str(ready["hwnd"]) in map(str, st["windows"]),
+             f"windows {st['windows']}; stand-in {ready and ready['hwnd']}; "
+             f"{round(t1 - t0)} ms from the launch")
+        self.quit_game("signs in", aid, pid)
+
+    def judge_engine(self, label, user, ready, pid) -> None:
+        c = self.c
+        env = self.first(pid, "launch-env") if pid else None
         exe = ready and os.path.basename(ready.get("exe", ""))
-        c.ok("[L] the launcher started the engine stub as the game: the process it "
+        c.ok(f"[L] {label}: the launcher started the engine stub as the game: the process it "
              "registered is the stand-in's, named TTREngine, in the engine folder",
-             bool(ready) and pid_logged == ready["pid"] and exe == "TTREngine"
-             and bool(env) and os.path.realpath(env.get("cwd", "")) == os.path.realpath(self.engine),
-             f"launcher pid {pid_logged}; stand-in {ready and ready['pid']} exe {exe}; "
+             bool(ready) and pid == ready["pid"] and exe == "TTREngine" and bool(env)
+             and os.path.realpath(env.get("cwd", "")) == os.path.realpath(self.engine),
+             f"launcher pid {pid}; stand-in {ready and ready['pid']} exe {exe}; "
              f"cwd {env and env.get('cwd')}")
-        issued = self.stub.issued[-1] if self.stub.issued else {}
-        c.ok("[L] the stand-in got the stub's cookie and game server (TTR_PLAYCOOKIE, "
-             "TTR_GAMESERVER)",
+        issued = next((i for i in reversed(self.stub.issued) if i["username"] == user), {})
+        c.ok(f"[L] {label}: the stand-in got the stub's cookie and game server "
+             "(TTR_PLAYCOOKIE, TTR_GAMESERVER)",
              bool(env) and bool(issued) and env.get("TTR_PLAYCOOKIE") == issued.get("cookie")
              and env.get("TTR_GAMESERVER") == issued.get("gameserver"),
              f"stand-in {env and {k: env.get(k) for k in ('TTR_GAMESERVER', 'TTR_PLAYCOOKIE')}}; "
              f"stub {issued}")
-        c.ok("[L] the app takes the launched window for the game",
-             bool(ready) and str(ready["hwnd"]) in map(str, st["windows"]),
-             f"windows {st['windows']}; stand-in {ready and ready['hwnd']}; "
-             f"{round(t1 - t0)} ms from the launch")
-        c.ok("[L] nothing left the machine: the tripwire never fired",
-             not st["tripwire"]["fired"], json.dumps(st["tripwire"]["fired"])[:400])
-        # the game ends: the launcher's own kill
-        quit_line = app.ask(f"QUITGAME {aid}", "DONE QUITGAME")
-        end = time.monotonic() + 10
-        while time.monotonic() < end and self.pid and _alive(self.pid):
-            time.sleep(0.2)
-        time.sleep(1.0)
-        st = app.status()
+
+    def wrong_password(self) -> None:
+        c, aid, user = self.c, self.aids["wrong"], self.accounts["wrong"][0]
+        before = set(os.listdir(self.logs))
+        t0, launched = self.launch(aid)
+        end = time.monotonic() + 15
+        card = {}
+        while time.monotonic() < end:
+            card = self.card(aid)
+            if card.get("state") == "failed":
+                break
+            time.sleep(0.3)
+        time.sleep(0.8)
+        st = self.app.status()
         card = st["launch"]["cards"].get(aid, {})
-        c.info("[L] after the launcher's kill", f"{quit_line}; stand-in alive "
-               f"{bool(self.pid and _alive(self.pid))}; card {card}; windows {st['windows']}")
+        popup = st["launch"]["popup"]
+        states, logs, logins = self.since(t0, aid)
+        c.info("[L] wrong password: the card's states", f"{states}; log {logs}; popup {popup}")
+        c.ok("[L] wrong password: the stub refused one login for the account (the password "
+             "did not match) and issued nothing",
+             launched and len(logins) == 1 and logins[0]["username"] == user
+             and logins[0].get("password_matched") is False and logins[0]["answer"] == "false"
+             and not any(i["username"] == user for i in self.stub.issued),
+             f"requests {logins}")
+        c.ok("[L] wrong password: the card goes logging in, failed, with the server's words",
+             states == ["logging_in", "failed"] and card.get("message") == BANNER_WRONG,
+             f"{states}; message {card.get('message')!r}")
+        c.ok("[L] wrong password: the account is kept as a refused sign-in, with the server's "
+             "words (the card's \"Fix login\")",
+             card.get("login_failed") is True and card.get("login_failed_reason") == BANNER_WRONG,
+             f"login_failed {card.get('login_failed')} reason {card.get('login_failed_reason')!r}")
+        c.ok("[L] wrong password: the toon look's login-failed card is up, with the server's "
+             "words",
+             bool(popup) and BANNER_WRONG in (popup["title"] + "\n" + popup["body"]),
+             json.dumps(popup))
+        new = sorted(f for f in set(os.listdir(self.logs)) - before if f.startswith("standin-L"))
+        c.ok("[L] wrong password: no engine is started",
+             not any("process started" in t for t in logs) and not new,
+             f"new stand-in logs {new}")
+        if popup and popup["keys"]:
+            value = next((v for _t, v in popup["keys"] if v), popup["keys"][0][1])
+            line = self.app.ask(f"ANSWER {value}", "DONE ANSWER")
+            time.sleep(0.5)
+            c.ok("[L] wrong password: the card's key answers it and it goes",
+                 line.startswith("DONE ANSWER True") and self.app.status()["launch"]["popup"] is None,
+                 f"{line}; pressed {value!r}")
+
+    def queued(self) -> None:
+        c, aid, user = self.c, self.aids["queued"], self.accounts["queued"][0]
+        t0, launched = self.launch(aid)
+        card, ready, pid, seen = self.until_running(aid, t0, limit=60)
+        states, logs, logins = self.since(t0, aid)
+        c.info("[L] queued: the card's states", f"{states}; queue messages {seen}; log {logs}")
+        polls = [r for r in logins if r["fields"] == ["queueToken"]]
+        gap = round(polls[0]["t"] - logins[0]["t"]) if polls and logins else None
+        c.ok("[L] queued: the stub put the login in the queue, the worker asked again with "
+             "its queueToken about 10 s later, and was let in",
+             launched and len(logins) == 2 and logins[0]["username"] == user
+             and logins[0]["answer"] == "delayed" and len(polls) == 1
+             and polls[0]["username"] == user and polls[0]["answer"] == "true"
+             and gap is not None and 9000 <= gap <= 13000,
+             f"requests {logins}; the poll {gap} ms after the login")
+        c.ok("[L] queued: the card goes logging in, queued (with the place and the wait), "
+             "launching, loading, running",
+             states == ["logging_in", "queued", "launching", "loading", "running"]
+             and any(f"#{QUEUE_POSITION}" in (m or "") and f"{QUEUE_ETA}s" in (m or "")
+                     for m in seen),
+             f"{states}; queue messages {seen}")
+        self.judge_engine("queued", user, ready, pid)
+        self.quit_game("queued", aid, pid)
+
+    def run(self) -> None:
+        if not self.preflight():
+            return
+        self.signs_in()
+        self.wrong_password()
+        self.queued()
+        st = self.app.status()
+        self.c.ok("[L] nothing left the machine: the tripwire never fired",
+                  not st["tripwire"]["fired"], json.dumps(st["tripwire"]["fired"])[:400])
