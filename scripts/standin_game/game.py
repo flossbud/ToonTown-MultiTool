@@ -41,9 +41,13 @@ clock for every process on the machine), and "f", the engine's frame number.
              pixels from the window, "mx"/"my" MouseWatcher's -1..1
   gui        the GUI button was clicked (it is a stock DirectButton); its
              centre in window pixels is in ready ("gx", "gy") and in gui-at
-             (stdin GUI)
-  chat       the chat line opened, closed or sent ("text")
-  chat-text  the chat line's text changed
+             (stdin GUI), the chat button's in "cx", "cy"
+  chat       the chat line opened, closed or sent ("text"); "how" it opened:
+             chat (its key), groupChat, letter (chat by typing) or button
+             (the chat button, a mouse click)
+  chat-text  the chat line's text changed (once a frame at most)
+  chat-focus the open line lost or took the keyboard focus (a click
+             elsewhere in the window can take it)
   xev        (X11) a focus or key event on this window, seen by a second
              connection to the display that only looks: "e" FocusIn,
              FocusOut, KeyPress or KeyRelease; "mode" (Normal, Grab, Ungrab,
@@ -74,7 +78,8 @@ it for the game by its process name, as it does a game it did not launch.
 foreground), MARK <text>, POSE (log the pose now), GUI (log the GUI
 button's centre), STALL <ms> (the engine's thread does nothing for that
 long, as a game loading a zone: no frame and no window message read),
-QUIT.
+FPS <n> (hold the engine to n frames a second from now on), CHATBYTYPING
+0|1 (whether a letter opens the chat line), QUIT.
 
 ASSUMED THE SAME AS THE GAME (each line is something to check against the
 real game when that becomes possible):
@@ -102,10 +107,20 @@ real game when that becomes possible):
 - The chat line. Enter (or the group chat chord) opens it with the
   keyboard focus on it; typed characters go into it; Enter sends it and
   closes it; Escape closes it. With --chat-by-typing a letter opens it with
-  that letter, as the game's "automatic chat input" setting does. This is
-  what services/chat_fsm.py assumes. As stock Panda3D does, the walk keys
-  still walk while the line is open; whether the game stops the walk then
-  is not known.
+  that letter. The game does either, by its own setting
+  controls["automatic-chat-input"] in settings.json (the app reads it,
+  utils/ttr_settings.py); on the install that was read it was false, so
+  Enter opens the line there. This is what services/chat_fsm.py assumes.
+  A "chat" button opens the line with the mouse, as the game's own chat
+  button does, so the app sees no key open it. The text is what the
+  window's own WM_CHAR made of each key (Panda3D's keystroke events), so
+  Shift and Caps Lock count as the window's thread sees them. The walk
+  keys still walk while the line is open (stock Panda3D: the line takes
+  the characters, the walker still reads the buttons, and the arrows move
+  the caret as well); whether the game stops the walk then is not known.
+  Where a click elsewhere in the window leaves the line's focus is stock
+  DirectEntry's. The line scrolls past its width and has no length limit;
+  the game's limit is not known here.
 - The frame rate. The engine's clock is held to --fps (60) frames a second.
 """
 from __future__ import annotations
@@ -564,11 +579,15 @@ class Standin:
         from direct.gui.DirectGui import DirectButton, DirectEntry
         base = self.base
         self.entry = DirectEntry(parent=base.a2dBottomLeft, pos=(0.06, 0, 0.12), scale=0.055,
-                                 width=22, numLines=1, focus=0, command=self._chat_send,
+                                 width=22, numLines=1, overflow=1, focus=0,
+                                 command=self._chat_send,
                                  frameColor=(1, 1, 1, 0.9))
         self.entry.hide()
         self.target = DirectButton(parent=base.a2dTopRight, pos=(-0.28, 0, -0.16),
                                    scale=0.06, text="button", command=self._gui_click)
+        self.chat_button = DirectButton(parent=base.a2dTopRight, pos=(-0.28, 0, -0.34),
+                                        scale=0.06, text="chat", command=self._chat_button)
+        self.chat_focus = None
         base.accept(self.controls["chat"], self._chat_key, ["chat"])
         if self.controls.get("groupChat"):
             base.accept(self.controls["groupChat"], self._chat_key, ["groupChat"])
@@ -577,14 +596,25 @@ class Standin:
     def _gui_click(self) -> None:
         self.log("gui", button="button", **self._pointer())
 
-    def gui_centre(self) -> dict:
-        """The GUI button's centre in window (client) pixels."""
+    def _chat_button(self) -> None:
+        self.log("gui", button="chat", **self._pointer())
+        if not self.chat_open:
+            self._chat_open_now("button", "")
+
+    def _centre(self, item) -> tuple:
         from panda3d.core import Point3
-        l, r, b, t = self.target.getBounds()
-        p = self.base.render2d.getRelativePoint(self.target, Point3((l + r) / 2, 0, (b + t) / 2))
+        l, r, b, t = item.getBounds()
+        p = self.base.render2d.getRelativePoint(item, Point3((l + r) / 2, 0, (b + t) / 2))
         w, h = self.base.win.getXSize(), self.base.win.getYSize()
-        return {"gx": int(round((p.getX() + 1) / 2 * w)), "gy": int(round((1 - p.getZ()) / 2 * h)),
-                "w": w, "h": h}
+        return int(round((p.getX() + 1) / 2 * w)), int(round((1 - p.getZ()) / 2 * h))
+
+    def gui_centre(self) -> dict:
+        """The GUI button's centre and the chat button's, in window (client)
+        pixels."""
+        gx, gy = self._centre(self.target)
+        cx, cy = self._centre(self.chat_button)
+        return {"gx": gx, "gy": gy, "cx": cx, "cy": cy,
+                "w": self.base.win.getXSize(), "h": self.base.win.getYSize()}
 
     def _chat_key(self, which) -> None:
         f = self._frame()
@@ -647,10 +677,12 @@ class Standin:
         base.accept("standin-down", self._button, ["down"])
         base.accept("standin-up", self._button, ["up"])
         base.accept("standin-repeat", self._button, ["repeat"])
-        base.accept("standin-char", self._char)
         base.accept("window-event", self._window_event)
-        if self.args.chat_by_typing:
-            base.accept("standin-char", self._char_opens_chat)
+        self._chat_by_typing(bool(self.args.chat_by_typing))
+
+    def _chat_by_typing(self, on: bool) -> None:
+        self.args.chat_by_typing = on
+        self.base.accept("standin-char", self._char_opens_chat if on else self._char)
 
     def _button(self, kind, b) -> None:
         name = str(b)
@@ -753,8 +785,13 @@ class Standin:
             if text != self.chat_text:
                 self.chat_text = text
                 self.log("chat-text", text=text)
+            focus = bool(self.entry.guiItem.getFocus())
+            if focus != self.chat_focus:
+                self.chat_focus = focus
+                self.log("chat-focus", on=focus)
         else:
             self.chat_text = ""
+            self.chat_focus = None
         if self.args.seconds and time.monotonic() - self.started > self.args.seconds:
             self.quit("time")
         return task.cont
@@ -815,6 +852,15 @@ class Standin:
                 self.log("stall", ms=ms)
                 time.sleep(ms / 1000)
                 self.log("stall-end", ms=ms)
+            elif cmd == "FPS":
+                from panda3d.core import ClockObject
+                n = max(1, min(int(rest or 60), 240))
+                ClockObject.getGlobalClock().setFrameRate(n)
+                self.args.fps = n
+                self.log("fps", fps=n)
+            elif cmd == "CHATBYTYPING":
+                self._chat_by_typing(rest.strip() == "1")
+                self.log("chat-by-typing", on=bool(self.args.chat_by_typing))
             elif cmd == "QUIT":
                 self.quit("asked")
 

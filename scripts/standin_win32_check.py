@@ -44,6 +44,12 @@ Cases (--only takes the letters):
      plain window and gets it back with the key still down: pressed by
      nobody again (the app released it when the focus left)
   T  typing into chat: focused only (the default), then all toons
+  U  chat, with a third stand-in: the four modes, what is typed, bound keys
+     as letters, every way a line opens and closes, walking and chat
+     together, the focus mid-line, the chat gate's healers, the frame rate
+     (scripts/standin_win32_chat.py; --chat-parts takes its letters). Not
+     in the default list: it reports findings still open, and takes about
+     four minutes. Run it with --only U
   A  Keep-Alive's key (one keep-alive cycle, as the keep-alive thread runs it)
   S  a Click Sync click on the stand-in's GUI button
   H  a key held while its disposition would change (Windows hook): a keyset
@@ -167,8 +173,43 @@ def role_app() -> int:
     wiring = HotkeyWiring(
         window_manager=wm, settings_manager=settings,
         input_service=session.input_service, key_event_queue=session.key_event_queue,
-        on_action=lambda _a: None, exclude_actions=launchpad_hotkeys.HIDDEN)
+        on_action=lambda a: print(f"HOTKEY {now():.3f} {a}", flush=True),
+        exclude_actions=launchpad_hotkeys.HIDDEN)
     svc = session.input_service
+    # The chat gate's transitions and verdicts, on the stand-ins' clock
+    # (instrument only: each call is passed on unchanged).
+    real_apply = svc._fsm_apply_transitions
+
+    def timed_apply(transitions, *a, **kw):
+        for tr in transitions:
+            print(f"FSM {now():.3f} {tr.old.name}->{tr.new.name} {tr.cause}", flush=True)
+        return real_apply(transitions, *a, **kw)
+
+    svc._fsm_apply_transitions = timed_apply
+    fsm = svc._chat_fsm
+    if fsm is not None:
+        real_down = fsm.on_keydown
+
+        def timed_down(key, t, ctx):
+            dec = real_down(key, t, ctx)
+            print(f"FSMKEY {now():.3f} {key} {dec.kind.name} {fsm.state.name}", flush=True)
+            return dec
+
+        fsm.on_keydown = timed_down
+    # The game's settings.json as the app reads it for chat (chat by typing,
+    # the chat chords): a game-style file in the config folder, read by the
+    # app's own parser on every key, as the shipped window wires it.
+    from utils.ttr_settings import parse_ttr_settings, resolve_chat_block_list
+    ttr_json = os.path.join(os.environ.get("TTMT_CONFIG_DIR", "."), "ttr-settings.json")
+
+    def write_ttr_settings(by_typing: bool):
+        with open(ttr_json, "w", encoding="utf-8") as f:
+            json.dump({"controls": {**STOCK, "chat": "enter", "groupChat": "alt-enter",
+                                    "automatic-chat-input": by_typing}}, f)
+
+    write_ttr_settings(False)
+    svc.get_chat_block_list = lambda: resolve_chat_block_list(parse_ttr_settings(ttr_json))
+    svc.get_chat_open_chords = lambda: parse_ttr_settings(ttr_json).chat_open_chords
     print(f"APP KEYSETS imported={applied} default={default_id} wasd={wasd_id} "
           f"sets={json.dumps(keymaps.get_sets('ttr'))}", flush=True)
 
@@ -233,6 +274,13 @@ def role_app() -> int:
                       for t in session.toons()],
             "chat_mode": settings.get(CHAT_HANDLING_MODE, None),
             "arrange": arrange_state(),
+            "fsm": svc._chat_fsm.state.name if svc._chat_fsm is not None else None,
+            "chat_active": bool(svc.global_chat_active),
+            "soft": bool(svc._phantom_active),
+            "bg_chat_open": sorted(svc._bg_chat_open),
+            "chat_enabled": list(svc.get_chat_enabled()[:len(wm.get_window_ids())])
+            if svc.get_chat_enabled else None,
+            "mode_b": "a" in svc.get_chat_block_list(),
         }
 
     def run_command():
@@ -273,6 +321,17 @@ def role_app() -> int:
                     wid, on = rest.split()
                     session.set_click_sync(wid, on == "1")
                     print("DONE CLICKSYNC", flush=True)
+                elif cmd == "INSTANT":
+                    wid, on = rest.split()
+                    session.set_instant_action(wid, on == "1")
+                    print("DONE INSTANT", flush=True)
+                elif cmd == "CHATBYTYPING":
+                    write_ttr_settings(rest.strip() == "1")
+                    print(f"DONE CHATBYTYPING {'a' in svc.get_chat_block_list()}", flush=True)
+                elif cmd == "API":
+                    # Which per-toon chat controls the session offers.
+                    print("API " + json.dumps(sorted(n for n in dir(session)
+                                                     if "chat" in n.lower())), flush=True)
                 elif cmd == "SETTING":
                     key, value = rest.split(" ", 1)
                     settings.set(key, json.loads(value))
@@ -361,6 +420,9 @@ class Input:
 
     def key(self, name: str, up: bool) -> float:
         vk, scan, ext = KEYS[name]
+        return self.vk(vk, up, scan, ext, name)
+
+    def vk(self, vk: int, up: bool, scan=None, ext=False, name="") -> float:
         if scan is None:
             scan = self.u.MapVirtualKeyW(vk, 0) & 0xFF
         inp = self.INPUT()
@@ -372,7 +434,8 @@ class Input:
         t = now()
         sent = self.u.SendInput(1, self.ctypes.byref(inp), self.ctypes.sizeof(self.INPUT))
         if sent != 1:
-            raise RuntimeError(f"SendInput refused {name} ({self.ctypes.get_last_error()})")
+            raise RuntimeError(f"SendInput refused {name or hex(vk)} "
+                               f"({self.ctypes.get_last_error()})")
         return t
 
     def tap(self, name: str, hold_ms: float = 60) -> tuple:
@@ -1503,12 +1566,33 @@ def other_copy_running() -> str:
     return ""
 
 
+CODE_STAMP_FILES = ("services/input_service.py", "services/chat_fsm.py",
+                    "services/chat_handling.py", "services/toon_session.py",
+                    "services/hotkey_manager.py", "utils/keymap_manager.py",
+                    "utils/win32_backend.py")
+
+
+def code_stamp() -> str:
+    """Which app code ran: the hashes of the input files, to compare with a
+    commit's (git show <commit>:<file> | sha256sum)."""
+    import hashlib
+    out = []
+    for rel in CODE_STAMP_FILES:
+        try:
+            with open(os.path.join(ROOT, rel), "rb") as f:
+                out.append(f"{rel.rsplit('/', 1)[-1]}={hashlib.sha256(f.read()).hexdigest()[:12]}")
+        except OSError as e:
+            out.append(f"{rel}: {e.strerror}")
+    return " ".join(out)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", default=None, help="result file (default: beside the logs)")
     ap.add_argument("--only", default="FBKVMCTASHR", help="the cases to run, by letter")
     ap.add_argument("--fps", type=int, default=60, help="the stand-ins' frame rate")
+    ap.add_argument("--chat-parts", default="abcdefg", help="case U's parts, by letter")
     ap.add_argument("--order-moves", type=int, default=10,
                     help="focus moves in C's order case")
     ap.add_argument("--display", default=None, help="the stand-ins' Panda3D load-display")
@@ -1562,6 +1646,7 @@ def main() -> int:
         c.ok("the app takes stand-in 1 for the game (by its process name)",
              str(sds[0].hwnd) in map(str, st.get("windows", [])), json.dumps(st)[:300])
         c.info("the app's start-up stamp", st.get("stamp", ""))
+        c.info("the app code this run uses (sha256, first 12 hex of each file)", code_stamp())
         if not c.ok("stand-in 1 has the foreground and strict routing is on", run.focus(sds[0]),
                     json.dumps(app.status())[:300]):
             return 1
@@ -1597,6 +1682,21 @@ def main() -> int:
         if "T" in args.only:
             c.log("== T: chat")
             run.chat_case(a, b)
+        if "U" in args.only:
+            c.log("== U: chat, the campaign (scripts/standin_win32_chat.py)")
+            from standin_win32_chat import ChatCases
+            sds.append(Standin(3, logs, args.fps, args.display))
+            third = sds[2]
+            st = run.wait_windows(3)
+            if c.ok("the app takes stand-in 3 for the game too", len(st.get("windows", [])) == 3,
+                    json.dumps(st)[:300]) and run.focus(a):
+                ChatCases(run, (a, b, third), PlainWindow, run._focus_title).run_parts(
+                    args.chat_parts)
+            third.stop()
+            sds.remove(third)
+            run.sds = sds
+            run.wait_windows(2)
+            run.focus(a)
         if "A" in args.only:
             c.log("== A: keep-alive")
             run.keep_alive_case(a, b)
