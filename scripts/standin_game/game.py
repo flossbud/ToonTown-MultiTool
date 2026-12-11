@@ -549,12 +549,15 @@ class LocalApi:
                 pass
 
         class Server(ThreadingHTTPServer):
-            # The first FREE port, as the game takes it. HTTPServer binds
-            # with SO_REUSEADDR, which on Windows lets a second process
-            # listen on a port another one holds (both binds succeed, one of
-            # them answers, the port's owner PID names the other): so no
-            # reuse, and an exclusive bind on Windows.
-            allow_reuse_address = False
+            # The first FREE port, as the game takes it. On Windows,
+            # SO_REUSEADDR (HTTPServer's default) lets a second process
+            # listen on a port another one holds: both binds succeed, one of
+            # them answers, the port's owner PID names the other. There the
+            # bind is exclusive instead. Elsewhere SO_REUSEADDR only lets a
+            # port whose old connections linger in TIME_WAIT be bound again
+            # (without it, stand-ins started one after another run out of
+            # ports), and it stays.
+            allow_reuse_address = not hasattr(socket, "SO_EXCLUSIVEADDRUSE")
 
             def server_bind(self):
                 if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
