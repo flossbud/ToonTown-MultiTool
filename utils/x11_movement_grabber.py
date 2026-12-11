@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import queue as _queue
 import threading
+import time
 from typing import Callable, Optional
 
 from utils.input_trace import trace as _itrace, ENABLED as _ITRACE
@@ -114,6 +115,12 @@ class MovementKeyGrabber:
         self._hotkey_dispatch_cb: Optional[Callable[[str], None]] = None
         self._hotkey_repeat_ok_ids: frozenset = frozenset()
         self._hotkey_keys_down: set[int] = set()  # keycodes with a hotkey press held
+        # route_all wanted but its XGrabKeyboard refused (another client holds
+        # the keyboard): when the refusal began, and when the run loop tries
+        # again. None while nothing is wanted or the grab is held.
+        self._grab_refused_since: Optional[float] = None
+        self._grab_retry_at: float = 0.0
+        self._wanted_canonical: Optional[str] = None
 
     def set_hotkey_lookup(self, lookup, dispatch_cb,
                           repeat_ok_ids: frozenset = frozenset()) -> None:
@@ -229,6 +236,8 @@ class MovementKeyGrabber:
             self._grab_ok = False
             self._keyboard_grabbed = False
             self._hotkey_keys_down = set()
+            self._grab_refused_since = None
+            self._wanted_canonical = None
         # Discard any pending actions so a subsequent prepare() starts with a
         # clean queue. Without this, an install_grabs() enqueued between
         # stop() and the thread's exit would survive into the next lifecycle
@@ -260,10 +269,15 @@ class MovementKeyGrabber:
             # Idempotent on mode so a TTR->TTR focus switch does not re-grab.
             if self._route_all and self._grab_ok:
                 self._current_canonical = canonical_set
+                self._wanted_canonical = canonical_set
                 return
+            # A refusal still being retried stays one refusal (one log line)
+            # across a re-install for another keyset.
+            refused_since = self._grab_refused_since if self._route_all else None
             self._uninstall_grabs_inline()
             self._route_all = True
             self._grab_ok = False
+            self._wanted_canonical = canonical_set
             # Register the movement keysyms so the handler classifies them as
             # "grabbed" (suppress-only; pynput routes them).
             for keysym_name in _ALL_MOVEMENT_KEYSYMS:
@@ -289,24 +303,8 @@ class MovementKeyGrabber:
                 if keycode == 0:
                     continue
                 self._keycode_to_name.setdefault(keycode, ("passthrough", keysym_name))
-            # One persistent active keyboard grab. status 0 == GrabSuccess.
-            try:
-                status = self._root.grab_keyboard(
-                    False, X.GrabModeAsync, X.GrabModeAsync, X.CurrentTime)
-                self._keyboard_grabbed = (status == X.GrabSuccess)
-                if not self._keyboard_grabbed:
-                    print(f"[x11_movement_grabber] grab_keyboard not granted (status={status})")
-            except Exception as e:  # noqa: BLE001
-                print(f"[x11_movement_grabber] grab_keyboard failed: {e}")
-                self._keyboard_grabbed = False
-            try:
-                self._display.sync()
-            except Exception:
-                pass
-            self._grab_ok = self._keyboard_grabbed
-            # If the grab was not granted, native is NOT suppressed; report
-            # inactive so the router does not synthesize to an unsuppressed window.
-            self._current_canonical = canonical_set if self._grab_ok else None
+            self._grab_refused_since = refused_since
+            self._take_keyboard()
             return
         # ---- legacy CC path (unchanged) ----
         if self._current_canonical == canonical_set and not self._route_all:
@@ -366,6 +364,68 @@ class MovementKeyGrabber:
         self._route_all = False
         self._grab_ok = False
         self._hotkey_keys_down = set()   # held-hotkey state is stale once ungrabbed
+        # Nothing is wanted any more: a refused grab is not tried again.
+        self._grab_refused_since = None
+        self._wanted_canonical = None
+
+    # How often a refused route_all keyboard grab is tried again.
+    GRAB_RETRY_S = 0.25
+
+    def _take_keyboard(self) -> bool:
+        """Try the persistent route_all XGrabKeyboard for the wanted keyset.
+
+        What routing wants (the grab: _route_all) and what the server granted
+        (_grab_ok) are two states. While they differ the run loop calls this
+        again every GRAB_RETRY_S, until the grab is granted or an uninstall
+        says it is no longer wanted. XGrabKeyboard never takes the keyboard
+        from a client that holds it (AlreadyGrabbed), so trying again only
+        wins once that client has let go. The refusal is logged once, the
+        grant after a refusal once. Returns whether the grab is held."""
+        status, error = None, None
+        try:
+            status = self._root.grab_keyboard(
+                False, X.GrabModeAsync, X.GrabModeAsync, X.CurrentTime)
+            granted = (status == X.GrabSuccess)
+        except Exception as e:  # noqa: BLE001
+            error = e
+            granted = False
+        try:
+            self._display.sync()
+        except Exception:
+            pass
+        self._keyboard_grabbed = granted
+        self._grab_ok = granted
+        # If the grab was not granted, native is NOT suppressed; report
+        # inactive so the router does not synthesize to an unsuppressed window.
+        self._current_canonical = self._wanted_canonical if granted else None
+        t = time.monotonic()
+        if granted:
+            if self._grab_refused_since is not None:
+                print(f"[x11_movement_grabber] grab_keyboard granted after "
+                      f"{t - self._grab_refused_since:.1f} s", flush=True)
+            self._grab_refused_since = None
+        else:
+            if self._grab_refused_since is None:
+                why = f"failed: {error}" if error is not None else f"not granted (status={status})"
+                print(f"[x11_movement_grabber] grab_keyboard {why}; trying again every "
+                      f"{self.GRAB_RETRY_S} s while routing wants it", flush=True)
+                self._grab_refused_since = t
+            self._grab_retry_at = t + self.GRAB_RETRY_S
+        if _ITRACE:
+            _itrace("grab", f"KEYBOARD {'granted' if granted else 'refused'} status={status} "
+                            f"error={error} canon={self._current_canonical}")
+        return granted
+
+    def _retry_refused_grab(self) -> None:
+        """Run-loop step: try a refused route_all grab again when it is due,
+        and tell the caller when it is granted."""
+        if not (self._route_all and not self._grab_ok
+                and self._grab_refused_since is not None):
+            return
+        if time.monotonic() < self._grab_retry_at:
+            return
+        if self._take_keyboard():
+            self._notify_grabs_changed()
 
     def _key_physically_down(self, keycode: int) -> bool:
         """True if `keycode` is currently held per the server's physical key
@@ -443,6 +503,7 @@ class MovementKeyGrabber:
                 break
             if self._stop.is_set():
                 break
+            self._retry_refused_grab()
             try:
                 pending = self._display.pending_events()
             except Exception:

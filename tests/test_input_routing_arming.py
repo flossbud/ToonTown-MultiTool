@@ -110,18 +110,25 @@ class Registry:
 
 @pytest.fixture(params=["linux", "darwin", "win32"])
 def rig(request, monkeypatch, tmp_path, qapp):
-    platform = request.param
+    rig = _build_rig(request.param, monkeypatch, tmp_path, FakeGrabber())
+    yield rig
+    rig.hm._stop_listener()
+
+
+def _build_rig(platform, monkeypatch, tmp_path, grabber):
     monkeypatch.setenv("TTMT_CONFIG_DIR", str(tmp_path))
     games: dict[str, str] = {}
     shown: list[str] = []                    # what the platform's discovery finds
     monkeypatch.setattr("utils.game_registry.GameRegistry.instance",
                         lambda: Registry(games))
 
-    grabber = FakeGrabber()
-    monkeypatch.setattr("utils.x11_movement_grabber.MovementKeyGrabber", lambda: grabber)
     monkeypatch.setattr("utils.x11_movement_grabber.xlib_available", lambda: True)
-    monkeypatch.setattr("utils.macos_movement_grabber.MacOSMovementKeyGrabber", lambda: grabber)
-    monkeypatch.setattr("utils.win32_movement_grabber.Win32MovementKeyGrabber", lambda: grabber)
+    if grabber is not None:     # None: the platform's real grabber
+        monkeypatch.setattr("utils.x11_movement_grabber.MovementKeyGrabber", lambda: grabber)
+        monkeypatch.setattr("utils.macos_movement_grabber.MacOSMovementKeyGrabber",
+                            lambda: grabber)
+        monkeypatch.setattr("utils.win32_movement_grabber.Win32MovementKeyGrabber",
+                            lambda: grabber)
 
     # Each platform's window discovery, behind the real WindowManager scan.
     monkeypatch.setattr("utils.x11_discovery.find_game_windows",
@@ -178,10 +185,8 @@ def rig(request, monkeypatch, tmp_path, qapp):
     def hide(wid):
         shown.remove(wid)
 
-    rig = types.SimpleNamespace(platform=platform, wm=wm, svc=svc, hm=hm,
-                                grabber=grabber, focus=focus, show=show, hide=hide)
-    yield rig
-    hm._stop_listener()
+    return types.SimpleNamespace(platform=platform, wm=wm, svc=svc, hm=hm,
+                                 grabber=grabber, focus=focus, show=show, hide=hide)
 
 
 def _armed(rig) -> bool:
@@ -366,3 +371,126 @@ def test_hiding_set_0_leaves_its_keys_withheld_and_touches_nothing(rig):
     assert km.get_default_keys("ttr") <= rig.grabber.route_keys
     assert rig.grabber.route_keys == before
     assert rig.grabber.calls == calls                 # nothing withheld changed
+
+
+# ── a keyboard grab the X server refuses (X11) ─────────────────────────────
+#
+# On X11 strict routing is one XGrabKeyboard, taken while a game window has
+# the focus. The server refuses it while another client holds the keyboard
+# (a menu, a launcher, a screen tool). The decision then still wants the
+# grab, but it was tried once only: the decision is applied again only when
+# it changes, so strict routing stayed off until the focus or a keyset
+# moved. Here the real X11 grabber runs on a fake X connection whose
+# keyboard is held by someone else until the test lets it go.
+
+class _HeldKeyboard:
+    """The X server's answer to XGrabKeyboard: AlreadyGrabbed while another
+    client holds the keyboard."""
+
+    def __init__(self):
+        self.held_by_other = True
+        self.tries = 0
+
+    def grab(self, *_a):
+        from Xlib import X
+        self.tries += 1
+        return X.AlreadyGrabbed if self.held_by_other else X.GrabSuccess
+
+
+@pytest.fixture
+def x11_rig(monkeypatch, tmp_path, qapp):
+    pytest.importorskip("Xlib")
+    from unittest.mock import MagicMock
+    from utils import x11_movement_grabber as grabber_mod
+
+    keyboard = _HeldKeyboard()
+    d = MagicMock()
+    d.screen.return_value.root.grab_keyboard.side_effect = keyboard.grab
+    d.keysym_to_keycode.side_effect = lambda ks: 100 + (ks % 50)
+    d.pending_events.return_value = 0
+    monkeypatch.setattr(grabber_mod._xlib_display, "Display", lambda: d)
+    rig = _build_rig("linux", monkeypatch, tmp_path, None)
+    rig.keyboard = keyboard
+    rig.display = d
+    yield rig
+    rig.hm._stop_listener()
+    rig.svc._key_grabber.stop()
+
+
+def _until(cond, limit=2.0) -> bool:
+    import time
+    end = time.monotonic() + limit
+    while time.monotonic() < end:
+        if cond():
+            return True
+        time.sleep(0.01)
+    return cond()
+
+
+GRAB_RETRY_BOUND = 0.5      # a retry every 0.25 s, plus the run loop's tick
+
+
+def _grab_lines(out: str) -> list:
+    return [ln for ln in out.splitlines() if "grab_keyboard" in ln]
+
+
+def test_a_refused_keyboard_grab_is_taken_once_the_other_client_lets_go(x11_rig, capsys):
+    import time
+    rig = x11_rig
+    grabber = rig.svc._key_grabber
+    rig.show(GAME)
+    rig.wm.assign_windows()
+    rig.focus(GAME)
+    assert _until(lambda: rig.keyboard.tries >= 1)
+    assert _until(lambda: rig.keyboard.tries >= 3, 1.5), "the refused grab is not tried again"
+    assert not rig.svc._ttr_grabs_active             # strict waits for the grant
+    assert not rig.svc._strict_ttr_active()
+    rig.keyboard.held_by_other = False               # the other client lets go
+    t = time.monotonic()
+    assert _until(lambda: rig.svc._ttr_grabs_active, 1.0), (
+        "strict routing stays off after the keyboard is free, with no focus change")
+    assert time.monotonic() - t < GRAB_RETRY_BOUND
+    assert rig.svc._strict_ttr_active()
+    assert grabber._grab_ok and grabber._current_canonical == "arrows"
+    tries = rig.keyboard.tries
+    time.sleep(0.6)
+    assert rig.keyboard.tries == tries               # granted: no more tries
+    lines = _grab_lines(capsys.readouterr().out)
+    assert len(lines) == 2, lines                    # one refusal, one grant
+    assert "not granted" in lines[0] and "granted after" in lines[1]
+
+
+
+def test_a_refused_grab_is_not_tried_again_once_routing_no_longer_wants_it(x11_rig):
+    import time
+    rig = x11_rig
+    rig.show(GAME)
+    rig.wm.assign_windows()
+    rig.focus(GAME)
+    assert _until(lambda: rig.keyboard.tries >= 2)
+    rig.focus("")                                    # the focus leaves for no game
+    assert _until(lambda: rig.svc._key_grabber._route_all is False)
+    tries = rig.keyboard.tries
+    rig.keyboard.held_by_other = False
+    time.sleep(0.6)
+    assert rig.keyboard.tries == tries
+    assert not rig.svc._ttr_grabs_active
+    assert not rig.svc._key_grabber._keyboard_grabbed
+
+
+def test_a_refusal_across_a_keyset_change_is_one_refusal_and_grants_the_new_keyset(
+        x11_rig, capsys):
+    rig = x11_rig
+    rig.show(GAME)
+    rig.wm.assign_windows()
+    rig.focus(GAME)
+    assert _until(lambda: rig.keyboard.tries >= 2)
+    rig.svc._key_grabber.install_grabs("wasd", [], route_all=True)  # still refused
+    tries = rig.keyboard.tries
+    assert _until(lambda: rig.keyboard.tries > tries)
+    rig.keyboard.held_by_other = False
+    assert _until(lambda: rig.svc._key_grabber._grab_ok, 1.0)
+    assert rig.svc._key_grabber._current_canonical == "wasd"
+    lines = _grab_lines(capsys.readouterr().out)
+    assert [("not granted" in ln, "granted after" in ln) for ln in lines] == [
+        (True, False), (False, True)], lines
