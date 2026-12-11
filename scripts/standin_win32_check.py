@@ -51,6 +51,13 @@ Cases (--only takes the letters):
      --chat-parts takes its letters). By default only its parts with no
      finding open (the Windows side's SETTLED); --chat-parts abcdefgh runs
      every part, about four minutes
+  W  whispers, with a third stand-in (--only W; not in the default list: a
+     campaign of findings, about 13 minutes): a reply typed into a line a
+     click on a whisper opened, which the app never sees open, judged on
+     the whisper sent, what the other windows got, the app's belief
+     against the truth and the walk after it; a matrix (pairwise), the
+     sequences around it and Click Sync (scripts/standin_whisper.py;
+     --whisper-parts and --whisper-rows)
   A  Keep-Alive's key (one keep-alive cycle, as the keep-alive thread runs it)
   S  a Click Sync click on the stand-in's GUI button
   H  a key held while its disposition would change (Windows hook): a keyset
@@ -1521,6 +1528,8 @@ def main() -> int:
     ap.add_argument("--fps", type=int, default=60, help="the stand-ins' frame rate")
     ap.add_argument("--chat-parts", default=None,
                     help="case U's parts, by letter (default: the settled ones)")
+    ap.add_argument("--whisper-parts", default="msk", help="case W's parts, by letter")
+    ap.add_argument("--whisper-rows", default=None, help="case W's matrix rows (e.g. 0-9)")
     ap.add_argument("--order-moves", type=int, default=10,
                     help="focus moves in C's order case")
     ap.add_argument("--display", default=None, help="the stand-ins' Panda3D load-display")
@@ -1620,6 +1629,22 @@ def main() -> int:
                     json.dumps(st)[:300]) and run.focus(a):
                 chat_cases(run, (a, b, third), PlainWindow, run._focus_title).run_parts(
                     args.chat_parts if args.chat_parts is not None else SETTLED)
+            third.stop()
+            sds.remove(third)
+            run.sds = sds
+            run.wait_windows(2)
+            run.focus(a)
+        if "W" in args.only:
+            c.log("== W: whispers (scripts/standin_whisper.py)")
+            from standin_whisper import WhisperCases
+            from standin_win32_chat import WinChat
+            sds.append(Standin(3, logs, args.fps, args.display))
+            third = sds[2]
+            st = run.wait_windows(3)
+            if c.ok("the app takes stand-in 3 for the game too", len(st.get("windows", [])) == 3,
+                    json.dumps(st)[:300]) and run.focus(a):
+                WhisperCases(run, (a, b, third), WinChat(run, PlainWindow, run._focus_title)
+                             ).run_whisper(args.whisper_parts, args.whisper_rows)
             third.stop()
             sds.remove(third)
             run.sds = sds

@@ -74,6 +74,9 @@ U  chat, with a third stand-in: the Windows check's case U, the same parts
    --chat-parts takes its letters). By default the parts with no finding
    open on X11 (that side's SETTLED); --chat-parts abcdefgh runs every
    part.
+W  whispers, with a third stand-in (--only W; not in the default list:
+   a campaign of findings, about 13 minutes): the Windows check's case
+   W (scripts/standin_whisper.py; --whisper-parts and --whisper-rows).
 L  stand-ins launched through the app's own launch tab: a stub login
    server on 127.0.0.1, an empty manifest, an engine folder whose
    TTREngine starts the stand-in game (scripts/standin_launch.py says how
@@ -1208,6 +1211,8 @@ def main() -> int:
     ap.add_argument("--out", default=None, help="result file (default: beside the logs)")
     ap.add_argument("--only", default="FBKCGUL", help="the cases to run, by letter")
     ap.add_argument("--chat-parts", default=None, help="case U's parts, by letter")
+    ap.add_argument("--whisper-parts", default="msk", help="case W's parts, by letter")
+    ap.add_argument("--whisper-rows", default=None, help="case W's matrix rows (e.g. 0-9)")
     ap.add_argument("--fps", type=int, default=60, help="the stand-ins' frame rate")
     ap.add_argument("--order-moves", type=int, default=10,
                     help="focus moves in C's order case")
@@ -1347,6 +1352,22 @@ def main() -> int:
                     json.dumps(st)[:300]) and run.focus(a):
                 chat_cases(run, (a, b, third), PlainWindow).run_parts(
                     args.chat_parts if args.chat_parts is not None else SETTLED)
+            third.stop()
+            sds.remove(third)
+            run.sds = sds
+            run.wait_windows(2)
+            run.focus(a)
+        if "W" in args.only:
+            c.log("== W: whispers (scripts/standin_whisper.py)")
+            from standin_whisper import WhisperCases
+            from standin_x11_chat import XChat
+            sds.append(Standin(3, logs, args.fps, "p3tinydisplay", env=env, origin=ORIGINS[2]))
+            third = sds[2]
+            st = run.wait_windows(3)
+            if c.ok("the app takes stand-in 3 for the game too", len(st.get("windows", [])) == 3,
+                    json.dumps(st)[:300]) and run.focus(a):
+                WhisperCases(run, (a, b, third), XChat(run, PlainWindow)).run_whisper(
+                    args.whisper_parts, args.whisper_rows)
             third.stop()
             sds.remove(third)
             run.sds = sds
