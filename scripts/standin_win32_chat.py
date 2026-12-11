@@ -28,7 +28,7 @@ Parts (--chat-parts takes the letters):
      types nothing)
   f  the focus moving mid-line, a background line left open, the chat
      gate's wrong-capture healers (a bound hold, two bound holds, the TTL)
-  g  the same line at 15 and 60 frames a second
+  g  the same line at 15 and 60 frames a second, and a key held there
   h  global hotkeys whose modifier the focused toon's keyset binds, with no
      line open
 A failing check is a finding: the case does not fix it.
@@ -63,7 +63,7 @@ VK_NAMES = {0x0D: "Enter", 0x1B: "Esc", 0x08: "BS", 0x14: "Caps", 0x24: "Home", 
             0xBA: ";", 0xBC: ",", 0xBD: "-", 0xBE: ".", 0xBF: "/", 0xDE: "'"}
 TOKEN = re.compile(r"<(\w+)>")
 # The parts with no finding open (see the docstring): --chat-parts' default.
-SETTLED = "ceg"
+SETTLED = "bceg"
 WALK_HOLD = 0.5          # s: the walk key after a line
 WALK_MIN = 4.0           # a toon walks 8 in 0.5 s; less than this is "did not walk"
 CLOSED = "<opened and closed unsent>"   # judge(): the line opens, then closes unsent
@@ -478,25 +478,37 @@ class ChatCases:
         time.sleep(0.8)
         self.judge_all("b", "Caps Lock on: abc Def", t0, now(),
                        {1: "ABC dEF", 2: "ABC dEF", 3: "ABC dEF"})
-        # BackSpace held to clear a word: Windows repeats it in the focused
-        # window, the app has its own repeat timing for the background ones
+        self.held_lines("b")
+
+    def held_lines(self, tag, at=""):
+        """BackSpace held to clear a word, then a letter held until it
+        repeats. The app posts each key-down of the held key once to every
+        background line, so those lines take all n the keyboard sent. The
+        focused window takes them as Windows queues them: a key-down that
+        comes while the last one is still unread is merged into it (its
+        repeat count grows), and a Panda window types one character per
+        message whatever the count. So below the repeat rate the focused
+        line keeps fewer, as the game would; it is judged by the messages
+        it took, and the merge is reported."""
+        word = "keep this words"
         t0 = now()
         self.kb.tap("Return")
         time.sleep(0.25)
-        self.kb.text("keep this words")
+        self.kb.text(word)
         n = self.kb.hold_char("<BackSpace>", 800)
         time.sleep(0.2)
         self.kb.text("x")
         self.kb.tap("Return")
         time.sleep(0.8)
         t1 = now()
-        own = sent_of(self.a.records(t0 - 1, t1))
-        want = own[0] if len(own) == 1 else "?"
-        self.c.info("[Ub] BackSpace held 0.8 s: key-downs sent, and what stand-in 1 made of "
-                    "them", f"{n} key-downs; stand-in 1 sent {own}")
-        self.judge_all("b", "BackSpace held 0.8 s (the background lines as the focused one)",
-                       t0, t1, {1: want, 2: want, 3: want})
-        # a key held until it repeats
+        took, counts = self.focused_downs(t0, t1, 0x08)
+        self.c.info(f"[U{tag}] BackSpace held 0.8 s{at}: key-downs sent, and the messages "
+                    "stand-in 1 took for them (their repeat counts)",
+                    f"{n} key-downs; {took} messages {counts}")
+        self.judge_all(tag, f"BackSpace held 0.8 s{at}: each background line deletes all {n}, "
+                       "the focused one one a message", t0, t1,
+                       {1: word[:len(word) - took] + "x", 2: word[:len(word) - n] + "x",
+                        3: word[:len(word) - n] + "x"})
         t0 = now()
         self.kb.tap("Return")
         time.sleep(0.25)
@@ -506,12 +518,20 @@ class ChatCases:
         self.kb.tap("Return")
         time.sleep(0.8)
         t1 = now()
-        own = sent_of(self.a.records(t0 - 1, t1))
-        want = own[0] if len(own) == 1 and own[0].startswith("ok x") else "ok " + "x" * n
-        self.c.info("[Ub] a key held 1 s: key-downs sent, and what stand-in 1 made of them",
-                    f"{n} key-downs; stand-in 1 sent {own}")
-        self.judge_all("b", "x held until it repeats (the background lines as the focused one)",
-                       t0, t1, {1: want, 2: want, 3: want})
+        took, counts = self.focused_downs(t0, t1, 0x58)
+        self.c.info(f"[U{tag}] x held 1 s{at}: key-downs sent, and the messages stand-in 1 "
+                    "took for them (their repeat counts)", f"{n} key-downs; {took} messages "
+                    f"{counts}")
+        self.judge_all(tag, f"x held 1 s{at}: each background line types all {n}, the focused "
+                       "one one a message", t0, t1,
+                       {1: "ok " + "x" * took, 2: "ok " + "x" * n, 3: "ok " + "x" * n})
+
+    def focused_downs(self, t0, t1, vk) -> tuple:
+        """Stand-in 1's key-down messages for vk, and their repeat counts."""
+        counts = [r.get("rep") for r in self.a.records(t0, t1)
+                  if r["k"] == "msg" and r.get("via") == "queued"
+                  and r.get("m") == "WM_KEYDOWN" and r.get("vk") == vk]
+        return len(counts), counts
 
     # ── c: bound keys as letters ─────────────────────────────────────────
     def part_c(self):
@@ -953,6 +973,7 @@ class ChatCases:
             t0, t1 = self.line(line, gap=0.04, hold=0.03)
             self.judge_all("g", f"{fps_} frames a second, typed fast (70 ms a key)", t0, t1,
                            {n: line for n in (1, 2, 3)})
+            self.held_lines("g", f" at {fps_} frames a second")
 
     def run_parts(self, parts: str):
         self.mode("all_toons")

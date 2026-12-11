@@ -226,6 +226,11 @@ class InputService(QObject):
         self._focus_prev = None
         self._start_gate = self._start_repress_gate
         self.bg_typing_held = set()
+        # Keys whose press was typed into the background lines while a line
+        # was open, and how ("typing" or "edit"): each repeat of that key the
+        # router sees is posted the same way, once (_fsm_repeat). Cleared at
+        # the key-up and wherever the chat gate is reset.
+        self._line_typed: dict = {}
         self.chat_active = set()
         self.global_chat_active = False
 
@@ -2063,6 +2068,7 @@ class InputService(QObject):
         """FSM-mode keydown dispatch. Returns the decision (None for an OS
         autorepeat, which must not reset hold-duration tracking)."""
         if key in self._fsm_seen_down:
+            self._fsm_repeat(key, enabled, assignments, movement_keys)
             return None
         self._fsm_seen_down.add(key)
         ctx = self._fsm_ctx(movement_keys)
@@ -2097,12 +2103,17 @@ class InputService(QObject):
             if key not in self.bg_typing_held:
                 self.bg_typing_held.add(key)
                 self._send_typing_to_bg(key, enabled, assignments, movement_keys)
+                if self.global_chat_active:
+                    self._line_typed[key] = "typing"
         elif dec.kind is KeyClass.EDIT:
-            # BackSpace: sends here, repeat timing stays in the run loop.
+            # BackSpace. In a line its repeats are the keyboard's
+            # (_fsm_repeat); outside one the run loop's timer repeats it.
             if self.holds.acquire(key, HoldKind.MOVEMENT, now):
                 self._log_key(key, "pressed")
                 self._send_backspace_to_background(enabled, assignments)
                 self._send_backspace_to_focused()
+                if self.global_chat_active:
+                    self._line_typed[key] = "edit"
         elif dec.kind is KeyClass.CHORD_OPEN:
             self._log_key(key, "pressed")
             self._fsm_mirror_open(dec.open_key or key, enabled, assignments,
@@ -2123,12 +2134,33 @@ class InputService(QObject):
                 self.bg_typing_held.add(key)
         return dec
 
+    def _fsm_repeat(self, key, enabled, assignments, movement_keys) -> None:
+        """A repeat of a key still down, as the focused window gets it: on
+        Windows the hook's "keyrepeat", on macOS a key-down with no key-up
+        before it, on X11 a press that finds its release still buffered (the
+        server repeats a key as a release and a press). While a line is
+        open, a key whose press was typed into the background lines is
+        posted to them once more, the way its press was: each line then
+        gets exactly the presses and repeats the focused line got, whatever
+        the keyboard's repeat delay and rate, and nothing else repeats them
+        (the BackSpace timer runs only outside a line). Every other repeat
+        does nothing here, as before."""
+        how = self._line_typed.get(key)
+        if how is None or not self.global_chat_active:
+            return
+        if how == "typing":
+            self._send_typing_to_bg(key, enabled, assignments, movement_keys)
+        else:
+            self._send_backspace_to_background(enabled, assignments)
+            self._send_backspace_to_focused()
+
     def _fsm_handle_keyup(self, key, event_t, enabled, assignments,
                           movement_keys) -> None:
         """Evidence bookkeeping for a flushed keyup. event_t is the
         pending_keyups buffered_at time so tap measurements avoid the flush
         skew. The actual keyup routing stays with _dispatch_keyup."""
         self._fsm_seen_down.discard(key)
+        self._line_typed.pop(key, None)
         ctx = self._fsm_ctx(movement_keys, full=False)
         res = self._chat_fsm.on_keyup(key, event_t, ctx)
         if res.transitions:
@@ -2153,6 +2185,7 @@ class InputService(QObject):
             self._fsm_close_bg_chat("Escape")
             self.chat_state_changed.emit(False)
         self._fsm_seen_down.clear()
+        self._line_typed.clear()
 
     def _fsm_handle_focus_change(self, window_id) -> None:
         """Managed-focus-switch-mid-capture guard (see call site)."""
@@ -2281,6 +2314,7 @@ class InputService(QObject):
             # running-code proof: live validation BEGINS by confirming it.
             self._chat_fsm.force_route(time.monotonic())
             self._fsm_seen_down.clear()
+            self._line_typed.clear()
             self._bg_chat_open.clear()
             try:
                 _ctx = self._fsm_ctx(frozenset())
@@ -2401,6 +2435,8 @@ class InputService(QObject):
                         del pending_keyups[key]
                         if _ITRACE and key in ("Return", "Escape"):
                             _itrace("chat", f"keydown {key} DEDUPED (treated as autorepeat)")
+                        if self._fsm_enabled:
+                            self._fsm_repeat(key, enabled, assignments, movement_keys)
                         continue
                     if action == "keyup":
                         if not read_release:
@@ -2428,7 +2464,8 @@ class InputService(QObject):
                                 key, now, enabled, assignments,
                                 movement_keys, window_ids)
                             if (dec is not None and key == "BackSpace"
-                                    and dec.kind is KeyClass.EDIT):
+                                    and dec.kind is KeyClass.EDIT
+                                    and key not in self._line_typed):
                                 bs_press_time  = now
                                 bs_last_repeat = 0.0
                             continue
