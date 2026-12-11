@@ -70,6 +70,11 @@ Cases (--only takes the letters):
      with two windows, a third opening while it is on, Arrange now after a
      hand move with the window's thread running and then busy (STALL), and
      a hand move after that must float and stay. Last: it moves the windows
+  N  game windows come and go (--only N; scripts/standin_windows.py): the
+     arranger and the float strips in the app role, stand-ins started and
+     closed in the scripts of --n-scripts (S: a game thread busy while its
+     move is pending), each step judged for layout, identity, routing and
+     strips (names: X11 only for now); a table at the end
 A failing case is a finding: the result file has the log lines for it.
 
 Notes:
@@ -186,6 +191,8 @@ def role_app() -> int:
     svc = session.input_service
     chat_status, chat_command = role_chat(svc, wm, session, settings, keymaps,
                                           {"WASD": wasd_id, "Default": default_id}, STOCK)
+    from standin_windows import role_windows
+    win_status, win_command = role_windows(svc, wm, session, settings, keymaps)
     print(f"APP KEYSETS imported={applied} default={default_id} wasd={wasd_id} "
           f"sets={json.dumps(keymaps.get_sets('ttr'))}", flush=True)
 
@@ -248,6 +255,7 @@ def role_app() -> int:
             "listening": bool(wiring.hotkey_manager.is_listening),
             "arrange": arrange_state(),
             **chat_status(),
+            **win_status(),
         }
 
     def run_command():
@@ -258,7 +266,7 @@ def role_app() -> int:
                 return
             cmd, _, rest = line.partition(" ")
             try:
-                if chat_command(cmd, rest):
+                if chat_command(cmd, rest) or win_command(cmd, rest):
                     pass
                 elif cmd == "STATUS":
                     print("STATUS " + json.dumps(status()), flush=True)
@@ -1528,6 +1536,8 @@ def main() -> int:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", default=None, help="result file (default: beside the logs)")
     ap.add_argument("--only", default="FBKVMCTUASHR", help="the cases to run, by letter")
+    ap.add_argument("--n-scripts", default="123456789S", help="case N's scripts (S: a busy "
+                    "game thread, Windows only)")
     ap.add_argument("--fps", type=int, default=60, help="the stand-ins' frame rate")
     ap.add_argument("--chat-parts", default=None,
                     help="case U's parts, by letter (default: the settled ones)")
@@ -1669,6 +1679,22 @@ def main() -> int:
         if "R" in args.only:
             c.log("== R: arrange (last: it moves the windows)")
             run.arrange_case(a, b, sds)
+        if "N" in args.only:
+            c.log("== N: game windows come and go (scripts/standin_windows.py)")
+            from standin_windows import WinDisplay, WindowCases
+            for sd in sds:
+                sd.stop()                      # N starts from no window
+            sds.clear()
+            run.sds = sds
+            disp = WinDisplay(inp)
+            n_cases = WindowCases(
+                c, run, disp, app, lambda n, extra, origin: Standin(
+                    n, logs, args.fps, args.display, origin=origin, args=extra),
+                logs, xw=disp, watch=disp, names=False)
+            try:
+                n_cases.run(args.n_scripts)
+            finally:
+                n_cases.stop_all()
         if run.timing:
             c.log("== timing (ms; app = SendInput to the app's PostMessage, queue = PostMessage "
                   "to the engine taking it off its queue, frame = that to the frame that moves "
