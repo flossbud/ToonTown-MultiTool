@@ -71,6 +71,14 @@ U  chat, with a third stand-in: the Windows check's case U, the same parts
    --chat-parts takes its letters). By default the parts with no finding
    open on X11 (that side's SETTLED); --chat-parts abcdefgh runs every
    part.
+L  a stand-in launched through the app's own launcher (--only L; not in
+   the default list yet): one account, a stub login server on 127.0.0.1,
+   an empty manifest, an engine folder whose TTREngine starts the stand-in
+   game (scripts/standin_launch.py says how nothing can leave the machine).
+   Its card goes logging in, launching, loading, running by its window; the
+   stand-in got the stub's cookie; the launched process owns the window.
+Every run ends by checking that the app role's tripwire (any connect or
+lookup that is not loopback is refused) is in place and never fired.
 
 The stand-ins log what their engine did (see scripts/standin_game/game.py),
 and on X11 an "xev" record for each focus change and each key the server
@@ -88,6 +96,7 @@ import argparse
 import json
 import os
 import queue
+import secrets
 import shutil
 import subprocess
 import sys
@@ -102,8 +111,8 @@ if ROOT not in sys.path:
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 from standin_common import (  # noqa: E402  shared with the Windows check
-    STOCK, WASD, App, Check, Standin, buttons, count, fps, held_now, inputs, jumped, now,
-    short, speeds, walked)
+    GAME, SIZE, STOCK, WASD, App, Check, Standin, buttons, count, fps, held_now, inputs,
+    jumped, now, short, speeds, walked)
 
 SCREEN = (1400, 760)
 # The clients' top left: openbox puts each title bar above its client.
@@ -123,6 +132,8 @@ def role_app() -> int:
         print(f"ERROR the app role runs only on the check's own Xvfb (DISPLAY {display!r})",
               flush=True)
         return 2
+    from standin_launch import TRIPWIRE, role_launcher, say
+    TRIPWIRE.install()          # before any app object: nothing leaves the machine
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication
 
@@ -175,6 +186,7 @@ def role_app() -> int:
     svc = session.input_service
     chat_status, chat_command = role_chat(svc, wm, session, settings, keymaps,
                                           {"WASD": wasd_id, "Default": default_id}, STOCK)
+    launch_status, launch_command = role_launcher(wm, settings)
     print(f"APP KEYSETS imported={applied} default={default_id} wasd={wasd_id} "
           f"sets={json.dumps(keymaps.get_sets('ttr'))}", flush=True)
 
@@ -198,6 +210,7 @@ def role_app() -> int:
             "listening": bool(wiring.hotkey_manager.is_listening),
             "chat_mode": settings.get(CHAT_HANDLING_MODE, None),
             **chat_status(),
+            **launch_status(),
         }
 
     def run_command():
@@ -208,14 +221,14 @@ def role_app() -> int:
                 return
             cmd, _, rest = line.partition(" ")
             try:
-                if chat_command(cmd, rest):
+                if chat_command(cmd, rest) or launch_command(cmd, rest):
                     pass
                 elif cmd == "STATUS":
-                    print("STATUS " + json.dumps(status()), flush=True)
+                    say("STATUS " + json.dumps(status()))
                 elif cmd == "SENDS":
                     since = float(rest) if rest else None
-                    print("SENDS " + json.dumps([s for s in sends if since is None
-                                                 or s[0] >= since]), flush=True)
+                    say("SENDS " + json.dumps([s for s in sends if since is None
+                                               or s[0] >= since]))
                 elif cmd == "CLEAR":
                     sends.clear()
                     print("CLEARED", flush=True)
@@ -1232,6 +1245,7 @@ def main() -> int:
     servers: list = []
     sds: list[Standin] = []
     app = None
+    stub = launched = None
     try:
         servers.append(subprocess.Popen(
             ["Xvfb", display, "-screen", "0", f"{SCREEN[0]}x{SCREEN[1]}x24", "-nolisten", "tcp"],
@@ -1263,6 +1277,12 @@ def main() -> int:
         cfg = os.path.join(work, "config")
         os.makedirs(cfg, exist_ok=True)
         app_env = dict(env, TTMT_CONFIG_DIR=cfg)
+        if "L" in args.only:
+            from standin_launch import LOGIN_URL_ENV, LoginStub
+            account = ("standin-one", secrets.token_hex(8))
+            stub = LoginStub({account[0]: account[1]})
+            app_env.update({LOGIN_URL_ENV: stub.url, "NO_PROXY": "127.0.0.1,localhost",
+                            "no_proxy": "127.0.0.1,localhost"})
         if args.trace:
             app_env.update(TTMT_INPUT_TRACE="1",
                            TTMT_INPUT_TRACE_FILE=os.path.join(logs, "input-trace.log"))
@@ -1321,12 +1341,33 @@ def main() -> int:
             run.sds = sds
             run.wait_windows(2)
             run.focus(a)
+        if "L" in args.only:
+            c.log("== L: a stand-in launched through the app's launcher "
+                  "(scripts/standin_launch.py)")
+            from standin_launch import LaunchCases, engine_vars, write_engine
+            engine = os.path.join(work, "engine")
+            write_engine(engine, os.path.join(engine_copy, "TTREngine"), GAME, engine_vars(),
+                         ["--id", "L1", "--size", f"{SIZE[0]}x{SIZE[1]}",
+                          "--origin", f"{ORIGINS[2][0]},{ORIGINS[2][1]}", "--log", logs,
+                          "--seconds", "600", "--fps", str(args.fps),
+                          "--display", "p3tinydisplay"])
+            launched = LaunchCases(c, app, stub, engine, account, logs, "L1")
+            launched.run()
+            launched.stop_standin()
+        st = app.status()
+        c.ok("nothing left the machine: the app role's tripwire is in place and never fired",
+             bool(st["tripwire"]["in_place"]) and not st["tripwire"]["fired"],
+             json.dumps(st["tripwire"])[:400])
         if run.timing:
             c.log("== timing (ms; app = the XTEST key to the app's XSendEvent, engine = that "
                   "to the frame that moves or stops the box)")
             for row in run.timing:
                 c.log("  " + json.dumps(row))
     finally:
+        if launched is not None:
+            launched.stop_standin()
+        if stub is not None:
+            stub.stop()
         if app is not None:
             app.stop()
         for sd in sds:

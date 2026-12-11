@@ -1,0 +1,605 @@
+"""Case L: a stand-in launched through the app's own launcher, with nothing
+leaving the machine. Shared by the stand-in checks (X11 first; see
+scripts/standin_x11_check.py).
+
+Nothing in the app's code changes and no setting, variable or flag of the
+app reads a login address. The check builds the launcher's objects in the
+app role, its own process, and there:
+  - a tripwire is installed before any app object: a connect, a send or a
+    name lookup for an address that is not loopback is refused and recorded,
+    and the check FAILs naming the host. At install it checks that it is in
+    place and refuses a lookup of a documentation address (192.0.2.1),
+    which never reaches the network either way;
+  - the login worker's address is rebound to a stub login server on
+    127.0.0.1 that the check runs (LoginStub), the patcher's manifest to an
+    empty one and its mirror lookup to one that refuses, so no file is ever
+    fetched. Before the first worker starts, the address the worker will
+    read (its function's globals) must be loopback and the manifest the
+    patcher will call must be the stub, or nothing launches. The role
+    prints both as its stamp ("LAUNCH SEAM ...");
+  - passwords live in an in-memory keyring with the check's fresh config
+    folder, and the account is added through the app's own credentials
+    store;
+  - the engine is a folder the check makes and approves as a custom
+    install. Its TTREngine is a script that execs the stand-in game in the
+    copy of Python named TTREngine: one process, the one the launcher
+    starts and registers, owning the window. It contacts nothing.
+
+The stub knows only the accounts the check gives it and answers in the
+shape the app's login parser reads (success "true" with gameserver and
+cookie, or "false" with a banner). No branding.
+
+The first slice: one account, launched. Its card goes logging in,
+launching, loading, running (by its window, not the timeout); the stand-in
+got the cookie and game server the stub issued; the launched process is
+the window's; the tripwire never fired.
+"""
+from __future__ import annotations
+
+import ipaddress
+import json
+import os
+import secrets
+import shlex
+import socket
+import sys
+import threading
+import time
+import traceback
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+from standin_common import now
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+LOGIN_URL_ENV = "TTMT_STANDIN_LOGIN_URL"
+GAMESERVER = "127.0.0.1:9"           # handed to the engine; nothing connects to it
+DOC_ADDRESS = "192.0.2.1"            # RFC 5737, for the tripwire's own test
+LOOPBACK_NAMES = {"localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback"}
+ENGINE_APPROVAL_KEY = "ttr_engine_dir_approved_custom_dir"   # services.ttr_launcher's
+ENGINE_DIR_KEY = "ttr_engine_dir"
+
+
+def is_loopback(host) -> bool:
+    if host is None:
+        return True                      # getaddrinfo(None, ...): this host
+    if isinstance(host, bytes):
+        host = host.decode("ascii", "replace")
+    h = str(host).strip().strip("[]").lower()
+    if h in LOOPBACK_NAMES:
+        return True
+    try:
+        return ipaddress.ip_address(h.split("%", 1)[0]).is_loopback
+    except ValueError:
+        return False
+
+
+# ── the tripwire (the app role, before any app object) ────────────────────
+
+class Tripwire:
+    def __init__(self) -> None:
+        self.fired: list = []
+        self.tested: list = []
+        self.armed = False
+        self.selftest = False
+        self._testing = False
+        self._lock = threading.Lock()
+        self._wrappers: dict = {}
+
+    @staticmethod
+    def _where() -> str:
+        """The innermost frame of the app's own code (the repository), else
+        the innermost one outside this module and socket.py."""
+        frames = [fr for fr in reversed(traceback.extract_stack()[:-3])
+                  if os.path.basename(fr.filename) not in ("standin_launch.py", "socket.py")]
+        mine = [fr for fr in frames if os.path.abspath(fr.filename).startswith(ROOT + os.sep)
+                and "site-packages" not in fr.filename]
+        fr = (mine or frames or [None])[0]
+        if fr is None:
+            return "?"
+        return f"{os.path.relpath(fr.filename, ROOT) if mine else os.path.basename(fr.filename)}" \
+               f":{fr.lineno}"
+
+    def refuse(self, op, host, port, error=ConnectionRefusedError):
+        rec = {"t": round(now(), 3), "op": op, "host": str(host), "port": port,
+               "where": self._where()}
+        with self._lock:
+            (self.tested if self._testing else self.fired).append(rec)
+        if not self._testing:
+            say(f"TRIPWIRE {op} {host}:{port} from {rec['where']}")
+        raise error(f"stand-in check tripwire: {op} {host}:{port} refused")
+
+    def install(self) -> None:
+        if self.armed:
+            return
+        wire = self
+        real = {"connect": socket.socket.connect, "connect_ex": socket.socket.connect_ex,
+                "sendto": socket.socket.sendto, "getaddrinfo": socket.getaddrinfo}
+
+        def inet(sock, address) -> bool:
+            return (sock.family in (socket.AF_INET, socket.AF_INET6)
+                    and isinstance(address, tuple) and len(address) >= 2)
+
+        def connect(sock, address):
+            if inet(sock, address) and not is_loopback(address[0]):
+                wire.refuse("connect", address[0], address[1])
+            return real["connect"](sock, address)
+
+        def connect_ex(sock, address):
+            if inet(sock, address) and not is_loopback(address[0]):
+                wire.refuse("connect", address[0], address[1])
+            return real["connect_ex"](sock, address)
+
+        def sendto(sock, data, *rest):
+            address = rest[-1] if rest else None
+            if inet(sock, address) and not is_loopback(address[0]):
+                wire.refuse("sendto", address[0], address[1])
+            return real["sendto"](sock, data, *rest)
+
+        def getaddrinfo(host, port, *a, **k):
+            if not is_loopback(host):
+                wire.refuse("lookup", host, port, socket.gaierror)
+            return real["getaddrinfo"](host, port, *a, **k)
+
+        socket.socket.connect = connect
+        socket.socket.connect_ex = connect_ex
+        socket.socket.sendto = sendto
+        socket.getaddrinfo = getaddrinfo     # socket.create_connection looks it up per call
+        self._wrappers = {"connect": connect, "connect_ex": connect_ex, "sendto": sendto,
+                          "getaddrinfo": getaddrinfo}
+        self.armed = True
+        self.selftest = self._self_test()
+
+    def in_place(self) -> bool:
+        return (self.armed and socket.socket.connect is self._wrappers["connect"]
+                and socket.socket.connect_ex is self._wrappers["connect_ex"]
+                and socket.socket.sendto is self._wrappers["sendto"]
+                and socket.getaddrinfo is self._wrappers["getaddrinfo"])
+
+    def _self_test(self) -> bool:
+        """In place, and a lookup of a documentation address is refused (a
+        numeric address: no name server is asked whatever happens). The
+        connect is tried only once the wrappers are known to be in place, so
+        it is refused before the real connect is reached."""
+        if not self.in_place():
+            return False
+        self._testing = True
+        refused = 0
+        try:
+            try:
+                socket.getaddrinfo(DOC_ADDRESS, 9)
+            except socket.gaierror as e:
+                refused += "tripwire" in str(e)
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                s.connect((DOC_ADDRESS, 9))
+            except ConnectionRefusedError as e:
+                refused += "tripwire" in str(e)
+            finally:
+                s.close()
+        finally:
+            self._testing = False
+        return refused == 2 and len(self.tested) == 2
+
+    def status(self) -> dict:
+        return {"armed": self.armed, "in_place": self.in_place(), "selftest": self.selftest,
+                "fired": list(self.fired)}
+
+
+TRIPWIRE = Tripwire()
+
+
+# ── the login stub (the check's process) ───────────────────────────────────
+
+class LoginStub:
+    """The login API's stand-in on 127.0.0.1, for made-up accounts only."""
+
+    def __init__(self, accounts: dict) -> None:
+        self.accounts = dict(accounts)        # username -> password
+        self.requests: list = []
+        self.issued: list = []
+        stub = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(n).decode("utf-8", "replace")
+                form = {k: v[0] for k, v in parse_qs(body, keep_blank_values=True).items()}
+                data = json.dumps(stub.answer(urlparse(self.path), form)).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                stub.requests.append({"t": round(now(), 3), "path": self.path, "method": "GET"})
+                self.send_error(404)
+
+            def log_message(self, *_a):
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    @property
+    def url(self) -> str:
+        host, port = self.server.server_address[:2]
+        return f"http://{host}:{port}/api/login?format=json"
+
+    def answer(self, path, form: dict) -> dict:
+        user = form.get("username")
+        rec = {"t": round(now(), 3), "path": path.path, "query": path.query,
+               "fields": sorted(form), "username": user}
+        if path.path != "/api/login":
+            ans = {"success": "false", "banner": "Not found."}
+        elif user is not None:
+            rec["password_matched"] = self.accounts.get(user) == form.get("password")
+            if rec["password_matched"]:
+                cookie = secrets.token_hex(16)
+                ans = {"success": "true", "gameserver": GAMESERVER, "cookie": cookie}
+                self.issued.append({"username": user, "gameserver": GAMESERVER,
+                                    "cookie": cookie})
+            else:
+                ans = {"success": "false", "banner": "That username or password is wrong."}
+        else:
+            ans = {"success": "false", "banner": "Unknown request."}
+        rec["answer"] = ans["success"]
+        self.requests.append(rec)
+        return ans
+
+    def stop(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+# ── the engine stub (the check's process) ──────────────────────────────────
+
+def write_engine(folder: str, engine_copy: str, game_py: str, env: dict, args: list) -> str:
+    """The engine folder the launcher starts: TTREngine, a script that execs
+    the stand-in game in the copy of Python named TTREngine (so the process
+    the launcher starts is the stand-in's). Linux; returns its path."""
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, "TTREngine")
+    q = shlex.quote
+    lines = ["#!/bin/sh",
+             "# The stand-in check's engine: the stand-in game, started as the launcher",
+             "# starts the game. It contacts nothing."]
+    lines += [f"export {k}={q(v)}" for k, v in env.items()]
+    lines.append("exec " + " ".join(q(a) for a in [engine_copy, game_py, *args]) + " </dev/null")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    os.chmod(path, 0o755)
+    return path
+
+
+# ── the app role's side ────────────────────────────────────────────────────
+
+def say(text: str) -> None:
+    """One line of the role's answer in one write, on a line of its own:
+    the app's threads print too, and print() writes its text and its newline
+    apart."""
+    sys.stdout.write("\n" + text + "\n")
+    sys.stdout.flush()
+
+
+def _empty_manifest() -> dict:
+    return {}
+
+
+def _no_mirror() -> str:
+    raise RuntimeError("stand-in check: no patch mirror")
+
+
+def rebind_login(url: str) -> None:
+    import services.ttr_login_service as login
+    import services.ttr_patcher as patcher
+    login.API_URL = url
+    patcher.fetch_manifest = _empty_manifest
+    patcher.resolve_mirror = _no_mirror
+
+
+def seam_state() -> dict:
+    """What the launch tab's own worker and patcher will read."""
+    from tabs.launch_tab import TTRLoginWorker, TTRPatcher
+    url = TTRLoginWorker.login.__globals__.get("API_URL", "")
+    p = urlparse(url)
+    g = TTRPatcher.verify_and_patch.__globals__
+    return {"url": url,
+            "loopback": p.scheme == "http" and p.hostname is not None and is_loopback(p.hostname),
+            "manifest_stub": g.get("fetch_manifest") is _empty_manifest,
+            "mirror_stub": g.get("resolve_mirror") is _no_mirror}
+
+
+def seam_ok(seam: dict) -> bool:
+    return bool(seam["loopback"] and seam["manifest_stub"] and seam["mirror_stub"]
+                and TRIPWIRE.in_place())
+
+
+def install_memory_keyring():
+    import keyring
+    from keyring.backend import KeyringBackend
+
+    class _Memory(KeyringBackend):
+        priority = 999
+
+        def __init__(self):
+            self.store = {}
+
+        def get_password(self, service, username):
+            return self.store.get((service, username))
+
+        def set_password(self, service, username, password):
+            self.store[(service, username)] = password
+
+        def delete_password(self, service, username):
+            self.store.pop((service, username), None)
+
+    backend = _Memory()
+    keyring.set_keyring(backend)
+    return backend
+
+
+def role_launcher(wm, settings):
+    """The launcher in the app role, when the check passes a stub's address.
+    Returns (status, command): status() is merged into STATUS, command(cmd,
+    rest) handles ACCOUNT, ENGINE, TAB, LAUNCH, QUITGAME and returns
+    whether it did."""
+    url = os.environ.get(LOGIN_URL_ENV, "")
+    if not url:
+        return (lambda: {"tripwire": TRIPWIRE.status()}), (lambda _c, _r: False)
+    rebind_login(url)
+    seam = seam_state()
+    say(f"LAUNCH SEAM url={seam['url']} loopback={seam['loopback']} "
+        f"manifest_stub={seam['manifest_stub']} mirror_stub={seam['mirror_stub']} "
+        f"tripwire={TRIPWIRE.status()['in_place']} selftest={TRIPWIRE.selftest}")
+    install_memory_keyring()
+    st = {"tab": None, "events": [], "refused": None}
+
+    def event(kind, **kw):
+        st["events"].append({"t": round(now(), 3), "k": kind, **kw})
+
+    def guard(what) -> bool:
+        s = seam_state()
+        if seam_ok(s):
+            return True
+        st["refused"] = f"{what}: {s}"
+        say(f"LAUNCH REFUSED {what}: {json.dumps(s)}")
+        return False
+
+    def build_tab():
+        from tabs.launch_tab import LaunchTab
+        tab = LaunchTab(settings_manager=settings, window_manager=wm, toon_look=True)
+        real_update, real_log = tab._update_status, tab.log
+
+        def update(game, account_id, state, message, raw=None):
+            event("card", account=account_id, state=str(state), message=message or "")
+            say(f"CARD {now():.3f} {account_id} {state} {message!r}")
+            return real_update(game, account_id, state, message, raw)
+
+        def log(msg, level=None):
+            event("log", text=str(msg))
+            return real_log(msg, level)
+
+        tab._update_status, tab.log = update, log
+        return tab
+
+    def status() -> dict:
+        tab = st["tab"]
+        cards = {}
+        if tab is not None:
+            for aid, slot in tab._slots.get("ttr", {}).items():
+                cards[aid] = {"state": str(slot.state), "message": slot.message,
+                              "running": bool(slot.launcher and slot.launcher.is_running())}
+        return {"tripwire": TRIPWIRE.status(),
+                "launch": {"seam": seam_state(), "refused": st["refused"],
+                           "tab": tab is not None,
+                           "probe_pending": bool(tab and tab.cred_manager.keyring_probe_pending),
+                           "cards": cards, "events": st["events"]}}
+
+    def command(cmd, rest) -> bool:
+        if cmd == "ACCOUNT":
+            from utils.credentials_manager import CredentialsManager
+            user, password = rest.split(" ", 1)
+            creds = CredentialsManager()
+            probed = creds.run_probe(timeout=5.0)
+            added = creds.add_account(username=user, password=password, game="ttr")
+            aid = next((a.id for a in creds.get_accounts_metadata("ttr") if a.username == user), "")
+            say(f"DONE ACCOUNT {aid} probed={probed} added={added}")
+        elif cmd == "ENGINE":
+            settings.set(ENGINE_DIR_KEY, rest)
+            settings.set(ENGINE_APPROVAL_KEY, os.path.realpath(rest))
+            say("DONE ENGINE")
+        elif cmd == "TAB":
+            if guard("tab"):
+                st["tab"] = build_tab()
+            say(f"DONE TAB {st['tab'] is not None}")
+        elif cmd == "LAUNCH":
+            ok = st["tab"] is not None and guard("launch")
+            if ok:
+                event("launch", account=rest)
+                st["tab"].launch_account("ttr", rest)
+            say(f"DONE LAUNCH {ok}")
+        elif cmd == "QUITGAME":
+            slot = st["tab"]._slots["ttr"].get(rest) if st["tab"] is not None else None
+            killed = bool(slot and slot.launcher and slot.launcher.is_running())
+            if killed:
+                slot.launcher.kill()
+            say(f"DONE QUITGAME {killed}")
+        else:
+            return False
+        return True
+
+    return status, command
+
+
+# ── the case (the check's process) ─────────────────────────────────────────
+
+def engine_vars() -> dict:
+    """The engine copy's environment, as the stand-in's own --as-engine sets
+    it (scripts/standin_game/game.py), baked into the engine script: the
+    launcher hands the engine a reduced environment."""
+    import importlib.util
+    here = os.path.dirname(os.path.abspath(__file__))
+    spec = importlib.util.spec_from_file_location(
+        "standin_game_engine", os.path.join(here, "standin_game", "game.py"))
+    game = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(game)
+    env = game.engine_env()
+    out = {k: env[k] for k in ("PYTHONHOME", "PYTHONPATH") if env.get(k)}
+    if os.environ.get("LD_LIBRARY_PATH"):
+        out["LD_LIBRARY_PATH"] = os.environ["LD_LIBRARY_PATH"]
+    return out
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+class LaunchCases:
+    """Case L. `stub` is the LoginStub whose address the app role got;
+    `engine` the engine folder (write_engine); `account` (user, password)."""
+
+    STATES = ["logging_in", "launching", "loading", "running"]
+
+    def __init__(self, c, app, stub, engine: str, account: tuple, log_dir: str,
+                 standin_id: str) -> None:
+        self.c, self.app, self.stub, self.engine = c, app, stub, engine
+        self.user, self.password = account
+        self.logs, self.sid = log_dir, standin_id
+        self.pid = None
+
+    def records(self) -> list:
+        path = os.path.join(self.logs, f"standin-{self.sid}.jsonl")
+        out = []
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                for line in f:
+                    try:
+                        out.append(json.loads(line))
+                    except ValueError:
+                        pass
+        return out
+
+    def first(self, kind):
+        return next((r for r in self.records() if r["k"] == kind), None)
+
+    def stop_standin(self) -> None:
+        """The launched stand-in, by its pid, if it is still the stand-in."""
+        pid = self.pid
+        if not pid or not _alive(pid):
+            return
+        try:
+            exe = os.readlink(f"/proc/{pid}/exe")
+            cmd = open(f"/proc/{pid}/cmdline", "rb").read().decode("utf-8", "replace")
+        except OSError:
+            return
+        if os.path.basename(exe) == "TTREngine" and "standin_game" in cmd:
+            os.kill(pid, 9)
+
+    def run(self) -> None:
+        c, app = self.c, self.app
+        st = app.status()
+        seam = st.get("launch", {}).get("seam", {})
+        wire = st.get("tripwire", {})
+        stamp = next((ln for ln in app.all if ln.startswith("LAUNCH SEAM")), "")
+        c.info("[L] the app role's stamp", stamp or "(none)")
+        if not c.ok("[L] the app role's tripwire is in place and refused its own test "
+                    f"({DOC_ADDRESS}) before any packet",
+                    bool(wire.get("in_place") and wire.get("selftest")), json.dumps(wire)[:300]):
+            return
+        if not c.ok("[L] the login seam took: the worker reads a loopback address (the "
+                    "stub's), the patcher an empty manifest and no mirror",
+                    bool(seam.get("loopback") and seam.get("manifest_stub")
+                         and seam.get("mirror_stub")) and seam.get("url") == self.stub.url,
+                    f"{seam}; stub {self.stub.url}"):
+            return
+        line = app.ask(f"ACCOUNT {self.user} {self.password}", "DONE ACCOUNT")
+        aid = line.split()[2] if len(line.split()) > 2 else ""
+        c.info("[L] the account, added through the app's credentials store", line)
+        app.ask(f"ENGINE {self.engine}", "DONE ENGINE")
+        if not c.ok("[L] the launch tab is built (the seam asserted again first)",
+                    app.ask("TAB", "DONE TAB", limit=60).startswith("DONE TAB True"),
+                    json.dumps(app.status().get("launch", {}).get("refused"))):
+            return
+        end = time.monotonic() + 20
+        while time.monotonic() < end and app.status()["launch"]["probe_pending"]:
+            time.sleep(0.2)
+        t0 = now()
+        launched = app.ask(f"LAUNCH {aid}", "DONE LAUNCH").startswith("DONE LAUNCH True")
+        c.ok("[L] the launch starts (the seam asserted before the worker)", launched)
+        ready = None
+        end = time.monotonic() + 45
+        while time.monotonic() < end:
+            ready = ready or self.first("ready")
+            st = app.status()
+            card = st["launch"]["cards"].get(aid, {})
+            if ready and card.get("state") == "running" \
+                    and str(ready["hwnd"]) in map(str, st["windows"]):
+                break
+            if card.get("state") == "failed":
+                break
+            time.sleep(0.3)
+        t1 = now()
+        self.pid = ready and ready.get("pid")
+        st = app.status()
+        launch = st["launch"]
+        events = [e for e in launch["events"] if e["t"] >= t0 - 1]
+        cards = [e["state"] for e in events if e["k"] == "card" and e["account"] == aid]
+        steps = [s for i, s in enumerate(cards) if i == 0 or cards[i - 1] != s]
+        logs = [e["text"] for e in events if e["k"] == "log"]
+        c.info("[L] the card's states", f"{steps}; log {logs}")
+        logins = [r for r in self.stub.requests if r["t"] >= t0 - 1]
+        c.ok("[L] the stub got one login, for the account, with its password, and issued "
+             "one cookie",
+             len(logins) == 1 and logins[0]["username"] == self.user
+             and logins[0].get("password_matched") is True and len(self.stub.issued) == 1,
+             f"requests {logins}; issued {len(self.stub.issued)}")
+        c.ok("[L] the card goes logging in, launching, loading, running",
+             steps == self.STATES, f"{steps}")
+        c.ok("[L] running because its window came (not the 30 s timeout)",
+             any("window detected" in t for t in logs) and not any("timed out" in t for t in logs),
+             "; ".join(t for t in logs if "marking running" in t) or "no promotion line")
+        started = next((t for t in logs if "process started (PID" in t), "")
+        pid_logged = None
+        if started:
+            try:
+                pid_logged = int(started.split("(PID ", 1)[1].split(")", 1)[0])
+            except (IndexError, ValueError):
+                pid_logged = None
+        env = self.first("launch-env")
+        exe = ready and os.path.basename(ready.get("exe", ""))
+        c.ok("[L] the launcher started the engine stub as the game: the process it "
+             "registered is the stand-in's, named TTREngine, in the engine folder",
+             bool(ready) and pid_logged == ready["pid"] and exe == "TTREngine"
+             and bool(env) and os.path.realpath(env.get("cwd", "")) == os.path.realpath(self.engine),
+             f"launcher pid {pid_logged}; stand-in {ready and ready['pid']} exe {exe}; "
+             f"cwd {env and env.get('cwd')}")
+        issued = self.stub.issued[-1] if self.stub.issued else {}
+        c.ok("[L] the stand-in got the stub's cookie and game server (TTR_PLAYCOOKIE, "
+             "TTR_GAMESERVER)",
+             bool(env) and bool(issued) and env.get("TTR_PLAYCOOKIE") == issued.get("cookie")
+             and env.get("TTR_GAMESERVER") == issued.get("gameserver"),
+             f"stand-in {env and {k: env.get(k) for k in ('TTR_GAMESERVER', 'TTR_PLAYCOOKIE')}}; "
+             f"stub {issued}")
+        c.ok("[L] the app takes the launched window for the game",
+             bool(ready) and str(ready["hwnd"]) in map(str, st["windows"]),
+             f"windows {st['windows']}; stand-in {ready and ready['hwnd']}; "
+             f"{round(t1 - t0)} ms from the launch")
+        c.ok("[L] nothing left the machine: the tripwire never fired",
+             not st["tripwire"]["fired"], json.dumps(st["tripwire"]["fired"])[:400])
+        # the game ends: the launcher's own kill
+        quit_line = app.ask(f"QUITGAME {aid}", "DONE QUITGAME")
+        end = time.monotonic() + 10
+        while time.monotonic() < end and self.pid and _alive(self.pid):
+            time.sleep(0.2)
+        time.sleep(1.0)
+        st = app.status()
+        card = st["launch"]["cards"].get(aid, {})
+        c.info("[L] after the launcher's kill", f"{quit_line}; stand-in alive "
+               f"{bool(self.pid and _alive(self.pid))}; card {card}; windows {st['windows']}")
