@@ -47,6 +47,11 @@ The parts, one account each:
              cancelled there, the card is idle and nothing is sent; then
              the code typed with real keys into the card goes out with the
              stub's token and the game runs
+  party      four accounts: the cards dragged into a new order, picked in
+             another, Play. They sign in in card order 650 ms apart, each
+             game runs with its own cookie, the windows join the app's list
+             in card order, and Arrange (started as the Launchpad starts
+             it) tiles them in that order
 and through all of it the tripwire never fires.
 """
 from __future__ import annotations
@@ -318,16 +323,19 @@ class LoginStub:
 def launch_fixture() -> tuple:
     """The stub and the accounts the app stores, by role: "ok" signs in,
     "wrong" is stored with a password the stub does not know, "queued"
-    waits in the queue once, "twofa" needs a code (the stub's codes[user]).
-    Made-up names, random passwords and code."""
+    waits in the queue once, "twofa" needs a code (the stub's codes[user]),
+    "p1".."p4" are a party that signs in at once. Made-up names, random
+    passwords and code."""
+    party = [f"standin-p{i}" for i in range(1, 5)]
     known = {name: secrets.token_hex(8)
-             for name in ("standin-one", "standin-two", "standin-three", "standin-four")}
+             for name in ["standin-one", "standin-two", "standin-three", "standin-four", *party]}
     code = "".join(str(secrets.randbelow(10)) for _ in range(6))
     stub = LoginStub(known, queued={"standin-three": 1}, codes={"standin-four": code})
     accounts = {"ok": ("standin-one", known["standin-one"]),
                 "wrong": ("standin-two", secrets.token_hex(8)),
                 "queued": ("standin-three", known["standin-three"]),
                 "twofa": ("standin-four", known["standin-four"])}
+    accounts.update({f"p{i}": (name, known[name]) for i, name in enumerate(party, start=1)})
     return stub, accounts
 
 
@@ -426,8 +434,8 @@ def install_memory_keyring():
 def role_launcher(wm, settings):
     """The launcher in the app role, when the check passes a stub's address.
     Returns (status, command): status() is merged into STATUS, command(cmd,
-    rest) handles ACCOUNT, ENGINE, TAB, LAUNCH, QUITGAME, POPUP, ANSWER and
-    returns whether it did."""
+    rest) handles ACCOUNT, ENGINE, TAB, LAUNCH, QUITGAME, ANSWER, ORDER, PICK,
+    ARRANGE and PLAY, and returns whether it did."""
     url = os.environ.get(LOGIN_URL_ENV, "")
     if not url:
         return (lambda: {"tripwire": TRIPWIRE.status()}), (lambda _c, _r: False)
@@ -437,7 +445,7 @@ def role_launcher(wm, settings):
         f"manifest_stub={seam['manifest_stub']} mirror_stub={seam['mirror_stub']} "
         f"tripwire={TRIPWIRE.status()['in_place']} selftest={TRIPWIRE.selftest}")
     install_memory_keyring()
-    st = {"tab": None, "win": None, "events": [], "refused": None}
+    st = {"tab": None, "win": None, "events": [], "refused": None, "arranger": None}
 
     def event(kind, **kw):
         st["events"].append({"t": round(now(), 3), "k": kind, **kw})
@@ -498,14 +506,34 @@ def role_launcher(wm, settings):
                 "keys": [[k.text, k.value] for k in card._specs],
                 "focus": (focus.accessibleName() or type(focus).__name__) if focus else None}
 
+    def arrange_state():
+        a = st["arranger"]
+        if a is None:
+            return None
+        core = a.core()
+        wins = {}
+        try:
+            items = list(core.wins.items()) if core is not None else []
+        except RuntimeError:                 # the arranger's thread changed it meanwhile
+            items = []
+        for wid, info in items:
+            wins[str(wid)] = {"expected": list(info.expected) if info.expected else None,
+                              "refused": info.refused, "pending": info.pending is not None,
+                              "floating": info.floating}
+        return {"available": a.available(), "enabled": a.enabled(),
+                "launch_order": wm.launch_order(),
+                "screens": [[sc.id, list(sc.area)] for sc in a.screens()], "wins": wins}
+
     def status() -> dict:
         tab = st["tab"]
         cards = {}
         if tab is not None:
             creds = tab.cred_manager
             for aid, slot in tab._slots.get("ttr", {}).items():
+                proc = getattr(slot.launcher, "_game_process", None) if slot.launcher else None
                 cards[aid] = {"state": str(slot.state), "message": slot.message,
                               "running": bool(slot.launcher and slot.launcher.is_running()),
+                              "pid": getattr(proc, "pid", None),
                               "login_failed": bool(creds.is_login_failed(aid)),
                               "login_failed_reason": creds.login_failed_reason(aid)}
         return {"tripwire": TRIPWIRE.status(),
@@ -513,7 +541,9 @@ def role_launcher(wm, settings):
                            "tab": tab is not None,
                            "host_wid": int(st["win"].winId()) if st["win"] is not None else None,
                            "probe_pending": bool(tab and tab.cred_manager.keyring_probe_pending),
-                           "cards": cards, "popup": popup_state(), "events": st["events"]}}
+                           "cards": cards, "popup": popup_state(), "events": st["events"],
+                           "card_order": tab.grandstand.card_order("ttr") if tab else [],
+                           "arrange": arrange_state()}}
 
     def command(cmd, rest) -> bool:
         if cmd == "ACCOUNT":
@@ -544,6 +574,34 @@ def role_launcher(wm, settings):
             if killed:
                 slot.launcher.kill()
             say(f"DONE QUITGAME {killed}")
+        elif cmd == "ORDER":
+            # As a drag on the shelf ends: the owner stores the new card order.
+            tab = st["tab"]
+            ok = bool(tab is not None and tab.reorder_accounts("ttr", rest.split()))
+            say(f"DONE ORDER {ok} {' '.join(tab.grandstand.card_order('ttr') if tab else [])}")
+        elif cmd == "PICK":
+            view = st["tab"].grandstand if st["tab"] is not None else None
+            if view is not None:
+                view.shelf.card_clicked.emit(rest)          # what a click on the card sends
+            say(f"DONE PICK {' '.join(view._party.selected('ttr') if view else [])}")
+        elif cmd == "ARRANGE":
+            # As the Launchpad starts it: on by default, the X11 backend.
+            from utils.arrange.controller import create_arranger
+            if st["arranger"] is None:
+                st["arranger"] = create_arranger(settings, wm, parent=st["win"])
+                st["arranger"].start()
+            a = st["arranger"]
+            say(f"DONE ARRANGE available={a.available()} enabled={a.enabled()} "
+                f"launch_order={wm.launch_order()}")
+        elif cmd == "PLAY":
+            ok = st["tab"] is not None and guard("play")
+            view = st["tab"].grandstand if ok else None
+            enabled = bool(view is not None and view.hero.play_enabled())
+            order = view._party.launch_order("ttr", view.card_order("ttr")) if view else []
+            if enabled:
+                event("play", order=order)
+                view.hero.play_button.click()
+            say(f"DONE PLAY {enabled} {' '.join(order)}")
         elif cmd == "ANSWER":
             host = getattr(st["win"], "toon_popup_host", None)
             card = host.current() if host is not None else None
@@ -595,10 +653,12 @@ class LaunchCases:
     (user, password) by role (launch_fixture)."""
 
     def __init__(self, c, app, stub, engine: str, accounts: dict, log_dir: str,
-                 kb=None, has_focus=None) -> None:
+                 kb=None, has_focus=None, geometry=None) -> None:
         self.c, self.app, self.stub, self.engine = c, app, stub, engine
         self.accounts, self.logs = accounts, log_dir
         self.kb, self.has_focus = kb, has_focus        # real keys, for the code
+        self.geometry = geometry                       # wid -> client (x, y, w, h)
+        self.base: list = []                           # the windows before case L
         self.aids: dict = {}
         self.pids: list = []
 
@@ -625,16 +685,6 @@ class LaunchCases:
         states = _steps([e["state"] for e in events if e["k"] == "card" and e["account"] == aid])
         logs = [e["text"] for e in events if e["k"] == "log"]
         return states, logs, [r for r in self.stub.requests if r["t"] >= t0 - 1]
-
-    @staticmethod
-    def started_pid(logs) -> int | None:
-        for t in logs:
-            if "process started (PID" in t:
-                try:
-                    return int(t.split("(PID ", 1)[1].split(")", 1)[0])
-                except (IndexError, ValueError):
-                    return None
-        return None
 
     def card(self, aid) -> dict:
         return self.app.status()["launch"]["cards"].get(aid, {})
@@ -671,8 +721,8 @@ class LaunchCases:
             if card.get("state") == "queued" and card.get("message") not in seen:
                 seen.append(card.get("message"))
             if pid is None:
-                pid = self.started_pid([e["text"] for e in st["launch"]["events"]
-                                        if e["k"] == "log" and e["t"] >= t0 - 1])
+                # The process the account's own launcher started.
+                pid = card.get("pid") or None
                 if pid:
                     self.pids.append(pid)
             ready = ready or (self.first(pid, "ready") if pid else None)
@@ -713,6 +763,7 @@ class LaunchCases:
         seam = st.get("launch", {}).get("seam", {})
         wire = st.get("tripwire", {})
         stamp = next((ln for ln in app.all if ln.startswith("LAUNCH SEAM")), "")
+        self.base = [str(w) for w in st["windows"]]
         c.info("[L] the app role's stamp", stamp or "(none)")
         if not c.ok("[L] the app role's tripwire is in place and refused its own test "
                     f"({DOC_ADDRESS}) before any packet",
@@ -934,6 +985,126 @@ class LaunchCases:
         self.judge_engine("two-factor", user, ready, pid)
         self.quit_game("two-factor", aid, pid, ready)
 
+    def party(self) -> None:
+        c, app = self.c, self.app
+        if self.geometry is None:
+            c.info("[L] party", "skipped: no window geometry on this platform yet")
+            return
+        roles = ("p1", "p2", "p3", "p4")
+        p1, p2, p3, p4 = (self.aids[r] for r in roles)
+        names = {self.aids[r]: self.accounts[r][0] for r in roles}
+        # The windows the games before left go first (about 2 s after a kill).
+        end = time.monotonic() + 15
+        while time.monotonic() < end and \
+                set(map(str, app.status()["windows"])) != set(self.base):
+            time.sleep(0.2)
+        st = app.status()
+        want = [p3, p1, p4, p2]                                 # the new card order
+        line = app.ask("ORDER " + " ".join(
+            want + [a for a in st["launch"]["card_order"] if a not in want]), "DONE ORDER")
+        c.ok("[L] party: the cards are dragged into a new order (the order Play reads)",
+             line.startswith("DONE ORDER True") and line.split()[3:7] == want,
+             f"{line}; wanted {want} first")
+        for aid in (p2, p4, p1, p3):                            # picked in another order
+            line = app.ask(f"PICK {aid}", "DONE PICK")
+        c.ok("[L] party: the four cards are picked, in neither the stored nor the card order",
+             line.split()[2:] == [p2, p4, p1, p3], line)
+        line = app.ask("ARRANGE", "DONE ARRANGE")
+        c.ok("[L] party: Arrange runs as the Launchpad starts it (on by default) and the app's "
+             "window list keeps launch order",
+             "available=True enabled=True launch_order=True" in line, line)
+        t0 = now()
+        line = app.ask("PLAY", "DONE PLAY")
+        c.ok("[L] party: Play starts the party in card order, not pick order",
+             line.startswith("DONE PLAY True") and line.split()[3:] == want, line)
+        got = {aid: self.until_running(aid, t0, limit=90) for aid in want}
+        st = app.status()
+        events = [e for e in st["launch"]["events"] if e["t"] >= t0 - 1]
+        starts: dict = {}
+        for e in events:
+            if e["k"] == "card" and e["state"] == "logging_in" and e["account"] in want:
+                starts.setdefault(e["account"], e["t"])
+        offs = [round(starts[a] - starts[want[0]]) if a in starts and want[0] in starts
+                else None for a in want]
+        c.ok("[L] party: the four sign in one at a time in card order, 650 ms apart "
+             "(PARTY_STAGGER_MS; never early, at most 500 ms late)",
+             None not in offs and all(650 * k - 15 <= o <= 650 * k + 500
+                                      for k, o in enumerate(offs)),
+             f"from the first card's sign-in: {offs} ms; the first {starts.get(want[0], t0) - t0:.0f} "
+             "ms after Play")
+        logins = [r for r in self.stub.requests
+                  if r["t"] >= t0 - 1 and r["fields"] == ["password", "username"]]
+        c.ok("[L] party: the stub got the four logins in card order, each with its password",
+             [r["username"] for r in logins] == [names[a] for a in want]
+             and all(r.get("password_matched") for r in logins),
+             f"{[(r['username'], r.get('password_matched')) for r in logins]}")
+        own = []
+        for aid in want:
+            card, ready, pid, _seen = got[aid]
+            env = self.first(pid, "launch-env") if pid else None
+            issued = next((i for i in reversed(self.stub.issued)
+                           if i["username"] == names[aid]), {})
+            own.append(card.get("state") == "running" and bool(ready) and pid == ready["pid"]
+                       and os.path.basename(ready.get("exe", "")) == "TTREngine"
+                       and bool(env) and env.get("TTR_PLAYCOOKIE") == issued.get("cookie"))
+        c.ok("[L] party: every card runs by its own window: each launcher's process is the "
+             "stand-in that owns it, and got its own account's cookie",
+             all(own), f"per card {own}; cards "
+             f"{[(names[a], got[a][0].get('state'), got[a][2]) for a in want]}")
+        wins = [str(got[a][1]["hwnd"]) if got[a][1] else None for a in want]
+        shown = [round(got[a][1]["t"] - t0) if got[a][1] else None for a in want]
+        lst = [str(w) for w in st["windows"]]
+        pos = [lst.index(w) if w in lst else None for w in wins]
+        c.ok("[L] party: the four windows join the app's list after the ones there before, in "
+             "card order (launch order: first seen goes first; each stand-in showed its window "
+             "before the next card's did)",
+             None not in pos and pos == sorted(pos) and min(pos) >= len(self.base)
+             and lst[:len(self.base)] == self.base,
+             f"list {lst}; the party's windows {wins} at {pos}; shown {shown} ms after Play")
+        self.arranged(lst, wins)
+        for k, aid in enumerate(want):
+            self.quit_game(f"party {k + 1}", aid, got[aid][2], got[aid][1])
+
+    def arranged(self, lst, party_wins) -> None:
+        """Every window of the app's list sits in its tile: the k-th window
+        in launch order in the k-th tile of the layout for that many windows
+        (utils/arrange/layout.py), read from the screen."""
+        c, app = self.c, self.app
+        if ROOT not in sys.path:
+            sys.path.insert(0, ROOT)
+        from utils.arrange import layout
+        end = time.monotonic() + 15
+        ar = {}
+        while time.monotonic() < end:
+            ar = app.status()["launch"]["arrange"] or {}
+            w = ar.get("wins", {})
+            if all(x in w and w[x]["expected"] and not w[x]["pending"] for x in lst):
+                break
+            time.sleep(0.3)
+        time.sleep(0.6)
+        st = app.status()
+        ar = st["launch"]["arrange"] or {}
+        lst = [str(w) for w in st["windows"]]
+        screens = ar.get("screens", [])
+        area = tuple(screens[0][1]) if len(screens) == 1 else None
+        tiles = layout.tiles(area, min(len(lst), layout.MAX_WINDOWS)) if area else []
+        where, inside = [], []
+        for k, w in enumerate(lst[:len(tiles)]):
+            x0, y0, ww, hh = self.geometry(int(w))
+            cx, cy = x0 + ww / 2, y0 + hh / 2
+            tx, ty, tw, th = tiles[k]
+            where.append((w, (x0, y0, ww, hh)))
+            inside.append(tx <= cx < tx + tw and ty <= cy < ty + th)
+        refused = [w for w in lst if ar.get("wins", {}).get(w, {}).get("refused")]
+        c.ok("[L] party: Arrange tiles every game window in launch order: the k-th window of "
+             "the list sits in the k-th tile, so the party's four follow card order",
+             bool(tiles) and len(inside) == len(lst) and all(inside) and not refused
+             and all(w in lst for w in party_wins),
+             f"screen {area}; tiles {tiles}; windows {where}; in their tile {inside}; "
+             f"refused {refused}")
+        lines = [ln for ln in app.all if "[Arrange]" in ln]
+        c.info("[L] party: the arranger's last lines", " | ".join(lines[-4:]))
+
     def run(self) -> None:
         if not self.preflight():
             return
@@ -941,6 +1112,7 @@ class LaunchCases:
         self.wrong_password()
         self.queued()
         self.twofa()
+        self.party()
         st = self.app.status()
         self.c.ok("[L] nothing left the machine: the tripwire never fired",
                   not st["tripwire"]["fired"], json.dumps(st["tripwire"]["fired"])[:400])

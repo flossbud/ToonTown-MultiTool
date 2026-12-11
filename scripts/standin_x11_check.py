@@ -76,7 +76,8 @@ L  stand-ins launched through the app's own launch tab (--only L; not in
    manifest, an engine folder whose TTREngine starts the stand-in game
    (scripts/standin_launch.py says how nothing can leave the machine and
    lists the parts: an account that signs in, a wrong password, a queue,
-   a two-factor code typed into the app's question with real keys).
+   a two-factor code typed into the app's question with real keys, a
+   party of four started with Play and arranged).
 Every run ends by checking that the app role's tripwire (any connect or
 lookup that is not loopback is refused) is in place and never fired.
 
@@ -1351,7 +1352,7 @@ def main() -> int:
                           "--seconds", "600", "--fps", str(args.fps),
                           "--display", "p3tinydisplay"])
             launched = LaunchCases(c, app, stub, engine, accounts, logs,
-                                   kb=XTypist(x), has_focus=x.has_focus)
+                                   kb=XTypist(x), has_focus=x.has_focus, geometry=x.origin)
             launched.run()
             launched.stop_standins()
         st = app.status()
