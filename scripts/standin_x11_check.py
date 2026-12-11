@@ -88,6 +88,11 @@ A  stand-ins that serve the game's local API (--only A; not in the default
    list yet; scripts/standin_api.py lists the parts): names, laff and
    beans on the right windows through the app's PID join, the remembered
    keyset back after a reopen, a rename in the same window.
+N  game windows come and go (--only N; scripts/standin_windows.py): the
+   app role gains the arranger and the float strips, stand-ins are started
+   and closed in nine scripts (--n-scripts), and each step is judged for
+   layout, identity, routing, strips and names; a table, worst first, at
+   the end and in case-n-table.jsonl beside the result.
 Every run ends by checking that the app role's tripwire (any connect or
 lookup that is not loopback is refused) is in place and never fired; in
 every run the app role's render cache downloads through the check's stub.
@@ -171,6 +176,7 @@ def role_app() -> int:
     from services.toon_session import ToonSession
     from services.window_manager import WindowManager
     from standin_chat import print_hotkey, role_chat
+    from standin_windows import role_windows
     from utils.hotkey_wiring import HotkeyWiring
     from utils.keymap_manager import KeymapManager
     from utils.profile_manager import ProfileManager
@@ -201,6 +207,7 @@ def role_app() -> int:
     chat_status, chat_command = role_chat(svc, wm, session, settings, keymaps,
                                           {"WASD": wasd_id, "Default": default_id}, STOCK)
     launch_status, launch_command = role_launcher(wm, settings, session)
+    win_status, win_command = role_windows(svc, wm, session, settings, keymaps)
     print(f"APP KEYSETS imported={applied} default={default_id} wasd={wasd_id} "
           f"sets={json.dumps(keymaps.get_sets('ttr'))}", flush=True)
 
@@ -227,6 +234,7 @@ def role_app() -> int:
             **chat_status(),
             **launch_status(),
             **api_status(),
+            **win_status(),
         }
 
     def run_command():
@@ -237,7 +245,8 @@ def role_app() -> int:
                 return
             cmd, _, rest = line.partition(" ")
             try:
-                if chat_command(cmd, rest) or launch_command(cmd, rest):
+                if (chat_command(cmd, rest) or launch_command(cmd, rest)
+                        or win_command(cmd, rest)):
                     pass
                 elif cmd == "STATUS":
                     say("STATUS " + json.dumps(status()))
@@ -1216,6 +1225,7 @@ def main() -> int:
     ap.add_argument("--chat-click", default="0",
                     help="the app's TTMT_CHAT_CLICK (the click as chat evidence): 0 (off, the "
                          "default), 1 (every feature) or a comma list")
+    ap.add_argument("--n-scripts", default="123456789", help="case N's scripts, by number")
     ap.add_argument("--whisper-rows", default=None, help="case W's matrix rows (e.g. 0-9)")
     ap.add_argument("--fps", type=int, default=60, help="the stand-ins' frame rate")
     ap.add_argument("--order-moves", type=int, default=10,
@@ -1405,6 +1415,21 @@ def main() -> int:
                 {"Default": ids.get("default"), "WASD": ids.get("wasd")})
             api_cases.run()
             api_cases.stop_all()
+        if "N" in args.only:
+            c.log("== N: game windows come and go (scripts/standin_windows.py)")
+            from standin_windows import WindowCases
+            for sd in sds:
+                sd.stop()                      # N starts from no window
+            sds.clear()
+            run.sds = sds
+            n_cases = WindowCases(
+                c, run, x, app, lambda n, extra, origin: Standin(
+                    n, logs, args.fps, "p3tinydisplay", env=env, origin=origin, args=extra),
+                logs, display)
+            try:
+                n_cases.run(args.n_scripts)
+            finally:
+                n_cases.stop_all()
         st = app.status()
         c.ok("nothing left the machine: the app role's tripwire is in place and never fired",
              bool(st["tripwire"]["in_place"]) and not st["tripwire"]["fired"],

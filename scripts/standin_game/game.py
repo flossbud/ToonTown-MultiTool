@@ -92,6 +92,8 @@ clock for every process on the machine), and "f", the engine's frame number.
              before the first frame: until then it reads no messages)
   mark       a label sent on stdin (MARK <text>)
   stall      STALL began ("ms"); stall-end when it ended
+  resize-self  the window asked for a size of its own ("w", "h"; "why":
+             "asked" for RESIZE on stdin, "after" for --resize-after)
   end        the run ended
 
 --as-engine runs the window in a copy of this Python named like the game's
@@ -112,7 +114,9 @@ stock|<json> (the walk keys from now on, as --controls gives them: a
 "controls"-style object with any of forward, reverse, left, right, jump;
 "stock" puts the stock ones back; logs controls), NAME [<name>] (the toon the
 local API serves from now on; no name: none, as at the pick-a-toon
-screen), APPROVE / JAM / UNJAM (see --api-mode), QUIT.
+screen), APPROVE / JAM / UNJAM (see --api-mode), RESIZE <w>x<h> (the
+window asks for that size itself, as a game setting its resolution), QUIT.
+--resize-after S:WxH does that RESIZE by itself S seconds after start.
 
 --api NAME serves the game's local API as the app reads it
 (utils/ttr_api.py), from inside this process, so the app joins the port
@@ -1175,6 +1179,8 @@ class Standin:
             elif cmd == "CHATBYTYPING":
                 self._chat_by_typing(rest.strip() == "1")
                 self.log("chat-by-typing", on=bool(self.args.chat_by_typing))
+            elif cmd == "RESIZE":
+                self.resize_self(_size(rest.strip()), "asked")
             elif cmd == "NAME":
                 if self.api is not None:
                     self.api.set_name(rest.strip() or None)
@@ -1183,6 +1189,15 @@ class Standin:
                     self.api.set_mode(cmd)
             elif cmd == "QUIT":
                 self.quit("asked")
+
+    def resize_self(self, size, why) -> None:
+        """The window resized by its own program, as a game that sets its
+        resolution after it starts (case N: does the arranger fight it)."""
+        from panda3d.core import WindowProperties
+        wp = WindowProperties()
+        wp.setSize(int(size[0]), int(size[1]))
+        self.base.win.requestProperties(wp)
+        self.log("resize-self", w=int(size[0]), h=int(size[1]), why=why)
 
     def _read_stdin(self) -> None:
         for line in sys.stdin:
@@ -1254,6 +1269,11 @@ class Standin:
               f"api={info['api']} log={self.log_path}", flush=True)
         base.taskMgr.add(self._pre, "standin-pre", sort=24)
         base.taskMgr.add(self._post, "standin-post", sort=31)
+        if self.args.resize_after is not None:
+            after, size = self.args.resize_after
+            def resize(_task):
+                self.resize_self(size, "after")    # None: the task is done
+            base.taskMgr.doMethodLater(after, resize, "standin-resize")
         base.win.setCloseRequestEvent("standin-close")
         base.accept("standin-close", self.quit, ["closed"])
         if self.args.stdin:
@@ -1273,6 +1293,11 @@ def _size(text: str):
 def _origin(text: str):
     x, y = text.split(",")
     return int(x), int(y)
+
+
+def _resize_after(text: str):
+    after, _, size = text.partition(":")
+    return float(after), _size(size)
 
 
 def _laff(text: str):
@@ -1302,6 +1327,8 @@ def main(argv=None) -> int:
                     help="serve the local API with a toon of this name")
     ap.add_argument("--api-from", default=None, metavar="FILE",
                     help="serve the local API with the toon FILE names for TTR_PLAYCOOKIE")
+    ap.add_argument("--resize-after", type=_resize_after, default=None, metavar="S:WxH",
+                    help="the window resizes itself to WxH S seconds after it is up")
     ap.add_argument("--laff", type=_laff, default=(15, 15), help="CUR/MAX for --api")
     ap.add_argument("--beans", type=int, default=40, help="jar beans for --api")
     ap.add_argument("--api-mode", choices=("ok", "approve", "jam"), default="ok",
