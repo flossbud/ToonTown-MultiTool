@@ -319,6 +319,28 @@ def get_window_geometry(wid: str) -> tuple[int, int, int, int] | None:
         return None
 
 
+def is_window_minimized(wid: str) -> bool:
+    """The window is minimized: _NET_WM_STATE holds _NET_WM_STATE_HIDDEN
+    (EWMH), or WM_STATE is IconicState (ICCCM, for a window manager without
+    EWMH). An iconified window keeps its geometry, so geometry cannot say.
+    False when it cannot be read."""
+    d = _open_display()
+    if d is None:
+        return False
+    try:
+        from Xlib import Xatom  # type: ignore
+        win = d.create_resource_object("window", int(wid))
+        prop = win.get_full_property(d.intern_atom("_NET_WM_STATE"), Xatom.ATOM)
+        hidden = d.intern_atom("_NET_WM_STATE_HIDDEN")
+        if prop is not None and hidden in [int(a) for a in prop.value]:
+            return True
+        wm_state = d.intern_atom("WM_STATE")
+        ws = win.get_full_property(wm_state, wm_state)
+        return bool(ws is not None and len(ws.value) and int(ws.value[0]) == 3)
+    except Exception:
+        return False
+
+
 def toplevel_at_point(root_x: int, root_y: int) -> str | None:
     """The topmost mapped direct child of root containing the point
     (stacking-aware, pointer-independent: works on recorded coordinates).

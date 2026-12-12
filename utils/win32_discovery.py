@@ -39,6 +39,15 @@ def get_window_geometry(wid: str) -> tuple[int, int, int, int] | None:
         return None
 
 
+def is_window_minimized(wid: str) -> bool:
+    """IsIconic. False when it cannot be read."""
+    try:
+        import win32gui
+        return bool(win32gui.IsIconic(int(wid)))
+    except Exception:
+        return False
+
+
 _GWL_STYLE = -16
 _GWL_EXSTYLE = -20
 _WS_MINIMIZE = 0x20000000

@@ -56,8 +56,12 @@ def map_point(src_geom: tuple[int, int, int, int],
 
 def compute_slot_states(members: set[int],
                         usable: dict[int, bool],
-                        compatible: bool) -> dict[int, str]:
-    """Per-slot UI state. Group runs (all members 'active') only when every
+                        compatible: bool,
+                        skipped: frozenset[int] | set[int] = frozenset()) -> dict[int, str]:
+    """Per-slot UI state. A minimized member (`skipped`) is left out: it
+    shows 'armed' (in the group, not synced while it is minimized), and the
+    rules below judge the other members without it, so the rest keep
+    syncing. Group runs (all members 'active') only when every
     member is usable, there are >= 2, and all geometries are compatible.
     Any unusable member pauses the whole group (all-or-nothing in v1):
     the unusable slot shows 'error', usable members drop back to 'armed'.
@@ -70,14 +74,17 @@ def compute_slot_states(members: set[int],
     over the USABLE members' geometries — vacuously True with fewer than
     two usable members."""
     states = {s: "off" for s in range(SLOT_COUNT)}
-    usable_members = [s for s in members if usable.get(s)]
+    live = [s for s in members if s not in skipped]
+    usable_members = [s for s in live if usable.get(s)]
     group_active = (
-        len(members) >= 2
-        and len(usable_members) == len(members)
+        len(live) >= 2
+        and len(usable_members) == len(live)
         and compatible
     )
     for s in members:
-        if not usable.get(s):
+        if s in skipped:
+            states[s] = "armed"
+        elif not usable.get(s):
             states[s] = "error"
         elif group_active:
             states[s] = "active"

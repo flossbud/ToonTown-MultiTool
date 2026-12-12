@@ -123,7 +123,8 @@ class ClickSyncService(QObject):
 
     def __init__(self, slot_window_resolver, geometry_provider,
                  source_resolver, backend, capture_factory, parent=None,
-                 fresh_geometry_provider=None, delivery_ready=None):
+                 fresh_geometry_provider=None, delivery_ready=None,
+                 minimized_provider=None, fresh_minimized_provider=None):
         """slot_window_resolver(slot:int) -> wid|None
         geometry_provider(wid:str) -> (x, y, w, h)|None  (cached is fine:
             drives the periodic aspect-compatibility re-check)
@@ -135,6 +136,10 @@ class ClickSyncService(QObject):
             (stacking-aware hit test; see wire-up in Task 9)
         backend: object with send_button_press/send_button_release/send_motion
         capture_factory(on_event) -> object with start()/stop()/is_running()
+        minimized_provider(wid) -> bool (cached is fine: recompute) and
+        fresh_minimized_provider(wid) -> bool (LIVE: read at each press): a
+            minimized member is skipped, the others keep syncing. Default:
+            nothing is minimized.
         """
         super().__init__(parent)
         self._slot_window_resolver = slot_window_resolver
@@ -148,10 +153,16 @@ class ClickSyncService(QObject):
         # active and on every recompute tick. Default = always-ready so Linux/
         # Windows are unchanged; darwin passes backend.mouse_delivery_ready.
         self._delivery_ready_fn = delivery_ready or (lambda: (True, None))
+        self._minimized_provider = minimized_provider or (lambda _wid: False)
+        self._fresh_minimized_provider = (fresh_minimized_provider
+                                          or self._minimized_provider)
 
         self._lock = threading.RLock()
         self._enabled = False
         self._members: set[int] = set()
+        # Members whose window was minimized at the last recompute: no press,
+        # motion or hover goes to them and none starts in them.
+        self._skipped: frozenset[int] = frozenset()
         self._gesture: Gesture | None = None
         self._capture = None
         self._states = {s: "off" for s in range(SLOT_COUNT)}
@@ -313,14 +324,26 @@ class ClickSyncService(QObject):
                     if self._gesture is not None:
                         self._drain_locked("member window lost")
                     self._clear_hover_locked()
+                # A minimized member stays a member but is skipped: the
+                # others keep syncing (a minimized Windows window reads as an
+                # empty client area, which paused the whole group; an
+                # iconified X11 window keeps its geometry and took clicks).
+                skipped = frozenset(s for s in self._members
+                                    if self._minimized(self._minimized_provider, wids[s]))
+                if skipped != self._skipped:
+                    self._skipped = skipped
+                    self._clear_hover_locked()
                 usable, geoms = {}, []
                 for s in self._members:
+                    if s in skipped:
+                        continue
                     g = self._geometry_provider(wids[s])
                     usable[s] = g is not None
                     if g is not None:
                         geoms.append(g)
                 compatible = aspect_compatible(geoms)
-                new_states = compute_slot_states(self._members, usable, compatible)
+                new_states = compute_slot_states(self._members, usable, compatible,
+                                                 skipped)
             was_active = "active" in self._states.values()
             now_active = "active" in new_states.values()
             if was_active and not now_active:
@@ -613,9 +636,19 @@ class ClickSyncService(QObject):
         if dt > d["send_max"]:
             d["send_max"] = dt
 
+    @staticmethod
+    def _minimized(provider, wid) -> bool:
+        try:
+            return bool(provider(wid))
+        except Exception:
+            return False
+
     def _member_wids_locked(self) -> dict[int, str]:
+        """The members a gesture or hover can use: not the skipped ones."""
         out = {}
         for s in self._members:
+            if s in self._skipped:
+                continue
             wid = self._slot_window_resolver(s)
             if wid:
                 out[s] = wid
@@ -648,6 +681,8 @@ class ClickSyncService(QObject):
             # press back into the source window).
             if s == src_slot or wid == src_wid:
                 continue
+            if self._minimized(self._fresh_minimized_provider, wid):
+                continue  # minimized since the last recompute: skipped
             g = self._fresh_geometry_provider(wid)
             if g is None or g[2] <= 0 or g[3] <= 0:
                 continue  # zero-size = mid-teardown window; never inject

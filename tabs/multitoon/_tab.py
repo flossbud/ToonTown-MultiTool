@@ -2965,6 +2965,7 @@ class MultitoonTab(QWidget):
             return None
 
         _cs_delivery_ready = None   # darwin sets this to backend.mouse_delivery_ready
+        _fresh_min = None           # live minimized read at a press (Windows, X11)
 
         if sys.platform == "win32":
             from utils import win32_discovery as _disc
@@ -3018,6 +3019,7 @@ class MultitoonTab(QWidget):
             # and symmetric with the Linux dedicated-Display rule below.
             self._click_sync_backend = Win32Backend()
             _fresh_geom = _disc.get_window_geometry
+            _fresh_min = _disc.is_window_minimized
         elif sys.platform == "linux":
             from utils import x11_discovery as _x11d
 
@@ -3089,6 +3091,7 @@ class MultitoonTab(QWidget):
             from utils.xlib_backend import XlibBackend
             self._click_sync_backend = XlibBackend()
             _fresh_geom = _x11d.get_window_geometry
+            _fresh_min = _x11d.is_window_minimized
         elif sys.platform == "darwin":
             from utils import macos_discovery as _macd
             from utils.macos_backend import MacOSBackend
@@ -3150,6 +3153,12 @@ class MultitoonTab(QWidget):
             # The capture thread gets its own per-thread Display.
             fresh_geometry_provider=_fresh_geom,
             delivery_ready=_cs_delivery_ready,
+            # A minimized member is skipped and the others keep syncing (the
+            # window manager's cached read drives the states, the live one
+            # guards each press). macOS: not read.
+            minimized_provider=(getattr(self.window_manager, "is_window_minimized", None)
+                                if _fresh_min is not None else None),
+            fresh_minimized_provider=_fresh_min,
         )
         self.click_sync_service.slot_states_changed.connect(
             self._on_click_sync_states)
