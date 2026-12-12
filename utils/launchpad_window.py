@@ -836,9 +836,22 @@ class LaunchpadWindow(QMainWindow):
         # Accounts still waiting to be asked for a password were launches
         # under way: clearing cancels them with the rest.
         self._login_requests.clear()
-        self.launch_tab.clear_all_credentials()
-        self.log("[Credentials] All stored credentials have been cleared from "
-                 "Keyring and session memory.")
+        self.launch_tab.clear_all_credentials(on_done=self._on_credentials_cleared)
+
+    def _on_credentials_cleared(self, report, not_revoked, names) -> None:
+        """The toast and the log line only when everything went; otherwise
+        a popup naming what is left and why."""
+        from utils.widgets.launchpad import popups
+        if report.complete and not not_revoked:
+            popups.toast(self, popups.CLEARED_TOAST)
+            self.log("[Credentials] All stored credentials have been cleared from "
+                     "Keyring and session memory.")
+            return
+        still, revoked_names, vault, line = self.launch_tab.removal_outcome(
+            report, not_revoked, names)
+        self.log(f"[Credentials] Clear: {line}")
+        popups.when_free(self, lambda: popups.not_cleared(
+            self, still, revoked_names, vault=vault))
 
     # ── Sheets ─────────────────────────────────────────────────────────────
 

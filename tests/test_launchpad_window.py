@@ -820,7 +820,7 @@ def test_input_backend_change_restarts_the_router(window, monkeypatch):
 def test_clear_credentials_goes_to_the_launcher(window, monkeypatch):
     cleared = []
     monkeypatch.setattr(window.launch_tab, "clear_all_credentials",
-                        lambda: cleared.append(1))
+                        lambda on_done=None: cleared.append(1))
     window.settings_sheet.rows.clear_credentials_requested.emit()
     assert cleared == [1]
 

@@ -186,7 +186,10 @@ def test_delete_active_account_tears_down(qapp):
         # Mutate the accounts list so _reconcile_slots sees an empty roster
         # after deletion, matching what the real CredentialsManager does.
         accounts.clear()
-        return ("a", "")
+        from utils.credentials_manager import RemovalReport
+        report = RemovalReport()
+        report.account_id = "a"
+        return report
 
     cred.delete_account.side_effect = _delete
     sm = MagicMock()

@@ -29,7 +29,8 @@ def _tab(qapp, n):
     cred.keyring_available = True
     cred.keyring_probe_pending = False
     cred.get_accounts_metadata.return_value = [_meta(f"t{i}") for i in range(n)]
-    cred.clear_passwords.return_value = []
+    from utils.credentials_manager import RemovalReport
+    cred.clear_passwords.return_value = RemovalReport()
     sm = MagicMock()
     sm.get.return_value = None
     tab = LaunchTab(cred_manager=cred, settings_manager=sm)

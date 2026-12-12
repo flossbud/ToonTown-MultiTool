@@ -57,6 +57,119 @@ _LOGIN_FAILED_REASON_MAX = 300
 # prompt at this calm post-gate moment (decoupled from any game login).
 _MACOS_MIGRATION_TIMEOUT = 30.0
 
+# How long one keyring call of "Clear stored credentials" or "Delete account"
+# may take. A wallet that locked itself again since the start shows its unlock
+# prompt on the first of them, and the player needs time to answer it: this is
+# the time the start-up probe gives that same prompt (run_probe's default).
+# The first call that runs past it ends the keyring work of that clear or
+# delete (the rest is reported as not removed), so one clear waits for it once,
+# not once per account. It never switches the keyring off for the session: a
+# wallet showing its prompt is slow, not broken.
+REMOVAL_TIMEOUT_S = 45.0
+
+# Why a login could not be removed, as the window says it ("<name>: <why>.").
+NOT_REMOVED_NO_ANSWER = "the keyring did not answer"
+NOT_REMOVED_UNREACHABLE = "the keyring could not be reached"
+NOT_REMOVED_UNCONFIRMED = "the keyring did not confirm it"
+NOT_REMOVED_STILL_THERE = "it was still there after deleting"
+NOT_REMOVED_VAULT = "the vault is locked or damaged"
+
+
+class RemovalReport:
+    """What a clear or a delete removed, and what it could not.
+
+    tokens       account id -> the Corporate Clash launcher token that was
+                 stored for it and is now removed, for /revoke_self.
+    not_removed  account id -> why its password or launcher token is still
+                 stored (one reason per account). Every delete was read back:
+                 an account is absent here only when nothing of it is left.
+    unread       ids whose launcher token could not be read before it was
+                 removed: it is gone from this computer but cannot be revoked.
+    account_id   the deleted account's id (delete_account only).
+    """
+
+    def __init__(self):
+        self.account_id = ""
+        self.tokens: dict[str, str] = {}
+        self.not_removed: dict[str, str] = {}
+        self.unread: list[str] = []
+
+    @property
+    def complete(self) -> bool:
+        return not self.not_removed
+
+    def note(self, account_id: str, reason: str | None) -> None:
+        if reason and account_id not in self.not_removed:
+            self.not_removed[account_id] = reason
+
+
+class _RemovalCalls:
+    """The keyring calls of one clear or delete, each on its own thread with
+    REMOVAL_TIMEOUT_S. Unlike _try_keyring_call it is not stopped by an
+    earlier failed probe (the wallet may answer now) and never marks the
+    keyring unusable. After one call runs out of time, the later ones are not
+    made ("skipped")."""
+
+    def __init__(self, timeout: float):
+        self.timeout = timeout
+        self.stalled = False
+
+    def __call__(self, func, *args):
+        """("ok", value), ("missing", None) for an entry that is not there,
+        ("nokeyring", None), ("error", exc), ("timeout", None) or
+        ("skipped", None)."""
+        if self.stalled:
+            return "skipped", None
+        result: dict = {}
+        done = threading.Event()
+
+        def _run():
+            try:
+                result["value"] = func(*args)
+            except Exception as e:  # noqa: BLE001
+                result["error"] = e
+            finally:
+                done.set()
+
+        threading.Thread(target=_run, daemon=True, name="ttmt-keyring-remove").start()
+        if not done.wait(self.timeout):
+            self.stalled = True
+            _dbg(f"[Credentials] removal: keyring {getattr(func, '__name__', 'call')} "
+                 f"did not answer in {self.timeout:g} s; the rest of this removal is not tried")
+            return "timeout", None
+        error = result.get("error")
+        if error is None:
+            return "ok", result.get("value")
+        from keyring.errors import NoKeyringError, PasswordDeleteError
+        if isinstance(error, NoKeyringError):
+            return "nokeyring", None
+        if func is keyring.delete_password and isinstance(error, PasswordDeleteError):
+            return "missing", None
+        if func is keyring.get_password and any(
+                p in str(error).lower() for p in ("not found", "no item", "does not exist", "no such")):
+            return "missing", None
+        _dbg(f"[Credentials] removal: keyring {getattr(func, '__name__', 'call')} raised "
+             f"{type(error).__name__}")
+        return "error", error
+
+
+def _remove_keyring_entry(calls: _RemovalCalls, service: str, account_id: str) -> str | None:
+    """Delete one keyring entry and read it back. None when it is gone (or
+    there is no keyring on this machine to hold it), else why not."""
+    deleted, _ = calls(keyring.delete_password, service, account_id)
+    if deleted == "nokeyring":
+        return None
+    if deleted in ("timeout", "skipped"):
+        return NOT_REMOVED_NO_ANSWER
+    read, value = calls(keyring.get_password, service, account_id)
+    if read == "nokeyring" or read == "missing":
+        return None
+    if read in ("timeout", "skipped"):
+        return NOT_REMOVED_NO_ANSWER
+    if read == "error":
+        return NOT_REMOVED_UNREACHABLE if deleted == "error" else NOT_REMOVED_UNCONFIRMED
+    return NOT_REMOVED_STILL_THERE if value else None
+
 
 def _macos_keep_legacy() -> bool:
     """When ``TTMT_VAULT_KEEP_LEGACY=1``, migration copies secrets into the vault
@@ -627,6 +740,13 @@ class CredentialsManager:
         t.start()
         try:
             if not done.wait(timeout):
+                if func is keyring.delete_password:
+                    # A delete that is slow (a locked wallet showing its
+                    # prompt) or fails says nothing about the next read or
+                    # write: the keyring stays in use for the session.
+                    _dbg(f"[CredentialsManager] Keyring delete timed out (timeout={timeout}s); "
+                         "the keyring stays in use.")
+                    return False, None
                 self._use_keyring = False
                 self._probe_complete = True
                 _dbg(f"[CredentialsManager] Keyring call timed out ({getattr(func, '__name__', 'func')}, timeout={timeout}s); "
@@ -665,6 +785,8 @@ class CredentialsManager:
         except Exception as e:
             _dbg(f"[CredentialsManager] Keyring {getattr(func, '__name__', 'func')} raised "
                  f"{type(e).__name__}: {e}")
+            if func is keyring.delete_password:
+                return False, None
             self._use_keyring = False
             self._probe_complete = True
             _dbg(
@@ -1338,35 +1460,109 @@ class CredentialsManager:
                 if account_id:
                     self.clear_launcher_token(account_id)
 
-    def delete_account(self, index: int) -> tuple[str, str | None] | None:
-        """Delete the account at ``index``.
+    def delete_account(self, index: int) -> RemovalReport | None:
+        """Delete the account at ``index``: its password and launcher token
+        first, each read back, then the account itself.
 
-        Returns ``(account_id, token)`` where ``token`` is the CC launcher
-        token previously stored for the account (or ``None`` for TTR
-        accounts and CC accounts without a stored token). The caller is
-        responsible for firing ``/revoke_self`` against the CC API on a
-        best-effort basis.
+        The account leaves the list only when nothing of its login is left.
+        Otherwise it stays (so the player can delete it again once the
+        keyring answers) and the report says why. ``report.account_id`` is
+        the account's id; ``report.tokens`` holds the launcher token that was
+        stored for it, for the caller's best-effort ``/revoke_self``.
 
         Returns ``None`` only when ``index`` is out of range.
         """
         if not (0 <= index < len(self._accounts)):
             return None
         a = self._accounts[index]
-        account_id = a.get("id")
-        game = a.get("game", "ttr")
-        token: str | None = None
-        if game == "cc" and account_id:
-            stored = self.get_launcher_token(account_id)
-            token = stored or None
-            if stored:
-                self.clear_launcher_token(account_id)
-        # Preserve existing cleanup: pop from list, drop keyring password, save.
+        report = RemovalReport()
+        report.account_id = a.get("id") or ""
+        self._remove_login(_RemovalCalls(REMOVAL_TIMEOUT_S), a, report)
+        if not report.complete:
+            _dbg(f"[Credentials] delete {report.account_id[:8]}: kept, its login is still "
+                 f"stored ({report.not_removed[report.account_id]})")
+            return report
         self._accounts.pop(index)
-        if account_id:
-            self._delete_password(account_id)
         self._save()
         self._emit_change()
-        return (account_id or "", token)
+        return report
+
+    # ── Removing a login (clear and delete) ────────────────────────────────
+
+    def _remove_login(self, calls: _RemovalCalls, a: dict, report: RemovalReport) -> None:
+        """Remove one account's password (and launcher token), from memory,
+        the keyring or vault, and the macOS kill switch's vault copy. Each
+        stored entry is deleted and read back; what is left goes in the
+        report."""
+        account_id = a.get("id")
+        if not account_id:
+            return
+        with self._fallback_lock:
+            self._session_only.discard(account_id)
+            self._fallback_passwords.pop(account_id, None)
+        if a.get("game", "ttr") == "cc":
+            self._remove_token(calls, account_id, report)
+        report.note(account_id, self._remove_password(calls, account_id))
+
+    def _remove_password(self, calls: _RemovalCalls, account_id: str) -> str | None:
+        if self._macos_vault is not None:
+            return self._remove_from_vault(self._macos_vault, "password", account_id)
+        reason = _remove_keyring_entry(calls, keyring_service(), account_id)
+        return reason or self._remove_from_fallback_vault("password", account_id)
+
+    def _remove_token(self, calls: _RemovalCalls, account_id: str, report: RemovalReport) -> None:
+        if self._macos_vault is not None:
+            try:
+                token, readable = self._macos_vault.get_token(account_id), True
+            except Exception:  # noqa: BLE001
+                token, readable = "", False
+            reason = self._remove_from_vault(self._macos_vault, "token", account_id)
+        else:
+            read, value = calls(keyring.get_password, cc_token_service(), account_id)
+            readable = read in ("ok", "missing", "nokeyring")
+            token = value if read == "ok" and value else ""
+            reason = _remove_keyring_entry(calls, cc_token_service(), account_id)
+            if not token and self._macos_vault_fallback is not None:
+                try:
+                    token = self._macos_vault_fallback.get_token(account_id) or ""
+                except Exception:  # noqa: BLE001
+                    pass
+            reason = reason or self._remove_from_fallback_vault("token", account_id)
+        if token:
+            # Revoked even when the local copy could not be removed: the
+            # login then ends at the server all the same.
+            report.tokens[account_id] = token
+        elif not readable and reason is None:
+            report.unread.append(account_id)
+        report.note(account_id, reason)
+
+    @staticmethod
+    def _remove_from_vault(vault, kind: str, account_id: str) -> str | None:
+        try:
+            if kind == "password":
+                vault.delete_password(account_id)
+                left = vault.has_password(account_id)
+            else:
+                vault.clear_token(account_id)
+                left = bool(vault.get_token(account_id))
+        except Exception as e:  # noqa: BLE001  (VaultError: locked, damaged, key missing)
+            _dbg(f"[Credentials] removal: vault {kind} delete failed: {type(e).__name__}")
+            return NOT_REMOVED_VAULT
+        return NOT_REMOVED_STILL_THERE if left else None
+
+    def _remove_from_fallback_vault(self, kind: str, account_id: str) -> str | None:
+        """The macOS kill switch's vault, which reads recover from: remove
+        the entry there too when it holds one. A vault that cannot be read
+        holds nothing a read could recover either."""
+        vault = self._macos_vault_fallback
+        if vault is None:
+            return None
+        try:
+            held = (vault.has_password(account_id) if kind == "password"
+                    else bool(vault.get_token(account_id)))
+        except Exception:  # noqa: BLE001
+            return None
+        return self._remove_from_vault(vault, kind, account_id) if held else None
 
     # ── Login state ────────────────────────────────────────────────────────
 
@@ -1497,36 +1693,38 @@ class CredentialsManager:
             self._accounts.insert(new_index, item)
             self._save()
 
-    def clear_passwords(self) -> list[str]:
+    def clear_passwords(self) -> RemovalReport:
         """Delete every saved login and keep the accounts.
 
         Each account's password goes from the keyring (the vault on macOS),
         with any password held for this session, and each Corporate Clash
-        launcher token goes too. The accounts stay as they are: order,
-        labels, usernames and games. Each then reads as having no password
-        (login_status() is LOGIN_NONE) and is asked for one at its next
-        launch. A rejected sign-in's mark goes with the login it was about.
+        launcher token goes too; each delete is read back. The accounts stay
+        as they are: order, labels, usernames and games. An account whose
+        login is gone reads as having no password (login_status() is
+        LOGIN_NONE) and is asked for one at its next launch; a rejected
+        sign-in's mark goes with the login it was about. An account whose
+        login could not be removed keeps reading as it is, and the report
+        says why.
 
-        Returns the launcher tokens that were stored, so the caller can fire
-        a best-effort ``/revoke_self`` against the CC API for each; empty if
-        no Clash account had one.
+        The report's ``tokens`` are the launcher tokens that were stored, so
+        the caller can fire a best-effort ``/revoke_self`` for each.
         """
-        tokens: list[str] = []
+        report = RemovalReport()
+        calls = _RemovalCalls(REMOVAL_TIMEOUT_S)
         for a in self._accounts:
             account_id = a.get("id")
             if not account_id:
                 continue
-            if a.get("game", "ttr") == "cc":
-                stored = self.get_launcher_token(account_id)
-                if stored:
-                    tokens.append(stored)
-                    self.clear_launcher_token(account_id)
-            self.drop_session_password(account_id)
-            self._delete_password(account_id)
+            self._remove_login(calls, a, report)
+            if account_id in report.not_removed:
+                continue
             # Known to have none: no backend walk can bring an old copy back.
             a[NO_SAVED_PASSWORD_KEY] = True
             a.pop(LOGIN_FAILED_KEY, None)
             a.pop(LOGIN_FAILED_REASON_KEY, None)
         self._save()
         self._emit_change()
-        return tokens
+        _dbg(f"[Credentials] clear: {len(self._accounts)} accounts, "
+             f"{len(report.not_removed)} still stored, {len(report.tokens)} launcher tokens to revoke, "
+             f"{len(report.unread)} unreadable")
+        return report
