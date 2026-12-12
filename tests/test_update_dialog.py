@@ -56,3 +56,18 @@ def test_dialog_view_notes_opens_url(qapp, monkeypatch):
     monkeypatch.setattr("webbrowser.open", lambda url: opened.append(url) or True)
     d._view_notes_btn.click()
     assert opened == ["https://github.com/x/v2.4.0-a"]
+
+
+@pytest.mark.parametrize("url, opened", [
+    ("https://example.org/r/v2.4.0", True),
+    ("C:\\Users\\Public\\x.exe", False),
+    ("file:///C:/Windows/notepad.exe", False),
+])
+def test_the_release_link_is_opened_only_when_it_is_a_web_link(qapp, monkeypatch, url, opened):
+    """(security audit, S1 check, note 4)"""
+    seen = []
+    monkeypatch.setattr("webbrowser.open", lambda u: seen.append(u) or True)
+    monkeypatch.setattr("utils.widgets.update_dialog.through_desktop_shell", lambda u: None)
+    dlg = UpdateDialog({**_info(), "html_url": url}, local_version_string="2.3.0")
+    dlg._open_release_url()
+    assert seen == ([url] if opened else [])

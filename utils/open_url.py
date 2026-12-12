@@ -32,6 +32,23 @@ from utils.host_spawn import host_popen, in_flatpak
 _LD_VARS = ("LD_LIBRARY_PATH", "LD_PRELOAD")
 
 
+def web_link(url) -> bool:
+    """An absolute http(s) address with a host, written out encoded (no
+    space or control character). The check for callers that mean a link: a
+    file path or any other scheme handed to the shell's "open", or to
+    webbrowser.open on Windows, would be run, not shown."""
+    if not isinstance(url, str) or not url:
+        return False
+    if any(c.isspace() or ord(c) < 0x20 or ord(c) == 0x7F for c in url):
+        return False
+    from urllib.parse import urlsplit
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    return parts.scheme.lower() in ("http", "https") and bool(parts.hostname)
+
+
 def _clean_env() -> dict[str, str]:
     """Return a copy of os.environ with PyInstaller's LD_* overrides reverted.
 

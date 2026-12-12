@@ -53,7 +53,9 @@ def _new_window(request):
     url = request.requestedUrl()
     if (request.isUserInitiated() and url.isValid() and url.host()
             and url.scheme() in ("http", "https")):
-        if through_desktop_shell(url.toString()) is None:
+        # Encoded: the decoded form turns %20 into a space, which a browser
+        # registered with a bare %1 would read as more arguments.
+        if through_desktop_shell(url.toString(QUrl.FullyEncoded)) is None:
             QDesktopServices.openUrl(url)
 
 

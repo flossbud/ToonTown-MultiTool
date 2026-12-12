@@ -60,7 +60,7 @@ from utils import settings_keys as sk
 from utils.webpanels import state as S
 from utils.webpanels.sites import (SITES, SITE_IDS, TTRTRACKER, instance_key,
                                    is_site, site, site_of, slot_of)
-from utils.open_url import through_desktop_shell
+from utils.open_url import through_desktop_shell, web_link
 
 ENGINE_ENV = "TTMT_WEB_PANELS"          # 0: no web panels at all
 FAKE_ENV = "TTMT_WEB_PANELS_FAKE"
@@ -584,6 +584,12 @@ class WebPanels(QObject):
         if not is_instance(key):
             return False
         url = self.page_url(key) or site(site_of(key)).start_url
+        # The address line's form is decoded (%20 as a space); a link goes
+        # out encoded, and only a web address goes out at all.
+        url = QUrl(url).toString(QUrl.FullyEncoded)
+        if not web_link(url):
+            print("[WebPanels] not opened in the browser: not a web address")
+            return False
         handed = through_desktop_shell(url)
         if handed is not None:
             return handed

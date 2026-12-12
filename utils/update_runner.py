@@ -23,7 +23,7 @@ from PySide6.QtCore import QObject, Signal
 from utils import build_flavor, install_method
 from utils.install_method import InstallMethod
 from utils.terminal_launcher import run_in_terminal
-from utils.open_url import through_desktop_shell
+from utils.open_url import through_desktop_shell, web_link
 
 
 _log = logging.getLogger(__name__)
@@ -131,7 +131,7 @@ class UpdateRunner(QObject):
 
     def _handle_appimage(self, info: dict) -> None:
         url = info.get("html_url")
-        if not url:
+        if not web_link(url):
             self.failed.emit("Release URL missing")
             return
         if through_desktop_shell(url) is None:
@@ -330,7 +330,7 @@ class UpdateRunner(QObject):
 
     def _open_release_with_toast(self, info: dict, msg: str) -> None:
         url = info.get("html_url")
-        if url and through_desktop_shell(url) is None:
+        if web_link(url) and through_desktop_shell(url) is None:
             webbrowser.open(url)
         self.failed.emit(f"{msg} - opening release page.")
 
