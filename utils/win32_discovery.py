@@ -39,6 +39,83 @@ def get_window_geometry(wid: str) -> tuple[int, int, int, int] | None:
         return None
 
 
+_GWL_STYLE = -16
+_GWL_EXSTYLE = -20
+_WS_MINIMIZE = 0x20000000
+_WS_EX_TOOLWINDOW = 0x00000080
+_SPI_GETWORKAREA = 0x0030
+
+
+def _frame_insets(style: int, ex_style: int) -> tuple[int, int, int, int]:
+    """(left, top, right, bottom) of the frame a window of this style draws
+    around its client area (AdjustWindowRectEx on an empty rectangle).
+    Zeros on failure."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        fn = ctypes.windll.user32.AdjustWindowRectEx
+        fn.argtypes = (ctypes.POINTER(wintypes.RECT), wintypes.DWORD,
+                       wintypes.BOOL, wintypes.DWORD)
+        fn.restype = wintypes.BOOL
+        r = wintypes.RECT(0, 0, 0, 0)
+        if not fn(ctypes.byref(r), (style & ~_WS_MINIMIZE) & 0xFFFFFFFF, False,
+                  ex_style & 0xFFFFFFFF):
+            return (0, 0, 0, 0)
+        return (-r.left, -r.top, r.right, r.bottom)
+    except Exception:
+        return (0, 0, 0, 0)
+
+
+def _work_area_origin() -> tuple[int, int]:
+    """Top-left of the primary monitor's work area: where GetWindowPlacement's
+    workspace coordinates start. (0, 0) on failure."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        r = wintypes.RECT()
+        if ctypes.windll.user32.SystemParametersInfoW(_SPI_GETWORKAREA, 0,
+                                                      ctypes.byref(r), 0):
+            return (int(r.left), int(r.top))
+    except Exception:
+        pass
+    return (0, 0)
+
+
+def get_restored_window_geometry(wid: str) -> tuple[int, int, int, int] | None:
+    """get_window_geometry, except for a minimized window. While it is
+    minimized, its client area is empty (Windows parks it near -32000,
+    -32000). For it this gives the client area it has when restored:
+    GetWindowPlacement's frame less the frame its style draws.
+
+    The window list's size test and its order read this, so a minimized game
+    stays listed in its place. On X11 an iconified window keeps its geometry
+    and stays listed. Dropped from the list, a minimized game lost its seat,
+    its strip state and its arrange entry, and came back as a new window
+    (case N, W2). Strips and click sync read get_window_geometry: a minimized
+    game has nothing to show on. None on failure, as get_window_geometry."""
+    g = get_window_geometry(wid)
+    if g is not None and g[2] > 0 and g[3] > 0:
+        return g
+    try:
+        import win32gui
+        hwnd = int(wid)
+        if not win32gui.IsIconic(hwnd):
+            return g
+        left, top, right, bottom = win32gui.GetWindowPlacement(hwnd)[4]
+        style = int(win32gui.GetWindowLong(hwnd, _GWL_STYLE))
+        ex_style = int(win32gui.GetWindowLong(hwnd, _GWL_EXSTYLE))
+        if not ex_style & _WS_EX_TOOLWINDOW:   # else already screen coordinates
+            ox, oy = _work_area_origin()
+            left, top, right, bottom = left + ox, top + oy, right + ox, bottom + oy
+        il, it, ir, ib = _frame_insets(style, ex_style)
+        w, h = (right - left) - il - ir, (bottom - top) - it - ib
+        if w <= 0 or h <= 0:
+            return g
+        return (int(left + il), int(top + it), int(w), int(h))
+    except Exception:
+        return g
+
+
 def toplevel_at_point(root_x: int, root_y: int) -> str | None:
     """Tri-state, same contract as x11_discovery.toplevel_at_point:
     a toplevel hwnd string when a window contains the point; "" (empty)

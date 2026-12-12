@@ -21,6 +21,14 @@ def _geometry_backend():
         return macos_discovery
     return x11_discovery
 
+def _order_geometry_reader():
+    """What the window list's order reads for each window: where it is when
+    shown. On Windows a minimized window's client area is empty, so the
+    restored one is read; elsewhere a hidden window keeps its geometry."""
+    backend = _geometry_backend()
+    return getattr(backend, "get_restored_window_geometry", backend.get_window_geometry)
+
+
 # Windows: a NULL foreground (no window has it) is reported only once it has
 # lasted this long; until then the last active window stays reported. A
 # click from one game window to another passes through such a moment:
@@ -340,7 +348,14 @@ class WindowManager(QObject):
                         w = max(0, r - l)
                         h = max(0, b - t)
                         if w < 300 or h < 200:
-                            return False
+                            # A minimized window's client area is empty:
+                            # read the size it has when restored. Dropped
+                            # here, a minimized game lost its seat, strip
+                            # state and arrange entry (case N, W2).
+                            from utils import win32_discovery
+                            g = win32_discovery.get_restored_window_geometry(str(hwnd))
+                            if g is None or g[2] < 300 or g[3] < 200:
+                                return False
                     except Exception:
                         return False
                     return True
@@ -424,11 +439,11 @@ class WindowManager(QObject):
                 seen.append(w)
         if not seen:
             return [], [0, 1, 2, 3]
-        backend = _geometry_backend()
+        read = _order_geometry_reader()
         centers = []
         for w in seen:
             try:
-                g = backend.get_window_geometry(w)
+                g = read(w)
             except Exception:
                 g = None
             if g is None:
@@ -471,12 +486,12 @@ class WindowManager(QObject):
         windows in ``ordered``, matched from their on-screen centres; slots
         with no window, or no geometry, take the free cells in order. With
         ``ordered`` sorted by cell this is what _assign_cells_to_wids gives."""
-        backend = _geometry_backend()
+        read = _order_geometry_reader()
         slots: list = [None, None, None, None]
         known, centers = [], []
         for i, w in enumerate(ordered[:4]):
             try:
-                g = backend.get_window_geometry(w)
+                g = read(w)
             except Exception:
                 g = None
             if g is not None:
