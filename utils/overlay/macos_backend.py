@@ -85,6 +85,9 @@ _FREE_PANEL_CLASS_NAME = "TTMTConstrainFreePanel"
 _LIBOBJC = None
 _FREE_PANEL_METHOD = None
 _FREE_PANEL_CLS = 0
+_FREE_PANEL_DEALLOC_CB = None   # the ctypes callback, kept alive for good
+_FREE_PANEL_DEALLOC_OK = False
+_TEARDOWN_FILTER = None         # one filter for every backend, never freed
 
 # Chord-capture keyboard sessions (the Spotlight pattern): a nonactivating
 # panel IS allowed to become the key window without activating its app -
@@ -271,11 +274,72 @@ def _ensure_free_panel_class(lib) -> int:
             return 0
         _FREE_PANEL_METHOD = constrainFrameRect_toScreen_
         _add_key_window_method(lib, target)
+        _add_dealloc_backstop(lib, existing)
         _FREE_PANEL_CLS = existing
         overlay_trace("macos constrain-exempt: runtime class registered")
         return existing
     except Exception:
         return 0
+
+
+def _add_dealloc_backstop(lib, cls_ptr) -> None:
+    """Give the runtime class a ``dealloc`` that puts the panel back on
+    QNSPanel and then runs QNSPanel's own.
+
+    The teardown filter (see _restore_panel_class) is the normal way a panel
+    gets its class back, but it hangs on a Qt event reaching a QWindow that
+    still has the filter. This does not: a panel that is freed while still on
+    the runtime class enters here first, so ``-[NSWindow dealloc]`` never
+    runs for an object of the runtime class, whatever freed it (macOS 27
+    ends the process on that throw even inside the event loop; live,
+    2026-12-11 and 12-12).
+
+    A raw ctypes IMP, never PyObjC: a proxy made for an object in dealloc
+    would retain it. ``void`` return, so ctypes can express it. It runs only
+    for a panel the filter missed. A failure to add it is not fatal: the
+    filter still stands."""
+    global _FREE_PANEL_DEALLOC_CB, _FREE_PANEL_DEALLOC_OK
+    if _FREE_PANEL_DEALLOC_OK:
+        return
+    try:
+        import ctypes
+        base = lib.objc_getClass(b"QNSPanel")
+        sel = lib.sel_registerName(b"dealloc")
+        if not base or not sel or not cls_ptr:
+            return
+        proto = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p)
+        lib.class_getMethodImplementation.restype = ctypes.c_void_p
+        lib.class_getMethodImplementation.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        base_imp = lib.class_getMethodImplementation(base, sel)
+        if not base_imp:
+            return
+        # QNSPanel's dealloc, called as "super": never a re-send, which would
+        # come back here for a class someone else put on top of ours.
+        base_dealloc = proto(base_imp)
+        own_name = _FREE_PANEL_CLASS_NAME.encode()
+
+        def dealloc(self_ptr, _cmd):
+            try:
+                _KEY_SESSION_WINDOWS.discard(self_ptr)
+                # Step down to QNSPanel only from the runtime class itself (a
+                # class someone else put on top of it is not ours to remove).
+                if lib.object_getClassName(self_ptr) == own_name:
+                    lib.object_setClass(self_ptr, base)
+                    # Always logged: each line is a crash that did not happen,
+                    # and a path the filter does not cover yet.
+                    print("[Overlay] a panel was freed without its teardown filter: "
+                          "its class was put back in dealloc")
+            except Exception:
+                pass
+            base_dealloc(self_ptr, sel)
+
+        callback = proto(dealloc)
+        if lib.class_addMethod(cls_ptr, sel, ctypes.cast(callback, ctypes.c_void_p), b"v@:"):
+            _FREE_PANEL_DEALLOC_CB = callback
+            _FREE_PANEL_DEALLOC_OK = True
+            print("[Overlay] macOS panel teardown: filter + dealloc backstop")
+    except Exception:
+        pass
 
 
 def _add_key_window_method(lib, target) -> None:
@@ -384,6 +448,16 @@ def _make_teardown_filter():
             return False
 
     return _TeardownFilter()
+
+
+def _teardown_filter():
+    """The one teardown filter. Every backend installs this same object, and
+    it lives as long as the module: a backend that is thrown away (several
+    callers make their own) cannot take its windows' filter with it."""
+    global _TEARDOWN_FILTER
+    if _TEARDOWN_FILTER is None:
+        _TEARDOWN_FILTER = _make_teardown_filter()
+    return _TEARDOWN_FILTER
 
 
 class MacOSOverlayBackend(OverlayBackend):
@@ -513,9 +587,7 @@ class MacOSOverlayBackend(OverlayBackend):
         except Exception:
             return
         panel = self._apply_nonactivating(win)
-        free = self._exempt_frame_constrain(win)
-        if free:
-            self._watch_teardown(window)
+        free = self._free_panel(window, win)
         self._disable_window_shadow(win)
         overlay_trace(
             f"macos set_initial_state: pre-map level={level} "
@@ -593,6 +665,19 @@ class MacOSOverlayBackend(OverlayBackend):
         except Exception:
             return False
 
+    def _free_panel(self, window, win) -> bool:
+        """The one door to the runtime class: swap *win* onto it AND have its
+        class put back before Qt frees it. Every caller that may swap goes
+        through here, on every call, because Qt can replace a widget's native
+        window object after the first map (it does when a web page is put
+        into a shown panel: QWidget destroys and re-creates its QWindow). The
+        new one is a plain QNSPanel with no filter; a swap without the watch
+        left it to be freed on the runtime class (the crash of 2026-12-11)."""
+        free = self._exempt_frame_constrain(win)
+        if free:
+            self._watch_teardown(window)
+        return free
+
     def _watch_teardown(self, window) -> None:
         """Have *window*'s panel put back on QNSPanel before Qt frees it (see
         _restore_panel_class). Idempotent per native window handle; a window
@@ -602,7 +687,7 @@ class MacOSOverlayBackend(OverlayBackend):
             if handle is None:
                 return
             if self._teardown_filter is None:
-                self._teardown_filter = _make_teardown_filter()
+                self._teardown_filter = _teardown_filter()
             # Qt keeps one entry per (object, filter): a repeat is a no-op
             # that only moves the filter to the front.
             handle.installEventFilter(self._teardown_filter)
@@ -627,8 +712,9 @@ class MacOSOverlayBackend(OverlayBackend):
         except Exception:
             pass
         # A recreated native window is a fresh (clamping, shadowed) QNSPanel:
-        # re-assert the exemption and shadow-off beside the level.
-        self._exempt_frame_constrain(win)
+        # re-assert the exemption (with its teardown watch: the new native
+        # window has none) and shadow-off beside the level.
+        self._free_panel(window, win)
         self._disable_window_shadow(win)
         self._arbiter.invalidate(window)
 
@@ -660,11 +746,10 @@ class MacOSOverlayBackend(OverlayBackend):
             return False
         # The override lives on the runtime subclass; make sure this window
         # is swizzled (idempotent - surfaces already are, pre-map).
-        if not self._exempt_frame_constrain(win) or not _KEY_METHOD_OK:
+        if not self._free_panel(window, win) or not _KEY_METHOD_OK:
             overlay_trace("macos key-session BEGIN refused: "
                           f"swizzle/method unavailable (method_ok={_KEY_METHOD_OK})")
             return False
-        self._watch_teardown(window)
         try:
             # BOTH halves of the delivery path must open: the WINDOW must be
             # allowed to become key AND its content VIEW must accept first
