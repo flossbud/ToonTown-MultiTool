@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 from typing import List, Optional
 
@@ -279,11 +280,30 @@ START_FETCH_TIMEOUT = 3.0
 _TAG_RE = re.compile(r"v\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?")
 
 
-def fetch_release(tag, timeout: float = START_FETCH_TIMEOUT):
+def fetch_release(tag, timeout: Optional[float] = None):
     """The release named ``tag``, read again from GitHub's API (https, the
-    fixed host), or None when it cannot be read or is not that release."""
+    fixed host), or None when it cannot be read or is not that release.
+
+    At most ``timeout`` (START_FETCH_TIMEOUT) in all: requests' own timeout
+    bounds the connect and each read separately, so a slow server could hold
+    the start for twice that and more. The read runs on its own thread and
+    is given up at the deadline (the thread ends on its own later)."""
     if not isinstance(tag, str) or not _TAG_RE.fullmatch(tag):
         return None
+    if timeout is None:
+        timeout = START_FETCH_TIMEOUT
+    box = {}
+    reader = threading.Thread(target=lambda: box.update(release=_read_release(tag, timeout)),
+                              name="ttmt-release-read", daemon=True)
+    reader.start()
+    reader.join(timeout)
+    if reader.is_alive():
+        print(f"[update] the release {tag} was not read within {timeout:g} s")
+        return None
+    return box.get("release")
+
+
+def _read_release(tag: str, timeout: float):
     try:
         resp = requests.get(
             f"{GITHUB_API}/tags/{tag}",

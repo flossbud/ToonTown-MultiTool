@@ -162,8 +162,8 @@ def install_pending_at_startup(settings_manager, *, local_tag: str,
     for "Next launch", hand over to the update window and return True: the
     caller exits.
 
-    The waiting version's release is read again from GitHub (at most about
-    3 s: update_checker.START_FETCH_TIMEOUT) and the downloaded installer is
+    The waiting version's release is read again from GitHub (at most 3 s
+    in all: update_checker.START_FETCH_TIMEOUT) and the downloaded installer is
     run only when it matches the SHA-256 that release gives. Otherwise the
     app opens as usual: offline, the update check offers the update again
     later (the file kept makes it ready at once); a file that does not match
