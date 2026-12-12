@@ -1015,6 +1015,16 @@ class LaunchCases:
              and env.get("TTR_GAMESERVER") == issued.get("gameserver"),
              f"stand-in {env and {k: env.get(k) for k in ('TTR_GAMESERVER', 'TTR_PLAYCOOKIE')}}; "
              f"stub {issued}")
+        if sys.platform == "win32" and pid:
+            # utils/game_start.py: an app that is not elevated starts the
+            # game with its own token, at its own level, and says so.
+            stamp = next((ln for ln in self.app.all
+                          if ln.startswith("[Launch] game start=") and f"pid={pid}" in ln), "")
+            c.ok(f"[L] {label}: the game started with the app's own token, at the app's level "
+                 "([Launch] game start=own; the stand-in reads the same level from its own token)",
+                 "start=own" in stamp and bool(env)
+                 and f"integrity={env.get('integrity')}" in stamp,
+                 f"stamp {stamp or '(none)'}; the stand-in's own token {env and env.get('integrity')}")
 
     def wrong_password(self) -> None:
         c, aid, user = self.c, self.aids["wrong"], self.accounts["wrong"][0]

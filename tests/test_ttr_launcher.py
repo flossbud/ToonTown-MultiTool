@@ -79,7 +79,7 @@ def test_flatpak_ttr_engine_uses_direct_host_launch_with_xauthority(tmp_path, mo
         spawned.set()
         return _Proc()
 
-    monkeypatch.setattr(ttr_launcher, "host_popen", fake_host_popen)
+    monkeypatch.setattr(ttr_launcher, "start_game", fake_host_popen)
 
     launcher = ttr_launcher.TTRLauncher()
     launcher.launch("gameserver", "secret-cookie", str(engine_dir))
@@ -113,7 +113,7 @@ def test_ttr_nonzero_exit_emits_captured_log_tail(tmp_path, monkeypatch):
         kwargs["stderr"].write(b"stderr detail\n")
         return _Proc(returncode=7)
 
-    monkeypatch.setattr(ttr_launcher, "host_popen", fake_host_popen)
+    monkeypatch.setattr(ttr_launcher, "start_game", fake_host_popen)
 
     launcher = ttr_launcher.TTRLauncher()
 
@@ -158,7 +158,7 @@ def test_ttr_clean_exit_unlinks_capture_files(tmp_path, monkeypatch):
         return _Proc(returncode=0)
 
     monkeypatch.setattr(ttr_launcher.tempfile, "mkstemp", fake_mkstemp)
-    monkeypatch.setattr(ttr_launcher, "host_popen", fake_host_popen)
+    monkeypatch.setattr(ttr_launcher, "start_game", fake_host_popen)
 
     launcher = ttr_launcher.TTRLauncher()
     launcher.game_exited.connect(lambda *_: exited.set(), Qt.DirectConnection)
@@ -208,3 +208,29 @@ def test_ttr_temp_setup_failure_closes_raw_fd(tmp_path, monkeypatch):
     for fd in opened_fds:
         with pytest.raises(OSError):
             os.write(fd, b"x")
+
+
+def test_a_refused_start_fails_the_card_and_starts_nothing(tmp_path, monkeypatch):
+    """utils/game_start.py refused (MultiTool elevated, no safe way): the
+    card's failed state says so; no game, no registry entry."""
+    from utils.game_start import NO_SHELL, GameStartRefused, card_text
+    _qapp()
+    engine_dir = tmp_path / "native-ttr"
+    engine_dir.mkdir()
+    engine = engine_dir / "TTREngine"
+    engine.write_bytes(b"")
+    os.chmod(engine, 0o755)
+    monkeypatch.setattr(ttr_launcher, "_is_trusted_engine_path", lambda *_: True)
+
+    def refused(_cmd, **_kw):
+        raise GameStartRefused(NO_SHELL)
+
+    monkeypatch.setattr(ttr_launcher, "start_game", refused)
+    failed, launched = [], []
+    launcher = ttr_launcher.TTRLauncher()
+    launcher.launch_failed.connect(failed.append, Qt.DirectConnection)
+    launcher.game_launched.connect(launched.append, Qt.DirectConnection)
+    launcher.launch("gameserver", "cookie", str(engine_dir))
+    assert _wait_until(lambda: failed)
+    assert failed == [card_text(NO_SHELL)] and launched == []
+    assert not launcher.is_running()

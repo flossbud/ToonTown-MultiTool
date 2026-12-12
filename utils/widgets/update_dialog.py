@@ -22,6 +22,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from utils.open_url import through_desktop_shell
+
 
 _BUILD_LINE_RE = re.compile(r"^Build:\s*\d+\s*$\n?", re.MULTILINE)
 
@@ -86,7 +88,7 @@ class UpdateDialog(QDialog):
 
     def _open_release_url(self) -> None:
         url = self._release.get("html_url")
-        if url:
+        if url and through_desktop_shell(url) is None:
             webbrowser.open(url)
 
     def _on_update(self) -> None:
