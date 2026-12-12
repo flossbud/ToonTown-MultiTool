@@ -3092,10 +3092,13 @@ class LaunchTab(QWidget):
             slot.loading_timer = None
             self._loading_remove(game, account_id)
         game_label = "TTR" if game == "ttr" else "CC"
+        # Ended by our own kill (the card's Quit, a relaunch): a stop, not a
+        # crash, whatever the code (Windows ends a killed process with 1).
+        stopped = bool(getattr(launcher, "stopped_by_request", lambda: False)())
         self.log(f"[Launch] {game_label} account {self._position_of(game, account_id)} "
-                 f"game exited (code {retcode})")
-        # game crash / kill: status band carries the exit code; no login-failure dialog (post-launch is out of scope)
-        if retcode not in (0, -9, -15, None):
+                 f"game exited (code {retcode}{', stopped' if stopped else ''})")
+        # game crash: status band carries the exit code; no login-failure dialog (post-launch is out of scope)
+        if retcode not in (0, -9, -15, None) and not stopped:
             # Pass raw_log as BOTH the band message and the modal raw:
             # the band's summarize_error() heuristics ("not installed" →
             # "Runtime missing", "network" → "Network error", etc.)

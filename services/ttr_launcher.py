@@ -64,10 +64,12 @@ class TTRLauncher(QObject):
     def __init__(self, parent=None, settings_manager=None):
         super().__init__(parent)
         self._game_process = None
+        self._stop_requested = False
         self.settings_manager = settings_manager
 
     def launch(self, gameserver: str, cookie: str, engine_dir: str):
         """Launch TTREngine with credentials in a background thread."""
+        self._stop_requested = False
         engine_path = engine_binary_path(engine_dir)
 
         if not os.path.isfile(engine_path):
@@ -198,12 +200,18 @@ class TTRLauncher(QObject):
         threading.Thread(target=_run, daemon=True).start()
 
     def kill(self):
-        """Terminate the game process if running."""
+        """Terminate the game process if running. Its exit is then a stop,
+        whatever its code (Windows ends it with code 1)."""
         if self._game_process and self._game_process.poll() is None:
+            self._stop_requested = True
             try:
                 self._game_process.kill()
             except Exception:
                 pass
+
+    def stopped_by_request(self) -> bool:
+        """The game was ended by kill() since this launch."""
+        return self._stop_requested
 
     def is_running(self) -> bool:
         return self._game_process is not None and self._game_process.poll() is None
