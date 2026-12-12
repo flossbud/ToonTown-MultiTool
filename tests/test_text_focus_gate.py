@@ -369,3 +369,14 @@ def test_end_to_end_the_router_fires_nothing_typed_into_our_field(
     _run(svc, rq, events)
     qapp.processEvents()                 # the router fires from its thread: a queued emit
     assert fired == expect
+
+
+def test_an_editable_combo_box_takes_text_and_a_plain_one_does_not(qapp):
+    # The auditor's proof 7: the combo's line edit hands the focus to the
+    # combo, so the gate never saw a field typed into (none in the app yet).
+    from PySide6.QtWidgets import QComboBox
+    combo = QComboBox()
+    assert text_focus.takes_text(combo) is False
+    combo.setEditable(True)
+    assert combo.lineEdit().focusProxy() is combo
+    assert text_focus.takes_text(combo) is True

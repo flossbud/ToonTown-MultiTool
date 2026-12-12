@@ -248,6 +248,16 @@ def handle(line: str) -> None:
             if fw is not None:
                 fw.clearFocus()
             out("NOTEXT " + json.dumps(focus_info(w)))
+        elif cmd == "SAVEDIALOG":
+            # The Logs page's Export: the system's own Save dialog on
+            # Windows. Opened from the event loop, so this answers at once.
+            from PySide6.QtCore import QTimer
+            card = w.debug_tab.card
+            card.append("[Check] a line to export")
+            w.raise_()
+            w.activateWindow()
+            QTimer.singleShot(0, card._on_export)
+            out("SAVEDIALOG opening")
         elif cmd == "EDITCLOSE":
             ed = w.accounts_sheet._editor
             if ed is not None:

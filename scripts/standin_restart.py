@@ -1190,6 +1190,91 @@ class RestartCases:
         time.sleep(hold_ms / 1000)
         return t0, self.x.key(name, True)
 
+    def script9(self) -> None:
+        """A Save dialog of ours in front (the Logs page's Export: the
+        system's own dialog on Windows, Qt's on X11) with two games open:
+        made-up letters typed into its name box and a walk key held reach no
+        game (security audit area 3, check 1: keys are routed only while a
+        listed game window has the focus, and a dialog is not one)."""
+        self.close_all()
+        games = self.open_games(2, api=False)
+        cfg = self.new_config("9")
+        self.focus(games[0])
+        app = self.start(cfg, "9")
+        self.watch_start(app, [sd.hwnd for sd in games])
+        time.sleep(1.0)
+        label = self.label
+        flags, info = [], []
+        ids = {int(sd.hwnd) for sd in games}
+        fg = 0
+        try:
+            app.ask("SAVEDIALOG", "SAVEDIALOG ")
+            end = time.monotonic() + 10
+            while time.monotonic() < end:
+                fg = self.x.focus_window()
+                if fg and fg not in ids and self._is_dialog(fg):
+                    break
+                time.sleep(0.1)
+            desc = self._describe(fg, app)
+            info.append(f"in front: {desc}")
+            if not (fg and fg not in ids and self._is_dialog(fg)):
+                flags.append(f"no Save dialog came to the front: {desc}")
+            time.sleep(0.5)
+            t0 = now()
+            for ch in "qzvk":
+                self.tap(ch, 40)
+                time.sleep(0.08)
+            tu0 = self.x.key("Up", False)
+            time.sleep(1.0)
+            tu1 = self.x.key("Up", True)
+            time.sleep(1.0)
+            got = {label(sd.hwnd): [r["b"] for r in sd.records(t0 - 5, tu1 + 800)
+                                    if r["k"] == "down"] for sd in games}
+            moved = sorted(label(sd.hwnd) for sd in games if walked(sd, tu0, tu1 + 300) > WALK_MIN)
+            reached = {k: v for k, v in got.items() if v}
+            if reached:
+                flags.append(f"keys typed into our Save dialog reached the games: {reached}")
+            if moved:
+                flags.append(f"walked: {moved}")
+            if self.x.focus_window() != fg:
+                flags.append(f"the dialog lost the front while typing: {self.x.focus_window()}")
+            st = app.status()
+            if st.get("holds"):
+                flags.append(f"held after: {st['holds']}")
+            info.append(f"key-downs per game {got}")
+        finally:
+            self.tap("Escape")                  # Cancel: nothing is written
+            time.sleep(0.8)
+            info.append(f"after Escape in front: {self._describe(self.x.focus_window(), app)}")
+        self.note("9", "letters and Up typed into our Save dialog with two games open: "
+                  "no game gets a key", True, flags, info)
+        self.quit_row("9", "the tray's Quit", app, "tray")
+        self.close_all()
+
+    def _is_dialog(self, wid) -> bool:
+        if self.platform != "win32":
+            return True                         # Qt's dialog: any window not a game
+        import ctypes
+        buf = ctypes.create_unicode_buffer(64)
+        ctypes.windll.user32.GetClassNameW(int(wid), buf, 64)
+        return buf.value == "#32770"
+
+    def _describe(self, wid, app) -> str:
+        if not wid:
+            return "nothing"
+        if self.platform != "win32":
+            return hex(int(wid))
+        import ctypes
+        from ctypes import wintypes
+        cls = ctypes.create_unicode_buffer(64)
+        title = ctypes.create_unicode_buffer(128)
+        ctypes.windll.user32.GetClassNameW(int(wid), cls, 64)
+        ctypes.windll.user32.GetWindowTextW(int(wid), title, 128)
+        pid = wintypes.DWORD()
+        ctypes.windll.user32.GetWindowThreadProcessId(int(wid), ctypes.byref(pid))
+        ours = "the app's process" if pid.value == app.p.pid else f"pid {pid.value} (app {app.p.pid})"
+        return f"{hex(int(wid))} class {cls.value!r} title {title.value!r}, {ours}"
+
     def held_in_ours(self, app, games) -> None:
         """A walk key held with the launchpad in front and no text field of
         it focused: no game gets a key and no toon walks (the player's
