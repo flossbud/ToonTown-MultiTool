@@ -245,6 +245,7 @@ class CCLauncher(QObject):
     def __init__(self, parent=None, settings_manager=None):
         super().__init__(parent)
         self._game_process = None
+        self._stop_requested = False
         self.settings_manager = settings_manager
 
     def launch(self, gameserver: str, game_token: str, install,
@@ -275,6 +276,7 @@ class CCLauncher(QObject):
         realm_slug : str
             Realm slug for REALM env var. Defaults to "production".
         """
+        self._stop_requested = False
         from services.wine_runtimes import (
             build_launch_command, ensure_bottle_env_allowlist, is_launcher_available,
         )
@@ -589,12 +591,18 @@ class CCLauncher(QObject):
         )
 
     def kill(self):
-        """Terminate the game process if running."""
+        """Terminate the game process if running. Its exit is then a stop,
+        whatever its code (Windows ends it with code 1)."""
         if self._game_process and self._game_process.poll() is None:
+            self._stop_requested = True
             try:
                 self._game_process.kill()
             except Exception:
                 pass
+
+    def stopped_by_request(self) -> bool:
+        """The game was ended by kill() since this launch."""
+        return self._stop_requested
 
     def is_running(self) -> bool:
         return self._game_process is not None and self._game_process.poll() is None
