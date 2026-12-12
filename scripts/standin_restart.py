@@ -20,7 +20,9 @@ The scripts (--q-scripts):
      (X11); then the tray's Quit with forward held
   3  restart with seats set by hand (Bravo on a WASD keyset, Charlie on
      passthru, Alpha floated), forward held from the moment the app has the
-     keyboard until well after the names; then with a game closed and one
+     keyboard until well after the names; then again with Bravo's API
+     jammed until after the name wait's bound, forward held across the
+     bound and across Bravo's name; then with a game closed and one
      opened while the app was down; then with games that serve no name
   5  a second copy started while one runs (same config folder), and one with
      another config folder
@@ -645,6 +647,7 @@ class RestartCases:
                   [f"f: floating after the restart {floated} (Alpha before)",
                    f"f: moved by the start {list(moved)}", f"f: order {row['order']}"])
         self.quit_row("3", "the tray's Quit after the restart", app, "tray")
+        self.late_name(cfg, a, b)
         # A game closed and one opened while the app was down.
         self.close_game(ch)
         d = self.open_game("Delta", SPOTS[3])
@@ -687,6 +690,76 @@ class RestartCases:
                    f"b: toon_session.json {json.dumps(self.prefs(cfg2))[:200]}"])
         self.quit_row("3", "the tray's Quit, games with no name (2)", app, "tray")
         self.close_all()
+
+    def late_name(self, cfg, a, b) -> None:
+        """Bravo (saved on WASD) answers no name until after the name wait's
+        bound (its API jammed): it waits, is routed as before once the
+        bound has passed (the arrows: forward held goes down in it), and its
+        name, let through while forward is still held, restores WASD: the
+        held arrow comes up in it then, not at the release."""
+        b.send("JAM")
+        self.focus(a)
+        app = self.start(cfg, "3-late-name")
+        n_on = len(app.said("[Input] strict routing on"))
+        self.focus(a)
+        end = time.monotonic() + 3
+        while time.monotonic() < end and len(app.said("[Input] strict routing on")) <= n_on:
+            time.sleep(0.02)
+        time.sleep(0.1)
+        wid = str(b.hwnd)
+        t0 = self.x.key("Up", False)
+        timeline, t_bound, t_named, unjam_at = [], None, None, None
+        end = time.monotonic() + 20
+        while time.monotonic() < end:
+            st = app.status()
+            seat = next((x for x in st.get("seats", []) if x["wid"] == wid), None)
+            timeline.append((st["t"], seat))
+            if seat and t_bound is None and not seat.get("waiting") and not seat["name"]:
+                t_bound = st["t"]
+            if t_bound is not None and unjam_at is None and st["t"] - t_bound > 1500:
+                b.send("UNJAM")
+                unjam_at = st["t"]
+            if seat and seat["name"] and t_named is None:
+                t_named = st["t"]
+            if t_named is not None and st["t"] - t_named > 1200:
+                break
+            time.sleep(0.05)
+        t1 = self.x.key("Up", True)
+        if unjam_at is None:
+            b.send("UNJAM")                  # the steps after this one need its name
+        time.sleep(0.8)
+        waits = app.said("[Input] name wait:")
+        again = [ln for ln in app.said("[Input] held keys decided again") if wid in ln]
+        g = self.got(b, t0 - 5, t1 + 500)
+        waited_m = walked(b, t0, t_bound) if t_bound else walked(b, t0, t1)
+        routed_m = walked(b, t_bound, t_named) if t_bound and t_named else 0.0
+        after_m = walked(b, t_named + 300, t1) if t_named else 0.0
+        ups = [round(r["t"] - t_named) for r in b.records(t0, t1 + 500)
+               if r["k"] == "up" and t_named] if t_named else []
+        flags = []
+        if not waits:
+            flags.append("b: no name wait stamp (is the name wait running?)")
+        if t_bound is None:
+            flags.append("b: Bravo's wait never ended without its name (the bound)")
+        if waited_m > WALK_MIN:
+            flags.append(f"b: Bravo walked {waited_m} while it waited for its name")
+        if t_bound and t_named and routed_m <= WALK_MIN:
+            flags.append(f"b: Bravo did not walk on forward after the bound ({routed_m})")
+        if t_named is None:
+            flags.append("b: Bravo's name never came after UNJAM")
+        if after_m > WALK_MIN:
+            flags.append(f"b: Bravo kept walking {after_m} after its name restored WASD")
+        info = [f"b: forward down at {round(t0 - app.t_up)} ms after up; Bravo's wait ended "
+                f"{round(t_bound - t0) if t_bound else None} ms after it, UNJAM at "
+                f"{round(unjam_at - t0) if unjam_at else None} ms, name at "
+                f"{round(t_named - t0) if t_named else None} ms, release at {round(t1 - t0)} ms",
+                f"b: Bravo walked {waited_m} while waiting, {routed_m} after the bound until its "
+                f"name, {after_m} from 300 ms after its name to the release; key-ups at {ups} ms "
+                f"from its name; got {g['downs'][:3]}",
+                f"b: the app: {waits[:4]}; {again[:3]}"]
+        self.note("3", "a name after the wait's bound, forward held: routed as before, "
+                       "then its seat back mid-hold", True, flags, info)
+        self.quit_row("3", "the tray's Quit after the late name", app, "tray")
 
     def script5(self) -> None:
         """A second copy while one runs: the same config folder, then another."""
