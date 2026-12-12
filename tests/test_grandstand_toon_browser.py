@@ -124,10 +124,10 @@ def test_rename_ghosts_collapse_in_the_browser(browser):
 
 
 def test_empty_state_copy(browser):
-    _open(browser, toons=[], primary=None, display="flossbud")
+    _open(browser, toons=[], primary=None, display="demouser")
     assert browser.is_empty_state() is True
     assert browser.cards() == []
-    assert browser.empty_title.text() == "No toons discovered on flossbud yet"
+    assert browser.empty_title.text() == "No toons discovered on demouser yet"
     assert EMPTY_TITLE == "No toons discovered on {user} yet"
     assert browser.empty_body.text() == EMPTY_BODY == (
         "Launch this account once and play a toon. The launcher records who "

@@ -504,7 +504,7 @@ def test_browser_empty_state_copy_is_not_clipped(themed_app, render_cache):
     browser = ToonBrowser(host)
     browser.setGeometry(0, 0, 800, 292)
     browser.apply_theme(theme == "dark")
-    browser.open("ttr", "a", "hirofloss", [], None)
+    browser.open("ttr", "a", "samplealt", [], None)
     _render(host, 800, 292)
     for label in (browser.empty_title, browser.empty_body):
         needed = label.heightForWidth(label.width())
@@ -531,7 +531,7 @@ def test_browser_empty_state_shrinks_back_after_opening_narrow(themed_app,
     browser = ToonBrowser(host)
     browser.setGeometry(0, 0, 100, 30)              # an unsized hidden page
     browser.apply_theme(theme == "dark")
-    browser.open("ttr", "a", "hirofloss", [], None)
+    browser.open("ttr", "a", "samplealt", [], None)
     narrow = browser.empty_body.height()
     browser.setGeometry(0, 0, 800, 292)
     _render(host, 800, 292)

@@ -21,8 +21,8 @@ def _store() -> dict:
 
 
 def _seed(cm):
-    cm.add_account(label="Main", username="flossbud27", password="pw-a", game="ttr")
-    cm.add_account(label="", username="hirofloss", password="pw-b", game="ttr")
+    cm.add_account(label="Main", username="demouser27", password="pw-a", game="ttr")
+    cm.add_account(label="", username="samplealt", password="pw-b", game="ttr")
     cm.add_account(label="Clash", username="cc1@e.com", password="pw-c", game="cc")
     cm.add_account(label="", username="cc2@e.com", password="pw-d", game="cc")
     ids = [a.id for a in cm.get_accounts_metadata()]

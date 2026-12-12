@@ -14,7 +14,7 @@ def _stored(make_cm):
 @pytest.fixture
 def cm(make_cm):
     cm = make_cm()
-    assert cm.add_account(username="flossbud", password="", game="ttr")
+    assert cm.add_account(username="demouser", password="", game="ttr")
     return cm
 
 

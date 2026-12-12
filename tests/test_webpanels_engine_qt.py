@@ -351,9 +351,9 @@ def test_a_sites_copies_are_tabs_of_one_browser(real_engine, local_site, tmp_pat
     assert ctl.page_widget(TOONHQ) is ctl.page_widget(one)
 
     # Signed in on one, signed in on the other...
-    js(first, "localStorage.setItem('player', 'flossbud')")
+    js(first, "localStorage.setItem('player', 'demouser')")
     js(first, "document.cookie='session=abc; max-age=3600'")
-    assert js(second, "localStorage.getItem('player')") == 'flossbud'
+    assert js(second, "localStorage.getItem('player')") == 'demouser'
     assert js(second, "document.cookie") == 'session=abc'
     # ...while each looks at its own thing.
     js(first, "window.mine = 'groups'; sessionStorage.setItem('toon', 'one')")
@@ -364,10 +364,10 @@ def test_a_sites_copies_are_tabs_of_one_browser(real_engine, local_site, tmp_pat
     # Its game closed: only that page goes; the sign-in is still the site's.
     ctl._unload(two)
     assert ctl.page_widget(two) is None and ctl.page_widget(one) is not None
-    assert js(first, "localStorage.getItem('player')") == 'flossbud'
+    assert js(first, "localStorage.getItem('player')") == 'demouser'
     ctl._load(two)
     wait_for(lambda: ctl.page_widget(two) is not None
-             and js(ctl.page_widget(two).page(), "localStorage.getItem('player') || ''") == 'flossbud')
+             and js(ctl.page_widget(two).page(), "localStorage.getItem('player') || ''") == 'demouser')
 
     # Disconnect: every toon's copy, and the sign-in.
     ctl._clear_session(TOONHQ)
