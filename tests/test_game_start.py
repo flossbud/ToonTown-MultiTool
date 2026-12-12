@@ -85,6 +85,9 @@ class FakeApi:
     def exit_code(self, h):
         return self.exit
 
+    def shell_open(self, target):
+        self._step("shell_open", target)
+
     def popen_own(self, argv, **kw):
         self.calls.append(("popen_own", tuple(argv), kw["cwd"]))
 
@@ -145,6 +148,62 @@ def test_uac_off_the_shell_is_high_and_the_game_is_allowed_high(capsys):
     start(api)
     assert "resume" in names(api)
     assert "game start=shell integrity=High" in capsys.readouterr().out
+
+
+def test_uac_off_is_a_plain_token_and_stays_allowed(capsys):
+    """UAC off: the shell's token is a plain one (Default), High."""
+    api = FakeApi(shell=G.TokenFacts(True, HIGH, ME, 1, G.ELEVATION_DEFAULT), child_il=HIGH)
+    start(api)
+    assert "resume" in names(api)
+    assert "game start=shell integrity=High" in capsys.readouterr().out
+
+
+# -- not the player's desktop (security audit, S1 check, finding 2) -----------
+
+def test_a_shell_running_as_the_elevated_half_of_a_split_token_is_refused(capsys):
+    """UAC on and Explorer restarted as administrator: its token is the
+    elevated half (Full). Not the player's desktop."""
+    api = FakeApi(shell=G.TokenFacts(True, HIGH, ME, 1, G.ELEVATION_FULL), child_il=HIGH)
+    with pytest.raises(G.GameStartRefused) as e:
+        start(api)
+    assert e.value.reason == G.DESKTOP_ELEVATED
+    assert "create_with_token" not in names(api) and "popen_own" not in names(api)
+    assert api.closed == ["TOKEN"]
+    assert "[Launch] not started: the desktop itself runs as administrator" in capsys.readouterr().out
+
+
+def test_a_shell_window_of_this_program_is_refused():
+    """A program that made MultiTool's own window the shell window (Explorer
+    stopped, SetShellWindow) would have it copy its own token."""
+    import os
+    api = FakeApi(shell_pid=os.getpid())
+    with pytest.raises(G.GameStartRefused) as e:
+        start(api)
+    assert e.value.reason == G.NO_SHELL
+    assert "shell_token" not in names(api) and "create_with_token" not in names(api)
+
+
+def test_a_limited_shell_token_is_the_normal_case():
+    api = FakeApi(shell=G.TokenFacts(False, MEDIUM, ME, 1, G.ELEVATION_LIMITED))
+    assert start(api).pid == 777
+
+
+@pytest.mark.parametrize("shell, shell_pid, opened", [
+    (G.TokenFacts(False, MEDIUM, ME, 1, G.ELEVATION_LIMITED), 4242, True),
+    (G.TokenFacts(True, HIGH, ME, 1, G.ELEVATION_DEFAULT), 4242, True),      # UAC off
+    (G.TokenFacts(False, MEDIUM, "S-1-5-21-9", 1, G.ELEVATION_LIMITED), 4242, True),  # another user's desktop
+    (G.TokenFacts(True, HIGH, ME, 1, G.ELEVATION_FULL), 4242, False),
+    (None, "self", False),
+])
+def test_links_take_the_same_shell_check(shell, shell_pid, opened, capsys):
+    import os
+    api = FakeApi(shell=shell, shell_pid=os.getpid() if shell_pid == "self" else shell_pid)
+    assert G.open_as_desktop_user("https://example.org/a", _api=api) is opened
+    assert ("shell_open" in names(api)) is opened
+    out = capsys.readouterr().out
+    if not opened:
+        assert "[Launch] not opened: https://example.org/…" in out and "not started" not in out
+    assert api.closed == (["TOKEN"] if shell_pid != "self" else [])
 
 
 # -- fail closed: every refusal, and never Popen --------------------------------
@@ -258,6 +317,7 @@ def test_off_windows_it_is_host_popen_as_before(monkeypatch):
     (G.UNREADABLE_SHELL, "Not started: the desktop shell's rights could not be read."),
     (G.TOO_HIGH, "Not started: the game would have run with more rights than the desktop."),
     (G.START_FAILED, "Not started: Windows refused to start it."),
+    (G.DESKTOP_ELEVATED, "Not started: the desktop itself runs as administrator."),
 ])
 def test_the_card_says_what_happened_in_the_reason_alone(reason, card):
     assert G.card_text(reason) == card
