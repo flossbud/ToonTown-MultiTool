@@ -207,6 +207,13 @@ class InputService(QObject):
         self._router_errors: dict = {}
         self._watchdog = None
         self._watchdog_stop = threading.Event()
+        # A text field of ours with the keyboard focus (utils/text_focus):
+        # nothing is routed, mirrored or withheld meanwhile.
+        try:
+            from utils import text_focus
+            self._text_focus = text_focus.watch()
+        except Exception:  # noqa: BLE001
+            self._text_focus = None
         self.logging_enabled = False
 
         # ── Chat gate FSM (DEFAULT ON; TTMT_CHAT_FSM=0 = legacy kill switch)
@@ -1302,6 +1309,8 @@ class InputService(QObject):
         """
         if self._router_down():
             return False            # fail open: nothing would deliver it
+        if self._text_focused():
+            return False            # typed into a text field of ours
         if self.global_chat_active or self._phantom_active:
             return False
         if self._routing_suspended:
@@ -3252,7 +3261,19 @@ class InputService(QObject):
         return bool(self.running and thread is not None and thread.is_alive()
                     and self._router_failure is None)
 
+    def _text_focused(self) -> bool:
+        tf = getattr(self, "_text_focus", None)
+        return bool(tf is not None and tf.active)
+
     def should_send_input(self):
+        if self._text_focused():
+            # A text field of ours has the keys: what is typed there is the
+            # player's (a password, a name), never the toons'. Without this,
+            # on Windows (MultiTool in front sends input) the first letters
+            # typed into the add-account form reached every toon and a chat
+            # line open in one (case Q, S2). The run loop then takes its
+            # cleanup branch: held keys are let go, queued keys discarded.
+            return False
         active = self.window_manager.get_active_window()
         if active:
             if active in self.window_manager.get_window_ids():
