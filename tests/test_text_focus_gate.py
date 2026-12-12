@@ -8,11 +8,19 @@ chat machine's burst rule took the rest for a capture), and landed in a chat
 line open in a background toon. The gate follows QApplication.focusChanged;
 the router reads it in should_send_input and in the hook's withhold
 predicate.
+
+A gate left on is the worst fault it can have (no toon gets a key, nothing
+says why), so it does not rest on one signal: it is on only while such a
+widget has the focus AND the application is active (applicationStateChanged
+as well as focusChanged). The keyset editor's BindBoard joins it by its
+marker attribute (a key pressed to bind is never sent to a toon), and a
+typeable hotkey chord typed while it is on does not fire.
 """
 import queue
 from unittest.mock import MagicMock
 
 import pytest
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QLineEdit, QPlainTextEdit, QPushButton, QSpinBox,
                                QVBoxLayout, QWidget)
 
@@ -33,6 +41,9 @@ def logged():
 @pytest.fixture
 def tf(qapp, logged):
     return text_focus.TextFocus(qapp, log=logged.append)
+
+
+ACTIVE, INACTIVE = Qt.ApplicationActive, Qt.ApplicationInactive
 
 
 # -- what takes text ------------------------------------------------------------
@@ -65,6 +76,31 @@ def test_buttons_and_nothing_do_not(qapp):
     assert not text_focus.takes_text(None)
 
 
+def test_a_widget_marked_takes_keys_and_anything_in_it_does(qapp):
+    class Board(QWidget):
+        takes_keys = True
+    board = Board()
+    cap = QPushButton("W", board)
+    assert text_focus.takes_text(board)
+    assert text_focus.takes_text(cap)
+    assert not text_focus.takes_text(QPushButton("W"))
+
+
+def test_the_keyset_bind_board_joins_the_gate(qapp):
+    """A key pressed to bind ("press a key") is never sent to a toon."""
+    from utils.widgets.launchpad import keysets_model as model
+    from utils.widgets.launchpad.keysets_toon import BindBoard
+    keys = {"id": "k1", "name": "WASD", "forward": "w", "reverse": "s",
+            "left": "a", "right": "d", "jump": "space"}
+    view = model.SetView(id="k1", index=1, keys=keys, hidden=False, can_hide=True,
+                         can_delete=True, can_drag=True, can_detect=False, locked=False)
+    board = BindBoard(view, "ttr")
+    cap = board.keys["forward"]
+    assert text_focus.takes_text(cap)
+    cap.set_listening(True)
+    assert text_focus.takes_text(cap)
+
+
 def test_anything_inside_a_web_view_does(qapp):
     view = QWebEngineView()
     inner = QWidget(view)
@@ -76,6 +112,9 @@ def test_anything_inside_a_web_view_does(qapp):
 
 def test_the_watch_follows_the_focus(qapp, tf, logged):
     edit, button = QLineEdit(), QPushButton()
+    tf._state_changed(ACTIVE)
+    logged.clear()
+    logged.append(text_focus.STAMP)
     assert not tf.active
     tf._focus_changed(None, edit)
     assert tf.active and tf.widget == "QLineEdit"
@@ -89,6 +128,46 @@ def test_the_watch_follows_the_focus(qapp, tf, logged):
                           "[Input] text focus off",
                           "[Input] text focus on: QLineEdit, nothing is routed",
                           "[Input] text focus off"]
+
+
+def test_the_gate_is_on_only_while_the_app_is_active(qapp, tf, logged):
+    edit = QLineEdit()
+    tf._state_changed(INACTIVE)
+    tf._focus_changed(None, edit)
+    assert not tf.active                 # the field has the focus, the app is not active
+    tf._state_changed(ACTIVE)
+    assert tf.active and tf.widget == "QLineEdit"
+
+
+def test_the_app_going_inactive_turns_it_off_with_no_focus_change(qapp, tf, logged):
+    """focusChanged(old, None) is not the only way out: the state alone does it."""
+    edit = QLineEdit()
+    tf._state_changed(ACTIVE)
+    tf._focus_changed(None, edit)
+    assert tf.active
+    logged.clear()
+    tf._state_changed(INACTIVE)          # no focusChanged comes
+    assert not tf.active
+    assert logged == ["[Input] text focus off: the app is not active"]
+    tf._state_changed(ACTIVE)            # back, the field still focused
+    assert tf.active
+    assert logged[-1] == "[Input] text focus on: QLineEdit, nothing is routed"
+
+
+@pytest.mark.parametrize("state", [Qt.ApplicationHidden, Qt.ApplicationSuspended])
+def test_any_state_but_active_turns_it_off(qapp, tf, state):
+    tf._state_changed(ACTIVE)
+    tf._focus_changed(None, QLineEdit())
+    tf._state_changed(state)
+    assert not tf.active
+
+
+def test_a_watch_made_while_the_app_is_active_reads_its_state(qapp, monkeypatch):
+    monkeypatch.setattr(qapp, "applicationState", lambda: ACTIVE)
+    edit = QLineEdit()
+    monkeypatch.setattr(qapp, "focusWidget", lambda: edit)
+    tf = text_focus.TextFocus(qapp, log=lambda _l: None)
+    assert tf.active
 
 
 def test_the_watch_hears_real_focus_changes(qapp, tf):
@@ -176,3 +255,114 @@ def test_without_a_widget_application_there_is_no_gate(monkeypatch):
         pass
     monkeypatch.setattr("PySide6.QtWidgets.QApplication.instance", lambda: _Core())
     assert text_focus.watch() is None
+
+
+# -- hotkeys ----------------------------------------------------------------------
+
+def _hook(mods, keys):
+    if keys == frozenset({"k"}) and mods == frozenset({"shift"}):
+        return "keepalive.toggle_all"
+    if keys == frozenset({"g"}) and mods == frozenset():
+        return "app.plain"
+    if keys == frozenset({"k"}) and mods == frozenset({"ctrl"}):
+        return "app.refresh"
+    if keys == frozenset({"F5"}) and mods == frozenset():
+        return "app.f5"
+    return None
+
+
+def _manager(gate_on, router=True):
+    from services.hotkey_manager import HotkeyManager
+    wm = MagicMock()
+    wm.should_capture_input.return_value = True
+    q = queue.Queue()
+    hm = HotkeyManager(wm, q, hotkey_hook=_hook, fire_hotkeys=True,
+                       router_running=lambda: router)
+    hm._text_focus = MagicMock(active=gate_on)
+    fired = []
+    hm.hotkey_triggered.connect(fired.append)
+    return hm, q, fired
+
+
+def _key(char=None, name=None):
+    k = MagicMock()
+    k.char = char
+    k.name = name
+    k.vk = None
+    return k
+
+
+def _hotkeys(q):
+    out = []
+    while not q.empty():
+        kind, item = q.get_nowait()
+        if kind == "hotkey":
+            out.append(item)
+    return out
+
+
+def test_a_typeable_chord_queued_while_the_gate_is_on_never_fires(qapp):
+    hm, q, fired = _manager(gate_on=True)
+    hm.on_global_key_press(_key(name="shift"))
+    hm.on_global_key_press(_key(char="K"))
+    hm.on_global_key_release(_key(char="K"))
+    hm.on_global_key_release(_key(name="shift"))
+    hm.on_global_key_press(_key(char="g"))
+    queued = _hotkeys(q)
+    assert [(key, emit) for key, _first, emit in queued] == [("k", None), ("g", None)]
+    hm._text_focus.active = False        # the gate goes off before the router takes them
+    assert fired == []
+
+
+def test_a_typeable_chord_fires_when_the_gate_is_off(qapp):
+    hm, q, fired = _manager(gate_on=False)
+    hm.on_global_key_press(_key(char="g"))
+    (key, first, emit), = _hotkeys(q)
+    emit()
+    assert fired == ["app.plain"]
+
+
+def test_without_the_router_a_typeable_chord_does_not_fire_into_our_field(qapp):
+    hm, q, fired = _manager(gate_on=True, router=False)
+    hm.on_global_key_press(_key(char="g"))
+    assert fired == []
+    hm._text_focus.active = False
+    hm.on_global_key_release(_key(char="g"))
+    hm.on_global_key_press(_key(char="g"))
+    assert fired == ["app.plain"]
+
+
+def test_ctrl_and_untypeable_chords_still_fire_from_our_field(qapp):
+    """What the hook hands over directly keeps working as today."""
+    hm, q, fired = _manager(gate_on=True)
+    hm.on_global_key_press(_key(name="ctrl"))
+    hm.on_global_key_press(_key(char="k"))
+    hm.on_global_key_release(_key(char="k"))
+    hm.on_global_key_release(_key(name="ctrl"))
+    hm.on_global_key_press(_key(name="f5"))
+    assert fired == ["app.refresh", "app.f5"]
+
+
+@pytest.mark.parametrize("gate_at_key_down,router_branch,expect", [
+    (True, "cleanup", []),               # taken while the gate is still on
+    (True, "routing", []),               # taken after it went off, in key order
+    (False, "routing", ["app.plain"]),   # the control: typed into a game, it fires
+])
+def test_end_to_end_the_router_fires_nothing_typed_into_our_field(
+        qapp, monkeypatch, gate_at_key_down, router_branch, expect):
+    from tests.test_hotkey_in_chat_line import _router, _run
+    hm, q, fired = _manager(gate_on=gate_at_key_down)
+    hm.on_global_key_press(_key(char="g"))
+    hm.on_global_key_release(_key(char="g"))
+    events = []
+    while not q.empty():
+        events.append(q.get_nowait())
+    assert [e[0] for e in events] == ["hotkey", "keyup"]
+    rq = queue.Queue()
+    svc, _sent = _router(monkeypatch, rq)
+    if router_branch == "cleanup":
+        svc.window_manager.active_window = "elsewhere"
+        monkeypatch.setattr(svc, "should_send_input", lambda: False)
+    _run(svc, rq, events)
+    qapp.processEvents()                 # the router fires from its thread: a queued emit
+    assert fired == expect
