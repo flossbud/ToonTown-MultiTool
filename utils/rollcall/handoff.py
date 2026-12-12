@@ -21,6 +21,7 @@ import tempfile
 import time
 
 from utils.rollcall import protocol as P
+from utils import update_level
 
 READY_TIMEOUT_S = 60.0     # unpacking the window, a slow disk, a virus scan
 POLL_S = 0.1
@@ -70,6 +71,8 @@ def start_update_window(setup_path: str, *, app_pid: int, from_version: str,
                         timeout_s: float = READY_TIMEOUT_S, popen=_popen,
                         clock=time.monotonic, sleep=time.sleep, log=print) -> bool:
     """Start Setup in update mode; True once the update window is up."""
+    if update_level.refused("starting the update window", log=log):
+        return False
     if not setup_path or not os.path.isfile(setup_path):
         log(f"[RollCall] handoff: no installer at {setup_path!r}")
         return False

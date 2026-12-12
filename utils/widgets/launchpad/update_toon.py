@@ -261,7 +261,7 @@ class ToonUpdateSheet(_OnePage):
                 self.body.add(tk.SectionHead(HIGHLIGHTS_HEAD, first=True, is_dark=self._dark))
                 for i, title in enumerate(view.highlights, start=1):
                     self.body.add(Highlight(i, title, is_dark=self._dark))
-            if view.key == "offer":             # nothing is under way yet: words only
+            if view.key in ("offer", "admin"):  # nothing is under way: words only
                 self.meter = None
                 if view.floor_label:
                     self.body.add(tk.Note(view.floor_label, is_dark=self._dark))

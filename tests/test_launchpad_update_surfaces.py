@@ -170,6 +170,27 @@ def test_the_offer_shows_the_highlights_and_one_primary_key(standin):
     assert [k.tone() for k in frame.actions.keys()].count("primary") == 1
 
 
+def test_as_administrator_the_offer_shows_the_line_and_no_key_that_installs(
+        standin, monkeypatch):
+    """utils/update_level: an elevated copy shows the new version with one
+    line; no meter, no primary key, nothing that downloads or installs."""
+    from utils import update_level
+    monkeypatch.setattr("utils.game_start.running_elevated", lambda *a, **k: True)
+    standin.flow.on_update_available(_info())
+    sheet = standin.sheet
+    standin.flow.chip_clicked()
+    assert sheet.is_open() and sheet.mode() == "update"
+    texts = sheet.texts()
+    assert "A new build is ready." in texts and update_level.SHEET_LINE in texts
+    frame = sheet.update_frame
+    assert frame.primary is None and frame.meter is None
+    assert set(_keys(sheet)) == {"Later", "Skip this version"}
+    started = []
+    monkeypatch.setattr(standin.downloader, "start", lambda asset: started.append(asset))
+    standin.flow.update_now()
+    assert started == []
+
+
 def test_the_sheet_follows_the_download_without_rebuilding_its_rows(standin):
     standin.flow.on_update_available(_info())
     _keys(standin.sheet)["Update now"].click()

@@ -24,7 +24,7 @@ from typing import Callable, Optional
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from utils import release_highlights, update_download
+from utils import release_highlights, update_download, update_level
 from utils.install_method import InstallMethod
 from utils.settings_keys import (
     UPDATE_OFFER_SHOWN_VERSION, UPDATE_PENDING_INSTALL, UPDATE_SKIPPED_VERSION,
@@ -74,7 +74,7 @@ class SheetView:
     """One state of the update sheet, ready to draw. Actions are the names
     of ``UpdateFlow`` methods."""
 
-    key: str                              # offer | dl | fail | ready | ingame
+    key: str                              # offer | admin | dl | fail | ready | ingame
     micro: str
     headline: str
     body: str = ""
@@ -222,6 +222,8 @@ def install_pending_at_startup(settings_manager, *, local_tag: str,
 
 def discard_downloads() -> None:
     """Remove every downloaded installer: nothing is waiting for them."""
+    if update_level.refused("removing the downloads"):
+        return
     directory = update_download.download_dir()
     try:
         names = os.listdir(directory)
@@ -247,8 +249,12 @@ class UpdateFlow(QObject):
     def __init__(self, settings_manager, *, install_method: InstallMethod,
                  local_tag: str, downloader=None, run_native_update=None,
                  start_update_window: Optional[Callable[..., bool]] = None,
-                 toons_running: Callable[[], bool] = lambda: False, parent=None):
+                 toons_running: Callable[[], bool] = lambda: False,
+                 running_elevated: Optional[Callable[[], bool]] = None, parent=None):
         super().__init__(parent)
+        # An elevated copy runs no update (utils/update_level): asked at
+        # each door, never remembered, so an unreadable level is elevated.
+        self._running_elevated = running_elevated
         self._sm = settings_manager
         self._method = install_method
         self.local_tag = local_tag
@@ -276,6 +282,22 @@ class UpdateFlow(QObject):
             downloader.failed.connect(self._on_download_failed)
 
     # ── Facts ──────────────────────────────────────────────────────────────
+
+    def elevated(self) -> bool:
+        """This copy runs as administrator (or its level cannot be read):
+        it shows the new version and runs no update."""
+        if self._running_elevated is not None:
+            try:
+                return bool(self._running_elevated())
+            except Exception:  # noqa: BLE001
+                return True
+        return update_level.elevated()
+
+    def _refused(self, what: str) -> bool:
+        if not self.elevated():
+            return False
+        print(f"{update_level.LOG_LINE}: {what} refused")
+        return True
 
     def managed(self) -> bool:
         """True when this install downloads and installs the update itself."""
@@ -324,6 +346,14 @@ class UpdateFlow(QObject):
         self.asset = None
         self.received = self.total = 0
         self.installer_path = ""
+        if self.elevated():
+            # Shown, never fetched: no file of the download folder is read,
+            # kept or removed for it.
+            self.state = OFFER
+            self.changed.emit()
+            if manual:
+                self.sheet_requested.emit(True)
+            return
         if self._method == InstallMethod.WINDOWS_INSTALLER:
             from utils.update_runner import pick_asset
             self.asset = pick_asset(info.get("assets", []), suffix=".exe")
@@ -349,7 +379,7 @@ class UpdateFlow(QObject):
 
     def on_no_update(self) -> None:
         manual, self._manual_check = self._manual_check, False
-        if self.state == NONE:
+        if self.state == NONE and not self.elevated():
             discard_downloads()
         if manual:
             self._show_transient(Chip(CHIP_UP_TO_DATE, "Up to date", clickable=False),
@@ -410,6 +440,17 @@ class UpdateFlow(QObject):
         tag = self.tag()
         size = int((self.asset or {}).get("size") or 0)
         size_mb = megabytes(size) if size else ""
+        if self.state == OFFER and self.elevated():
+            highlights = tuple(h.title for h in self.notes.highlights) if self.notes else ()
+            return SheetView(
+                key="admin",
+                micro=f"Update · {self.local_tag} → {tag}",
+                headline="A new build is ready.",
+                body=update_level.SHEET_LINE,
+                highlights=highlights,
+                secondary=("Later", "later"),
+                link=("Skip this version", "skip"),
+                fraction=0.0)
         if self.state == OFFER:
             highlights = tuple(h.title for h in self.notes.highlights) if self.notes else ()
             return SheetView(
@@ -490,6 +531,8 @@ class UpdateFlow(QObject):
     # ── Actions ────────────────────────────────────────────────────────────
 
     def update_now(self) -> None:
+        if self._refused("Update now"):
+            return
         if self.state != OFFER or self.info is None:
             return
         if not self.managed():
@@ -501,10 +544,14 @@ class UpdateFlow(QObject):
         self._begin_download()
 
     def try_again(self) -> None:
+        if self._refused("Try again"):
+            return
         if self.state == FAILED and self.asset is not None:
             self._begin_download()
 
     def _begin_download(self) -> None:
+        if self._refused("the download"):
+            return
         self.fail_reason = ""
         self.state = DOWNLOADING
         self.received = update_download.partial_size(self.asset)
@@ -521,7 +568,7 @@ class UpdateFlow(QObject):
         if self.info is None:
             return
         self._sm.set(UPDATE_SKIPPED_VERSION, self.tag())
-        if self.asset is not None:
+        if self.asset is not None and not self.elevated():
             update_download.discard(self.asset)
         self.state = NONE
         self.info = None
@@ -532,6 +579,8 @@ class UpdateFlow(QObject):
     def restart_now(self) -> None:
         """Restart & update, Restart anyway: hand over to the update window
         and quit. No further confirmation."""
+        if self._refused("Restart & update"):
+            return
         if self.state not in (READY, FAILED) or not self.installer_path:
             return
         started = False
@@ -553,6 +602,8 @@ class UpdateFlow(QObject):
 
     def next_launch(self) -> None:
         """Install the downloaded build the next time the app starts."""
+        if self._refused("Next launch"):
+            return
         if self.state != READY or not self.installer_path:
             return
         self._sm.set(UPDATE_PENDING_INSTALL, json.dumps({"tag": self.tag()}))

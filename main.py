@@ -915,7 +915,9 @@ class MultiToonTool(QMainWindow):
             return
         from utils.widgets.update_dialog import UpdateDialog
         from utils import build_info
-        dlg = UpdateDialog(info, local_version_string=build_info.version_string(), parent=self)
+        from utils import update_level
+        dlg = UpdateDialog(info, local_version_string=build_info.version_string(), parent=self,
+                           elevated=update_level.elevated())
         dlg.update_now.connect(lambda: self.update_runner.run_update(info))
         dlg.skip_version.connect(lambda: self.settings_manager.set("update_skipped_version", info["tag_name"]))
         dlg.skip_version.connect(self.update_banner.hide)
