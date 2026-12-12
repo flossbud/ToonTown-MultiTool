@@ -185,6 +185,29 @@ def _previous_launcher_unless_asked(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _pointer_put_back():
+    """The pointer where it was before the test. QTest.mouseMove moves the
+    test application's one global pointer (offscreen too), and nothing puts
+    it back: a strip a later test shows under that point gets an enter
+    event and shows its grip, as it should with a pointer on it, and the
+    grip tests that expect no pointer there fail depending on the order
+    the files ran in (test_strips_chat's passthru click before
+    test_strips_grip_reach: 9 failures)."""
+    from PySide6.QtGui import QGuiApplication
+    if not isinstance(QGuiApplication.instance(), QGuiApplication):
+        yield
+        return
+    from PySide6.QtGui import QCursor
+    # Read through the function as it is now: a test may monkeypatch
+    # QCursor.pos, and monkeypatch is undone only after this teardown.
+    pos, set_pos = QCursor.pos, QCursor.setPos
+    before = pos()
+    yield
+    if pos() != before:
+        set_pos(before)
+
+
+@pytest.fixture(autouse=True)
 def _app_environment_put_back():
     """The app's own TTMT_* switches as they were before the test. One
     written straight into os.environ (by a test, or by the code under test)
