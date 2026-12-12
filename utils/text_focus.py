@@ -1,12 +1,14 @@
 """Whether a widget of ours that takes text has the keyboard focus.
 
 While one does, the key router routes nothing, mirrors nothing and withholds
-nothing (InputService.should_send_input, _should_consume_grabbed_key). On
-Windows the router sends input while MultiTool itself is in front (the
-frontmost process is ours), so letters typed into the add-account form's
-password field went to every toon, and into a chat line open in one, until
-the chat machine's burst rule took the typing for a capture at the second
-letter (case Q, S2: the first two letters of each burst reached the games).
+nothing (InputService.should_send_input, _should_consume_grabbed_key). The
+router routes only while a game window is in front, so a window of ours in
+front routes nothing anyway; this gate is the part of that rule that must
+also hold where the game keeps the front, and it came first: on Windows the
+router once sent input while MultiTool itself was in front, so letters typed
+into the add-account form's password field went to every toon, and into a
+chat line open in one (case Q, S2). ``app_active`` (a window of ours has the
+focus) also says why nothing is routed, in the router's log line.
 
 A widget whose key presses are ours for another reason says so with a
 class attribute, ``takes_keys = True``, on it or on a widget it sits in: the
@@ -79,6 +81,11 @@ class TextFocus(QObject):
             self._app_active = False
         self._focus_changed(None, app.focusWidget())
         log(STAMP)
+
+    @property
+    def app_active(self) -> bool:
+        """The application is active: a window of ours has the focus."""
+        return self._app_active
 
     def _focus_changed(self, _old, new) -> None:
         try:

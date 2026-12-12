@@ -569,8 +569,9 @@ class WindowManager(QObject):
     def is_multitool_active(self) -> bool:
         # darwin/win32: the id-compare below is a dead path there (see
         # _self_frontmost); the poll loop's frontmost-PID fact is the truth.
-        # Un-deadens hotkey capture and broadcast-while-self-focused, matching
-        # the Linux multitool_window_id behavior.
+        # Hotkey capture while MultiTool is in front, matching the Linux
+        # multitool_window_id behavior. Keys are not routed then
+        # (InputService.should_send_input needs a game window in front).
         if sys.platform in ("darwin", "win32"):
             with self._lock:
                 return self._self_frontmost

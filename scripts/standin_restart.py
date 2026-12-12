@@ -891,6 +891,7 @@ class RestartCases:
         self.watch_start(app, [sd.hwnd for sd in games])
         time.sleep(1.0)
         try:
+            self.held_in_ours(app, games)
             self.typed_into_ours(app, games, "no line open", "qxvj")
             # A line open in every toon: Enter in Alpha, which all_toons mirrors.
             self.focus(a)
@@ -1096,6 +1097,56 @@ class RestartCases:
         t0 = self.x.key(name, False)
         time.sleep(hold_ms / 1000)
         return t0, self.x.key(name, True)
+
+    def held_in_ours(self, app, games) -> None:
+        """A walk key held with the launchpad in front and no text field of
+        it focused: no game gets a key and no toon walks (the player's
+        choice: keys in MultiTool's own window move no toon). Then a game
+        focused again: Up held walks all three."""
+        label = self.label
+        info0 = json.loads(app.ask("NOTEXT", "NOTEXT ")[len("NOTEXT "):])
+        lp = info0["window_xid"]
+        self.xw.activate(lp)
+        end = time.monotonic() + 3
+        while time.monotonic() < end and not self.x.has_focus(lp):
+            time.sleep(0.05)
+        time.sleep(0.4)
+        before = json.loads(app.ask("NOTEXT", "NOTEXT ")[len("NOTEXT "):])
+        time.sleep(0.4)
+        flags, info = [], []
+        if not self.x.has_focus(lp) or before["takes_text"]:
+            flags.append(f"the launchpad did not have the focus, or a text field did: {before}")
+        t0 = self.x.key("Up", False)
+        time.sleep(1.0)
+        t1 = self.x.key("Up", True)
+        time.sleep(1.0)
+        got = {label(sd.hwnd): [r["b"] for r in sd.records(t0 - 5, t1 + 800)
+                                if r["k"] == "down"] for sd in games}
+        moved = sorted(label(sd.hwnd) for sd in games if walked(sd, t0, t1 + 300) > WALK_MIN)
+        reached = {k: v for k, v in got.items() if v}
+        if reached:
+            flags.append(f"keys reached the games: {reached}")
+        if moved:
+            flags.append(f"walked: {moved}")
+        st = app.status()
+        if st.get("holds"):
+            flags.append(f"held after: {st['holds']}")
+        said = app.said("[Input] a window of MultiTool's has the focus")
+        stamp = app.said("[Input] keys in a window of MultiTool's")
+        info.append(f"focus {before['widget']}, launchpad active {before['window_active']}")
+        info.append(f"stamp {stamp[-1:] if stamp else 'none'}; lines {said[-2:] if said else 'none'}")
+        info.append(f"key-downs per game {got}")
+        self.note("7", "Up held 1 s with the launchpad in front, no text field: no toon moves",
+                  True, flags, info)
+        self.focus(games[0])
+        time.sleep(0.6)
+        t0 = self.x.key("Up", False)
+        time.sleep(0.5)
+        t1 = self.x.key("Up", True)
+        time.sleep(0.8)
+        moved = sorted(label(g.hwnd) for g in games if walked(g, t0, t1 + 300) > WALK_MIN)
+        self.c.ok("Q7 a game focused again: Up held in the first walks all three",
+                  moved == sorted(label(g.hwnd) for g in games), f"walked {moved}")
 
     def typed_into_ours(self, app, games, label, letters, opened=None) -> None:
         """The add-account form's password field takes the focus with the

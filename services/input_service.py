@@ -52,6 +52,16 @@ UPDOWN_WALK = frozenset({"forward", "reverse"})
 # caused to reach the gate (the window list polls; the slot is queued), then
 # is dropped: not a click in the focused game window.
 CLICK_FOCUS_WAIT_S = 0.5
+# The chat gate's window when a capture starts while the focus reads as no
+# window (macOS reads None while MultiTool's own window is in front): the
+# lines mirrored from it then have a source, so what is typed and the
+# closing key reach them, as with the app's own window id on X11 and
+# Windows. Never a listed window, so no line of its own is kept.
+OWN_WINDOW = "multitool"
+
+# Keys are routed only while a listed game window has the focus.
+OWN_WINDOW_STAMP = ("[Input] keys in a window of MultiTool's move no toon: "
+                    "only a game window in front routes")
 
 WASD_KEYS     = frozenset({'w', 'a', 's', 'd'})
 MOVEMENT_KEYS = WASD_KEYS | frozenset({'Up', 'Down', 'Left', 'Right', 'space'})
@@ -481,8 +491,8 @@ class InputService(QObject):
             active = self.window_manager.get_active_window()
         except Exception:  # noqa: BLE001
             active = None
-        self._gate_window = str(active) if active else None
-        if self._gate_window and self._listed(self._gate_window):
+        self._gate_window = str(active) if active else OWN_WINDOW
+        if self._listed(self._gate_window):
             self._ledger.open(self._gate_window, SOFT if soft else KEYBOARD,
                               time.monotonic(), soft=soft,
                               owner=self._window_owner(self._gate_window))
@@ -2102,8 +2112,9 @@ class InputService(QObject):
                 or key in self._fsm_seen_down)
 
     def _focus_left_the_games(self) -> None:
-        """The cleanup branch (the focus is on no game window and no window
-        of the app): every hold is released, its key-ups sent; the
+        """The cleanup branch (the focus is on no game window: a window of
+        the app, another program, nothing): every hold is released, its
+        key-ups sent; the
         background typing, the focused passthrough and the chat capture are
         reset; nothing pending is pressed again. A key still down when the
         focus comes back is then no press the router took: its repeats press
@@ -2758,8 +2769,8 @@ class InputService(QObject):
             active = self.window_manager.get_active_window()
         except Exception:  # noqa: BLE001
             active = None
-        self._gate_window = str(active) if active else None
-        if tr.cause == "focus_back" or self._gate_window is None:
+        self._gate_window = str(active) if active else OWN_WINDOW
+        if tr.cause == "focus_back":
             return
         if not self._listed(self._gate_window):
             return              # the app's own window: no game line to keep
@@ -2816,7 +2827,7 @@ class InputService(QObject):
         if not self._fsm_enabled:
             return
         fsm = self._chat_fsm
-        active = str(active) if active else None
+        active = str(active) if active else OWN_WINDOW
         # One step at a time, each decided and applied under the gate lock
         # before the next is decided: leaving re-seeds the grabs through the
         # focus slot, which syncs again (re-entrant, same thread) and must
@@ -2828,7 +2839,7 @@ class InputService(QObject):
                 self._fsm_apply_sync(
                     fsm.on_focus_change_managed(time.monotonic(), keep=keep), active)
         with self._gate_lock:
-            if not fsm.in_capture and active is not None and self._ledger:
+            if not fsm.in_capture and self._ledger:
                 entry = self._ledger.get(active)
                 if entry is not None and self._ledger_current(active, entry):
                     self._fsm_apply_sync(
@@ -3337,6 +3348,7 @@ class InputService(QObject):
         # key -> when its key-up was drained (held: not sent yet)
         pending_keyups: dict[str, float] = {}
         cleanup_was_active = False  # edge-trigger for cleanup-branch trace
+        ours_said = False           # the line for a window of ours, once per stay
 
         if self._fsm_enabled:
             # Fresh service run starts from ROUTE (a restart must never
@@ -3361,11 +3373,18 @@ class InputService(QObject):
                  else "[Input] chat_ledger=off (TTMT_CHAT_FSM=0)")
         print(stamp, flush=True)
         self.input_log.emit(stamp)
+        print(OWN_WINDOW_STAMP, flush=True)
+        self.input_log.emit(OWN_WINDOW_STAMP)
 
         try:
             while self.running and (gen is None or gen == self._router_gen):
                 try:
                     if not self.should_send_input():
+                        if not ours_said:
+                            # Looked at on every pass, not only the first: the
+                            # focus poll can see our window before Qt says the
+                            # app is active.
+                            ours_said = self._say_ours_in_front()
                         # Edge-triggered entry log only (this branch runs ~100Hz; never
                         # log per-iteration). Captures cached vs real X11 focus + the
                         # chat/intent/phantom state at the instant focus leaves.
@@ -3409,6 +3428,7 @@ class InputService(QObject):
                                 f"active={self.window_manager.get_active_window()} "
                                 f"chat={self.global_chat_active} intent={self._intended_ttr_strict}")
                     cleanup_was_active = False
+                    ours_said = False
 
                     now            = time.monotonic()
                     enabled        = self.get_enabled_toons()
@@ -3783,35 +3803,41 @@ class InputService(QObject):
         return bool(tf is not None and tf.active)
 
     def should_send_input(self):
+        """Keys are routed only while a listed game window has the focus.
+
+        A window of MultiTool's in front (the launchpad, the classic window,
+        a site window, a dialog) routes nothing and withholds nothing, text
+        field or not: the player chose that a key pressed in MultiTool's own
+        window moves no toon. Until then Windows and macOS routed every key
+        typed there to every toon (the frontmost process was ours), and
+        Linux did when the window id the window manager read at its start
+        (the one saved by the previous session) matched the new window.
+        Strips and docked panels never take the focus, so the game under
+        them keeps it; a text field in one is the text focus gate's. Another
+        program in front, or nothing, routes nothing as before. Hotkeys are
+        not keys routed: they still fire (the cleanup branch fires a
+        typeable chord the hook handed over)."""
         if self._text_focused():
             # A text field of ours has the keys: what is typed there is the
-            # player's (a password, a name), never the toons'. Without this,
-            # on Windows (MultiTool in front sends input) the first letters
-            # typed into the add-account form reached every toon and a chat
-            # line open in one (case Q, S2). The run loop then takes its
-            # cleanup branch: held keys are let go, queued keys discarded.
+            # player's (a password, a name), never the toons'. The run loop
+            # then takes its cleanup branch: held keys are let go, queued
+            # keys discarded.
             return False
         active = self.window_manager.get_active_window()
-        if active:
-            if active in self.window_manager.get_window_ids():
-                return True
-            multitool_id = self.settings_manager.get("multitool_window_id") if self.settings_manager else None
-            if multitool_id and active == str(multitool_id):
-                return True
-        # Self-focus off Linux: the multitool_window_id compare above is a
-        # dead path on darwin/win32 (capture is xdotool/X11-only, and darwin
-        # get_active_window() only ever returns game ids - it is None while
-        # TTMT is frontmost, which the early-return used to read as "send
-        # nothing"). The window manager's frontmost-PID fact is the truth
-        # there; on Linux this consult just repeats the compare that already
-        # failed. Un-deadens broadcast-while-self-focused.
-        is_self = getattr(self.window_manager, "is_multitool_active", None)
-        if is_self is None:
+        return bool(active) and active in self.window_manager.get_window_ids()
+
+    def _say_ours_in_front(self) -> None:
+        """(Router thread, in the cleanup branch.) One line when the reason
+        is a window of ours with the focus, so the player's log says why no
+        toon moved. True once said."""
+        tf = getattr(self, "_text_focus", None)
+        if tf is None or not getattr(tf, "app_active", False) or tf.active:
             return False
-        try:
-            return bool(is_self())
-        except Exception:
-            return False
+        msg = "[Input] a window of MultiTool's has the focus: nothing is routed"
+        print(msg, flush=True)
+        if self.logging_enabled:
+            self.input_log.emit(msg)
+        return True
 
     def _foreground_game(self) -> str | None:
         from utils.game_registry import GameRegistry
