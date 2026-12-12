@@ -319,19 +319,6 @@ def test_cross_check_sort_order_accepts_empty_when_no_windows(monkeypatch):
     assert bridge.cross_check_sort_order(["win_a"]) is False
 
 
-def test_port_for_prefix_matches_bridge_instance_formula():
-    """The module-level port helper must agree with what
-    WineInputBridge.__init__ computes for the same prefix, otherwise the
-    pre-launch sweep targets a port the running helper isn't bound to."""
-    from utils.wine_input_bridge import WineInputBridge, _port_for_prefix
-
-    prefix = "/home/u/.local/share/Steam/steamapps/compatdata/3555655912/pfx"
-    bridge = WineInputBridge.__new__(WineInputBridge)
-    bridge.__init__(prefix=prefix, wine_bin="/opt/proton/files/bin/wine", env={})
-
-    assert _port_for_prefix(prefix) == bridge.port
-
-
 def test_shutdown_for_prefix_calls_in_memory_bridge_shutdown(monkeypatch):
     """When a WineInputBridge instance is in _BRIDGES for the given
     prefix, shutdown_for_prefix must pop it and call .shutdown() on it
@@ -345,7 +332,7 @@ def test_shutdown_for_prefix_calls_in_memory_bridge_shutdown(monkeypatch):
             self.shutdown_called = True
 
     quits = []
-    monkeypatch.setattr(wib, "_send_quit", lambda port: quits.append(port))
+    monkeypatch.setattr(wib, "_send_quit", lambda port, token: quits.append(port))
 
     prefix = "/prefix/a"
     fake = FakeBridge()
@@ -362,17 +349,18 @@ def test_shutdown_for_prefix_calls_in_memory_bridge_shutdown(monkeypatch):
 def test_shutdown_for_prefix_falls_back_to_tcp_quit_when_no_in_memory_bridge(monkeypatch):
     """If a previous TTMT session crashed, its WineInputBridge instance
     is gone but TTMTWineInputBridge.exe may still be alive inside the
-    Wine prefix, listening on the deterministic port. shutdown_for_prefix
-    must send a TCP quit to that port in this case."""
+    Wine prefix. shutdown_for_prefix must send a TCP quit to the port and
+    with the token recorded for that prefix."""
     from utils import wine_input_bridge as wib
 
     quits = []
-    monkeypatch.setattr(wib, "_send_quit", lambda port: quits.append(port))
+    monkeypatch.setattr(wib, "_send_quit", lambda port, token: quits.append((port, token)))
+    monkeypatch.setattr(wib, "_take_record", lambda prefix: (40123, "t" * 32))
 
     prefix = "/prefix/orphan"
     wib._BRIDGES.pop(prefix, None)
     wib.shutdown_for_prefix(prefix)
-    assert quits == [wib._port_for_prefix(prefix)]
+    assert quits == [(40123, "t" * 32)]
 
 
 def test_shutdown_for_prefix_normalizes_path_to_match_bridges_key(monkeypatch, tmp_path):
@@ -399,7 +387,7 @@ def test_shutdown_for_prefix_normalizes_path_to_match_bridges_key(monkeypatch, t
     fake = FakeBridge()
     wib._BRIDGES[canonical] = fake
     quits = []
-    monkeypatch.setattr(wib, "_send_quit", lambda port: quits.append(port))
+    monkeypatch.setattr(wib, "_send_quit", lambda port, token: quits.append(port))
     try:
         wib.shutdown_for_prefix(str(link) + "/")
         assert fake.shutdown_called is True

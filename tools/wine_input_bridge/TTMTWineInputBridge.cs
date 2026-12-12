@@ -52,40 +52,86 @@ public static class TTMTWineInputBridge
     [DllImport("user32.dll")]
     private static extern uint MapVirtualKeyW(uint code, uint mapType);
 
+    // The token TTMT made for this start. It comes in the environment, which
+    // only the same user can read (/proc/<pid>/environ), not on the command
+    // line, which every user of the machine can read. Every line must begin
+    // with it: anyone else on the machine can reach 127.0.0.1.
+    private const string TokenVariable = "TTMT_BRIDGE_TOKEN";
+
     public static int Main(string[] args)
     {
-        int port = 37377;
+        string token = Environment.GetEnvironmentVariable(TokenVariable) ?? "";
+        Environment.SetEnvironmentVariable(TokenVariable, null);
+        if (token.Length < 32)
+        {
+            Console.WriteLine("TTMTWineInputBridge: no token");
+            return 2;
+        }
+
+        // Port 0 unless told otherwise: the system picks a free one, and it is
+        // printed for TTMT, which reads it from this program's output.
+        int port = 0;
         if (args.Length >= 2 && args[0] == "--port")
             int.TryParse(args[1], out port);
 
         var listener = new TcpListener(IPAddress.Loopback, port);
         listener.Start();
+        port = ((IPEndPoint)listener.LocalEndpoint).Port;
         Console.WriteLine("TTMTWineInputBridge listening on 127.0.0.1:" + port);
         Console.Out.Flush();
 
         while (true)
         {
             using (var client = listener.AcceptTcpClient())
-            using (var stream = client.GetStream())
-            using (var reader = new System.IO.StreamReader(stream, Encoding.UTF8))
-            using (var writer = new System.IO.StreamWriter(stream, new UTF8Encoding(false)))
             {
-                writer.AutoFlush = true;
-                string line = reader.ReadLine();
-                if (line == null)
+                // A connection that sends nothing must not stall the helper.
+                client.ReceiveTimeout = 2000;
+                client.SendTimeout = 2000;
+                using (var stream = client.GetStream())
+                using (var reader = new System.IO.StreamReader(stream, Encoding.UTF8))
+                using (var writer = new System.IO.StreamWriter(stream, new UTF8Encoding(false)))
                 {
-                    writer.WriteLine("ERR empty");
-                    continue;
+                    writer.AutoFlush = true;
+                    string response;
+                    try
+                    {
+                        string line = reader.ReadLine();
+                        response = line == null ? "ERR empty" : HandleLine(line.Trim(), token);
+                        writer.WriteLine(response);
+                    }
+                    catch (System.IO.IOException)
+                    {
+                        continue;
+                    }
+                    if (response == "OK quit")
+                        break;
                 }
-                string response = HandleCommand(line.Trim());
-                writer.WriteLine(response);
-                if (response == "OK quit")
-                    break;
             }
         }
 
         listener.Stop();
         return 0;
+    }
+
+    // "<token> <command>": the command runs only after the token.
+    private static string HandleLine(string line, string token)
+    {
+        int space = line.IndexOf(' ');
+        string first = space < 0 ? line : line.Substring(0, space);
+        if (!SameText(first, token))
+            return "ERR token";
+        return HandleCommand(space < 0 ? "" : line.Substring(space + 1).Trim());
+    }
+
+    // Compares every character whatever differs first.
+    private static bool SameText(string a, string b)
+    {
+        if (a.Length != b.Length)
+            return false;
+        int diff = 0;
+        for (int i = 0; i < a.Length; i++)
+            diff |= a[i] ^ b[i];
+        return diff == 0;
     }
 
     private static string HandleCommand(string line)
