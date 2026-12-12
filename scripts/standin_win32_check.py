@@ -1736,8 +1736,32 @@ def main() -> int:
             c.info("[L] the engine folder the launcher starts", f"{exe}: "
                    + ", ".join(sorted(os.listdir(engine))))
             disp = WinDisplay(inp)
+
+            def click_app_window(wid) -> bool:
+                """Its title bar clicked, as a player clicks the app before
+                Play: raised first without activating it, and clicked only
+                where the point is that window's."""
+                u, wt = inp.u, inp.wt
+                u.WindowFromPoint.argtypes = [wt.POINT]
+                u.WindowFromPoint.restype = wt.HWND
+                u.GetAncestor.argtypes = [wt.HWND, wt.UINT]
+                u.GetAncestor.restype = wt.HWND
+                w = int(wid)
+                u.SetWindowPos(w, None, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)  # top, no focus
+                time.sleep(0.3)
+                x, y = disp.title_point(w)
+                hit = u.WindowFromPoint(wt.POINT(int(x), int(y)))
+                if int(u.GetAncestor(hit, 2) or 0) != w:                 # GA_ROOT
+                    return False
+                disp.click(x, y)
+                end = time.monotonic() + 3
+                while time.monotonic() < end and not disp.has_focus(w):
+                    time.sleep(0.1)
+                return disp.has_focus(w)
+
             launched = LaunchCases(c, app, stub, engine, accounts, logs, kb=Typist(inp),
-                                   has_focus=disp.has_focus, geometry=disp.client)
+                                   has_focus=disp.has_focus, geometry=disp.client,
+                                   activate=click_app_window)
             try:
                 launched.run()
             finally:
