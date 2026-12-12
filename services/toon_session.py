@@ -400,6 +400,9 @@ class ToonSession(QObject):
         input_log = getattr(self._input_service, "input_log", None)
         if input_log is not None:
             input_log.connect(self._on_input_log)
+        router_failed = getattr(self._input_service, "router_failed", None)
+        if router_failed is not None:
+            router_failed.connect(self._on_router_failed)
 
         # Click sync and ghost cursors.
         self._click_sync = (click_sync_builder or _default_click_sync)(self)
@@ -1166,6 +1169,12 @@ class ToonSession(QObject):
     def _set_running(self, running: bool) -> None:
         if running == self._running or self._shut_down:
             return
+        if running:
+            recover = getattr(self._input_service, "recover_router", None)
+            if recover is not None and not recover():
+                self._log("[Service] The key router is still stuck: the broadcast "
+                          "stays stopped. Restart MultiTool to start it.", level="warn")
+                return
         if not running:
             # Before the toons read as not enabled: the router releases the
             # keys it is holding down for the toons that were.
@@ -1181,6 +1190,14 @@ class ToonSession(QObject):
         else:
             self._log("[Service] Broadcast stopped: toons keep their own keys.")
         self.running_changed.emit(running)
+
+    def _on_router_failed(self, reason: str) -> None:
+        """The key router is down (InputService._router_failed): the broadcast
+        stops, as by its switch, so the held keys get their key-ups, the
+        strips show it stopped, and every game keeps its own keys."""
+        self._log(f"[Service] {reason[:1].upper()}{reason[1:]}: the broadcast is "
+                  "stopped. Start all toons to try again.", level="warn")
+        self._set_running(False)
 
     def _apply_routing_suspended(self, suspended: bool) -> None:
         # While stopped the router must not grab keys: it re-delivers a

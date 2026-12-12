@@ -137,6 +137,9 @@ class InputService(QObject):
     window_ids_updated = Signal(list)
     chat_state_changed = Signal(bool)  # True = chat active, False = chat inactive
     uipi_blocked_movement_detected = Signal(object)  # details dict for the elevation modal
+    # The key router is down (_router_failed): why, in words. The session
+    # stops the broadcast on it.
+    router_failed = Signal(str)
     # KeymapManager calls its listeners on whichever thread edited the keymaps;
     # this carries the change to this object's thread (see _start_key_grabber).
     _keymaps_changed = Signal()
@@ -145,6 +148,10 @@ class InputService(QObject):
     BACKSPACE_REPEAT_INTERVAL = 0.05
     AUTO_REPEAT_DEDUP_WINDOW  = 0.015
     LOOP_TICK                 = 0.005
+    # Fail open (_watch_router): how often the watch looks, and how long a
+    # router may go without finishing a pass before it is reported down.
+    ROUTER_WATCH_S            = 0.25
+    ROUTER_STALL_S            = 2.0
 
     def __init__(self, window_manager, get_enabled_toons, get_movement_modes, get_event_queue_func,
                  get_chat_enabled=None, settings_manager=None,
@@ -192,6 +199,14 @@ class InputService(QObject):
         self.running = False
         self.thread = None
         self._stop_event = threading.Event()
+        # Fail open (_watch_router): when the run loop last finished a pass,
+        # why the router is down (None: it is not), and the errors a pass
+        # caught, counted by place (_note_router_error).
+        self._loop_turned_at = 0.0
+        self._router_failure: str | None = None
+        self._router_errors: dict = {}
+        self._watchdog = None
+        self._watchdog_stop = threading.Event()
         self.logging_enabled = False
 
         # ── Chat gate FSM (DEFAULT ON; TTMT_CHAT_FSM=0 = legacy kill switch)
@@ -412,10 +427,178 @@ class InputService(QObject):
             return
         self._stop_event.clear()
         self.running = True
+        self._router_failure = None
+        self._loop_turned_at = time.monotonic()
         self.thread = threading.Thread(target=self.run, daemon=False)
         self.thread.start()
         self._start_key_grabber()
         self._start_uipi_refresh()
+        self._start_watchdog()
+
+    # ── Fail open ───────────────────────────────────────────────────────────
+    # The keyboard hook (Windows, macOS) and the X11 grab withhold the routed
+    # keys from the focused game and leave their delivery to the run loop.
+    # With the loop gone nothing delivers them: the player's keys reach no
+    # game at all, the focused one included (case N, W1). So a router that
+    # is down withholds nothing. Every withhold decision reads _router_down()
+    # (the hook's per key, the grabs' per focus change), and the watch below
+    # reports the router down when its thread has died or has stopped
+    # finishing passes: the grabs are let go, and the session stops the
+    # broadcast, which drains the held keys and shows the strips stopped.
+    # Keys then reach only the focused game, natively, and the player can
+    # keep playing; starting the toons again starts a new router
+    # (recover_router).
+
+    def _router_down(self) -> bool:
+        """Nothing routes the keys: the router was reported down, or its
+        thread has ended."""
+        if self._router_failure is not None:
+            return True
+        thread = self.thread
+        return thread is not None and not thread.is_alive()
+
+    def _start_watchdog(self) -> None:
+        if self._watchdog is not None and self._watchdog.is_alive():
+            return
+        self._watchdog_stop.clear()
+        self._watchdog = threading.Thread(
+            target=self._watch_router, name="ttmt-router-watch", daemon=True)
+        self._watchdog.start()
+
+    def _watch_router(self) -> None:
+        """Report the router down when its thread has died, or when it has not
+        finished a pass for ROUTER_STALL_S.
+
+        The bound: a live router finishes a pass every few milliseconds (it
+        waits at most LOOP_TICK for a key, 10 ms while no game has the focus),
+        and the slowest work a pass can do (sends to four games, a window scan
+        after a failed send) takes tens of milliseconds. The longest gap
+        between two passes measured in the stand-in checks (sampled every
+        5 ms) was 40.5 ms on X11 over the default cases and case N, and
+        203 ms on Windows over case N, where game windows open and close in
+        bursts: 2 s is ten times the worst seen. A key that does nothing for 2 s is already a
+        fault the player feels, so waiting longer only leaves them without
+        keys longer.
+
+        When this watch was itself held up (the whole process paused: a
+        debugger, a suspended machine, one long call holding the interpreter),
+        a late pass is no sign of a stuck router, so the wait for one starts
+        again from then."""
+        last = time.monotonic()
+        since = last
+        while not self._watchdog_stop.wait(self.ROUTER_WATCH_S):
+            now = time.monotonic()
+            if now - last > 4 * self.ROUTER_WATCH_S:
+                since = now
+            last = now
+            thread = self.thread
+            if not self.running or thread is None:
+                continue
+            stalled = now - max(self._loop_turned_at, since) > self.ROUTER_STALL_S
+            if self._router_failure is not None:
+                if not thread.is_alive() or stalled:
+                    self._discard_queued_keys()
+                continue
+            if not thread.is_alive():
+                self._router_failed("the key router has stopped")
+            elif stalled:
+                self._router_failed("the key router has not finished a pass for "
+                                    f"{now - self._loop_turned_at:.1f} s")
+
+    def _router_failed(self, reason: str) -> None:
+        """The router is down: say so, let the grabs go (nothing is withheld
+        from here on, _router_down) and tell the session, which stops the
+        broadcast."""
+        if self._router_failure is not None:
+            return
+        self._router_failure = reason
+        line = (f"[Input] {reason}: no key is withheld from the games any more, "
+                "each game gets its own keys")
+        print(line, flush=True)
+        self.input_log.emit(line)
+        try:
+            self._redecide("the key router is down")
+        except Exception as e:  # noqa: BLE001
+            print(f"[InputService] letting the key grabs go failed: {e}")
+        self._discard_queued_keys()
+        self.router_failed.emit(reason)
+
+    def _discard_queued_keys(self) -> None:
+        """While the router is down nothing reads the key queue: empty it, or
+        the hook would wait on a full queue for every key."""
+        try:
+            event_queue = self.get_event_queue()
+        except Exception:  # noqa: BLE001
+            return
+        while event_queue is not None:
+            try:
+                event_queue.get_nowait()
+            except queue.Empty:
+                break
+
+    def recover_router(self) -> bool:
+        """Before the broadcast starts again after the router was reported
+        down: a router thread that has ended is started again, one that
+        finishes passes again is taken back. False: it is still stuck, and
+        stays down."""
+        if self._router_failure is None:
+            return True
+        thread = self.thread
+        if thread is not None and thread.is_alive():
+            if time.monotonic() - self._loop_turned_at > self.ROUTER_STALL_S:
+                return False
+            self._router_failure = None
+            line = "[Input] the key router finishes its passes again"
+        else:
+            self.start()
+            line = "[Input] the key router was started again"
+        print(line, flush=True)
+        self.input_log.emit(line)
+        self._redecide("the key router is back")
+        return True
+
+    def _note_router_error(self, exc: BaseException) -> None:
+        """An error the run loop (or a send) caught: its traceback the first
+        time it comes from a place, a count after that, so a fault that fires
+        on every key does not write a traceback per key."""
+        import traceback
+        frames = traceback.extract_tb(exc.__traceback__)
+        last = frames[-1] if frames else None
+        place = (type(exc).__name__, last.filename if last else "?",
+                 last.lineno if last else 0)
+        seen = self._router_errors.get(place, 0)
+        self._router_errors[place] = seen + 1
+        if seen:
+            return
+        where = f"{os.path.basename(place[1])}:{place[2]}"
+        text = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+        print(f"[Input] caught {type(exc).__name__} at {where} "
+              f"(reported once per place):\n{text}", end="", flush=True)
+        self.input_log.emit(f"[Input] caught {type(exc).__name__} at {where}: {exc}; "
+                            "the keys go on")
+
+    def _release_after_error(self) -> None:
+        """After a pass that failed: every key the router holds down gets its
+        key-up, as far as each can be sent, and the loop goes on."""
+        try:
+            enabled = self.get_enabled_toons()
+            assignments = self._get_assignments(enabled)
+        except Exception as e:  # noqa: BLE001
+            self._note_router_error(e)
+            enabled, assignments = [], []
+        self._strict_drain_active = True
+        try:
+            for entry in self.holds.drain():
+                try:
+                    self._dispatch_keyup_for_entry(entry, enabled, assignments)
+                except Exception as e:  # noqa: BLE001
+                    self._note_router_error(e)
+            try:
+                self._drain_focused_passthrough()
+            except Exception as e:  # noqa: BLE001
+                self._note_router_error(e)
+        finally:
+            self._strict_drain_active = False
 
     def _start_key_grabber(self) -> None:
         """Install the platform-appropriate movement key grabber in
@@ -654,6 +837,10 @@ class InputService(QObject):
         the delivery-safe gate below reads."""
         if self._key_grabber is None:
             return _Routing(None, False, None, window_id, "there is no key grabber")
+        if self._router_down():
+            # Fail open: a grabbed key is delivered only by the router.
+            return _Routing(("uninstall",), False, None, window_id,
+                            "the key router is down")
         if not window_id:
             return _Routing(("uninstall",), False, None, window_id,
                             "no window has the focus")
@@ -1105,6 +1292,8 @@ class InputService(QObject):
         soft capture the grabs are (being) uninstalled, but this per-event
         predicate must never disagree with the capture state in the interim.
         """
+        if self._router_down():
+            return False            # fail open: nothing would deliver it
         if self.global_chat_active or self._phantom_active:
             return False
         if self._routing_suspended:
@@ -1259,6 +1448,7 @@ class InputService(QObject):
     def shutdown(self):
         """Call once on app exit to clean up the Xlib connection."""
         self._chord_capture_state.unregister(self._on_chord_capture_edge)
+        self._watchdog_stop.set()
         self.stop(wait=True)
         self._stop_uipi_refresh()
         if self._key_grabber is not None:
@@ -2596,359 +2786,379 @@ class InputService(QObject):
 
         try:
             while self.running:
-                if not self.should_send_input():
-                    # Edge-triggered entry log only (this branch runs ~100Hz; never
-                    # log per-iteration). Captures cached vs real X11 focus + the
-                    # chat/intent/phantom state at the instant focus leaves.
-                    if _ITRACE and not cleanup_was_active:
-                        cached = self.window_manager.get_active_window()
-                        try:
-                            from utils import x11_discovery
-                            real = x11_discovery.get_active_window_id()
-                        except Exception:
-                            real = "?"
-                        _itrace("cleanup", f"ENTER cached_active={cached} real_active={real} "
-                                f"qsize={event_queue.qsize()} chat={self.global_chat_active} "
-                                f"intent={self._intended_ttr_strict} phantom={self._phantom_active}")
-                    cleanup_was_active = True
-                    drained = []
+                try:
+                    if not self.should_send_input():
+                        # Edge-triggered entry log only (this branch runs ~100Hz; never
+                        # log per-iteration). Captures cached vs real X11 focus + the
+                        # chat/intent/phantom state at the instant focus leaves.
+                        if _ITRACE and not cleanup_was_active:
+                            cached = self.window_manager.get_active_window()
+                            try:
+                                from utils import x11_discovery
+                                real = x11_discovery.get_active_window_id()
+                            except Exception:
+                                real = "?"
+                            _itrace("cleanup", f"ENTER cached_active={cached} real_active={real} "
+                                    f"qsize={event_queue.qsize()} chat={self.global_chat_active} "
+                                    f"intent={self._intended_ttr_strict} phantom={self._phantom_active}")
+                        cleanup_was_active = True
+                        drained = []
+                        while not event_queue.empty():
+                            try:
+                                item = event_queue.get_nowait()
+                                if _ITRACE:
+                                    drained.append(item)
+                                if item[0] == "hotkey" and not self._line_open():
+                                    # Not a letter in a line: the hotkey still
+                                    # fires (the key went where the focus was).
+                                    fire = item[1][2]
+                                    if fire is not None:
+                                        fire()
+                            except queue.Empty:
+                                break
+                        if _ITRACE and drained:
+                            _itrace("cleanup", f"discarded {len(drained)} queued events: {drained}")
+                        self._focus_left_the_games()
+                        pending_keyups.clear()
+                        bs_press_time  = None
+                        bs_last_repeat = 0.0
+                        self._loop_turned_at = time.monotonic()
+                        self._stop_event.wait(0.01)
+                        continue
+
+                    if _ITRACE and cleanup_was_active:
+                        _itrace("cleanup", f"EXIT (should_send_input True) "
+                                f"active={self.window_manager.get_active_window()} "
+                                f"chat={self.global_chat_active} intent={self._intended_ttr_strict}")
+                    cleanup_was_active = False
+
+                    now            = time.monotonic()
+                    enabled        = self.get_enabled_toons()
+                    assignments    = self._get_assignments(enabled)
+                    movement_keys  = self._movement_keys()
+
+                    if not self._fsm_enabled:
+                        # Legacy-only maintenance. The FSM owns its own TTL (and
+                        # movement never refreshes it) via _fsm_tick below.
+
+                        # Idle timeout — reset chat state if no typing for 15s
+                        if (self.global_chat_active or self._phantom_active) and self._chat_last_activity > 0:
+                            if now - self._chat_last_activity > self.CHAT_IDLE_TIMEOUT:
+                                self._timeout_reset_chat(enabled, assignments)
+
+                        # Phantom gate — clear stale phantom state if the gate has
+                        # closed since activation (e.g. user toggled chat off on the
+                        # last chat-enabled bg toon while phantom was suppressing).
+                        if self._phantom_active and not self._phantom_gate_open():
+                            self._phantom_reset()
+
+                    window_ids = self.window_manager.get_window_ids()
+                    if not window_ids:
+                        self.window_manager.assign_windows()
+                        window_ids = self.window_manager.get_window_ids()
+
+                    self._run_focus_moves(enabled, assignments, window_ids)
+
+                    if self._chat_click_source is not None:
+                        self._fsm_drain_clicks(now, enabled, assignments)
+
                     while not event_queue.empty():
                         try:
-                            item = event_queue.get_nowait()
-                            if _ITRACE:
-                                drained.append(item)
-                            if item[0] == "hotkey" and not self._line_open():
-                                # Not a letter in a line: the hotkey still
-                                # fires (the key went where the focus was).
-                                fire = item[1][2]
-                                if fire is not None:
-                                    fire()
+                            action, key = event_queue.get_nowait()
                         except queue.Empty:
                             break
-                    if _ITRACE and drained:
-                        _itrace("cleanup", f"discarded {len(drained)} queued events: {drained}")
-                    self._focus_left_the_games()
-                    pending_keyups.clear()
-                    bs_press_time  = None
-                    bs_last_repeat = 0.0
-                    self._stop_event.wait(0.01)
-                    continue
 
-                if _ITRACE and cleanup_was_active:
-                    _itrace("cleanup", f"EXIT (should_send_input True) "
-                            f"active={self.window_manager.get_active_window()} "
-                            f"chat={self.global_chat_active} intent={self._intended_ttr_strict}")
-                cleanup_was_active = False
+                        if action == "hotkey":
+                            # A typeable hotkey chord (HotkeyManager): a hotkey
+                            # unless this key meets an open line, where it is a
+                            # letter like any other.
+                            key, first, fire = key
+                            if not self._line_open():
+                                if fire is not None:
+                                    fire()
+                                continue
+                            action = "keydown" if first else "keyrepeat"
 
-                now            = time.monotonic()
-                enabled        = self.get_enabled_toons()
-                assignments    = self._get_assignments(enabled)
-                movement_keys  = self._movement_keys()
+                        if action == "keyrepeat":
+                            if not self._repeat_continues_a_press(key):
+                                continue
+                            action = "keydown"
 
-                if not self._fsm_enabled:
-                    # Legacy-only maintenance. The FSM owns its own TTL (and
-                    # movement never refreshes it) via _fsm_tick below.
-
-                    # Idle timeout — reset chat state if no typing for 15s
-                    if (self.global_chat_active or self._phantom_active) and self._chat_last_activity > 0:
-                        if now - self._chat_last_activity > self.CHAT_IDLE_TIMEOUT:
-                            self._timeout_reset_chat(enabled, assignments)
-
-                    # Phantom gate — clear stale phantom state if the gate has
-                    # closed since activation (e.g. user toggled chat off on the
-                    # last chat-enabled bg toon while phantom was suppressing).
-                    if self._phantom_active and not self._phantom_gate_open():
-                        self._phantom_reset()
-
-                window_ids = self.window_manager.get_window_ids()
-                if not window_ids:
-                    self.window_manager.assign_windows()
-                    window_ids = self.window_manager.get_window_ids()
-
-                self._run_focus_moves(enabled, assignments, window_ids)
-
-                if self._chat_click_source is not None:
-                    self._fsm_drain_clicks(now, enabled, assignments)
-
-                while not event_queue.empty():
-                    try:
-                        action, key = event_queue.get_nowait()
-                    except queue.Empty:
-                        break
-
-                    if action == "hotkey":
-                        # A typeable hotkey chord (HotkeyManager): a hotkey
-                        # unless this key meets an open line, where it is a
-                        # letter like any other.
-                        key, first, fire = key
-                        if not self._line_open():
-                            if fire is not None:
-                                fire()
+                        # Auto-repeat dedup: pynput delivers X11 auto-repeat as
+                        # KeyRelease+KeyPress pairs (XKB DetectableAutoRepeat is
+                        # off by default). Buffer each keyup; if a matching keydown
+                        # arrives within AUTO_REPEAT_DEDUP_WINDOW, drop both halves
+                        # (the key is still logically held). If no matching keydown
+                        # arrives in time, flush the keyup as a real release in the
+                        # post-drain block below. The grabber does this for grabbed
+                        # keys at the X level; this is the equivalent for keys that
+                        # reach InputService via pynput. Where the key's state can
+                        # be read (X11), a key-up whose key already reads up is a
+                        # real release and goes out at once, never held.
+                        if action == "keydown" and key in pending_keyups:
+                            del pending_keyups[key]
+                            if _ITRACE and key in ("Return", "Escape"):
+                                _itrace("chat", f"keydown {key} DEDUPED (treated as autorepeat)")
+                            if self._fsm_enabled:
+                                self._fsm_repeat(key, enabled, assignments, movement_keys)
                             continue
-                        action = "keydown" if first else "keyrepeat"
-
-                    if action == "keyrepeat":
-                        if not self._repeat_continues_a_press(key):
-                            continue
-                        action = "keydown"
-
-                    # Auto-repeat dedup: pynput delivers X11 auto-repeat as
-                    # KeyRelease+KeyPress pairs (XKB DetectableAutoRepeat is
-                    # off by default). Buffer each keyup; if a matching keydown
-                    # arrives within AUTO_REPEAT_DEDUP_WINDOW, drop both halves
-                    # (the key is still logically held). If no matching keydown
-                    # arrives in time, flush the keyup as a real release in the
-                    # post-drain block below. The grabber does this for grabbed
-                    # keys at the X level; this is the equivalent for keys that
-                    # reach InputService via pynput. Where the key's state can
-                    # be read (X11), a key-up whose key already reads up is a
-                    # real release and goes out at once, never held.
-                    if action == "keydown" and key in pending_keyups:
-                        del pending_keyups[key]
-                        if _ITRACE and key in ("Return", "Escape"):
-                            _itrace("chat", f"keydown {key} DEDUPED (treated as autorepeat)")
-                        if self._fsm_enabled:
-                            self._fsm_repeat(key, enabled, assignments, movement_keys)
-                        continue
-                    if action == "keyup":
-                        if not read_release:
+                        if action == "keyup":
+                            if not read_release:
+                                pending_keyups[key] = now
+                                continue
+                            phys = self._key_phys_state(key)
+                            if _ITRACE:
+                                _itrace("flush", f"keyup key={key} phys_on_drain={phys} "
+                                                 f"-> {'dispatch' if phys is False else 'hold'}")
+                            if phys is False:
+                                # The key is up: a real release. Send it now.
+                                pending_keyups.pop(key, None)
+                                if self._release_key(key, now, enabled, assignments,
+                                                     movement_keys):
+                                    bs_press_time  = None
+                                    bs_last_repeat = 0.0
+                                continue
                             pending_keyups[key] = now
                             continue
-                        phys = self._key_phys_state(key)
-                        if _ITRACE:
-                            _itrace("flush", f"keyup key={key} phys_on_drain={phys} "
-                                             f"-> {'dispatch' if phys is False else 'hold'}")
-                        if phys is False:
-                            # The key is up: a real release. Send it now.
-                            pending_keyups.pop(key, None)
-                            if self._release_key(key, now, enabled, assignments,
-                                                 movement_keys):
-                                bs_press_time  = None
-                                bs_last_repeat = 0.0
-                            continue
-                        pending_keyups[key] = now
-                        continue
 
-                    if action == "keydown":
+                        if action == "keydown":
 
-                        if self._fsm_enabled:
-                            dec = self._fsm_handle_keydown(
-                                key, now, enabled, assignments,
-                                movement_keys, window_ids)
-                            if (dec is not None and key == "BackSpace"
-                                    and dec.kind is KeyClass.EDIT
-                                    and key not in self._line_typed):
-                                bs_press_time  = now
-                                bs_last_repeat = 0.0
-                            continue
+                            if self._fsm_enabled:
+                                dec = self._fsm_handle_keydown(
+                                    key, now, enabled, assignments,
+                                    movement_keys, window_ids)
+                                if (dec is not None and key == "BackSpace"
+                                        and dec.kind is KeyClass.EDIT
+                                        and key not in self._line_typed):
+                                    bs_press_time  = now
+                                    bs_last_repeat = 0.0
+                                continue
 
-                        # When keymap is active, movement keys take priority over
-                        # modifiers — e.g. Control_L as jump, Alt_L as book.
-                        # BUT when chat is active, modifier keys (e.g. Shift_L mapped
-                        # to "map") must act as modifiers so shifted typing works.
-                        is_movement = key in movement_keys
-                        is_modifier = key in MODIFIER_KEYS and (
-                            not is_movement or self.global_chat_active or self._phantom_active
-                        )
-                        if is_modifier:
-                            is_movement = False
+                            # When keymap is active, movement keys take priority over
+                            # modifiers — e.g. Control_L as jump, Alt_L as book.
+                            # BUT when chat is active, modifier keys (e.g. Shift_L mapped
+                            # to "map") must act as modifiers so shifted typing works.
+                            is_movement = key in movement_keys
+                            is_modifier = key in MODIFIER_KEYS and (
+                                not is_movement or self.global_chat_active or self._phantom_active
+                            )
+                            if is_modifier:
+                                is_movement = False
 
-                        # Focused-toon passthrough: deliver every key to the
-                        # focused TTR window via the reliable pynput path, EXCEPT
-                        # (a) the movement-as-movement case _send_logical_action_km
-                        # already delivers, and (b) BackSpace (handled as key-taps
-                        # with repeat in its own branch). Verbatim; gated inside
-                        # the helper so it no-ops when strict is off.
-                        if key != "BackSpace" and not (
-                            is_movement and not self.global_chat_active
-                            and not self._phantom_active
-                        ):
-                            self._send_passthrough_to_focused(key)
+                            # Focused-toon passthrough: deliver every key to the
+                            # focused TTR window via the reliable pynput path, EXCEPT
+                            # (a) the movement-as-movement case _send_logical_action_km
+                            # already delivers, and (b) BackSpace (handled as key-taps
+                            # with repeat in its own branch). Verbatim; gated inside
+                            # the helper so it no-ops when strict is off.
+                            if key != "BackSpace" and not (
+                                is_movement and not self.global_chat_active
+                                and not self._phantom_active
+                            ):
+                                self._send_passthrough_to_focused(key)
 
-                        if is_modifier:
-                            if self.holds.acquire(key, HoldKind.MODIFIER, now):
-                                self._send_modifier_to_bg("keydown", key, enabled, assignments)
+                            if is_modifier:
+                                if self.holds.acquire(key, HoldKind.MODIFIER, now):
+                                    self._send_modifier_to_bg("keydown", key, enabled, assignments)
 
-                        elif is_movement:
-                            if self.holds.acquire(key, HoldKind.MOVEMENT, now):
-                                if self.logging_enabled:
-                                    logical = self._resolve_logical_action(key)
-                                    extra = f" (action: {logical})" if logical else ""
-                                    self._log_key(key, "pressed", extra)
-                                if _ITRACE:
-                                    _route = ("phantom-suppress" if self._phantom_active
-                                              else "typing-broadcast" if self.global_chat_active
-                                              else "movement-route")
-                                    _itrace("movement", f"keydown key={key} route={_route} "
-                                            f"active={self.window_manager.get_active_window()} "
-                                            f"chat={self.global_chat_active} phantom={self._phantom_active} "
-                                            f"strict_active={self._strict_ttr_active()}")
+                            elif is_movement:
+                                if self.holds.acquire(key, HoldKind.MOVEMENT, now):
+                                    if self.logging_enabled:
+                                        logical = self._resolve_logical_action(key)
+                                        extra = f" (action: {logical})" if logical else ""
+                                        self._log_key(key, "pressed", extra)
+                                    if _ITRACE:
+                                        _route = ("phantom-suppress" if self._phantom_active
+                                                  else "typing-broadcast" if self.global_chat_active
+                                                  else "movement-route")
+                                        _itrace("movement", f"keydown key={key} route={_route} "
+                                                f"active={self.window_manager.get_active_window()} "
+                                                f"chat={self.global_chat_active} phantom={self._phantom_active} "
+                                                f"strict_active={self._strict_ttr_active()}")
+                                    if self._phantom_active:
+                                        # Stealth chat — suppress movement to bg toons
+                                        self._chat_last_activity = now
+                                    else:
+                                        sent = self._send_logical_action_km(
+                                            "keydown", key, enabled, assignments)
+                                        self.holds.record_sends(
+                                            key, sent, self.window_manager.get_active_window())
+                                        # When global chat is active, movement keys (including space)
+                                        # are suppressed natively, so we must broadcast them via typing.
+                                        if self.global_chat_active:
+                                            self._chat_last_activity = now
+                                            self._send_typing_to_bg(key, enabled, assignments, movement_keys)
+
+                            elif key == "BackSpace":
+                                if self.holds.acquire(key, HoldKind.MOVEMENT, now):
+                                    self._log_key(key, "pressed")
+                                    bs_press_time  = now
+                                    bs_last_repeat = 0.0
+                                    if self._phantom_active:
+                                        self._chat_last_activity = now
+                                    else:
+                                        self._send_backspace_to_background(enabled, assignments)
+                                        self._send_backspace_to_focused()
+
+                            elif key == "Return":
+                                if key not in self.bg_typing_held:
+                                    self.bg_typing_held.add(key)
+                                    self._log_key(key, "pressed")
+                                    if _ITRACE:
+                                        _itrace("chat", f"Return dispatch phantom={self._phantom_active} "
+                                                        f"chat={self.global_chat_active}")
+                                    if self._phantom_active:
+                                        # Whisper send detected — don't toggle chat on bg toons
+                                        self._phantom_reset()
+                                    else:
+                                        self._set_chat_active(not self.global_chat_active, cause="return")
+                                        self._chat_last_activity = now if self.global_chat_active else 0.0
+                                        if self.global_chat_active:
+                                            # Chat just opened. Release any in-game keys the user
+                                            # is still holding so they do not stick on bg toons.
+                                            self._drain_kind(HoldKind.ACTION, enabled, assignments)
+                                        for i in range(min(len(assignments), len(enabled))):
+                                            if i < len(window_ids) and enabled[i]:
+                                                if not self._is_chat_allowed(i):
+                                                    pass
+                                                elif i in self.chat_active:
+                                                    self.chat_active.discard(i)
+                                                else:
+                                                    self.chat_active.add(i)
+                                        self._send_typing_to_bg(key, enabled, assignments, movement_keys)
+
+                            elif key == "Escape":
+                                if key not in self.bg_typing_held:
+                                    self.bg_typing_held.add(key)
+                                    self._log_key(key, "pressed")
+                                    if _ITRACE:
+                                        _itrace("chat", f"Escape dispatch phantom={self._phantom_active} "
+                                                        f"chat={self.global_chat_active}")
+                                    was_chatting = self.global_chat_active
+                                    self._set_chat_active(False, cause="escape")
+                                    self.chat_active.clear()
+                                    self._phantom_reset()
+                                    if was_chatting:
+                                        self._send_typing_to_bg(key, enabled, assignments, movement_keys)
+
+                            else:
                                 if self._phantom_active:
-                                    # Stealth chat — suppress movement to bg toons
-                                    self._chat_last_activity = now
-                                else:
-                                    sent = self._send_logical_action_km(
-                                        "keydown", key, enabled, assignments)
-                                    self.holds.record_sends(
-                                        key, sent, self.window_manager.get_active_window())
-                                    # When global chat is active, movement keys (including space)
-                                    # are suppressed natively, so we must broadcast them via typing.
-                                    if self.global_chat_active:
+                                    # Stealth chat — suppress forwarding (chat is open in spirit)
+                                    if key not in self.bg_typing_held:
+                                        self.bg_typing_held.add(key)
+                                        self._chat_last_activity = now
+                                elif self.global_chat_active:
+                                    # Chat open — tap each character through typing path
+                                    if key not in self.bg_typing_held:
+                                        self.bg_typing_held.add(key)
                                         self._chat_last_activity = now
                                         self._send_typing_to_bg(key, enabled, assignments, movement_keys)
-
-                        elif key == "BackSpace":
-                            if self.holds.acquire(key, HoldKind.MOVEMENT, now):
-                                self._log_key(key, "pressed")
-                                bs_press_time  = now
-                                bs_last_repeat = 0.0
-                                if self._phantom_active:
-                                    self._chat_last_activity = now
-                                else:
-                                    self._send_backspace_to_background(enabled, assignments)
-                                    self._send_backspace_to_focused()
-
-                        elif key == "Return":
-                            if key not in self.bg_typing_held:
-                                self.bg_typing_held.add(key)
-                                self._log_key(key, "pressed")
-                                if _ITRACE:
-                                    _itrace("chat", f"Return dispatch phantom={self._phantom_active} "
-                                                    f"chat={self.global_chat_active}")
-                                if self._phantom_active:
-                                    # Whisper send detected — don't toggle chat on bg toons
-                                    self._phantom_reset()
-                                else:
-                                    self._set_chat_active(not self.global_chat_active, cause="return")
-                                    self._chat_last_activity = now if self.global_chat_active else 0.0
-                                    if self.global_chat_active:
-                                        # Chat just opened. Release any in-game keys the user
-                                        # is still holding so they do not stick on bg toons.
-                                        self._drain_kind(HoldKind.ACTION, enabled, assignments)
-                                    for i in range(min(len(assignments), len(enabled))):
-                                        if i < len(window_ids) and enabled[i]:
-                                            if not self._is_chat_allowed(i):
-                                                pass
-                                            elif i in self.chat_active:
-                                                self.chat_active.discard(i)
+                                elif len(key) == 1 and key.isprintable():
+                                    # Possible whisper reply (3 printable chars with no chat open).
+                                    # Gated by _phantom_gate_open(): when no chat-enabled bg toon
+                                    # exists, phantom serves no purpose and is skipped entirely.
+                                    if key not in self.bg_typing_held:
+                                        self.bg_typing_held.add(key)
+                                        if self._phantom_gate_open():
+                                            self._phantom_char_count += 1
+                                            if self._phantom_char_count >= 3:
+                                                # NOTE: _phantom_active is set before draining here
+                                                # (unlike chat-open, where global_chat_active must
+                                                # be False during the drain). Safe because
+                                                # _send_logical_action_km has no _phantom_active
+                                                # early-return guard; if one is ever added, the
+                                                # drain must move above this assignment.
+                                                self._phantom_active = True
+                                                self._chat_last_activity = now
+                                                if self.logging_enabled:
+                                                    self.input_log.emit("[Input] Whisper reply detected; input suppressed")
+                                                # Drain held movement before ungrabs so no toon
+                                                # is left walking while whisper mode is active.
+                                                try:
+                                                    self._strict_drain_active = True
+                                                    self._drain_all_held(enabled, assignments)
+                                                except Exception as _e:  # noqa: BLE001
+                                                    print(f"[InputService] phantom-open drain failed: {_e}")
+                                                finally:
+                                                    self._strict_drain_active = False
+                                                self._resync_grabs_for_input_capture(True)
                                             else:
-                                                self.chat_active.add(i)
-                                    self._send_typing_to_bg(key, enabled, assignments, movement_keys)
-
-                        elif key == "Escape":
-                            if key not in self.bg_typing_held:
-                                self.bg_typing_held.add(key)
-                                self._log_key(key, "pressed")
-                                if _ITRACE:
-                                    _itrace("chat", f"Escape dispatch phantom={self._phantom_active} "
-                                                    f"chat={self.global_chat_active}")
-                                was_chatting = self.global_chat_active
-                                self._set_chat_active(False, cause="escape")
-                                self.chat_active.clear()
-                                self._phantom_reset()
-                                if was_chatting:
-                                    self._send_typing_to_bg(key, enabled, assignments, movement_keys)
-
-                        else:
-                            if self._phantom_active:
-                                # Stealth chat — suppress forwarding (chat is open in spirit)
-                                if key not in self.bg_typing_held:
-                                    self.bg_typing_held.add(key)
-                                    self._chat_last_activity = now
-                            elif self.global_chat_active:
-                                # Chat open — tap each character through typing path
-                                if key not in self.bg_typing_held:
-                                    self.bg_typing_held.add(key)
-                                    self._chat_last_activity = now
-                                    self._send_typing_to_bg(key, enabled, assignments, movement_keys)
-                            elif len(key) == 1 and key.isprintable():
-                                # Possible whisper reply (3 printable chars with no chat open).
-                                # Gated by _phantom_gate_open(): when no chat-enabled bg toon
-                                # exists, phantom serves no purpose and is skipped entirely.
-                                if key not in self.bg_typing_held:
-                                    self.bg_typing_held.add(key)
-                                    if self._phantom_gate_open():
-                                        self._phantom_char_count += 1
-                                        if self._phantom_char_count >= 3:
-                                            # NOTE: _phantom_active is set before draining here
-                                            # (unlike chat-open, where global_chat_active must
-                                            # be False during the drain). Safe because
-                                            # _send_logical_action_km has no _phantom_active
-                                            # early-return guard; if one is ever added, the
-                                            # drain must move above this assignment.
-                                            self._phantom_active = True
-                                            self._chat_last_activity = now
-                                            if self.logging_enabled:
-                                                self.input_log.emit("[Input] Whisper reply detected; input suppressed")
-                                            # Drain held movement before ungrabs so no toon
-                                            # is left walking while whisper mode is active.
-                                            try:
-                                                self._strict_drain_active = True
-                                                self._drain_all_held(enabled, assignments)
-                                            except Exception as _e:  # noqa: BLE001
-                                                print(f"[InputService] phantom-open drain failed: {_e}")
-                                            finally:
-                                                self._strict_drain_active = False
-                                            self._resync_grabs_for_input_capture(True)
+                                                self._send_typing_to_bg(key, enabled, assignments, movement_keys)
                                         else:
+                                            self._phantom_char_count = 0
                                             self._send_typing_to_bg(key, enabled, assignments, movement_keys)
-                                    else:
-                                        self._phantom_char_count = 0
-                                        self._send_typing_to_bg(key, enabled, assignments, movement_keys)
-                            else:
-                                # In-game non-printable key (Delete, F-keys, numpad, etc.)
-                                # Hold for as long as the user holds it so TTR's action-key
-                                # duration replicates on background toons.
-                                if self.holds.acquire(key, HoldKind.ACTION, now):
-                                    self._log_key(key, "pressed")
-                                    self._send_action_keydown_to_bg(key, enabled, assignments)
+                                else:
+                                    # In-game non-printable key (Delete, F-keys, numpad, etc.)
+                                    # Hold for as long as the user holds it so TTR's action-key
+                                    # duration replicates on background toons.
+                                    if self.holds.acquire(key, HoldKind.ACTION, now):
+                                        self._log_key(key, "pressed")
+                                        self._send_action_keydown_to_bg(key, enabled, assignments)
 
-                # Flush keyups that have been buffered past the auto-repeat
-                # window. These look like real releases — no matching keydown
-                # arrived in time — BUT X11 has one more ambiguity the timer
-                # can't catch: when two keys are held, only the most-recent one
-                # auto-repeats, and releasing the OTHER key ends that repeat with
-                # a final, UNPAIRED release. That unpaired release waits out the
-                # window and would stop a still-held toon. So before treating a
-                # buffered keyup as real, confirm the key is actually physically
-                # up. If it is still held (positive XQueryKeymap), it's an
-                # auto-repeat artifact — drop it; the genuine release will buffer
-                # and flush later. Unknown/non-X paths fall back to time-based.
-                # A key-up that read "down" when it was drained is read AGAIN
-                # here, as every held key-up always was: a first reading that
-                # was wrong for a moment can delay a release by the hold, it
-                # can never drop one. Dropping needs the key down at both
-                # readings, which is the rule from before the early read.
-                for stale_key, buffered_at in list(pending_keyups.items()):
-                    if now - buffered_at >= release_hold:
-                        del pending_keyups[stale_key]
-                        _phys = self._key_phys_state(stale_key)
-                        if _ITRACE:
-                            _itrace("flush", f"keyup key={stale_key} phys={_phys} "
-                                             f"-> {'DROP(held)' if _phys is True else 'dispatch'}")
-                        if _phys is True:
-                            continue
-                        if self._release_key(stale_key, buffered_at, enabled,
-                                             assignments, movement_keys):
-                            bs_press_time  = None
-                            bs_last_repeat = 0.0
+                    # Flush keyups that have been buffered past the auto-repeat
+                    # window. These look like real releases — no matching keydown
+                    # arrived in time — BUT X11 has one more ambiguity the timer
+                    # can't catch: when two keys are held, only the most-recent one
+                    # auto-repeats, and releasing the OTHER key ends that repeat with
+                    # a final, UNPAIRED release. That unpaired release waits out the
+                    # window and would stop a still-held toon. So before treating a
+                    # buffered keyup as real, confirm the key is actually physically
+                    # up. If it is still held (positive XQueryKeymap), it's an
+                    # auto-repeat artifact — drop it; the genuine release will buffer
+                    # and flush later. Unknown/non-X paths fall back to time-based.
+                    # A key-up that read "down" when it was drained is read AGAIN
+                    # here, as every held key-up always was: a first reading that
+                    # was wrong for a moment can delay a release by the hold, it
+                    # can never drop one. Dropping needs the key down at both
+                    # readings, which is the rule from before the early read.
+                    for stale_key, buffered_at in list(pending_keyups.items()):
+                        if now - buffered_at >= release_hold:
+                            del pending_keyups[stale_key]
+                            _phys = self._key_phys_state(stale_key)
+                            if _ITRACE:
+                                _itrace("flush", f"keyup key={stale_key} phys={_phys} "
+                                                 f"-> {'DROP(held)' if _phys is True else 'dispatch'}")
+                            if _phys is True:
+                                continue
+                            if self._release_key(stale_key, buffered_at, enabled,
+                                                 assignments, movement_keys):
+                                bs_press_time  = None
+                                bs_last_repeat = 0.0
 
-                if self._fsm_enabled:
-                    self._fsm_tick(now, enabled, assignments, movement_keys)
+                    if self._fsm_enabled:
+                        self._fsm_tick(now, enabled, assignments, movement_keys)
 
-                if bs_press_time is not None and self.holds.contains("BackSpace") and not self._phantom_active:
-                    held_for = now - bs_press_time
-                    if held_for >= self.BACKSPACE_REPEAT_DELAY:
-                        if now - bs_last_repeat >= self.BACKSPACE_REPEAT_INTERVAL:
-                            bs_last_repeat = now
-                            self._send_backspace_to_background(enabled, assignments)
-                            self._send_backspace_to_focused()
+                    if bs_press_time is not None and self.holds.contains("BackSpace") and not self._phantom_active:
+                        held_for = now - bs_press_time
+                        if held_for >= self.BACKSPACE_REPEAT_DELAY:
+                            if now - bs_last_repeat >= self.BACKSPACE_REPEAT_INTERVAL:
+                                bs_last_repeat = now
+                                self._send_backspace_to_background(enabled, assignments)
+                                self._send_backspace_to_focused()
 
-                self._wait_for_key(event_queue, self.LOOP_TICK)
+                    self._loop_turned_at = time.monotonic()
+                    self._wait_for_key(event_queue, self.LOOP_TICK)
+                except Exception as e:  # noqa: BLE001
+                    # One pass failed (case N, W1: a send raised and ended the
+                    # thread). Say where, once per place; release every key
+                    # the router holds down; go on with the next pass. A pass
+                    # that fails every time never marks the loop as turned,
+                    # so the watch reports the router down (_watch_router).
+                    self._note_router_error(e)
+                    bs_press_time  = None
+                    bs_last_repeat = 0.0
+                    self._release_after_error()
+                    self._stop_event.wait(0.01)
         finally:
-            if self._chat_click_source is not None:
-                self._chat_click_source.stop()
-            self.release_all_keys()
+            try:
+                if self._chat_click_source is not None:
+                    self._chat_click_source.stop()
+            except Exception as e:  # noqa: BLE001
+                self._note_router_error(e)
+            try:
+                self.release_all_keys()
+            except Exception as e:  # noqa: BLE001
+                self._note_router_error(e)
 
     def _release_key(self, key, at, enabled, assignments, movement_keys) -> bool:
         """Send a real release on. True when it ended a routed hold (the
@@ -2969,7 +3179,8 @@ class InputService(QObject):
         """True while the run loop takes the key queue in order: HotkeyManager
         then hands it the typeable hotkey chords (chat_fsm.chord_types)."""
         thread = self.thread
-        return bool(self.running and thread is not None and thread.is_alive())
+        return bool(self.running and thread is not None and thread.is_alive()
+                    and self._router_failure is None)
 
     def should_send_input(self):
         active = self.window_manager.get_active_window()
@@ -3264,43 +3475,50 @@ class InputService(QObject):
                     self.input_log.emit(f"[Input] Wine bridge unavailable; falling back ({type(e).__name__})")
 
         success = True
-        if self._xlib:
-            if action == "keydown":
-                success = self._xlib.send_keydown(win_id, keysym)
-            elif action == "keyup":
-                success = self._xlib.send_keyup(win_id, keysym)
-            elif action == "key":
-                success = self._xlib.send_key(win_id, keysym, modifiers)
-        elif self._xlib_backend_failed or sys.platform != "linux":
-            # The requested backend failed to initialize, OR this is darwin/win32
-            # which have no xdotool fallback. NEVER silently emulate via
-            # xdotool/XTEST here: XTEST re-triggers the Wayland input-control
-            # portal the app deliberately avoids and can leave a stuck
-            # auto-repeating key. Drop the event and surface once.
-            if _ITRACE:
-                _itrace("send", f"DROP (xlib unavailable) action={action} "
-                                f"target={win_id} keysym={keysym}")
-            if not self._xlib_unavailable_logged:
-                self._xlib_unavailable_logged = True
-                print("[InputService] input backend unavailable; dropping synthetic input")
-                if self.logging_enabled:
-                    self.input_log.emit(
-                        "[Input] Input delivery unavailable; key input is being skipped."
-                    )
-            return
-        else:
-            # User explicitly selected the xdotool backend (intended; the
-            # settings UI warns about the Wayland portal on GNOME).
-            if action == "keydown":
-                success = self._safe_run(["xdotool", "keydown", "--window", win_id, keysym])
-            elif action == "keyup":
-                success = self._safe_run(["xdotool", "keyup", "--window", win_id, keysym])
-            elif action == "key":
-                if modifiers:
-                    combo = '+'.join(modifiers + [keysym])
-                    success = self._safe_run(["xdotool", "key", "--window", win_id, combo])
-                else:
-                    success = self._safe_run(["xdotool", "key", "--window", win_id, keysym])
+        # A send that raises is a send that failed: reported, and the next
+        # one is tried, so one window cannot stop a drain half way (case N,
+        # W1: the key-ups after the failing one never went out).
+        try:
+            if self._xlib:
+                if action == "keydown":
+                    success = self._xlib.send_keydown(win_id, keysym)
+                elif action == "keyup":
+                    success = self._xlib.send_keyup(win_id, keysym)
+                elif action == "key":
+                    success = self._xlib.send_key(win_id, keysym, modifiers)
+            elif self._xlib_backend_failed or sys.platform != "linux":
+                # The requested backend failed to initialize, OR this is darwin/win32
+                # which have no xdotool fallback. NEVER silently emulate via
+                # xdotool/XTEST here: XTEST re-triggers the Wayland input-control
+                # portal the app deliberately avoids and can leave a stuck
+                # auto-repeating key. Drop the event and surface once.
+                if _ITRACE:
+                    _itrace("send", f"DROP (xlib unavailable) action={action} "
+                                    f"target={win_id} keysym={keysym}")
+                if not self._xlib_unavailable_logged:
+                    self._xlib_unavailable_logged = True
+                    print("[InputService] input backend unavailable; dropping synthetic input")
+                    if self.logging_enabled:
+                        self.input_log.emit(
+                            "[Input] Input delivery unavailable; key input is being skipped."
+                        )
+                return
+            else:
+                # User explicitly selected the xdotool backend (intended; the
+                # settings UI warns about the Wayland portal on GNOME).
+                if action == "keydown":
+                    success = self._safe_run(["xdotool", "keydown", "--window", win_id, keysym])
+                elif action == "keyup":
+                    success = self._safe_run(["xdotool", "keyup", "--window", win_id, keysym])
+                elif action == "key":
+                    if modifiers:
+                        combo = '+'.join(modifiers + [keysym])
+                        success = self._safe_run(["xdotool", "key", "--window", win_id, combo])
+                    else:
+                        success = self._safe_run(["xdotool", "key", "--window", win_id, keysym])
+        except Exception as e:  # noqa: BLE001
+            self._note_router_error(e)
+            success = False
 
         if not success:
             self.window_manager.assign_windows()
