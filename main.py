@@ -1845,8 +1845,27 @@ class MultiToonTool(QMainWindow):
             self.nav_select(1)  # back to Multitoon (home)
 
     def on_clear_credentials_requested(self):
-        self.launch_tab.clear_all_credentials()
-        self.log("[Credentials] All stored credentials have been cleared from Keyring and session memory.")
+        self.launch_tab.clear_all_credentials(on_done=self._on_credentials_cleared)
+
+    def _on_credentials_cleared(self, report, not_revoked, names):
+        """The log line (and the toast, where the window has them) only when
+        everything went; otherwise what is left and why."""
+        from utils.widgets.launchpad import popups
+        if report.complete and not not_revoked:
+            if popups.can_ask(self):
+                popups.toast(self, popups.CLEARED_TOAST)
+            self.log("[Credentials] All stored credentials have been cleared from Keyring and session memory.")
+            return
+        still, revoked_names, vault, line = self.launch_tab.removal_outcome(
+            report, not_revoked, names)
+        self.log(f"[Credentials] Clear: {line}")
+        if popups.can_ask(self):
+            popups.when_free(self, lambda: popups.not_cleared(
+                self, still, revoked_names, vault=vault))
+            return
+        from PySide6.QtWidgets import QMessageBox
+        QMessageBox.warning(self, popups.NOT_CLEARED_TITLE, "\n".join(popups.removal_lines(
+            still, revoked_names, again="clear again", vault=vault)))
 
     @Slot()
     def _on_features_settings_requested(self):

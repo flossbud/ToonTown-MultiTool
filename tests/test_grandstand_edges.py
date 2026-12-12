@@ -263,8 +263,11 @@ def test_launch_tab_delete_prunes_the_mounted_party(monkeypatch, qapp):
     cred.get_account_metadata.side_effect = lambda index: accounts[index]
 
     def delete_account(index):
+        from utils.credentials_manager import RemovalReport
         removed = accounts.pop(index)
-        return removed.id, ""
+        report = RemovalReport()
+        report.account_id = removed.id
+        return report
 
     cred.delete_account.side_effect = delete_account
     settings = MagicMock()
@@ -1579,8 +1582,11 @@ def _confirm(monkeypatch, accepted: bool):
 
 def _mutating_delete(accounts):
     def delete(index):
+        from utils.credentials_manager import RemovalReport
         removed = accounts.pop(index)
-        return removed.id, ""
+        report = RemovalReport()
+        report.account_id = removed.id
+        return report
     return delete
 
 

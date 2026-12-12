@@ -180,6 +180,54 @@ def _tinted_card_qss(object_name: str, accent_hex: str, is_dark: bool) -> str:
     )
 
 
+class _Revokes(QObject):
+    """The /revoke_self calls of one clear or delete, each on its own thread
+    (revoke_launcher_token's own timeout bounds each). ``on_done(failed)``
+    runs on the GUI thread once every one has answered, with the ids whose
+    sign-out Corporate Clash did not confirm."""
+
+    _answered = Signal(str, bool)
+
+    def __init__(self, tokens: dict, on_done, parent=None):
+        super().__init__(parent)
+        self._waiting = set(tokens)
+        self._failed: list[str] = []
+        self._on_done = on_done
+        self._answered.connect(self._on_answer)       # queued: emitted from the threads
+        for account_id, token in tokens.items():
+            threading.Thread(target=self._run, args=(account_id, token), daemon=True,
+                             name="ttmt-cc-revoke").start()
+
+    def _run(self, account_id: str, token: str) -> None:
+        try:
+            ok = revoke_launcher_token(token) is True
+        except Exception:  # noqa: BLE001
+            ok = False
+        self._answered.emit(account_id, ok)
+
+    @Slot(str, bool)
+    def _on_answer(self, account_id: str, ok: bool) -> None:
+        self._waiting.discard(account_id)
+        if not ok:
+            self._failed.append(account_id)
+        if self._waiting:
+            return
+        on_done, self._on_done = self._on_done, None
+        self.deleteLater()
+        if on_done is not None:
+            on_done(list(self._failed))
+
+
+def revoke_then(tokens: dict, on_done=None, parent=None) -> None:
+    """Revoke each token; ``on_done(failed_ids)`` when all have answered (at
+    once when there is none)."""
+    if not tokens:
+        if on_done is not None:
+            on_done([])
+        return
+    _Revokes(dict(tokens), on_done, parent)
+
+
 class KeyringProbeWorker(QObject):
     probe_complete = Signal(bool)
 
@@ -2094,11 +2142,14 @@ class LaunchTab(QWidget):
         editor.account_saved.connect(_save)
         editor.exec()
 
-    def clear_all_credentials(self):
+    def clear_all_credentials(self, on_done=None):
         """Settings' "Clear stored credentials": every saved password and
         Corporate Clash launcher token is deleted; the accounts stay where
         they are, each reads as having no password and is asked for one at
-        its next launch.
+        its next launch. Returns the CredentialsManager's RemovalReport.
+        ``on_done(report, not_revoked_ids, names)`` runs once every launcher
+        token's revoke has answered; ``names`` maps the ids to what the
+        window calls them.
 
         A sign-in still under way, and party accounts still waiting for
         their turn, are cancelled: they would go on with the login just
@@ -2127,17 +2178,42 @@ class LaunchTab(QWidget):
                 elif slot.state == LoginState.FAILED:
                     # The failure was this login's; the next try asks afresh.
                     self._update_status(game, account_id, LoginState.IDLE, "")
-        tokens = self.cred_manager.clear_passwords()
-        for token in tokens:
-            threading.Thread(
-                target=revoke_launcher_token,
-                args=(token,),
-                daemon=True,
-            ).start()
+        names = {a.id: self._account_name(a) for a in self.cred_manager.get_accounts_metadata()}
+        report = self.cred_manager.clear_passwords()
+
+        def _revoked(failed):
+            if on_done is not None:
+                on_done(report, failed + list(report.unread), names)
+
+        revoke_then(report.tokens, _revoked, self)
         for game in ("ttr", "cc"):
             self._render_current_view(game)
         self.refresh_theme()
         self.launch_states_changed.emit()
+        return report
+
+    @staticmethod
+    def _account_name(acct) -> str:
+        return (getattr(acct, "label", "") or getattr(acct, "username", "")
+                or "An account")
+
+    def removal_outcome(self, report, not_revoked, names):
+        """(still_saved, not_revoked_names, vault, log_line) for a clear or a
+        delete that did not remove everything; log_line names accounts by the
+        8-character id the keyring log uses."""
+        from utils.credentials_manager import NOT_REMOVED_VAULT
+        still = [(names.get(i, "An account"), why) for i, why in report.not_removed.items()]
+        revoked_names = [names.get(i, "An account") for i in not_revoked]
+        vault = any(why == NOT_REMOVED_VAULT for why in report.not_removed.values())
+        parts = []
+        if report.not_removed:
+            parts.append(f"{len(report.not_removed)} still stored ("
+                         + "; ".join(f"{i[:8]}: {why}" for i, why in report.not_removed.items())
+                         + ")")
+        if not_revoked:
+            parts.append(f"Corporate Clash did not confirm {len(not_revoked)} sign-out(s) ("
+                         + ", ".join(i[:8] for i in not_revoked) + ")")
+        return still, revoked_names, vault, "; ".join(parts)
 
     def _on_delete(self, game: str, account_id: str):
         global_idx = self._global_index_of(account_id)
@@ -2168,10 +2244,28 @@ class LaunchTab(QWidget):
 
     def delete_account_confirmed(self, game: str, account_id: str) -> bool:
         """Remove an account the user has already confirmed removing (this
-        tab's own dialog, or the Accounts sheet's question). False when the
-        account is not there."""
+        tab's own dialog, or the Accounts sheet's question). Its login goes
+        first: when some of it could not be removed the account stays as it
+        is (its game and sign-in included) and the window says why. True
+        when the account went; False when it was not there or stayed."""
         global_idx = self._global_index_of(account_id)
         if global_idx is None:
+            return False
+        acct = self.cred_manager.get_account_metadata(global_idx)
+        name = self._account_name(acct) if acct is not None else "An account"
+
+        report = self.cred_manager.delete_account(global_idx)
+        if report is None:
+            return False
+
+        def _revoked(failed, report=report, name=name):
+            failed = failed + list(report.unread)
+            if report.complete and not failed:
+                return
+            self._tell_removal(name, report, failed)
+
+        revoke_then(report.tokens, _revoked, self)
+        if not report.complete:
             return False
 
         # Cancel any active worker/launcher and drop a pending loading timer.
@@ -2194,15 +2288,6 @@ class LaunchTab(QWidget):
                 slot.loading_timer = None
             self._loading_remove(game, account_id)
 
-        result = self.cred_manager.delete_account(global_idx)
-        if result is not None:
-            _account_id, token = result
-            if token:
-                threading.Thread(
-                    target=revoke_launcher_token,
-                    args=(token,),
-                    daemon=True,
-                ).start()
         self._reconcile_slots()
         party = getattr(self, "_party", None)
         if party is not None:
@@ -2210,6 +2295,26 @@ class LaunchTab(QWidget):
         self._render_current_view(game)
         self.refresh_theme()
         return True
+
+    def _tell_removal(self, name: str, report, not_revoked) -> None:
+        """A delete that left something: one log line, then the popup (after
+        the caller's own flow, and after any popup that is up)."""
+        from utils.widgets.launchpad import popups
+        still, revoked_names, vault, line = self.removal_outcome(
+            report, not_revoked, {report.account_id: name})
+        self.log(f"[Credentials] Delete: {line}")
+        win = self.window()
+
+        def ask():
+            if popups.can_ask(win):
+                popups.not_deleted(win, name, still, revoked_names, vault=vault)
+                return
+            from PySide6.QtWidgets import QMessageBox
+            title = f"{name} was not deleted" if still else "Sign-out not confirmed"
+            QMessageBox.warning(win, title, "\n".join(popups.removal_lines(
+                still, revoked_names, again="delete it again", vault=vault)))
+
+        QTimer.singleShot(0, lambda: popups.when_free(win, ask))
 
     def _on_tile_quit(self, game: str, account_id: str):
         """Quit the running launcher for this slot, with optional confirm."""

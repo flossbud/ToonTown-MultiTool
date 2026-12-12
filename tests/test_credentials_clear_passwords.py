@@ -60,9 +60,11 @@ def test_nothing_is_left_in_the_keyring_for_them(cm):
 
 
 def test_the_launcher_tokens_come_back_to_be_revoked(cm):
-    _seed(cm)
-    assert cm.clear_passwords() == ["tok-cc1"]
-    assert cm.clear_passwords() == []                   # nothing left the second time
+    ids = _seed(cm)
+    report = cm.clear_passwords()
+    assert report.tokens == {ids[2]: "tok-cc1"} and report.complete
+    again = cm.clear_passwords()
+    assert again.tokens == {} and again.complete        # nothing left the second time
 
 
 def test_a_rejected_sign_in_goes_with_its_login(cm):
@@ -96,6 +98,7 @@ def test_the_kept_accounts_survive_a_restart(cm):
 
 
 def test_with_no_accounts_it_does_nothing(cm):
-    assert cm.clear_passwords() == []
+    report = cm.clear_passwords()
+    assert report.tokens == {} and report.complete
     assert cm.get_accounts_metadata() == []
     assert os.path.exists(cm._path)

@@ -663,7 +663,8 @@ def test_clearing_stored_credentials_keeps_the_accounts_and_asks_at_the_next_lau
     assert creds.reorder_game("ttr", [second, first])
     tab._render_current_view("ttr")
     revoked = []
-    monkeypatch.setattr(launch_tab_module, "revoke_launcher_token", revoked.append)
+    monkeypatch.setattr(launch_tab_module, "revoke_launcher_token",
+                        lambda token: revoked.append(token) or True)
     monkeypatch.setattr(popups, "confirm_clear_credentials", lambda parent: True)
     assert any(stage.keyring.store.values())
 
@@ -694,6 +695,82 @@ def test_clearing_stored_credentials_keeps_the_accounts_and_asks_at_the_next_lau
     assert stage.launches == [] and stage.failures == []
     assert stage.open_sheet_name() == SHEET_ACCOUNTS
     assert sheet.open_mode() == sheet.LAUNCH and sheet.launch_login_account() == first
+
+
+def _record_removal_popups(stage, monkeypatch):
+    """The toast, the two removal popups and the window's log, recorded
+    (a popup would wait for an answer)."""
+    from utils.widgets.launchpad import popups
+    seen = {"toast": [], "not_cleared": [], "not_deleted": [], "log": []}
+    monkeypatch.setattr(popups, "confirm_clear_credentials", lambda parent: True)
+    monkeypatch.setattr(popups, "toast", lambda parent, text: seen["toast"].append(text))
+    monkeypatch.setattr(popups, "not_cleared", lambda parent, still, revoked, vault=False:
+                        seen["not_cleared"].append((still, revoked)))
+    monkeypatch.setattr(popups, "not_deleted", lambda parent, name, still, revoked, vault=False:
+                        seen["not_deleted"].append((name, still, revoked)))
+    real_log = stage.log
+    monkeypatch.setattr(stage, "log", lambda message, level=None: (
+        seen["log"].append(message), real_log(message, level)))
+    return seen
+
+
+def test_a_clear_that_removed_everything_says_so_once(stage, qapp, monkeypatch):
+    seen = _record_removal_popups(stage, monkeypatch)
+    add(stage, "ttr", "flossbud27", label="Main")
+
+    stage.open_sheet(SHEET_SETTINGS)
+    stage.settings_sheet.rows._on_clear_credentials_clicked()
+    qapp.processEvents()
+
+    assert seen["toast"] == ["Stored credentials cleared."]
+    assert seen["not_cleared"] == []
+    assert any("All stored credentials have been cleared" in line for line in seen["log"])
+
+
+def test_a_clear_that_left_a_login_says_which_and_why(stage, qapp, monkeypatch):
+    """No toast and no "all cleared" line: a popup names what is left."""
+    import tabs.launch_tab as launch_tab_module
+    from utils.credentials_manager import NOT_REMOVED_STILL_THERE
+    seen = _record_removal_popups(stage, monkeypatch)
+    first = add(stage, "ttr", "flossbud27", label="Main")
+    add(stage, "ttr", "hirofloss")
+    clash = add(stage, "cc", "cc1@e.com", label="Clash")
+    stage.launch_tab.cred_manager.set_launcher_token(clash, "tok-cc1")
+    monkeypatch.setattr(launch_tab_module, "revoke_launcher_token", lambda token: False)
+    real_delete = stage.keyring.delete_password
+
+    def delete(service, username):                  # Main's entry will not go
+        if username != first:
+            real_delete(service, username)
+
+    monkeypatch.setattr(stage.keyring, "delete_password", delete)
+
+    stage.open_sheet(SHEET_SETTINGS)
+    stage.settings_sheet.rows._on_clear_credentials_clicked()
+    for _ in range(100):                            # the revoke answers on its own thread
+        if seen["not_cleared"]:
+            break
+        QTest.qWait(10)
+
+    assert seen["toast"] == []
+    assert seen["not_cleared"] == [([("Main", NOT_REMOVED_STILL_THERE)], ["Clash"])]
+    assert not any("All stored credentials have been cleared" in line for line in seen["log"])
+    assert any(line.startswith("[Credentials] Clear: 1 still stored") for line in seen["log"])
+    assert first[:8] in next(line for line in seen["log"] if line.startswith("[Credentials] Clear:"))
+
+
+def test_an_account_whose_login_stays_is_kept_and_the_window_says_why(stage, qapp, monkeypatch):
+    from utils.credentials_manager import NOT_REMOVED_STILL_THERE
+    seen = _record_removal_popups(stage, monkeypatch)
+    main = add(stage, "ttr", "flossbud27", label="Main")
+    monkeypatch.setattr(stage.keyring, "delete_password", lambda service, username: None)
+
+    assert stage.launch_tab.delete_account_confirmed("ttr", main) is False
+    qapp.processEvents()
+
+    creds = stage.launch_tab.cred_manager
+    assert [a.id for a in creds.get_accounts_metadata("ttr")] == [main]
+    assert seen["not_deleted"] == [("Main", [("Main", NOT_REMOVED_STILL_THERE)], [])]
 
 
 def test_clearing_stored_credentials_stops_a_sign_in_but_not_a_game(stage, qapp, monkeypatch):

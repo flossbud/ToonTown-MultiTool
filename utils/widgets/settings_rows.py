@@ -1306,8 +1306,9 @@ class SettingsRowsMixin:
         from utils.widgets.launchpad import popups
         if popups.can_ask(self._dialog_parent()):
             if popups.confirm_clear_credentials(self._dialog_parent()):
+                # The window that clears says how it went (the toast only
+                # when everything was removed).
                 self.clear_credentials_requested.emit()
-                popups.toast(self._dialog_parent(), popups.CLEARED_TOAST)
             return
         dlg = QMessageBox(self._dialog_parent())
         dlg.setWindowTitle("Clear Stored Credentials")
