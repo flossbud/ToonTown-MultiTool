@@ -28,6 +28,16 @@ def _isolate_real_config(tmp_path, monkeypatch):
     home = tmp_path / "_isolated_home"
     home.mkdir(exist_ok=True)
     monkeypatch.setenv("HOME", str(home))
+    # A developer's own XDG_CONFIG_HOME wins over HOME in config_dir().
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    # keyring-debug.log's path is fixed when utils.credentials_manager is
+    # imported. A test file that imports it at the top does so at collection,
+    # before HOME is redirected, and every test after it then appended to the
+    # real log. (Imported later, during a test, it lands in that test's HOME.)
+    credentials = sys.modules.get("utils.credentials_manager")
+    if credentials is not None:
+        monkeypatch.setattr(credentials, "_DEBUG_LOG_PATH",
+                            str(tmp_path / "keyring-debug.log"))
 
 
 @pytest.fixture(scope="session")
