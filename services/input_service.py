@@ -326,6 +326,8 @@ class InputService(QObject):
         # keydown can at worst send a paired keyup right after the keydown,
         # which is the desired focus-away behavior (no corruption, no double-send).
         self._focused_passthrough_sent: dict[str, tuple[str, str]] = {}
+        # key -> the owner of that window at the keydown (_window_owner)
+        self._focused_passthrough_owner: dict[str, object] = {}
         self._key_grabber = None
         # Fired (if set) right after _key_grabber is created and BEFORE the seed
         # focus call, so main can wire hotkey interop before route_all can arm.
@@ -1152,6 +1154,7 @@ class InputService(QObject):
             self._release_focused_passthrough(key)
         keysym = self._resolve_keysym(key) or key
         self._focused_passthrough_sent[key] = (active, keysym)
+        self._focused_passthrough_owner[key] = self._window_owner(active)
         if _ITRACE:
             _itrace("focus_passthru",
                     f"keydown key={key} keysym={keysym} target={active}")
@@ -1165,9 +1168,13 @@ class InputService(QObject):
         (window, keysym) its keydown was sent to, regardless of current
         strict/active state. No-op if the key was not recorded as sent."""
         target = self._focused_passthrough_sent.pop(key, None)
+        owner = self._focused_passthrough_owner.pop(key, 0)
         if target is None:
             return
         win, keysym = target
+        if self._owner_changed(win, owner):
+            self._say_not_released(key, win)
+            return
         if _ITRACE:
             _itrace("focus_passthru", f"keyup key={key} keysym={keysym} target={win}")
         try:
@@ -1931,7 +1938,7 @@ class InputService(QObject):
                 if entry is None or entry.pressed_at != pressed_at:
                     continue
                 self._send_via_backend("keydown", win, keysym)
-                self.holds.add_send(key, (win, keysym))
+                self.holds.add_send(key, (win, keysym), self._window_owner(win))
                 if self.logging_enabled:
                     self.input_log.emit(f"[Input] '{key}' pressed again in {win}: it lost "
                                         "the focus while the key was held")
@@ -2090,7 +2097,11 @@ class InputService(QObject):
                 # is active (and this is not the FSM's own entry drain),
                 # keydowns were never dispatched, so keyups must not be.
                 if not (self.global_chat_active and not self._fsm_draining):
+                    owners = dict(entry.owners)
                     for win, keysym in sends:
+                        if self._owner_changed(win, owners.get(str(win), 0)):
+                            self._say_not_released(entry.key, win)
+                            continue
                         self._send_via_backend("keyup", win, keysym)
             else:
                 # No record (hold acquired outside the movement router, e.g.
@@ -2100,6 +2111,53 @@ class InputService(QObject):
             self._release_uipi_hold(entry.key)
         elif entry.kind == HoldKind.ACTION:
             self._send_action_keyup_to_bg(entry.key, enabled, assignments)
+
+    # ── Whose window a key-up goes to ───────────────────────────────────────
+    # A key-up is replayed to the windows its key-down went to (HeldKey.sends,
+    # the focused passthrough record). A window can close while the key is
+    # held, and on X11 a new game's window can take its id (the server hands
+    # a freed id out again): a key-up to it then goes to a dead id (on
+    # Windows that post failed and ended the input thread, case N, W1) or to
+    # a window that never had the key-down. So the owner of each window is
+    # read when the key-down goes out, and again before the key-up: no
+    # key-up goes to a window that is gone or has a new owner. Read at the
+    # send, this holds whatever the window scan has seen yet.
+
+    def _window_owner(self, win):
+        """The process that owns window ``win`` now, as the input backend
+        reads it: None when the window no longer exists, 0 when it is there
+        but the backend cannot tell (or has no way to read it)."""
+        read = getattr(self._xlib, "window_owner", None)
+        if read is None:
+            return 0
+        try:
+            owner = read(str(win))
+        except Exception:  # noqa: BLE001
+            return 0
+        return owner if owner is None or isinstance(owner, int) else 0
+
+    def _owners_of(self, sends) -> dict:
+        return {str(win): self._window_owner(win) for win in {w for w, _ in sends}}
+
+    def _record_sends(self, key, sends, focus=None) -> None:
+        sends = list(sends)
+        self.holds.record_sends(key, sends, focus, self._owners_of(sends))
+
+    def _owner_changed(self, win, recorded) -> bool:
+        """True when a key-up must not go to ``win``: the window is gone, or
+        another process owns it than the one its key-down went to."""
+        now = self._window_owner(win)
+        if now is None:
+            return True
+        return bool(recorded and now and now != recorded)
+
+    def _say_not_released(self, key, win) -> None:
+        if _ITRACE:
+            _itrace("send", f"keyup key={key} target={win} SKIPPED: the window is gone "
+                            "or has a new owner")
+        if self.logging_enabled:
+            self.input_log.emit(f"[Input] '{key}' released: no key-up to {win}, "
+                                "the window is gone or another game's now")
 
     def _dispatch_keyup(self, key, enabled, assignments) -> bool:
         """Process a single keyup event.
@@ -2405,7 +2463,7 @@ class InputService(QObject):
             if focus_out:
                 self._send_via_backend("keydown", active, focus_out)
                 sent.append((active, focus_out))
-            self.holds.record_sends(key, sent, active)
+            self._record_sends(key, sent, active)
             if self.logging_enabled:
                 self.input_log.emit(f"[Input] '{key}' pressed for the background toons: "
                                     "it was held when the chat capture was demoted")
@@ -2474,7 +2532,7 @@ class InputService(QObject):
                     self._log_key(key, "pressed", extra)
                 sent = self._send_logical_action_km(
                     "keydown", key, enabled, assignments)
-                self.holds.record_sends(key, sent, self.window_manager.get_active_window())
+                self._record_sends(key, sent, self.window_manager.get_active_window())
         elif dec.kind is KeyClass.TYPING:
             if key not in self.bg_typing_held:
                 self.bg_typing_held.add(key)
@@ -2981,7 +3039,7 @@ class InputService(QObject):
                                     else:
                                         sent = self._send_logical_action_km(
                                             "keydown", key, enabled, assignments)
-                                        self.holds.record_sends(
+                                        self._record_sends(
                                             key, sent, self.window_manager.get_active_window())
                                         # When global chat is active, movement keys (including space)
                                         # are suppressed natively, so we must broadcast them via typing.

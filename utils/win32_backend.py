@@ -198,6 +198,18 @@ class Win32Backend:
         except Exception:
             return None
 
+    def window_owner(self, win_id_str: str) -> int | None:
+        """The process that owns the window: None when the window no longer
+        exists, 0 when it cannot be read (see InputService._window_owner)."""
+        try:
+            hwnd = int(win_id_str)
+            if not win32gui.IsWindow(hwnd):
+                return None
+            _, pid = win32process.GetWindowThreadProcessId(hwnd)
+            return int(pid) if pid else 0
+        except Exception:
+            return 0
+
     def _get_vk(self, keysym_str: str):
         if keysym_str in WIN32_MODIFIER_OVERRIDES:
             return WIN32_MODIFIER_OVERRIDES[keysym_str][0]
