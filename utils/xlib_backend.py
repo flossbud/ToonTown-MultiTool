@@ -65,16 +65,8 @@ class XlibBackend:
         if not self._display:
             return None
         try:
-            if not self._display.has_extension("X-Resource"):
-                return None
-            from Xlib.ext import res as xres
-            wid = int(win_id_str)
-            resp = self._display.res_query_client_ids(
-                [{"client": wid, "mask": xres.LocalClientPIDMask}]
-            )
-            for cid in resp.ids:
-                if cid.value:
-                    return cid.value[0]
+            from utils.x11_discovery import xres_client_pid
+            return xres_client_pid(self._display, win_id_str)
         except Exception as e:
             print(f"[XlibBackend] XRes PID query failed for window {win_id_str}: {e}")
         return None
