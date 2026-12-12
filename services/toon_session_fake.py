@@ -37,6 +37,7 @@ class FakeToonSession(QObject):
     features_changed = Signal()
     keep_alive_inhibit_status = Signal(object)
     click_sync_state_changed = Signal()
+    chat_lines_changed = Signal()
 
     def __init__(self, toons=(), *, running: bool = False,
                  keep_alive_available: bool = True,
@@ -55,6 +56,7 @@ class FakeToonSession(QObject):
         self._click_sync_available = bool(click_sync_available)
         self._instant_action_available = bool(instant_action_available)
         self._chat_switch_shown = bool(chat_switch_shown)
+        self._chat_lines: set[str] = set()
         self._profiles: dict[int, dict[int, dict]] = {}
         self._key_event_queue: queue.Queue = queue.Queue()
         self._toon_capture_sink = None
@@ -277,6 +279,24 @@ class FakeToonSession(QObject):
     @property
     def ghost_cursor_controller(self):
         return None
+
+    def chat_line_open(self, window_id: str) -> bool:
+        return window_id in self._chat_lines
+
+    def chat_line_available(self) -> bool:
+        return self._running
+
+    def set_chat_line(self, window_id: str, open_: bool) -> None:
+        """The player's word, as in the real one (nothing without the
+        broadcast running)."""
+        if window_id not in self._toons or not self._running:
+            return
+        if bool(open_) != (window_id in self._chat_lines):
+            (self._chat_lines.add if open_ else self._chat_lines.discard)(window_id)
+            self.chat_lines_changed.emit()
+
+    def toggle_chat_line(self) -> None:
+        """No focus in the fake: nothing to toggle."""
 
     def set_toon_capture_sink(self, sink) -> None:
         self._toon_capture_sink = sink

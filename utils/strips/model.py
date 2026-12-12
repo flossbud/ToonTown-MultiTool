@@ -42,6 +42,11 @@ class StripModel:
     # player's. None: block omitted (every chat mode but Per-toon). On
     # passthru the block is drawn off and disabled; the value is kept.
     chat: bool | None = None
+    # The app believes this toon's window has a chat line open (its toon
+    # gets no routed keys until it closes): an amber dot on the chat block
+    # in Per-toon mode, else on the name plate (the home block without one).
+    # Never a block of its own: the strip keeps its size.
+    chat_line: bool = False
     keysets: tuple[int, ...] = (1, 2, 3)   # visible keyset numbers, ascending
     active: int = 1                     # the toon's keyset (kept under passthru)
     # Passthru: no keyset lit. The toon moves only on its own keys, in its

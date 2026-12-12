@@ -454,15 +454,15 @@ def test_toon_menu(rig):
         settle()
         return menu
 
-    # Start/stop only: the lock is the counters' padlock, the window is in
-    # the home block's menu.
+    # Start/stop, and while the broadcast runs the chat line's checked item:
+    # the lock is the counters' padlock, the window is in the home block's menu.
     menu = choose("stop")
-    assert [i.label for i in menu.items()] == ["Stop all toons"]
+    assert [i.label for i in menu.items()] == ["Stop all toons", "Chat line open"]
     assert session.is_running() is False
     for gone in ("lock", "color", "open"):              # old keys do nothing
         choose(gone)
     assert session.toon("102").counters_locked is False and windows == []
-    assert choose("stop").items()[0].label == "Start all toons"
+    assert [i.label for i in choose("stop").items()] == ["Start all toons"]
     assert session.is_running() is True
 
 

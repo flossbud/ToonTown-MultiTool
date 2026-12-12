@@ -332,7 +332,47 @@ class XInput:
             km = self.d.query_keymap()
         return bool(km[kc >> 3] & (1 << (kc & 7)))
 
-    def click(self, x: int, y: int) -> float:
+    def under(self, x: int, y: int) -> list:
+        """The pointer moved to a screen point: the windows under it, from
+        the top-level down (the frame, then the client)."""
+        X = self.X
+        with self.lock:
+            self.xtest.fake_input(self.d, X.MotionNotify, x=x, y=y)
+            self.d.sync()
+        time.sleep(0.05)
+        out, w = [], self.root
+        with self.lock:
+            while len(out) < 8:
+                child = w.query_pointer().child
+                if not child:
+                    break
+                out.append(child.id)
+                w = child
+        return out
+
+    def where(self, xid: int) -> dict:
+        """A window as the server has it: its top-level (the frame) and that
+        frame's place in the root's stack (0 the bottom), its origin on the
+        root, its size, whether it is mapped, its WM_TRANSIENT_FOR."""
+        with self.lock:
+            w = self.d.create_resource_object("window", int(xid))
+            top = w
+            while True:
+                parent = top.query_tree().parent
+                if not parent or parent.id == self.root.id:
+                    break
+                top = parent
+            stack = [c.id for c in self.root.query_tree().children]
+            g = w.get_geometry()
+            at = w.translate_coords(self.root, 0, 0)
+            attrs = w.get_attributes()
+            tf = w.get_wm_transient_for()
+        return {"top": hex(top.id), "stack": stack.index(top.id) if top.id in stack else None,
+                "of": len(stack), "at": [-at.x, -at.y], "size": [g.width, g.height],
+                "mapped": attrs.map_state, "transient_for": hex(tf.id) if tf else None}
+
+    def click(self, x: int, y: int, button: int = 1) -> float:
+        """A click at a screen point; button 3 is the right one."""
         X = self.X
         with self.lock:
             self.xtest.fake_input(self.d, X.MotionNotify, x=x, y=y)
@@ -340,11 +380,11 @@ class XInput:
         time.sleep(0.03)
         with self.lock:
             t = now()
-            self.xtest.fake_input(self.d, X.ButtonPress, 1)
+            self.xtest.fake_input(self.d, X.ButtonPress, button)
             self.d.sync()
         time.sleep(0.05)
         with self.lock:
-            self.xtest.fake_input(self.d, X.ButtonRelease, 1)
+            self.xtest.fake_input(self.d, X.ButtonRelease, button)
             self.d.sync()
         return t
 

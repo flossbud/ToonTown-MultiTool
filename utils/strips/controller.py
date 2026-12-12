@@ -98,6 +98,16 @@ def _chat_switch_shown(session) -> bool:
     return bool(read()) if callable(read) else False
 
 
+def _chat_line_open(session, window_id) -> bool:
+    read = getattr(session, "chat_line_open", None)
+    return bool(read(window_id)) if callable(read) else False
+
+
+def _chat_line_available(session) -> bool:
+    read = getattr(session, "chat_line_available", None)
+    return bool(read()) if callable(read) else False
+
+
 def build_model(toon, *, home: bool, running: bool,
                 keep_alive_available: bool, click_sync_available: bool,
                 keysets: KeysetView, portrait=None,
@@ -106,7 +116,8 @@ def build_model(toon, *, home: bool, running: bool,
                 portrait_frame: tuple = (1.0, 0.0, 0.0, 0.0),
                 web: tuple = (),
                 instant_action_available: bool = True,
-                chat_switch: bool = False) -> StripModel:
+                chat_switch: bool = False,
+                chat_line: bool = False) -> StripModel:
     """What one toon's strip shows. Pure: same inputs, same model. `web` is
     the web panel emblems, (site id, Button) pairs in strip order (see
     utils/webpanels/state.py)."""
@@ -136,6 +147,7 @@ def build_model(toon, *, home: bool, running: bool,
         # Per-toon chat has a block in the Per-toon chat mode only, where the
         # toon's own flag decides; the toon keeps it underneath otherwise.
         chat=bool(getattr(toon, "chat", True)) if chat_switch else None,
+        chat_line=bool(chat_line),
         keysets=keysets.visible_numbers(toon.game),
         active=keysets.number_for(toon.game, toon.keyset_id),
         passthru=bool(getattr(toon, "passthru", False)),
@@ -319,6 +331,10 @@ class StripController(QObject):
         changed = getattr(session, "click_sync_state_changed", None)
         if changed is not None:
             self._connect(changed, self._refresh_all)
+        # A chat line opened or closed in some window: its strip's dot.
+        lines = getattr(session, "chat_lines_changed", None)
+        if lines is not None:
+            self._connect(lines, self._refresh_all)
         # The keymap manager calls back on whatever thread edited it.
         self._connect(self._keymaps_changed, self._refresh_all)
         if keymap_manager is not None:
@@ -337,8 +353,8 @@ class StripController(QObject):
                 self._connect(app.primaryScreenChanged,
                               lambda _screen: self._size_setting_changed())
             self._stamp_size()
-        print("[Strips] home block on every strip; toon menu: start/stop only;"
-              " no power button", flush=True)
+        print("[Strips] home block on every strip; toon menu: start/stop,"
+              " chat line open; chat line dot; no power button", flush=True)
 
     # -- lifecycle ----------------------------------------------------------
 
@@ -764,6 +780,7 @@ class StripController(QObject):
             click_sync_available=self._session.click_sync_available(),
             instant_action_available=_instant_action_available(self._session),
             chat_switch=_chat_switch_shown(self._session),
+            chat_line=_chat_line_open(self._session, window_id),
             keysets=self._keysets,
             portrait=portrait,
             home_open=window_id in self._home_open,
@@ -992,6 +1009,11 @@ class StripController(QObject):
             items = [
                 MenuItem("stop", "Stop all toons" if running else "Start all toons"),
             ]
+            # The player's word on this window's chat line, while the gate
+            # runs (a click on the strip never changes it).
+            if _chat_line_available(self._session):
+                items.append(MenuItem("line", "Chat line open",
+                                      checked=_chat_line_open(self._session, wid)))
             self._popovers.toggle_menu(wid, "toon", IDENTITY, 0, toon.accent, items)
 
     def _on_menu(self, wid: str, tag: str, key: str) -> None:
@@ -1002,6 +1024,10 @@ class StripController(QObject):
         if tag == "toon":
             if key == "stop":
                 self._toggle_running()
+            elif key == "line":
+                setter = getattr(self._session, "set_chat_line", None)
+                if callable(setter):
+                    setter(wid, not _chat_line_open(self._session, wid))
         elif tag.startswith("set:"):
             number = int(tag.split(":", 1)[1])
             if key == "edit":

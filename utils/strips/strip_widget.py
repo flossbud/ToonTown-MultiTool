@@ -35,6 +35,7 @@ INSTANT_ACTION_TIP = ("Instant action: the Perform Action key is sent as a "
 CHAT_ON_TIP = "Chat on"
 CHAT_OFF_TIP = "Chat off"
 CHAT_PASSTHRU_TIP = "Chat off (passthru)"
+CHAT_LINE_TIP = "Chat line open"
 
 # State changes cross-fade: fills and glows in 140 ms, the dim of a disabled
 # toon in 200 ms. Nothing moves, so there is nothing to animate when the
@@ -333,8 +334,25 @@ class StripWidget(QWidget):
             parts.append(CHAT_PASSTHRU_TIP if m.chat_disabled
                          else f"Chat {state(m.chat)}")
         parts.append("passthru" if m.passthru else f"keyset {m.lit_keyset}")
+        if m.chat_line:
+            parts.append("chat line open")
         self.setAccessibleName(f"{m.name} strip")
         self.setAccessibleDescription(", ".join(parts))
+
+    def _line_dot_kind(self) -> str | None:
+        """Where the chat line dot is drawn: the chat block in Per-toon
+        mode, else the name plate, else (a strip collapsed to its portrait)
+        the home block. None while no line is open."""
+        m = self._model
+        if not m.chat_line:
+            return None
+        if m.chat is not None:
+            return L.CHAT
+        if self._layout.find(L.NAME) is not None:
+            return L.NAME
+        if self._layout.find(L.HOME) is not None:
+            return L.HOME
+        return None
 
     def _inert(self, block) -> bool:
         """A block that shows but cannot be switched: chat on passthru."""
@@ -759,6 +777,8 @@ class StripWidget(QWidget):
         # Pass 2: identity. The portrait sits on top of the plate's tucked end.
         if name is not None:
             pt.name(p, name.rect, m.name, m.accent, dim)
+            if self._line_dot_kind() == L.NAME:
+                pt.warning_dot(p, name.rect, tone)
         pt.portrait(p, portrait.rect, m.accent, m.species, m.portrait, dim,
                     m.portrait_frame)
 
@@ -776,6 +796,8 @@ class StripWidget(QWidget):
                 size = int(round(b.rect.width() * paint._device_scale(p)))
                 pt.home(p, self._nudged(b), _home_icon(size), m.home_open,
                         not m.running)
+                if self._line_dot_kind() == L.HOME:
+                    pt.warning_dot(p, self._nudged(b))
             elif L.web_site(b.kind):
                 # App-level, like the home block: a stopped service never dims it.
                 site_id = L.web_site(b.kind)
@@ -874,6 +896,8 @@ class StripWidget(QWidget):
                     p.restore()
                 else:
                     pt.tool(p, self._nudged(b), b.kind, m.chat_lit, tone, hover)
+                if m.chat_line:
+                    pt.warning_dot(p, self._nudged(b), tone)
             elif b.kind == L.CLICK_SYNC:
                 pt.tool(p, self._nudged(b), b.kind, m.click_sync_lit, tone, hover)
                 if m.click_sync_failed:
@@ -1218,10 +1242,13 @@ class StripWidget(QWidget):
         if block.kind == L.INSTANT_ACTION:
             note = m.instant_action_note
             return f"{INSTANT_ACTION_TIP} {note}" if note else INSTANT_ACTION_TIP
+        line = block.kind == self._line_dot_kind()
         if block.kind == L.CHAT:
-            if m.chat_disabled:
-                return CHAT_PASSTHRU_TIP
-            return CHAT_ON_TIP if m.chat else CHAT_OFF_TIP
+            tip = (CHAT_PASSTHRU_TIP if m.chat_disabled
+                   else CHAT_ON_TIP if m.chat else CHAT_OFF_TIP)
+            return f"{tip}\n{CHAT_LINE_TIP}" if line else tip
+        if block.kind == L.NAME and line:
+            return CHAT_LINE_TIP
         if block.kind == L.CLICK_SYNC:
             if m.click_sync_state == "error":
                 return f"Click Sync: {m.click_sync_error or 'not working'}"
@@ -1239,7 +1266,7 @@ class StripWidget(QWidget):
             return ("Show a hidden keyset or add one" if m.hidden_sets
                     else "Add keyset")
         if block.kind == L.HOME:
-            return "MultiTool"
+            return f"MultiTool\n{CHAT_LINE_TIP}" if line else "MultiTool"
         site_id = L.web_site(block.kind)
         if site_id:
             from utils.webpanels.state import tooltip

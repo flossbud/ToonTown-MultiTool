@@ -48,6 +48,9 @@ ACTIONS = (
     HotkeyAction("keepalive.toggle_all", "Toggle keep-alive (all)",
                  "Multitoon"),
     HotkeyAction("clicksync.toggle", "Toggle Click Sync", "Multitoon"),
+    # Unbound by default: the player's word on the focused toon's chat line
+    # when the app's belief is wrong (input_service.toggle_chat_line).
+    HotkeyAction("chat.line_toggle", "Chat line open / closed", "Multitoon"),
     HotkeyAction("app.refresh", "Refresh", "Multitoon",
                  default_chord=_REFRESH_DEFAULT),
     HotkeyAction("profile.load_1", "Load profile 1", "Profiles",
