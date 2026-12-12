@@ -3331,6 +3331,14 @@ class InputService(QObject):
         stamp = self._chat_click_stamp()
         print(stamp, flush=True)
         self.input_log.emit(stamp)
+        try:
+            stamp = getattr(self._xlib, "lock_stamp", None)
+            stamp = stamp() if callable(stamp) else None
+        except Exception:
+            stamp = None
+        if isinstance(stamp, str):
+            print(stamp, flush=True)
+            self.input_log.emit(stamp)
         bs_press_time  = None
         bs_last_repeat = 0.0
         # key -> when its key-up was drained (held: not sent yet)
