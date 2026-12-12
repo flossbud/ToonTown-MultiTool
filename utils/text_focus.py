@@ -36,15 +36,18 @@ _WATCHES: dict[int, "TextFocus"] = {}
 
 def takes_text(widget) -> bool:
     """A line edit (a kit Field and a key-capture field are line edits), an
-    editable text box or spin box, a widget marked ``takes_keys`` or inside
-    one, or anything inside a web view: its page may have a text field, and
-    which element has the focus is not ours to read."""
+    editable text box, spin box or combo box (its line edit hands the focus
+    to the combo), a widget marked ``takes_keys`` or inside one, or anything
+    inside a web view: its page may have a text field, and which element has
+    the focus is not ours to read."""
     if widget is None:
         return False
-    from PySide6.QtWidgets import (QAbstractSpinBox, QLineEdit, QPlainTextEdit,
-                                   QTextEdit)
+    from PySide6.QtWidgets import (QAbstractSpinBox, QComboBox, QLineEdit,
+                                   QPlainTextEdit, QTextEdit)
     if isinstance(widget, QLineEdit):
         return True
+    if isinstance(widget, QComboBox):
+        return widget.isEditable()
     if isinstance(widget, (QTextEdit, QPlainTextEdit, QAbstractSpinBox)):
         return not widget.isReadOnly()
     w = widget
