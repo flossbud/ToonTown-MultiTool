@@ -1,6 +1,7 @@
 """Case A: stand-ins that serve the game's local API, and what the app makes
-of it, with nothing leaving the machine. Shared by the stand-in checks (X11
-first; see scripts/standin_x11_check.py).
+of it, with nothing leaving the machine. Shared by the stand-in checks:
+--only A on X11 (scripts/standin_x11_check.py), --only P on Windows
+(scripts/standin_win32_check.py, where A is the keep-alive case).
 
 The stand-in game serves the API itself (scripts/standin_game/game.py,
 --api NAME): GET /all.json on the first free port of 1547-1552, on
@@ -59,6 +60,7 @@ import json
 import re
 import struct
 import subprocess
+import sys
 import threading
 import time
 import zlib
@@ -136,8 +138,21 @@ def role_api():
 # ── the case (the check's process) ─────────────────────────────────────────
 
 def listeners() -> dict:
-    """port -> [process name, pid] for the API's ports, from ss -tlnp: what
-    the app's join reads on Linux."""
+    """port -> [process name, pid] for the API's ports: what the app's join
+    reads, ss -tlnp on Linux, psutil's listening sockets on Windows."""
+    if sys.platform == "win32":
+        import psutil
+        found = {}
+        for conn in psutil.net_connections(kind="inet"):
+            if conn.status != psutil.CONN_LISTEN or not conn.laddr or conn.pid is None:
+                continue
+            if conn.laddr.port in API_PORTS:
+                try:
+                    name = psutil.Process(conn.pid).name()
+                except psutil.Error:
+                    name = None
+                found[conn.laddr.port] = [name, conn.pid]
+        return found
     out = subprocess.run(["ss", "-tlnp"], capture_output=True, text=True, timeout=10).stdout
     found = {}
     for line in out.splitlines():
@@ -150,12 +165,14 @@ def listeners() -> dict:
 class ApiCases:
     """Case A. `start(n, args, origin)` starts stand-in n with those extra
     arguments and returns it (standin_common.Standin); `keysets` the role's
-    keyset ids by name ("Default", "WASD")."""
+    keyset ids by name ("Default", "WASD"); `engine` the process name the
+    stand-ins run under (TTREngine64.exe on Windows)."""
 
     ORIGIN_A, ORIGIN_B = (10, 318), (650, 318)
 
-    def __init__(self, c, app, start, keysets: dict) -> None:
+    def __init__(self, c, app, start, keysets: dict, engine: str = "TTREngine") -> None:
         self.c, self.app, self.start, self.keysets = c, app, start, keysets
+        self.engine = engine
         self.sds: list = []
 
     def toon(self, wid, st=None) -> dict:
@@ -218,13 +235,14 @@ class ApiCases:
         b = self.started(5, NAME_B, LAFF_B, BEANS_B, self.ORIGIN_B)
         ports = [a.api_port, b.api_port]
         held = listeners()
-        c.ok("[A] each stand-in serves the API on its own port of the game's range, and the "
-             "process listening there is the stand-in that owns the window, named TTREngine "
-             "(what the app's join reads)",
+        c.ok(f"[A] each stand-in serves the API on its own port of the game's range, and the "
+             f"process listening there is the stand-in that owns the window, named "
+             f"{self.engine} (what the app's join reads)",
              None not in ports and ports[0] != ports[1]
-             and held.get(a.api_port) == ["TTREngine", a.pid]
-             and held.get(b.api_port) == ["TTREngine", b.pid],
-             f"A port {a.api_port} pid {a.pid}, B port {b.api_port} pid {b.pid}; ss {held}")
+             and held.get(a.api_port) == [self.engine, a.pid]
+             and held.get(b.api_port) == [self.engine, b.pid],
+             f"A port {a.api_port} pid {a.pid}, B port {b.api_port} pid {b.pid}; "
+             f"listening {held}")
         ta = self.wait_toon(a.hwnd, lambda t: t.get("name") == NAME_A)
         tb = self.wait_toon(b.hwnd, lambda t: t.get("name") == NAME_B)
         named = round(now() - t0)

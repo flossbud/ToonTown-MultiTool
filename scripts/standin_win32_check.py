@@ -60,6 +60,11 @@ Cases (--only takes the letters):
      it and Click Sync (scripts/standin_whisper.py; --whisper-parts and
      --whisper-rows)
   A  Keep-Alive's key (one keep-alive cycle, as the keep-alive thread runs it)
+  P  stand-ins that serve the game's local API (--only P; X11's case A,
+     scripts/standin_api.py lists its parts): names, laff and beans through
+     the port-to-window join (psutil's listening sockets here), the render
+     cache through the check's stub, a reopened game, a renamed toon, a
+     fifth game window, a game waiting for approval, a jammed port
   S  a Click Sync click on the stand-in's GUI button
   H  a key held while its disposition would change (Windows hook): a keyset
      edit binds a key held natively; the focus goes to a stand-in on
@@ -153,10 +158,15 @@ VK_UP, VK_CONTROL = 0x26, 0x11
 # ── the app ────────────────────────────────────────────────────────────────
 
 def role_app() -> int:
+    from standin_launch import TRIPWIRE, role_launcher
+    TRIPWIRE.install()          # before any app object: nothing leaves the machine
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication
 
     app = QApplication([sys.argv[0]])
+    from standin_api import install_render_stub, role_api
+    install_render_stub()       # the render cache downloads through the check's stub
+    api_status = role_api()
     import win32gui
 
     posts: list = []
@@ -202,6 +212,7 @@ def role_app() -> int:
                                           {"WASD": wasd_id, "Default": default_id}, STOCK)
     from standin_windows import role_windows
     win_status, win_command = role_windows(svc, wm, session, settings, keymaps)
+    launch_status, launch_command = role_launcher(wm, settings, session)
     print(f"APP KEYSETS imported={applied} default={default_id} wasd={wasd_id} "
           f"sets={json.dumps(keymaps.get_sets('ttr'))}", flush=True)
 
@@ -267,6 +278,8 @@ def role_app() -> int:
             "arrange": arrange_state(),
             "router": router(),
             **chat_status(),
+            **launch_status(),
+            **api_status(),
             **win_status(),
         }
 
@@ -278,7 +291,8 @@ def role_app() -> int:
                 return
             cmd, _, rest = line.partition(" ")
             try:
-                if chat_command(cmd, rest) or win_command(cmd, rest):
+                if (chat_command(cmd, rest) or launch_command(cmd, rest)
+                        or win_command(cmd, rest)):
                     pass
                 elif cmd == "STATUS":
                     print("STATUS " + json.dumps(status()), flush=True)
@@ -1696,6 +1710,25 @@ def main() -> int:
         if "R" in args.only:
             c.log("== R: arrange (last: it moves the windows)")
             run.arrange_case(a, b, sds)
+        if "P" in args.only:
+            c.log("== P: stand-ins that serve the game's local API (scripts/standin_api.py, "
+                  "X11's case A)")
+            from standin_api import ApiCases
+            ids = dict(x.split("=", 1) for x in keysets.split() if "=" in x)
+            api_cases = ApiCases(
+                c, app, lambda n, extra, origin: Standin(
+                    n, logs, args.fps, args.display, origin=origin, args=extra),
+                {"Default": ids.get("default"), "WASD": ids.get("wasd")},
+                engine="TTREngine64.exe")
+            try:
+                api_cases.run()
+            finally:
+                api_cases.stop_all()
+            run.wait_windows(len(sds))
+        st = app.status()
+        c.ok("nothing left the machine: the app role's tripwire is in place and never fired",
+             bool(st.get("tripwire", {}).get("in_place")) and not st["tripwire"]["fired"],
+             json.dumps(st.get("tripwire"))[:400])
         if "N" in args.only:
             c.log("== N: game windows come and go (scripts/standin_windows.py)")
             from standin_windows import WinDisplay, WindowCases
