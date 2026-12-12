@@ -27,6 +27,8 @@ _DESKTOP_PATHS = [
 
 
 def _flatpak_installed(app_id: str) -> bool:
+    if not sys.platform.startswith("linux"):       # a bare name elsewhere
+        return False
     try:
         rc = subprocess.run(
             ["flatpak", "info", app_id],
@@ -38,6 +40,8 @@ def _flatpak_installed(app_id: str) -> bool:
 
 
 def _xdg_open_desktop_file() -> bool:
+    if not sys.platform.startswith("linux"):       # a bare name elsewhere
+        return False
     for path in _DESKTOP_PATHS:
         if os.path.isfile(path):
             try:
@@ -49,7 +53,16 @@ def _xdg_open_desktop_file() -> bool:
 
 
 def run_official_ttr_launcher() -> bool:
-    """Open the official TTR launcher. Returns True if a process was spawned."""
+    """Open the official TTR launcher (Linux: its Flatpak, or its desktop
+    file). Returns True if a process was spawned.
+
+    Linux only. Elsewhere "flatpak" and "xdg-open" are bare names Windows
+    looks up in the app's folder, the working folder and PATH, places a
+    program without administrator rights can write to: from an elevated
+    MultiTool that program would run as administrator."""
+    if not sys.platform.startswith("linux"):
+        print(f"[Launch] the official TTR launcher button does nothing on {sys.platform}")
+        return False
     if _flatpak_installed("com.toontownrewritten.Launcher"):
         try:
             subprocess.Popen(["flatpak", "run", "com.toontownrewritten.Launcher"])

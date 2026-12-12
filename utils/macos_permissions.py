@@ -134,8 +134,13 @@ def settings_url(perm: str) -> str:
 
 
 def open_settings(perm: str) -> None:
-    """Open the privacy pane via `open`; never raises."""
+    """Open the privacy pane via `open`; never raises. macOS only: elsewhere
+    "open" is a bare name the system looks up in folders other programs can
+    write to."""
     import subprocess
+    import sys
+    if sys.platform != "darwin":
+        return
     try:
         subprocess.Popen(["open", settings_url(perm)])
     except Exception:
