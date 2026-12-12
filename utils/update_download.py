@@ -24,6 +24,24 @@ PROGRESS_INTERVAL_S = 0.1
 CONNECT_TIMEOUT_S = 15
 READ_TIMEOUT_S = 60
 
+# Every release file is downloaded from here, over https, and nowhere else:
+# an address the release feed gives for any other host is refused.
+RELEASE_DOWNLOAD_PREFIX = "https://github.com/flossbud/ToonTown-MultiTool/releases/download/"
+
+
+def is_release_asset_url(url) -> bool:
+    """True for a release file of this project on GitHub."""
+    return (isinstance(url, str) and url.startswith(RELEASE_DOWNLOAD_PREFIX)
+            and ".." not in url and "\\" not in url
+            and not any(c.isspace() or ord(c) < 0x20 for c in url))
+
+
+def release_assets(release: dict) -> list:
+    """The release's files that may be downloaded (is_release_asset_url)."""
+    return [a for a in (release.get("assets") or [])
+            if isinstance(a, dict) and is_release_asset_url(a.get("browser_download_url"))]
+
+
 # Why a download stopped.
 REASON_NETWORK = "network"        # worth resuming
 REASON_VERIFY = "verify"          # the bytes were wrong; the partial file is gone
@@ -106,6 +124,9 @@ def fetch(asset: dict, *, out_dir: Optional[str] = None, on_progress=None,
     url = asset.get("browser_download_url")
     if not url:
         return None, REASON_NETWORK
+    if not is_release_asset_url(url):
+        print("[update] not downloaded: not a release file of this project")
+        return None, REASON_VERIFY
     final, partial = asset_paths(asset, out_dir)
     expected = int(asset.get("size") or 0)
     if file_matches(final, asset):

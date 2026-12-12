@@ -213,7 +213,9 @@ def test_manual_bypasses_skip_list(monkeypatch):
     assert len(fired_update) == 1
 
 
-def test_cache_replay_on_auto_within_ttl(monkeypatch):
+def test_a_cached_update_is_fetched_again_before_it_is_offered(monkeypatch):
+    """The cache may say a version; what is offered (and later run) comes
+    from the release fetched again (security audit, area 2, finding 2)."""
     cached_release = {
         "tag_name": "v2.4.0-a",
         "body": "Build: 470\nNotes",
@@ -226,9 +228,10 @@ def test_cache_replay_on_auto_within_ttl(monkeypatch):
     sm.set.side_effect = lambda key, value: store.__setitem__(key, value)
 
     network_called = []
+    payload = [_release("v2.4.0-a", body="Build: 470\nFresh notes", prerelease=True)]
     def fake_get(*a, **k):
         network_called.append(True)
-        return FakeResponse(200, [])
+        return FakeResponse(200, payload)
     monkeypatch.setattr("requests.get", fake_get)
     monkeypatch.setattr("utils.build_flavor.is_beta", lambda: True)
     monkeypatch.setattr("utils.version.APP_VERSION", "2.3.0-a")
@@ -244,9 +247,10 @@ def test_cache_replay_on_auto_within_ttl(monkeypatch):
     checker.update_available.connect(lambda info: fired.append(info))
     checker.check_sync(manual=False)
 
-    assert network_called == []
+    assert network_called == [True]
     assert len(fired) == 1
     assert fired[0]["tag_name"] == "v2.4.0-a"
+    assert "Fresh notes" in fired[0]["body"]
 
 
 def test_cache_invalidated_when_local_version_changed(monkeypatch):

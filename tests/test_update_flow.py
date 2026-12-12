@@ -27,7 +27,7 @@ def _info(tag="v0.8.0-alpha.2", body="Notes.\n\n" + BLOCK):
     return {
         "tag_name": tag, "body": body, "html_url": "https://example.invalid/r",
         "assets": [{"name": f"ToonTownMultiTool-Setup-{tag}.exe", "size": SIZE,
-                    "browser_download_url": "https://example.invalid/s.exe"},
+                    "browser_download_url": "https://github.com/flossbud/ToonTown-MultiTool/releases/download/v9/s.exe"},
                    {"name": "ToonTownMultiTool.AppImage", "size": 1}],
     }
 
