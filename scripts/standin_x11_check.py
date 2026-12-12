@@ -134,7 +134,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 from standin_common import (  # noqa: E402  shared with the Windows check
     GAME, SIZE, STOCK, WASD, App, Check, Standin, buttons, count, fps, held_now, inputs,
-    jumped, now, short, speeds, walked)
+    jumped, now, router_gaps, short, speeds, walked)
 
 SCREEN = (1400, 760)
 # The clients' top left: openbox puts each title bar above its client.
@@ -224,6 +224,8 @@ def role_app() -> int:
             commands.put(line.strip())
         commands.put("QUIT")
 
+    router = router_gaps(svc)
+
     def status() -> dict:
         g = svc._key_grabber
         routing = getattr(svc, "_routing", None)
@@ -237,6 +239,7 @@ def role_app() -> int:
             "click_stamp": svc.chat_click_stamp,
             "listening": bool(wiring.hotkey_manager.is_listening),
             "chat_mode": settings.get(CHAT_HANDLING_MODE, None),
+            "router": router(),
             **chat_status(),
             **launch_status(),
             **api_status(),
@@ -1480,6 +1483,11 @@ def main() -> int:
         if stub is not None:
             stub.stop()
         if app is not None:
+            try:
+                c.info("the key router's longest gap between two passes (ms)",
+                       json.dumps(app.status().get("router")))
+            except Exception as e:  # noqa: BLE001
+                c.info("the key router's longest gap between two passes", f"not read: {e}")
             app.stop()
         for sd in sds:
             sd.stop()

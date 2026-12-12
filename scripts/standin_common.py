@@ -33,6 +33,28 @@ def now() -> float:
     return time.perf_counter_ns() / 1e6
 
 
+def router_gaps(svc):
+    """The key router's longest gap between two finished passes: its
+    heartbeat (InputService._loop_turned_at, which the fail-open watch reads)
+    sampled every 5 ms while the router runs. Returns a function giving the
+    longest so far, when (now()), and whether the router was reported down."""
+    state = {"gap_max_ms": 0.0, "at": None, "samples": 0}
+
+    def sample():
+        while True:
+            turned = getattr(svc, "_loop_turned_at", None)
+            thread = getattr(svc, "thread", None)
+            if turned and thread is not None and thread.is_alive() and svc.running:
+                gap = (time.monotonic() - turned) * 1000
+                if gap > state["gap_max_ms"]:
+                    state["gap_max_ms"], state["at"] = round(gap, 1), round(now())
+                state["samples"] += 1
+            time.sleep(0.005)
+
+    threading.Thread(target=sample, name="router-gaps", daemon=True).start()
+    return lambda: {**state, "down": getattr(svc, "_router_failure", None)}
+
+
 # ── processes ──────────────────────────────────────────────────────────────
 
 class Proc:
