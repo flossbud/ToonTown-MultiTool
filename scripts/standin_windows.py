@@ -1563,6 +1563,46 @@ class WindowCases:
                   "; ".join(flags) or f"listed after {listed} s; it walked {new_walk} while "
                   f"held (downs {nd}, ups {nu})")
         self.step("9", "after the add under a held key", listed=True)
+        self.reuse_under_a_held_key()
+
+    def reuse_under_a_held_key(self) -> None:
+        """Forward held, a background game is killed and a new game's window
+        takes its id (X11 hands a freed id out again; Windows has not in
+        these runs): at the release the new window gets no key-up, as it
+        never had the key-down. Up to four tries for the id to come back."""
+        tried = []
+        for _attempt in range(4):
+            self.focus(self.live[0])
+            victim = self.live[1]
+            old_id = victim.hwnd
+            t0 = self.x.key("Up", False)
+            time.sleep(0.5)
+            tc = now()
+            self.close(victim, "killed")
+            new = self.add()
+            tried.append(hex(new.hwnd))
+            time.sleep(0.3)
+            t1 = self.x.key("Up", True)
+            time.sleep(1.0)
+            if new.hwnd != old_id:
+                self.wait_listed()
+                self.wait_quiet(now())
+                continue
+            sends = self.sends_since(t0 - 5)
+            to_new = [s for s in sends if s[1] == new.hwnd and s[0] > tc]
+            flags = []
+            if to_new:
+                flags.append(f"sends to the id's new window {to_new[:3]}")
+            if held_now(new) or walked(new, t1 + 300, t1 + 900) >= WALK_MIN:
+                flags.append(f"the new window is left holding {held_now(new)}")
+            self.c.ok("N9 forward held while a new window takes a closed one's id: "
+                      "no key-up to the new window", not flags,
+                      "; ".join(flags) or f"id {hex(new.hwnd)} came back "
+                      f"{round(new.t_up - tc)} ms after the kill; nothing sent to it")
+            self.step("9", "after the id came back under a held key", listed=True)
+            return
+        self.c.info("N9 a closed window's id under a held key",
+                    f"no id came back in {len(tried)} tries ({tried}): not judged")
 
     def scriptS(self) -> None:
         """Windows: a game thread that is busy (STALL: no message read) while
