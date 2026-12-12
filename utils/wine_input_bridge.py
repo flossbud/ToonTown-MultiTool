@@ -10,7 +10,10 @@ the helper posts Win32 keyboard messages to CC HWNDs directly.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
+import re
+import secrets
 import shutil
 import socket
 import subprocess
@@ -33,21 +36,65 @@ _BAD_PREFIXES: dict[str, float] = {}
 _BAD_PREFIX_COOLDOWN = 300.0  # seconds; 5 minutes
 
 
-def _port_for_prefix(prefix: str) -> int:
-    """SHA1-derived per-prefix port. Must stay consistent with
-    WineInputBridge.__init__ so the pre-launch sweep targets the same
-    port the running helper bound to."""
-    return 37377 + (int(hashlib.sha1(prefix.encode("utf-8")).hexdigest()[:6], 16) % 1000)
+# The helper listens on 127.0.0.1, which every user and program of the
+# machine can reach. So each start of it gets a random token, which it takes
+# from its environment (only the same user can read /proc/<pid>/environ; a
+# command line every user can read) and requires as the first word of every
+# line, and a port the system picks, which it prints and TTMT reads from its
+# output. Nothing is worked out from the prefix: an impostor cannot listen
+# first, and nobody but TTMT can give the helper an order.
+TOKEN_VARIABLE = "TTMT_BRIDGE_TOKEN"
+START_TIMEOUT_S = 3.0
+_LISTENING_RE = re.compile(r"listening on 127\.0\.0\.1:(\d+)")
 
 
-def _send_quit(port: int) -> None:
-    """Best-effort TCP 'quit' to a bridge helper. Used when we don't
-    have a WineInputBridge instance for the prefix (orphan from a
-    prior TTMT session). Connection errors and timeouts are silent -
-    no bridge to quit is the success case, not a failure."""
+def _record_path(prefix: str) -> Path:
+    """Where a running helper's port and token are kept for the prefix, so a
+    later run of TTMT can still stop one left behind by a crash."""
+    name = hashlib.sha1(prefix.encode("utf-8")).hexdigest()[:12]
+    return Path(config_dir()) / "wine-input-bridge" / f"helper-{name}.json"
+
+
+def _write_record(prefix: str, port: int, token: str) -> None:
+    path = _record_path(prefix)
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump({"port": int(port), "token": token}, fh)
+        os.chmod(str(path), 0o600)
+    except OSError as e:
+        print(f"[wine_input_bridge] the helper's record was not written: {e}")
+
+
+def _take_record(prefix: str):
+    """(port, token) of the helper recorded for the prefix, and the record is
+    gone; None when there is none or it cannot be read."""
+    path = _record_path(prefix)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    finally:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+    try:
+        port, token = int(data["port"]), str(data["token"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return (port, token) if 0 < port < 65536 and token else None
+
+
+def _send_quit(port: int, token: str) -> None:
+    """Best-effort TCP quit to a bridge helper. Used when we don't have a
+    WineInputBridge instance for the prefix (orphan from a prior TTMT
+    session). Connection errors and timeouts are silent - no bridge to quit
+    is the success case, not a failure."""
     try:
         with socket.create_connection(("127.0.0.1", port), timeout=0.5) as sock:
-            sock.sendall(b"quit\n")
+            sock.sendall(f"{token} quit\n".encode("utf-8"))
             sock.settimeout(0.5)
             try:
                 sock.recv(64)
@@ -64,10 +111,11 @@ def shutdown_for_prefix(prefix: str) -> None:
       1. In-memory: if a WineInputBridge is in _BRIDGES for this prefix,
          pop and shutdown() it (sends 'quit' over TCP AND reaps the
          Linux-side Popen handle).
-      2. Orphan: otherwise send 'quit' to the SHA1-derived port. Covers
-         bridges left behind by a crashed prior TTMT session whose
-         Popen handle is gone but whose .exe is still alive inside
-         the Wine prefix, pinning wineserver.
+      2. Orphan: otherwise send 'quit' to the port and with the token
+         recorded for the prefix (_record_path). Covers bridges left
+         behind by a crashed prior TTMT session whose Popen handle is
+         gone but whose .exe is still alive inside the Wine prefix,
+         pinning wineserver.
 
     Either way, the wineserver should drain shortly after, freeing the
     prefix lock so Proton's waitforexitandrun on the next launch
@@ -81,7 +129,9 @@ def shutdown_for_prefix(prefix: str) -> None:
         except Exception as e:
             print(f"[wine_input_bridge] shutdown_for_prefix error: {e}")
         return
-    _send_quit(_port_for_prefix(key))
+    orphan = _take_record(key)
+    if orphan is not None:
+        _send_quit(*orphan)
 
 
 def shutdown_all() -> None:
@@ -281,30 +331,37 @@ def _resource_path(*parts: str) -> Path:
     return base.joinpath(*parts)
 
 
+def _source_path() -> Path:
+    return _resource_path("tools", "wine_input_bridge", "TTMTWineInputBridge.cs")
+
+
+def _source_tag() -> str:
+    """The first 12 hex digits of the helper source's SHA-256."""
+    try:
+        return hashlib.sha256(_source_path().read_bytes()).hexdigest()[:12]
+    except OSError:
+        return "missing"
+
+
 class WineInputBridge:
     def __init__(self, prefix: str, wine_bin: str, env: dict[str, str]):
         self.prefix = prefix
         self.wine_bin = wine_bin
         self.env = dict(env)
-        # Deterministic per-prefix port: SHA1(prefix) mod 1000 added to a base.
-        # Tradeoff vs. OS-assigned ports (binding port 0, reading the port from
-        # the helper's stdout): the deterministic approach lets Python query
-        # the running helper without needing to remember a port across TTMT
-        # restarts, and avoids a stdout-pipe lifecycle. Birthday-problem
-        # collision math: two prefixes collide with p ~ 0.1%; ten prefixes
-        # with p ~ 4.4%. On a collision the second helper's listener.Start()
-        # raises SocketException, the process exits, _ping() times out, and
-        # the prefix lands in _BAD_PREFIXES (Task 5 added a cooldown so this
-        # isn't permanent). If multi-prefix users start hitting collisions
-        # in practice, switch to OS-assigned ports + stdout handshake.
-        self.port = _port_for_prefix(prefix)
+        # Made at each start of the helper (ensure_running): the port the
+        # system gave it, as it printed it, and the token it requires.
+        self.port = 0
+        self._token = ""
         self._process: subprocess.Popen | None = None
         self._lock = threading.Lock()
 
     @property
     def exe_path(self) -> Path:
+        """The helper compiled from this version's source. The name carries
+        the source's hash, so a helper built from another version (one that
+        takes no token) is never run."""
         out_dir = Path(config_dir()) / "wine-input-bridge"
-        return out_dir / "TTMTWineInputBridge.exe"
+        return out_dir / f"TTMTWineInputBridge-{_source_tag()}.exe"
 
     def ensure_running(self) -> bool:
         with self._lock:
@@ -314,22 +371,95 @@ class WineInputBridge:
                     f"bridge cannot start for prefix={self.prefix}"
                 )
                 return False
-            if self._ping():
+            # A live helper that misses one short ping (a busy machine) gets
+            # a longer one before it is replaced.
+            if self._helper_alive() and (self._ping() or self._ping(timeout=1.0)):
                 return True
+            # Ours died or stopped answering: never talk to its port again
+            # (another program could have it now). One left by an earlier run
+            # is asked to quit with its own token.
+            self._stop_helper()
+            orphan = _take_record(self.prefix)
+            if orphan is not None:
+                _send_quit(*orphan)
             if not self._ensure_compiled():
                 return False
-            self._process = subprocess.Popen(
-                [self.wine_bin, "Z:" + str(self.exe_path).replace("/", "\\"), "--port", str(self.port)],
-                env=self.env,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            deadline = time.monotonic() + 3.0
+            token = secrets.token_hex(16)
+            env = dict(self.env)
+            env[TOKEN_VARIABLE] = token
+            try:
+                proc = subprocess.Popen(
+                    [self.wine_bin, "Z:" + str(self.exe_path).replace("/", "\\"), "--port", "0"],
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                )
+            except OSError as e:
+                print(f"[wine_input_bridge] the helper did not start for prefix={self.prefix}: {e}")
+                return False
+            port = self._read_port(proc, START_TIMEOUT_S)
+            self._process, self.port, self._token = proc, port, token
+            if not port:
+                print(f"[wine_input_bridge] the helper did not say its port within "
+                      f"{START_TIMEOUT_S:g} s; prefix={self.prefix}")
+                self._stop_helper()
+                return False
+            _write_record(self.prefix, port, token)
+            deadline = time.monotonic() + START_TIMEOUT_S
             while time.monotonic() < deadline:
                 if self._ping():
                     return True
+                if proc.poll() is not None:
+                    break
                 time.sleep(0.05)
+            self._stop_helper()
         return False
+
+    @staticmethod
+    def _read_port(proc: subprocess.Popen, timeout: float) -> int:
+        """The port the helper prints when it listens; 0 if it says none in
+        time. Its output is read to the end on a thread of its own."""
+        found: dict[str, int] = {}
+        ready = threading.Event()
+
+        def read() -> None:
+            try:
+                for raw in proc.stdout:
+                    if "port" not in found:
+                        match = _LISTENING_RE.search(raw.decode("utf-8", "replace"))
+                        if match:
+                            found["port"] = int(match.group(1))
+                            ready.set()
+            except (OSError, ValueError):
+                pass
+            finally:
+                ready.set()
+
+        threading.Thread(target=read, name="ttmt-wine-bridge-out", daemon=True).start()
+        ready.wait(timeout)
+        port = found.get("port", 0)
+        return port if 0 < port < 65536 else 0
+
+    def _helper_alive(self) -> bool:
+        proc = self._process
+        return bool(proc is not None and proc.poll() is None and self.port and self._token)
+
+    def _stop_helper(self) -> None:
+        """Forget the helper of this run (its port and token) and end it."""
+        proc = self._process
+        if self._token:
+            _take_record(self.prefix)
+        self._process, self.port, self._token = None, 0, ""
+        if proc is None or proc.poll() is not None:
+            return
+        try:
+            proc.terminate()
+            proc.wait(timeout=0.5)
+        except (OSError, subprocess.TimeoutExpired):
+            try:
+                proc.kill()
+            except OSError:
+                pass
 
     def send(self, op: str, index: int, keysym: str, active_index: int = -1) -> bool:
         if not self.ensure_running():
@@ -337,9 +467,11 @@ class WineInputBridge:
         response = self._request(f"{op} {index} {keysym} {active_index}")
         return bool(response and response.startswith("OK "))
 
-    def _ping(self) -> bool:
-        response = self._request("list", timeout=0.15)
-        return bool(response and response.startswith("OK "))
+    def _ping(self, timeout: float = 0.15) -> bool:
+        # Only this run's helper knows the token, so any OK is it; one that
+        # sees no Corporate Clash window answers a bare "OK".
+        response = self._request("list", timeout=timeout)
+        return bool(response and (response == "OK" or response.startswith("OK ")))
 
     def cross_check_sort_order(self, window_ids: list[str]) -> bool:
         """Verify that the helper's window-list sort order agrees with the
@@ -381,9 +513,12 @@ class WineInputBridge:
     _MAX_RESPONSE_BYTES = 64 * 1024  # generous cap; helper responses are short
 
     def _request(self, line: str, timeout: float = 0.5) -> str | None:
+        """One line to this run's helper, after its token."""
+        if not self.port or not self._token:
+            return None
         try:
             with socket.create_connection(("127.0.0.1", self.port), timeout=timeout) as sock:
-                sock.sendall((line + "\n").encode("utf-8"))
+                sock.sendall(f"{self._token} {line}\n".encode("utf-8"))
                 sock.settimeout(timeout)
                 # Helper writes exactly one newline-terminated line per command.
                 # Loop until we see a newline or hit the cap so multi-recv
@@ -405,8 +540,10 @@ class WineInputBridge:
             self._request("quit", timeout=0.5)
         except Exception:
             pass
+        if self._token:
+            _take_record(self.prefix)
         proc = self._process
-        self._process = None
+        self._process, self.port, self._token = None, 0, ""
         if proc is None:
             return
         try:
@@ -426,12 +563,12 @@ class WineInputBridge:
             pass
 
     def _ensure_compiled(self) -> bool:
-        exe = self.exe_path
-        source = _resource_path("tools", "wine_input_bridge", "TTMTWineInputBridge.cs")
+        source = _source_path()
         if not source.exists():
             print(f"[wine_input_bridge] C# source not found at {source}; bridge unavailable")
             return False
-        if exe.exists() and exe.stat().st_mtime >= source.stat().st_mtime:
+        exe = self.exe_path
+        if exe.exists():
             return True
         exe.parent.mkdir(parents=True, exist_ok=True)
         csc = "C:\\windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe"
@@ -461,4 +598,11 @@ class WineInputBridge:
                 f"wine-mono may be absent or csc.exe path wrong"
             )
             return False
+        # Helpers built from other versions are never run again.
+        for old in exe.parent.glob("TTMTWineInputBridge*.exe"):
+            if old != exe:
+                try:
+                    old.unlink()
+                except OSError:
+                    pass
         return True
