@@ -85,6 +85,11 @@ def _overlap(a, b) -> bool:
             and a[1] < b[1] + b[3] and b[1] < a[1] + a[3])
 
 
+# How long case Q3's late name may take after UNJAM: the scan's full-pass
+# cooldown (30 s) plus a request's timeout (5 s) and a margin.
+LATE_NAME_HOLD_S = 45
+
+
 class RealApp(App):
     """The product in a process of its own (scripts/standin_app_main.py)."""
 
@@ -749,7 +754,13 @@ class RestartCases:
         bound (its API jammed): it waits, is routed as before once the
         bound has passed (the arrows: forward held goes down in it), and its
         name, let through while forward is still held, restores WASD: the
-        held arrow comes up in it then, not at the release."""
+        held arrow comes up in it then, not at the release.
+
+        When the name comes is the scan's business: a request still open at
+        UNJAM gets it at once, but one that timed out first (5 s) leaves the
+        port to the next full scan, up to 30 s later (ttr_api's
+        _FULL_SCAN_COOLDOWN). Forward stays held until the name, for as long
+        as that can take."""
         b.send("JAM")
         self.focus(a)
         app = self.start(cfg, "3-late-name")
@@ -762,7 +773,7 @@ class RestartCases:
         wid = str(b.hwnd)
         t0 = self.x.key("Up", False)
         timeline, t_bound, t_named, unjam_at = [], None, None, None
-        end = time.monotonic() + 20
+        end = time.monotonic() + LATE_NAME_HOLD_S
         while time.monotonic() < end:
             st = app.status()
             seat = next((x for x in st.get("seats", []) if x["wid"] == wid), None)
