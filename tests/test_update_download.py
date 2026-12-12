@@ -151,11 +151,11 @@ def test_cancelling_stops_and_keeps_what_arrived(tmp_path):
     assert (tmp_path / "Setup.exe.part").exists()
 
 
-def test_size_alone_decides_when_the_feed_has_no_digest(tmp_path):
+def test_size_alone_never_decides(tmp_path):
+    # S4: a file whose release gives no SHA-256 never matches, whatever its
+    # size (it was size alone until then).
     asset = _asset(digest=False)
     (tmp_path / "Setup.exe").write_bytes(bytes(len(DATA)))
-    assert dl.file_matches(str(tmp_path / "Setup.exe"), asset)
-    (tmp_path / "Setup.exe").write_bytes(b"short")
     assert not dl.file_matches(str(tmp_path / "Setup.exe"), asset)
 
 

@@ -7,12 +7,14 @@ whole, verified file. A dropped connection keeps the partial file; the next
 up at the byte it stopped at.
 
 Checks, in order: the byte count against the release asset's ``size``, then
-the SHA-256 when the release feed carries a ``digest`` for the asset.
+the SHA-256 the release feed gives as the asset's ``digest``. A file with no
+such digest is not offered (release_assets) and not downloaded (fetch).
 """
 from __future__ import annotations
 
 import hashlib
 import os
+import re
 import stat
 import sys
 import tempfile
@@ -42,9 +44,13 @@ def is_release_asset_url(url) -> bool:
 
 
 def release_assets(release: dict) -> list:
-    """The release's files that may be downloaded (is_release_asset_url)."""
+    """The release's files that may be downloaded: this project's release
+    address (is_release_asset_url) and a SHA-256 to check them against
+    (expected_sha256). Every release has carried one on every file since
+    at least v0.7.0-alpha.4; a file without one is not offered."""
     return [a for a in (release.get("assets") or [])
-            if isinstance(a, dict) and is_release_asset_url(a.get("browser_download_url"))]
+            if isinstance(a, dict) and is_release_asset_url(a.get("browser_download_url"))
+            and expected_sha256(a)]
 
 
 # Why a download stopped.
@@ -205,9 +211,14 @@ def asset_paths(asset: dict, out_dir: Optional[str] = None) -> tuple[str, str]:
     return final, final + ".part"
 
 
+_DIGEST_RE = re.compile(r"sha256:([0-9a-fA-F]{64})")
+
+
 def expected_sha256(asset: dict) -> str:
-    digest = str(asset.get("digest") or "")
-    return digest.split(":", 1)[1].lower() if digest.startswith("sha256:") else ""
+    """The SHA-256 the release gives for the file (lower-case hex), or ""
+    when it gives none or not a whole one."""
+    match = _DIGEST_RE.fullmatch(str(asset.get("digest") or ""))
+    return match.group(1).lower() if match else ""
 
 
 def partial_size(asset: dict, out_dir: Optional[str] = None) -> int:
@@ -225,8 +236,11 @@ def partial_size(asset: dict, out_dir: Optional[str] = None) -> int:
 
 
 def file_matches(path: str, asset: dict) -> bool:
-    """True if ``path`` is the whole asset: right size, and right SHA-256
-    when the feed gives one."""
+    """True if ``path`` is the whole asset: the right size and the SHA-256
+    the release gives. Never without that SHA-256."""
+    want = expected_sha256(asset)
+    if not want:
+        return False
     try:
         size = os.path.getsize(path)
     except OSError:
@@ -234,17 +248,14 @@ def file_matches(path: str, asset: dict) -> bool:
     expected = int(asset.get("size") or 0)
     if expected > 0 and size != expected:
         return False
-    want = expected_sha256(asset)
-    if want:
-        sha = hashlib.sha256()
-        try:
-            with open(path, "rb") as fh:
-                for block in iter(lambda: fh.read(1024 * 1024), b""):
-                    sha.update(block)
-        except OSError:
-            return False
-        return sha.hexdigest() == want
-    return size > 0
+    sha = hashlib.sha256()
+    try:
+        with open(path, "rb") as fh:
+            for block in iter(lambda: fh.read(1024 * 1024), b""):
+                sha.update(block)
+    except OSError:
+        return False
+    return sha.hexdigest() == want
 
 
 def _total_from_content_range(value: str) -> int:
@@ -272,6 +283,10 @@ def fetch(asset: dict, *, out_dir: Optional[str] = None, on_progress=None,
         return None, REASON_NETWORK
     if not is_release_asset_url(url):
         print("[update] not downloaded: not a release file of this project")
+        return None, REASON_VERIFY
+    if not expected_sha256(asset):
+        print(f"[update] not downloaded: the release gives no checksum for "
+              f"{os.path.basename(str(asset.get('name') or '')) or url}")
         return None, REASON_VERIFY
     try:
         final, partial = asset_paths(asset, out_dir)
