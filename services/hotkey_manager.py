@@ -140,6 +140,15 @@ class HotkeyManager(QObject):
         # lines if one is. Otherwise (no router, or it is stopped) it fires
         # here as before: no line is believed open without the router.
         self._router_running = router_running
+        # A widget of ours that takes the keys (utils/text_focus): a typeable
+        # chord typed there is a letter in it, never a hotkey (a letter typed
+        # into a password field must not fire one). Chords with Ctrl, Alt or
+        # Win, or with a key that does not type, fire as before.
+        try:
+            from utils import text_focus
+            self._text_focus = text_focus.watch()
+        except Exception:  # noqa: BLE001
+            self._text_focus = None
         self.window_manager = window_manager
         self.key_event_queue = key_event_queue
         self.suppress_predicate = suppress_predicate
@@ -256,6 +265,17 @@ class HotkeyManager(QObject):
             return False
         try:
             return bool(running())
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _typed_into_ours(self, mods, keys) -> bool:
+        """True when this chord is typing into a widget of ours that takes
+        the keys: a typeable chord (chord_types) while the text focus gate
+        is on. Read at the key-down, so a chord queued while the gate is on
+        never fires, whenever the router takes it."""
+        tf = self._text_focus
+        try:
+            return bool(tf is not None and tf.active and chord_types(mods, keys))
         except Exception:  # noqa: BLE001
             return False
 
@@ -858,6 +878,11 @@ class HotkeyManager(QObject):
                                 or normalized in self._suppressed_down
                                 or hook_key in self._suppressed_down)
                     chord_keys = held if two_key_match else frozenset({hook_key})
+                    # Typed into a text field of ours: a letter there, no hotkey.
+                    typed_here = self._typed_into_ours(mods, chord_keys)
+                    if typed_here and _ITRACE:
+                        _itrace("hk_press", f"HOTKEY {action_id} ({hook_key}) NOT FIRED: "
+                                            "typed into a text field of ours")
                     if fire and self._hotkey_to_router(mods, chord_keys):
                         # A typeable chord: whether it is a hotkey or a letter
                         # in a chat line is the router's call, made in key
@@ -865,7 +890,7 @@ class HotkeyManager(QObject):
                         first = hook_key not in self._router_hotkey_down
                         self._router_hotkey_down.add(hook_key)
                         emit = None
-                        if first or action_id in self._hotkey_repeat_ok:
+                        if (first or action_id in self._hotkey_repeat_ok) and not typed_here:
                             emit = functools.partial(self.hotkey_triggered.emit, action_id)
                         try:
                             self.key_event_queue.put(
@@ -876,7 +901,7 @@ class HotkeyManager(QObject):
                         return None
                     first = hook_key not in self._hotkey_down
                     self._hotkey_down.add(hook_key)
-                    if fire and (
+                    if fire and not typed_here and (
                             first or action_id in self._hotkey_repeat_ok):
                         # Cross-thread emission auto-queues to the GUI-thread
                         # receiver (this runs on the pynput listener thread).

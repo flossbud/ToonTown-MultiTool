@@ -216,6 +216,10 @@ class BindBoard(tk.ToonWidget):
     key_clicked = Signal(str)                   # action
     key_captured = Signal(str, str)             # action, key name
     listening_ended = Signal()
+    # A key pressed while one of its caps has the focus is ours (a key to
+    # bind), never a toon's: the key router's text focus gate reads this
+    # (utils/text_focus.takes_text).
+    takes_keys = True
 
     def __init__(self, view: model.SetView, game: str, parent=None,
                  is_dark: bool | None = None):
