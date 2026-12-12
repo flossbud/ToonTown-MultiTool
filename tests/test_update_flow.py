@@ -75,7 +75,7 @@ def _flow(qapp, downloads, method=InstallMethod.WINDOWS_INSTALLER, toons=None, *
     native = []
     windows = []
 
-    def start_window(path, *, app_pid, from_version):
+    def start_window(path, *, app_pid, from_version, sha256=""):
         windows.append((path, app_pid, from_version))
         return kwargs.get("window_starts", True)
 
@@ -402,7 +402,7 @@ def _pending(settings, downloads, record=None, data=DATA, tag=TAG):
 
 
 def _start(calls, result=True):
-    def start(p, *, app_pid, from_version):
+    def start(p, *, app_pid, from_version, sha256=""):
         calls.append((p, app_pid, from_version))
         return result
     return start

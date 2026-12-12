@@ -218,7 +218,8 @@ def install_pending_at_startup(settings_manager, *, local_tag: str,
         return False
     try:
         return bool(start_update_window(
-            path, app_pid=app_pid or os.getpid(), from_version=local_tag))
+            path, app_pid=app_pid or os.getpid(), from_version=local_tag,
+            sha256=update_download.expected_sha256(asset)))
     except Exception as error:  # noqa: BLE001
         print(f"[update] could not start the update window: {error}")
         return False
@@ -615,7 +616,8 @@ class UpdateFlow(QObject):
         if self._start_update_window is not None:
             try:
                 started = bool(self._start_update_window(
-                    self.installer_path, app_pid=os.getpid(), from_version=self.local_tag))
+                    self.installer_path, app_pid=os.getpid(), from_version=self.local_tag,
+                    sha256=update_download.expected_sha256(self.asset)))
             except Exception as error:  # noqa: BLE001
                 print(f"[update] could not start the update window: {error}")
         if not started:

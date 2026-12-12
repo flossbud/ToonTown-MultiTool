@@ -56,7 +56,7 @@ def _flow(qapp, **kwargs):
     downloader = Downloader()
     windows = []
 
-    def start_window(path, *, app_pid, from_version):
+    def start_window(path, *, app_pid, from_version, sha256=""):
         windows.append(path)
         return True
 
