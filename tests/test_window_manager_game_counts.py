@@ -32,6 +32,12 @@ def test_assign_windows_populates_games_linux(monkeypatch):
         GameRegistry.instance(), "classify_window_for_filtering",
         lambda wid: (None, False),
     )
+    # The program cannot be read: a Clash window found by its title is taken
+    # only with a Wine program's class (the class Wine gives the game).
+    monkeypatch.setattr(
+        GameRegistry, "_x11_class_tokens",
+        staticmethod(lambda wid: ("corporateclash.exe", "corporateclash.exe")),
+    )
 
     wm = WindowManager(settings_manager=None)
     wm._detection_enabled = True

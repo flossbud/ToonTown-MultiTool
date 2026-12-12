@@ -264,6 +264,34 @@ class GameRegistry:
         return _KNOWN_PROCESSES.get(basename)
 
     @staticmethod
+    def _x11_class_tokens(wid: str) -> tuple[str, ...]:
+        """The window's WM_CLASS (instance, class), lowercased; () when it
+        cannot be read."""
+        try:
+            from utils import x11_discovery
+
+            d = x11_discovery._open_display()
+            if d is None:
+                return ()
+            win = d.create_resource_object("window", int(wid))
+            wm_class = win.get_wm_class()
+        except Exception:
+            return ()
+        return tuple(str(t).lower() for t in (wm_class or ()) if t)
+
+    @staticmethod
+    def x11_class_is_cc_program(wid: str) -> bool:
+        """A Corporate Clash window found by its title, whose program could
+        not be read (the Flatpak build cannot read the host's /proc), is
+        taken only when its X11 class is a Wine or Proton program's: Wine
+        names the class after the program ("corporateclash.exe", read on
+        Wine 10), Proton after the Steam id ("steam_app_<id>"). A browser on
+        the game's site or a file manager in a folder of that name is not a
+        game (security audit area 3, finding 4)."""
+        return any("corporateclash" in t or t.startswith("steam_app_")
+                   for t in GameRegistry._x11_class_tokens(wid))
+
+    @staticmethod
     def _tag_from_x11_class(wid: str) -> str | None:
         """Identify a game by the window's X11 WM_CLASS.
 
