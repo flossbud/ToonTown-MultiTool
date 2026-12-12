@@ -400,7 +400,8 @@ def test_a_waiting_build_installs_before_the_window_opens(downloads):
     path = _pending(settings, downloads)
     assert update_flow.install_pending_at_startup(
         settings, local_tag="v0.8.0-alpha.1", start_update_window=_start(calls), app_pid=77,
-        fetch_release=lambda tag: asked.append(tag) or _release()) is True
+        fetch_release=lambda tag: asked.append(tag) or _release(),
+        running_elevated=lambda: False) is True
     assert asked == [TAG]
     assert calls == [(str(path), 77, "v0.8.0-alpha.1")]
     assert not settings.get(UPDATE_PENDING_INSTALL)       # one attempt per build
@@ -474,6 +475,44 @@ def test_a_missing_waiting_build_is_forgotten(downloads):
         start_update_window=lambda *a, **k: pytest.fail("must not start"),
         fetch_release=lambda tag: _release()) is False
     assert not settings.get(UPDATE_PENDING_INSTALL)
+
+
+@pytest.mark.parametrize("unreadable", [False, True])
+def test_as_administrator_the_waiting_update_waits_for_a_normal_start(downloads, capsys,
+                                                                     unreadable):
+    """A copy restarted as administrator for a game does not install; the
+    record stays for the next normal start (security audit, E3 check, 4)."""
+    from utils import game_start
+    settings = Settings()
+    _pending(settings, downloads)
+    elevated = (lambda: game_start.running_elevated(_api=_Unreadable())) if unreadable \
+        else (lambda: True)
+    assert update_flow.install_pending_at_startup(
+        settings, local_tag="v0.8.0-alpha.1",
+        start_update_window=lambda *a, **k: pytest.fail("must not start"),
+        fetch_release=lambda tag: pytest.fail("must not ask"),
+        running_elevated=elevated) is False
+    assert json.loads(settings.get(UPDATE_PENDING_INSTALL)) == {"tag": TAG}
+    assert capsys.readouterr().out.strip() == (
+        "[update] MultiTool runs as administrator: the waiting update installs at the "
+        "next normal start")
+
+
+class _Unreadable:
+    def own_facts(self):
+        raise OSError("no token")
+
+
+def test_the_start_asks_whether_it_runs_as_administrator(downloads, monkeypatch):
+    from utils import game_start
+    monkeypatch.setattr(game_start, "running_elevated", lambda _api=None: True)
+    settings = Settings()
+    _pending(settings, downloads)
+    assert update_flow.install_pending_at_startup(
+        settings, local_tag="v0.8.0-alpha.1",
+        start_update_window=lambda *a, **k: pytest.fail("must not start"),
+        fetch_release=lambda tag: pytest.fail("must not ask")) is False
+    assert settings.get(UPDATE_PENDING_INSTALL)
 
 
 def test_an_update_window_that_fails_to_start_does_not_block_startup(downloads):
