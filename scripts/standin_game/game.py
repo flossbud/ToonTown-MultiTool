@@ -7,7 +7,7 @@ too: the app takes a window there for the game by its WM_CLASS alone).
     python scripts/standin_game/game.py [--id N] [--size 640x480]
         [--origin X,Y] [--seconds S] [--log DIR] [--as-engine] [--stdin]
         [--api NAME | --api-from FILE] [--laff CUR/MAX] [--beans N]
-        [--api-mode ok|approve|jam]
+        [--api-mode ok|approve|jam] [--api-v6]
 
 What reads the keys is stock Panda3D, with no input layer of ours in
 between: direct.controls.ControlManager watches the keys on inputState
@@ -75,7 +75,8 @@ clock for every process on the machine), and "f", the engine's frame number.
              WM_WINDOWPOSCHANGED: the window rectangle asked for or taken
              (outer, desktop pixels) and the SWP_ flags
   api        --api: the local API is listening ("port", or null when every
-             port of the game's range was taken), with what it serves
+             port of the game's range was taken), with what it serves;
+             "v6": also on ::1 (--api-v6), or the error that stopped it
   api-get    a request to it: "path", "code" (200, 503 while no toon is
              in, 404; null when it was never answered), "auth" (a short
              hash of the Authorization header: one app run sends one
@@ -137,6 +138,10 @@ held ones and every one after at once. --api-mode jam (or JAM on stdin)
 holds every request and never answers it, as the game's port does once
 it has locked (UNJAM ends it); the connection stays open until the client
 gives up.
+--api-v6 listens on ::1 as well, on the same port, as the game does (it
+listens on 127.0.0.1 and ::1). Without it the app's first connect, to
+::1, is refused, and on Windows a refused loopback connect takes about
+2 s, so each answer comes 2 s later than the game's would.
 
 ASSUMED THE SAME AS THE GAME (each line is something to check against the
 real game when that becomes possible):
@@ -507,7 +512,8 @@ class LocalApi:
 
     HOLD_S = 300.0                     # a held request is let go after this
 
-    def __init__(self, name: str, laff: tuple, beans: int, log, mode: str = "ok") -> None:
+    def __init__(self, name: str, laff: tuple, beans: int, log, mode: str = "ok",
+                 v6: bool = False) -> None:
         import hashlib
         import socket
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -564,6 +570,9 @@ class LocalApi:
                     self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
                 super().server_bind()
 
+        class Server6(Server):
+            address_family = socket.AF_INET6
+
         for port in API_PORTS:
             try:
                 self.server = Server(("127.0.0.1", port), Handler)
@@ -573,7 +582,16 @@ class LocalApi:
             self.server.daemon_threads = True
             threading.Thread(target=self.server.serve_forever, daemon=True).start()
             break
-        self.log("api", port=self.port, mode=mode, **self.served())
+        listens_v6 = False
+        if v6 and self.port is not None:
+            try:
+                self.server6 = Server6(("::1", self.port), Handler)
+                self.server6.daemon_threads = True
+                threading.Thread(target=self.server6.serve_forever, daemon=True).start()
+                listens_v6 = True
+            except OSError as e:
+                listens_v6 = f"{type(e).__name__}: {e}"
+        self.log("api", port=self.port, mode=mode, v6=listens_v6, **self.served())
 
     def served(self) -> dict:
         return {"name": self.name, "dna": API_DNA, "laff": list(self.laff), "beans": self.beans}
@@ -679,9 +697,9 @@ class Standin:
                     name = json.load(f).get(os.environ.get("TTR_PLAYCOOKIE", ""))
             except (OSError, ValueError) as e:
                 self.log("api-from", error=f"{type(e).__name__}: {e}")
-            self.api = LocalApi(name, a.laff, a.beans, self.log, a.api_mode)
+            self.api = LocalApi(name, a.laff, a.beans, self.log, a.api_mode, a.api_v6)
         elif a.api:
-            self.api = LocalApi(a.api, a.laff, a.beans, self.log, a.api_mode)
+            self.api = LocalApi(a.api, a.laff, a.beans, self.log, a.api_mode, a.api_v6)
         self.log("opening")
         self.base = base = ShowBase()
         self.log("opened")
@@ -1350,6 +1368,8 @@ def main(argv=None) -> int:
     ap.add_argument("--beans", type=int, default=40, help="jar beans for --api")
     ap.add_argument("--api-mode", choices=("ok", "approve", "jam"), default="ok",
                     help="answer at once, after APPROVE, or never (see above)")
+    ap.add_argument("--api-v6", action="store_true",
+                    help="the local API listens on ::1 too, as the game's does")
     ap.add_argument("--no-raw", action="store_true",
                     help="no raw message hook (Windows) or X event watcher (X11)")
     args = ap.parse_args(argv)

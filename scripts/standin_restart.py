@@ -124,6 +124,7 @@ class RestartCases:
     def __init__(self, c, x, xw, watch, start_game, logs, work, env, platform="x11") -> None:
         self.c, self.x, self.xw, self.watch = c, x, xw, watch
         self.start_game = start_game            # (n, extra, origin) -> Standin
+        self.api_v6 = False                     # --q-api-v6
         self.logs, self.work, self.env, self.platform = logs, work, env, platform
         self.games: list = []
         self.n = 0
@@ -143,6 +144,8 @@ class RestartCases:
     def open_game(self, name=None, spot=None):
         self.n += 1
         extra = ["--api", name] if name else []
+        if name and self.api_v6:
+            extra.append("--api-v6")     # on ::1 too, as the game's API listens
         sd = self.start_game(self.n, extra, spot or SPOTS[(self.n - 1) % len(SPOTS)])
         sd.api_name = name
         self.games.append(sd)

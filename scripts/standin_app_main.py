@@ -39,7 +39,11 @@ Commands, one per line on stdin; answers on stdout:
                          again (the editor moves it to the username after
                          it opens; the window gives it back elsewhere)
 Lines of its own: APPMAIN TRIPWIRE {...} first, APPMAIN UP pid=<pid> once the
-main window exists, APPMAIN EXIT code=<code> when main.py returns.
+main window exists, APPMAIN EXIT code=<code> when main.py returns. And
+APPTRACE <t> <what> lines, on the stand-ins' clock (standin_common.now), for
+the way to a toon's name: the window list as it changes, detection enabled,
+each fetch scheduled and started, each connect to an API port (by host,
+with its outcome) and each answer applied.
 
 A test fixture: nothing here is part of the app.
 """
@@ -225,6 +229,7 @@ def install_bridge(app) -> None:
                 self.window = find_window()
                 if self.window is not None:
                     self.timer.stop()
+                    trace("up")
                     out(f"APPMAIN UP pid={os.getpid()}")
 
     BRIDGE = Bridge()
@@ -269,6 +274,73 @@ def wrap_arranger() -> None:
     ac.create_arranger = create_arranger
 
 
+def trace(what: str) -> None:
+    out(f"APPTRACE {now():.1f} {what}")
+
+
+def wrap_name_trace() -> None:
+    import http.client
+    import services.toon_session as ts
+    import services.window_manager as wm_mod
+    import utils.ttr_api as api
+
+    real_assign = wm_mod.WindowManager.assign_windows
+    real_enable = wm_mod.WindowManager.enable_detection
+
+    def assign_windows(self, *a, **k):
+        before = list(self.ttr_window_ids)
+        r = real_assign(self, *a, **k)
+        if list(self.ttr_window_ids) != before:
+            trace(f"wm-list {list(self.ttr_window_ids)}")
+        return r
+
+    def enable_detection(self, *a, **k):
+        trace("wm-detection-enabled")
+        return real_enable(self, *a, **k)
+
+    wm_mod.WindowManager.assign_windows = assign_windows
+    wm_mod.WindowManager.enable_detection = enable_detection
+
+    real_schedule = ts.ToonSession._schedule_fetch
+    real_fetch = ts.ToonSession._fetch_toon_data
+    real_apply = ts.ToonSession._apply_ttr_data
+
+    def _schedule_fetch(self, delay_ms=None):
+        f = sys._getframe(1)
+        trace(f"fetch-scheduled delay={self.FETCH_DELAY_MS if delay_ms is None else delay_ms}"
+              f" active={self._fetch_timer.isActive()} by {f.f_code.co_name}"
+              f" < {f.f_back.f_code.co_name if f.f_back else '?'}")
+        return real_schedule(self, delay_ms)
+
+    def _fetch_toon_data(self):
+        trace(f"fetch-start wids={list(self._order)}")
+        return real_fetch(self)
+
+    def _apply_ttr_data(self, payload):
+        trace(f"names-applied {payload[2][0] if payload and len(payload) > 2 else None}")
+        return real_apply(self, payload)
+
+    ts.ToonSession._schedule_fetch = _schedule_fetch
+    ts.ToonSession._fetch_toon_data = _fetch_toon_data
+    ts.ToonSession._apply_ttr_data = _apply_ttr_data
+
+    class TracedConnection(http.client.HTTPConnection):
+        def connect(self):
+            t0 = now()
+            try:
+                super().connect()
+            except OSError as e:
+                trace(f"api-connect {self.host} {self.port} refused-or-failed "
+                      f"{now() - t0:.0f}ms {type(e).__name__}")
+                raise
+            trace(f"api-connect {self.host} {self.port} ok {now() - t0:.0f}ms")
+
+    # ttr_api's own name only: http.client itself is untouched for everyone else.
+    import types
+    api.http = types.SimpleNamespace(client=types.SimpleNamespace(
+        HTTPConnection=TracedConnection))
+
+
 def main() -> int:
     TRIPWIRE.install()
     out("APPMAIN TRIPWIRE " + json.dumps(TRIPWIRE.status()))
@@ -280,6 +352,7 @@ def main() -> int:
     os.environ["TTMT_NO_ELEVATE"] = "1"
     wrap_qapplication()
     wrap_arranger()
+    wrap_name_trace()
     sys.argv = [os.path.join(ROOT, "main.py")]
     code = 0
     try:
