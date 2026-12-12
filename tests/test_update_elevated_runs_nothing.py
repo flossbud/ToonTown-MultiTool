@@ -10,6 +10,7 @@ import ast
 import inspect
 import json
 import os
+import sys
 import textwrap
 
 import pytest
@@ -327,3 +328,17 @@ def test_what_writes_deletes_starts_or_fetches_is_behind_a_door(module):
         hits = subprocess.run(["git", "grep", "-l", "-E", pattern, "--", "*.py", ":!tests"],
                               capture_output=True, text=True).stdout.split()
         assert [h for h in hits if h != path] == [], (name, hits)
+
+
+@pytest.mark.parametrize("how", ["raises", "cannot-import"])
+def test_a_level_read_that_fails_in_any_way_counts_as_elevated(monkeypatch, how):
+    """update_level.elevated() has its own guard (S11.5): never an exception,
+    True on any failure."""
+    from utils import update_level
+    if how == "raises":
+        def boom():
+            raise OSError("token")
+        monkeypatch.setattr("utils.game_start.running_elevated", boom)
+    else:
+        monkeypatch.setitem(sys.modules, "utils.game_start", None)
+    assert update_level.elevated() is True

@@ -65,6 +65,9 @@ FOLDER_LINE = ("[update] the download folder {path} is not used ({why}): nothing
                "listed, written or deleted there")
 _FILE_ATTRIBUTE_REPARSE_POINT = 0x400
 _ADMINISTRATORS = "S-1-5-32-544"
+ADMIN_OWNED = "the Administrators group owns it"
+SET_ASIDE_LINE = ("[update] the download folder {path} was made by a copy running as "
+                  "administrator: set aside as {aside}, nothing in it used; a new one is made")
 _said_unusable = False
 
 
@@ -81,17 +84,58 @@ def folder_problem(path: str) -> str:
     if not stat.S_ISDIR(st.st_mode):
         return "it is not a folder"
     if sys.platform == "win32":
-        # The temp folder is this user's own; a folder in it owned by the
-        # Administrators group was made by an elevated copy of this user
-        # (dev elevated at every start for a while): only an elevated
-        # process can give it that owner, so it is accepted too.
+        # This user only. A folder owned by the Administrators group was
+        # made by an elevated copy (dev elevated at every start for a
+        # while), but its owner says who made it, not who can write in it:
+        # download_dir sets it aside.
         owner, me = _owner_sid(path), _own_sid()
         if owner is None or me is None:
             return "its owner cannot be read"
-        if owner not in (me, _ADMINISTRATORS):
+        if owner == _ADMINISTRATORS:
+            return ADMIN_OWNED
+        if owner != me:
             return "another user owns it"
     elif st.st_uid != os.getuid():
         return "another user owns it"
+    return ""
+
+
+def _set_aside(path: str) -> str:
+    """Rename ``path`` to the first free ``<path>.old-<n>``; nothing in it
+    is read, listed or deleted. "" when it cannot be renamed, and never
+    from a copy running as administrator."""
+    if update_level.refused("setting the download folder aside"):
+        return ""
+    for n in range(1, 100):
+        aside = f"{path}.old-{n}"
+        if os.path.lexists(aside):
+            continue
+        try:
+            os.rename(path, aside)
+        except OSError:
+            return ""
+        return aside
+    return ""
+
+
+def _make_private(path: str) -> str:
+    """POSIX: mode 0700 on the very folder just checked (opened without
+    following a link, owner read again on the open handle). Why not, or ""."""
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as e:
+        return f"it cannot be opened: {e.strerror}"
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+            return "another user owns it"
+        if stat.S_IMODE(st.st_mode) != 0o700:
+            os.fchmod(fd, 0o700)
+    except OSError as e:
+        return f"it cannot be made private: {e.strerror}"
+    finally:
+        os.close(fd)
     return ""
 
 
@@ -120,10 +164,12 @@ def _own_sid():
 def download_dir() -> str:
     """Where update downloads live: one folder under the temp directory, so a
     partial file survives a restart of the app. Made private to this user
-    when it is made; used only while it is a plain folder this user owns
+    when it is made, and again at each use on Linux and macOS (a folder made
+    under umask 0); used only while it is a plain folder this user owns
     (folder_problem): a link or junction put there would send every write
-    and every delete of an update somewhere else. Raises FolderUnusable,
-    after one log line, when it may not be used."""
+    and every delete of an update somewhere else. On Windows a folder owned
+    by the Administrators group is set aside once and a new one made.
+    Raises FolderUnusable, after one log line, when it may not be used."""
     global _said_unusable
     path = os.path.join(tempfile.gettempdir(), "ttmt-update")
     try:
@@ -133,6 +179,17 @@ def download_dir() -> str:
     except OSError as e:
         raise FolderUnusable(f"{path}: {e.strerror}") from e
     why = folder_problem(path)
+    if why == ADMIN_OWNED:
+        aside = _set_aside(path)
+        if aside:
+            print(SET_ASIDE_LINE.format(path=path, aside=aside))
+            try:
+                os.mkdir(path, 0o700)
+            except OSError as e:
+                raise FolderUnusable(f"{path}: {e.strerror}") from e
+            why = folder_problem(path)
+    if not why and sys.platform != "win32":
+        why = _make_private(path)
     if why:
         if not _said_unusable:
             _said_unusable = True

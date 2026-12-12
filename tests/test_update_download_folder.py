@@ -136,18 +136,78 @@ def test_a_windows_junction_is_not_used(temp, monkeypatch):
     assert update_download.folder_problem(str(temp.folder)) == "it is a link or a junction"
 
 
-@pytest.mark.parametrize("owner, ok", [("S-1-5-21-1-2-3-1001", True),
-                                       ("S-1-5-32-544", True),
-                                       ("S-1-5-21-1-2-3-1002", False),
-                                       (None, False)],
+ME, ADMINS = "S-1-5-21-1-2-3-1001", "S-1-5-32-544"
+
+
+@pytest.mark.parametrize("owner, problem", [(ME, ""),
+                                            (ADMINS, "the Administrators group owns it"),
+                                            ("S-1-5-21-1-2-3-1002", "another user owns it"),
+                                            (None, "its owner cannot be read")],
                          ids=["the-user", "administrators", "another-user", "unreadable"])
-def test_on_windows_the_folder_is_the_users_or_made_by_an_elevated_copy(
-        temp, monkeypatch, owner, ok):
+def test_on_windows_the_folder_is_this_users_only(temp, monkeypatch, owner, problem):
+    """Owned by the Administrators group says who made it, not who can write
+    in it (S11.5)."""
     temp.folder.mkdir()
     monkeypatch.setattr(update_download.sys, "platform", "win32")
     monkeypatch.setattr(update_download, "_owner_sid", lambda p: owner)
-    monkeypatch.setattr(update_download, "_own_sid", lambda: "S-1-5-21-1-2-3-1001")
-    assert (update_download.folder_problem(str(temp.folder)) == "") is ok
+    monkeypatch.setattr(update_download, "_own_sid", lambda: ME)
+    assert update_download.folder_problem(str(temp.folder)) == problem
+
+
+def _admin_made(temp, monkeypatch):
+    """Windows, and the folder there now was made by an elevated copy (it
+    holds that copy's Setup.exe); a folder made now is this user's."""
+    temp.folder.mkdir()
+    (temp.folder / "Setup.exe").write_bytes(b"old")
+    monkeypatch.setattr(update_download.sys, "platform", "win32")
+    monkeypatch.setattr(update_download, "_own_sid", lambda: ME)
+    monkeypatch.setattr(update_download, "_owner_sid", lambda p: (
+        ADMINS if os.path.exists(os.path.join(p, "Setup.exe")) else ME))
+
+
+def test_a_folder_an_elevated_copy_made_is_set_aside_and_a_new_one_made(
+        temp, monkeypatch, capsys):
+    _admin_made(temp, monkeypatch)
+    (temp.temp / "ttmt-update.old-1").mkdir()
+    path = update_download.download_dir()
+    assert path == str(temp.folder) and os.listdir(path) == []
+    aside = temp.temp / "ttmt-update.old-2"
+    assert os.listdir(aside) == ["Setup.exe"] and (aside / "Setup.exe").read_bytes() == b"old"
+    out = capsys.readouterr().out
+    assert (f"[update] the download folder {temp.folder} was made by a copy running as "
+            f"administrator: set aside as {aside}, nothing in it used; a new one is made") in out
+
+
+def test_a_folder_that_cannot_be_set_aside_is_not_used(temp, monkeypatch, capsys):
+    _admin_made(temp, monkeypatch)
+
+    def refuse(*a, **k):
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr(update_download.os, "rename", refuse)
+    with pytest.raises(update_download.FolderUnusable):
+        update_download.download_dir()
+    assert os.listdir(temp.folder) == ["Setup.exe"]
+    assert (f"[update] the download folder {temp.folder} is not used (the Administrators "
+            f"group owns it)") in capsys.readouterr().out
+
+
+def test_a_copy_running_as_administrator_sets_nothing_aside(temp, monkeypatch):
+    _admin_made(temp, monkeypatch)
+    monkeypatch.setattr("utils.game_start.running_elevated", lambda *a, **k: True)
+    with pytest.raises(update_download.FolderUnusable):
+        update_download.download_dir()
+    assert os.listdir(temp.folder) == ["Setup.exe"]
+    assert not (temp.temp / "ttmt-update.old-1").exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes")
+def test_an_old_folder_open_to_others_is_made_private(temp):
+    """A folder made under umask 0 (S11.5): 0700 on the folder just checked."""
+    temp.folder.mkdir()
+    os.chmod(temp.folder, 0o777)
+    assert update_download.download_dir() == str(temp.folder)
+    assert stat.S_IMODE(os.stat(temp.folder).st_mode) == 0o700
 
 
 def test_a_plain_folder_is_made_private_and_used(temp):
