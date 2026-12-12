@@ -60,7 +60,8 @@ def arrange_strips_state(arranger, strips) -> dict:
             wins[wid] = {"floating": info.floating, "home": info.home,
                          "target": info.target, "expected": info.expected,
                          "pending": info.pending is not None, "refused": info.refused,
-                         "fs": info.fullscreen_skipped, "hidden": info.hidden}
+                         "fs": info.fullscreen_skipped, "hidden": info.hidden,
+                         "out": getattr(info, "out_for", None)}
         out["arrange"] = {"enabled": core.enabled, "passes": core.passes,
                           "order": list(core.order), "wins": wins, "main": core.main,
                           "screens": [[s.id, list(s.area), s.primary]
@@ -912,7 +913,8 @@ class WindowCases:
         if left:
             flags.append(f"b: a closed window left behind {left}")
         if n.get("arrange"):
-            fl = {w for w, i in n["arrange"]["wins"].items() if i["floating"]}
+            fl = {w for w, i in n["arrange"]["wins"].items()
+                  if i["floating"] or i.get("out")}
             ours = {str(w) for w in self.floating}
             if arranged and fl != ours:
                 info.append(f"arranger floats {sorted(fl)}, the player took out {sorted(ours)}")
@@ -1060,6 +1062,32 @@ class WindowCases:
             return self.wait_float(sd, limit)
         return False
 
+    def wait_left(self, sd, limit=5.0):
+        """Until the arranger takes the window out of the layout, floating
+        (the player's hand) or out for its state (fullscreen, maximized):
+        'floating', 'out: maximized', ... or None. Out of the layout in the
+        judge's eyes too."""
+        end = time.monotonic() + limit
+        while time.monotonic() < end:
+            w = self.st()["n"].get("arrange", {}).get("wins", {}).get(str(sd.hwnd), {})
+            if w.get("floating") or w.get("out"):
+                self.floating.add(sd.hwnd)
+                return "floating" if w.get("floating") else f"out: {w['out']}"
+            time.sleep(0.2)
+        return None
+
+    def wait_back(self, sd, limit=4.0) -> bool:
+        """Until the arranger has the window in the layout again by itself
+        (no Arrange now): neither floating nor out, and a pass placed it."""
+        end = time.monotonic() + limit
+        while time.monotonic() < end:
+            w = self.st()["n"].get("arrange", {}).get("wins", {}).get(str(sd.hwnd), {})
+            if not w.get("floating") and not w.get("out") and w.get("target"):
+                self.floating.discard(sd.hwnd)
+                return True
+            time.sleep(0.2)
+        return False
+
     def wait_float(self, sd, limit=5.0) -> bool:
         """Until the arranger floats the window; then it is out of the
         layout in the judge's eyes too."""
@@ -1167,6 +1195,19 @@ class WindowCases:
     def set_arrange(self, on: bool) -> None:
         self.app.ask(f"SETTING arrange_windows {json.dumps(bool(on))}", "DONE SETTING")
         self.arranging = on
+
+    def arrange_on_rebased(self) -> None:
+        """Arrange switched on. The list keeps the order it has now (cell
+        order while off; window_manager.set_launch_order): that is the
+        first-seen order from here."""
+        self.set_arrange(True)
+        time.sleep(2.5)
+        order = [str(w) for w in self.st()["windows"]]
+        mine = {str(sd.hwnd): sd for sd in self.live}
+        if sorted(order) == sorted(mine):
+            self.live = [mine[w] for w in order]
+            for sd in self.live:
+                sd.t_up = 0.0
 
     def reset(self, k: int, names=()) -> None:
         """Back to k fresh windows, each added and settled in turn."""
@@ -1407,18 +1448,9 @@ class WindowCases:
         self.step("6", "Arrange now after the resize", self.arrange_now, listed=False,
                   a_pass=True)
         c3 = self.live[2]
-        got = []
-        self.step("6", "toon 3 maximized",
-                  lambda: (self.xw.set_state(c3.hwnd, True, "_NET_WM_STATE_MAXIMIZED_VERT",
-                                             "_NET_WM_STATE_MAXIMIZED_HORZ"),
-                           got.append(self.wait_float(c3))),
-                  listed=False, a_pass=False, place=False, just=[c3])
-        self.c.ok("N6 the arranger floats a window the player maximized", bool(got and got[0]))
-        self.step("6", "toon 3 unmaximized, then Arrange now",
-                  lambda: (self.xw.set_state(c3.hwnd, False, "_NET_WM_STATE_MAXIMIZED_VERT",
-                                             "_NET_WM_STATE_MAXIMIZED_HORZ"),
-                           time.sleep(0.5), self.arrange_now()),
-                  listed=False, a_pass=True)
+        self.state_out_and_back(c3, "toon 3", "maximized",
+                                ("_NET_WM_STATE_MAXIMIZED_VERT", "_NET_WM_STATE_MAXIMIZED_HORZ"),
+                                minimize_between=True)
         d = self.live[3]
         self.strip_picture("6", d, "before")
         self.step("6", "toon 4 minimized", lambda: self.xw.minimize(d.hwnd), listed=False,
@@ -1437,19 +1469,69 @@ class WindowCases:
                       a_pass=True)
             return
         e = self.live[0]
+        self.state_out_and_back(e, "toon 1", "fullscreen", ("_NET_WM_STATE_FULLSCREEN",))
+        # The other case: fullscreen when a pass ran (here the pass of
+        # Arrange switched on), never placed before it left fullscreen.
+        f = self.live[1]
+        self.set_arrange(False)
+        self.xw.set_state(f.hwnd, True, "_NET_WM_STATE_FULLSCREEN")
+        time.sleep(0.8)
         got = []
-        self.step("6", "toon 1 fullscreen",
-                  lambda: (self.xw.set_state(e.hwnd, True, "_NET_WM_STATE_FULLSCREEN"),
-                           got.append(self.wait_float(e))),
-                  listed=False, a_pass=False, place=False, just=[e])
-        self.c.info("N6 toon 1 fullscreen", f"floated {bool(got and got[0])}; states "
-                    f"{self.xw.states(e.hwnd)}, at {self.xw.outer(e.hwnd)}; arranger "
-                    f"{self.st()['n']['arrange']['wins'].get(str(e.hwnd))}")
-        self.step("6", "toon 1 leaves fullscreen (stays out of the layout)",
-                  lambda: (self.xw.set_state(e.hwnd, False, "_NET_WM_STATE_FULLSCREEN"),
-                           time.sleep(1.6)),
-                  listed=False, a_pass=False, place=False, just=[e])
+        self.step("6", "toon 2 fullscreen while Arrange is off, then Arrange on",
+                  lambda: (self.arrange_on_rebased(), got.append(self.wait_left(f))),
+                  listed=False, a_pass=True, place=True, just=[f])
+        self.c.info("N6 toon 2 fullscreen at the pass",
+                    f"taken out: {got[0] if got else None}; states {self.xw.states(f.hwnd)}; "
+                    f"arranger {self.st()['n']['arrange']['wins'].get(str(f.hwnd))}")
+        back = []
+        self.step("6", "toon 2 leaves fullscreen: back by itself (no Arrange now)",
+                  lambda: (self.xw.set_state(f.hwnd, False, "_NET_WM_STATE_FULLSCREEN"),
+                           back.append(self.wait_back(f))),
+                  listed=False, a_pass=True, place=True)
+        self.c.ok("N6 a window fullscreen when a pass ran rejoins by itself when it leaves "
+                  "fullscreen", bool(back and back[0]),
+                  str(self.st()["n"]["arrange"]["wins"].get(str(f.hwnd))))
         self.step("6", "Arrange now at the end", self.arrange_now, listed=False, a_pass=True)
+
+    def state_out_and_back(self, sd, who: str, state: str, atoms: tuple,
+                           minimize_between: bool = False) -> None:
+        """Case N, Q3: a window the player made fullscreen or maximized after
+        it was placed is out of the layout, left in that state, and comes
+        back by itself when it leaves it (before: it floated until Arrange
+        now). With minimize_between, minimized and restored while out
+        (Windows does not say a minimized window is maximized)."""
+        got = []
+        self.step("6", f"{who} {state}",
+                  lambda: (self.xw.set_state(sd.hwnd, True, *atoms),
+                           got.append(self.wait_left(sd))),
+                  listed=False, a_pass=False, place=False, just=[sd])
+        kept = state == "fullscreen" or any("MAXIMIZED" in a for a in self.xw.states(sd.hwnd))
+        self.c.ok(f"N6 the arranger takes a {state} window out of the layout and leaves it "
+                  f"{state}", bool(got and got[0]) and kept,
+                  f"taken out: {got[0] if got else None}; states {self.xw.states(sd.hwnd)}, "
+                  f"at {self.xw.outer(sd.hwnd)}")
+        if minimize_between:
+            self.step("6", f"{who} minimized while {state}", lambda: self.xw.minimize(sd.hwnd),
+                      listed=False, a_pass=False, place=False, route=False, just=[sd])
+            self.step("6", f"{who} restored ({state} again)",
+                      lambda: (self.xw.activate(sd.hwnd), time.sleep(1.0)),
+                      listed=False, a_pass=False, place=False, just=[sd])
+            w = self.st()["n"]["arrange"]["wins"].get(str(sd.hwnd), {})
+            still = any("MAXIMIZED" in a for a in self.xw.states(sd.hwnd))
+            self.c.ok(f"N6 minimized and restored while {state}: still out, still {state}",
+                      bool(w.get("floating") or w.get("out")) and still,
+                      f"states {self.xw.states(sd.hwnd)}; arranger {w}")
+        back = []
+        self.step("6", f"{who} leaves {state}: back by itself (no Arrange now)",
+                  lambda: (self.xw.set_state(sd.hwnd, False, *atoms),
+                           back.append(self.wait_back(sd))),
+                  listed=False, a_pass=True, place=True)
+        self.c.ok(f"N6 a window that left the layout {state} rejoins by itself when it "
+                  f"leaves {state}", bool(back and back[0]),
+                  str(self.st()["n"]["arrange"]["wins"].get(str(sd.hwnd))))
+        if not (back and back[0]):
+            self.step("6", f"Arrange now ({who} did not come back by itself)",
+                      self.arrange_now, listed=False, a_pass=True)
 
     def script7(self) -> None:
         """The game's own hand: a stand-in resizes itself after it is up."""
@@ -1484,19 +1566,8 @@ class WindowCases:
         self.step("8", "Arrange off: add one", lambda: self.add())
         rects = {sd.hwnd: self.xw.outer(sd.hwnd) for sd in self.live}
 
-        def on():
-            self.set_arrange(True)
-            # Switched on, the list keeps the order it has now (cell order
-            # while off; window_manager.set_launch_order): that is the
-            # first-seen order from here.
-            time.sleep(2.5)
-            order = [str(w) for w in self.st()["windows"]]
-            mine = {str(sd.hwnd): sd for sd in self.live}
-            if sorted(order) == sorted(mine):
-                self.live = [mine[w] for w in order]
-                for sd in self.live:
-                    sd.t_up = 0.0
-        row = self.step("8", "Arrange on mid-way (one pass)", on, listed=False, a_pass=True)
+        row = self.step("8", "Arrange on mid-way (one pass)", self.arrange_on_rebased,
+                        listed=False, a_pass=True)
         self.c.info("N8 switched on", f"asks {row['asks']} frame changes "
                     f"{row['frame_changes']}; before {rects}")
         try:
