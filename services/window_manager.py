@@ -70,6 +70,9 @@ class WindowManager(QObject):
         self.slot_cells: list[int] = [0, 1, 2, 3]
         self.window_games: dict[str, str] = {}  # window_id -> "ttr" | "cc"
         self.window_geometry: dict[str, tuple[int, int, int, int]] = {}
+        # The tracked windows that are minimized, read with the geometry
+        # (an iconified X11 window keeps its geometry, so it says nothing).
+        self.window_minimized: set[str] = set()
         self._active_id = None
         # The poll's last report (active_window_changed) and, on Windows,
         # since when the foreground has been NULL (None: it is not).
@@ -125,6 +128,7 @@ class WindowManager(QObject):
             self.ttr_window_ids = []
             self.window_games = {}
             self.window_geometry = {}
+            self.window_minimized = set()
             snapshot = list(self.ttr_window_ids)
         if had_ids:
             self.window_ids_updated.emit(snapshot)
@@ -170,6 +174,7 @@ class WindowManager(QObject):
             self.ttr_window_ids = []
             self.window_games = {}
             self.window_geometry = {}
+            self.window_minimized = set()
             snapshot = list(self.ttr_window_ids)
         self.window_ids_updated.emit(snapshot)
 
@@ -179,11 +184,15 @@ class WindowManager(QObject):
         with self._lock:
             wids = list(self.ttr_window_ids)
         backend = _geometry_backend()
+        minimized_reader = getattr(backend, "is_window_minimized", None)
         fresh = {}
+        minimized = set()
         for wid in wids:
             g = backend.get_window_geometry(wid)
             if g is not None:
                 fresh[wid] = g
+            if minimized_reader is not None and minimized_reader(wid):
+                minimized.add(wid)
         with self._lock:
             # Commit-time guard: detection may have been disabled or the
             # window list changed during the off-lock X queries. Keep only
@@ -191,12 +200,15 @@ class WindowManager(QObject):
             # (otherwise this swap would resurrect stale entries).
             fresh = {w: g for w, g in fresh.items()
                      if w in self.ttr_window_ids}
-            changed = fresh != self.window_geometry
+            minimized = {w for w in minimized if w in self.ttr_window_ids}
+            changed = (fresh != self.window_geometry
+                       or minimized != self.window_minimized)
             self.window_geometry = fresh
+            self.window_minimized = minimized
         if changed:
             # Resizes do not change the window LIST, so click sync needs its
             # own signal to re-check aspect compatibility (live mismatch
-            # pause/recovery; see spec).
+            # pause/recovery; see spec), and to skip a minimized member.
             self.window_geometry_updated.emit()
 
     def get_window_geometry(self, wid: str) -> tuple[int, int, int, int] | None:
@@ -217,6 +229,11 @@ class WindowManager(QObject):
                 if wid in self.ttr_window_ids:
                     self.window_geometry[wid] = g
         return g
+
+    def is_window_minimized(self, wid: str) -> bool:
+        """Cached: the window was minimized at the last geometry refresh."""
+        with self._lock:
+            return wid in self.window_minimized
 
     @property
     def active_window_id(self):

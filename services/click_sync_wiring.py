@@ -76,6 +76,7 @@ def build_click_sync(window_manager, settings_manager, parent) -> ClickSyncWirin
         return lambda: wiring.service.notify_capture_died(holder[0])
 
     delivery_ready = None   # darwin sets this to backend.mouse_delivery_ready
+    fresh_minimized = None  # live minimized read at a press (Windows, X11)
 
     if sys.platform == "win32":
         from utils import win32_discovery as _disc
@@ -115,6 +116,7 @@ def build_click_sync(window_manager, settings_manager, parent) -> ClickSyncWirin
         # PostMessage is connection-less: a dedicated instance is free.
         wiring.backend = Win32Backend()
         fresh_geometry = _disc.get_window_geometry
+        fresh_minimized = _disc.is_window_minimized
     elif sys.platform == "linux":
         from utils import x11_discovery as _x11d
 
@@ -169,6 +171,7 @@ def build_click_sync(window_manager, settings_manager, parent) -> ClickSyncWirin
         from utils.xlib_backend import XlibBackend
         wiring.backend = XlibBackend()
         fresh_geometry = _x11d.get_window_geometry
+        fresh_minimized = _x11d.is_window_minimized
     else:  # darwin
         from utils import macos_discovery as _macd
         from utils.macos_backend import MacOSBackend
@@ -222,6 +225,12 @@ def build_click_sync(window_manager, settings_manager, parent) -> ClickSyncWirin
         # after a window move, which would mismap the injection.
         fresh_geometry_provider=fresh_geometry,
         delivery_ready=delivery_ready,
+        # A minimized member is skipped and the others keep syncing: the
+        # cached read (the window manager's geometry refresh) drives the
+        # states, the live one guards each press. macOS: not read.
+        minimized_provider=(getattr(window_manager, "is_window_minimized", None)
+                            if fresh_minimized is not None else None),
+        fresh_minimized_provider=fresh_minimized,
     )
     if settings_manager is not None:
         wiring.service.set_enabled(
