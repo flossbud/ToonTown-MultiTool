@@ -2387,7 +2387,7 @@ class LaunchTab(QWidget):
         slot = self._slots[game].get(account_id)
         worker = slot.worker if slot is not None else None
         if worker is None:
-            self.log(f"[2fa] no active worker for {game}/{account_id}; nothing to prompt", level="warn")
+            self.log(f"[2fa] no active worker for {game}/{account_id[:8]}; nothing to prompt", level="warn")
             return
         banner = "Two-Factor Authentication required"
         self._prompt_2fa(game, account_id, banner)
@@ -2554,7 +2554,7 @@ class LaunchTab(QWidget):
         if self._grandstand_launch_is_blocked():
             return
         from utils.credentials_manager import _dbg
-        _dbg(f"[Credentials] _on_launch click: game={game} account={account_id} "
+        _dbg(f"[Credentials] _on_launch click: game={game} account={account_id[:8]} "
              f"probe_pending={getattr(self.cred_manager, 'keyring_probe_pending', False)} "
              f"available={getattr(self.cred_manager, 'keyring_available', True)}")
         if (game, account_id) in self._party_pending:
@@ -2563,11 +2563,11 @@ class LaunchTab(QWidget):
             return
         slot = self._slots[game].get(account_id)
         if slot is None:
-            _dbg(f"[Credentials] _on_launch: no slot for {game}/{account_id}")
+            _dbg(f"[Credentials] _on_launch: no slot for {game}/{account_id[:8]}")
             return
         global_idx = self._global_index_of(account_id)
         if global_idx is None:
-            _dbg(f"[Credentials] _on_launch: no global index for {account_id}")
+            _dbg(f"[Credentials] _on_launch: no global index for {account_id[:8]}")
             return
 
         # CC: block launch when multi-install is ambiguous (no stored pick).
@@ -2583,7 +2583,7 @@ class LaunchTab(QWidget):
             slot = self._slots[game].get(account_id)
             global_idx = self._global_index_of(account_id)
             if slot is None or global_idx is None:
-                _dbg(f"[Credentials] _on_launch: {game}/{account_id} left the "
+                _dbg(f"[Credentials] _on_launch: {game}/{account_id[:8]} left the "
                      "roster while the install gate was open")
                 return
             # Grandstand never relaunches a live account (Task 13). The
@@ -2593,7 +2593,7 @@ class LaunchTab(QWidget):
             if self._grandstand_mounted() and (
                     self.is_account_running(game, account_id)
                     or self._is_in_flight(game, account_id)):
-                _dbg(f"[Credentials] _on_launch: {game}/{account_id} started "
+                _dbg(f"[Credentials] _on_launch: {game}/{account_id[:8]} started "
                      "while the install gate was open")
                 return
 
@@ -2620,7 +2620,7 @@ class LaunchTab(QWidget):
             f"password={'present' if (acct and acct.password) else 'empty'}"
             if acct is not None else "acct_exists=False"
         )
-        _dbg(f"[Credentials] _on_launch account={account_id} {acct_desc}")
+        _dbg(f"[Credentials] _on_launch account={account_id[:8]} {acct_desc}")
         if not acct or not acct.username:
             msg = "Missing username. Click Edit."
             self._update_status(game, account_id, LoginState.FAILED, msg)
@@ -2663,7 +2663,7 @@ class LaunchTab(QWidget):
             slot.worker.login(acct.username, acct.password)
         else:
             # CC: dispatch by stored credential shape.
-            print(f"[Launch] CC dispatch account={account_id} "
+            print(f"[Launch] CC dispatch account={account_id[:8]} "
                   f"has_token={bool(acct.launcher_token)} has_password={bool(acct.password)}")
             if acct.launcher_token:
                 print("[Launch] CC dispatch: -> login_with_token (token-only path)")
@@ -2753,7 +2753,7 @@ class LaunchTab(QWidget):
         password (token-only model). Best-effort: keyring errors are logged
         but don't block the launch.
         """
-        print(f"[Launch] _persist_launcher_token: aid={account_id[:8]} token_len={len(token) if token else 0}")
+        print(f"[Launch] _persist_launcher_token: aid={account_id[:8]} has_token={bool(token)}")
         try:
             self.cred_manager.set_launcher_token(account_id, token)
             print(f"[Launch] _persist_launcher_token: set_launcher_token ok")
@@ -2773,8 +2773,8 @@ class LaunchTab(QWidget):
             return  # stale signal from a superseded/cancelled attempt
         self._record_login_rejected(account_id, False)
         game_label = "TTR" if game == "ttr" else "CC"
-        print(f"[Launch] _on_login_success: game={game} account={account_id} "
-              f"gameserver='{gameserver}' token_len={len(token) if token else 0}")
+        print(f"[Launch] _on_login_success: game={game} account={account_id[:8]} "
+              f"gameserver='{gameserver}'")
         self.log(f"[Launch] {game_label} account {self._position_of(game, account_id)} "
                  f"authenticated. Launching game…")
         launcher = slot.launcher
@@ -2916,7 +2916,7 @@ class LaunchTab(QWidget):
         if slot is None or slot.worker is not worker:
             return  # stale signal from a superseded/cancelled attempt
         game_label = "TTR" if game == "ttr" else "CC"
-        print(f"[Launch] _on_login_failed: game={game} account={account_id} msg={msg!r}")
+        print(f"[Launch] _on_login_failed: game={game} account={account_id[:8]} msg={msg!r}")
         self.log(f"[Launch] {game_label} account {self._position_of(game, account_id)} login failed: {msg}")
         if getattr(worker, "credentials_rejected", False) is True:
             reason = getattr(worker, "rejection_reason", None)

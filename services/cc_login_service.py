@@ -48,14 +48,31 @@ CC_HEADERS = {
 }
 
 
-def _mask(secret: str) -> str:
-    """Return a paste-safe short summary of a token/secret for terminal logs.
+# TTMT_CC_DEBUG=1 prints what helps to debug a Clash sign-in or launch on a
+# player's machine but does not belong in their journal every day: the
+# computer's host name (in the "friendly" name sent to /register), the
+# servers' replies, and the game's own output. Nothing of a token or a
+# password is printed either way, not even a prefix or a length.
+_debug_said = False
 
-    Shows the first 4 chars plus the length; never the full value.
-    """
-    if not secret:
-        return "<empty>"
-    return f"{secret[:4]}…(len={len(secret)})"
+
+def cc_debug() -> bool:
+    """True when TTMT_CC_DEBUG is set (and not "0"); says so once."""
+    global _debug_said
+    on = os.environ.get("TTMT_CC_DEBUG", "") not in ("", "0")
+    if on and not _debug_said:
+        _debug_said = True
+        print("[CC] TTMT_CC_DEBUG=1: printing the host name, the servers' replies "
+              "and the game's output")
+    return on
+
+
+def _reply(resp) -> str:
+    """' body=…' for a log line, only with TTMT_CC_DEBUG."""
+    if not cc_debug():
+        return ""
+    text = resp.text if hasattr(resp, "text") else "<no body>"
+    return f" body={_trunc(_redact_token(text))}"
 
 
 def _trunc(body: str, limit: int = 300) -> str:
@@ -188,8 +205,7 @@ class CCLoginWorker(QObject):
         try:
             return resp.json()
         except ValueError:
-            body = _trunc(resp.text if hasattr(resp, "text") else "<no body>")
-            print(f"[CC] _decode_json_response: non-JSON body, HTTP {resp.status_code}, body={body}")
+            print(f"[CC] _decode_json_response: non-JSON body, HTTP {resp.status_code}{_reply(resp)}")
             msg = f"{failure_message} (HTTP {resp.status_code})"
             self._set_state(LoginState.FAILED, msg)
             self.login_failed.emit(msg)
@@ -220,13 +236,15 @@ class CCLoginWorker(QObject):
         means the token survives a /login failure), then chains directly
         into /login and /metadata. Call from the main thread.
         """
-        print(f"[CC] register_and_login: entry user_len={len(username)} pwd_len={len(password)} label='{label}'")
+        print(f"[CC] register_and_login: entry label='{label}'")
         self._set_state(LoginState.LOGGING_IN, "Registering with CC…")
         self._stop_event.clear()
         self.credentials_rejected = False
         self.rejection_reason = None
         friendly = _friendly_name(label)
-        print(f"[CC] register_and_login: friendly='{friendly}' url={CC_REGISTER_URL}")
+        if cc_debug():
+            print(f"[CC] register_and_login: friendly='{friendly}'")
+        print(f"[CC] register_and_login: url={CC_REGISTER_URL}")
 
         def _do():
             try:
@@ -242,7 +260,7 @@ class CCLoginWorker(QObject):
                     timeout=15,
                     verify=True,
                 )
-                print(f"[CC] /register: HTTP {resp.status_code} body={_trunc(_redact_token(resp.text))}")
+                print(f"[CC] /register: HTTP {resp.status_code}{_reply(resp)}")
                 data = self._decode_json_response(
                     resp, "Invalid response from registration server.")
                 if data is None:
@@ -257,7 +275,7 @@ class CCLoginWorker(QObject):
                 if token is None:
                     print("[CC] /register: handler returned no token; aborting chain")
                     return
-                print(f"[CC] /register: token obtained {_mask(token)}; emitting launcher_token_obtained")
+                print("[CC] /register: token obtained; emitting launcher_token_obtained")
                 self.launcher_token_obtained.emit(token)
                 # Chain into /login on the same daemon thread.
                 print("[CC] /register: chaining into _do_login_chain")
@@ -297,7 +315,7 @@ class CCLoginWorker(QObject):
         a successful /register. Reuses the same daemon thread for the
         whole register→login chain to avoid extra thread setup.
         """
-        print(f"[CC] _do_login_chain: entry token={_mask(launcher_token)} url={CC_LOGIN_URL}")
+        print(f"[CC] _do_login_chain: entry url={CC_LOGIN_URL}")
         try:
             headers = dict(CC_HEADERS)
             headers["Authorization"] = f"Bearer {launcher_token}"
@@ -312,7 +330,7 @@ class CCLoginWorker(QObject):
             resp = requests.post(
                 CC_LOGIN_URL, headers=headers, timeout=15, verify=True,
             )
-            print(f"[CC] /login: HTTP {resp.status_code} body={_trunc(_redact_token(resp.text))}")
+            print(f"[CC] /login: HTTP {resp.status_code}{_reply(resp)}")
             data = self._decode_json_response(
                 resp, "Invalid response from login server.")
             if data is None:
@@ -341,7 +359,7 @@ class CCLoginWorker(QObject):
 
         Call from the main thread.
         """
-        print(f"[CC] login_with_token: entry token={_mask(launcher_token)} url={CC_LOGIN_URL}")
+        print(f"[CC] login_with_token: entry url={CC_LOGIN_URL}")
         self._set_state(LoginState.LOGGING_IN, "Authenticating…")
         self._stop_event.clear()
         self.credentials_rejected = False
@@ -359,7 +377,7 @@ class CCLoginWorker(QObject):
                 resp = requests.post(
                     CC_LOGIN_URL, headers=headers, timeout=15, verify=True,
                 )
-                print(f"[CC] /login: HTTP {resp.status_code} body={_trunc(_redact_token(resp.text))}")
+                print(f"[CC] /login: HTTP {resp.status_code}{_reply(resp)}")
                 data = self._decode_json_response(
                     resp, "Invalid response from login server.")
                 if data is None:
@@ -392,7 +410,7 @@ class CCLoginWorker(QObject):
                 self._set_state(LoginState.FAILED, msg)
                 self.login_failed.emit(msg)
                 return
-            print(f"[CC] _handle_login_response: status=True game_token={_mask(game_token)}; "
+            print("[CC] _handle_login_response: status=True, game token present; "
                   "fetching gameserver…")
             gameserver = self._fetch_gameserver(launcher_token)
             print(f"[CC] _handle_login_response: gameserver='{gameserver}'; emitting login_success")
@@ -419,14 +437,14 @@ class CCLoginWorker(QObject):
         """GET /metadata; return the first realm's hostname. Fallback to
         CC_FALLBACK_GAMESERVER on any error. Never raises.
         """
-        print(f"[CC] /metadata: GET {CC_METADATA_URL} token={_mask(launcher_token)}")
+        print(f"[CC] /metadata: GET {CC_METADATA_URL}")
         try:
             headers = dict(CC_HEADERS)
             headers["Authorization"] = f"Bearer {launcher_token}"
             resp = requests.get(
                 CC_METADATA_URL, headers=headers, timeout=10, verify=True,
             )
-            print(f"[CC] /metadata: HTTP {resp.status_code} body={_trunc(resp.text)}")
+            print(f"[CC] /metadata: HTTP {resp.status_code}{_reply(resp)}")
             data = resp.json()
             if data.get("bad_token") is True:
                 print("[CC] /metadata: bad_token=True; using fallback gameserver")
