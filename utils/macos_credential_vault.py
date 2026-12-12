@@ -353,8 +353,11 @@ class MacOSCredentialVault:
     def _persist(self) -> None:
         """Re-encrypt the whole in-memory vault and write it atomically.
 
-        Bumps ``rev``; keeps the previous good ciphertext as ``vault.enc.bak``;
-        reads the new file back and re-decrypts it before trusting the write.
+        Bumps ``rev``; keeps the previous good ciphertext as ``vault.enc.bak``
+        while it writes; reads the new file back and re-decrypts it before
+        trusting the write; then makes ``vault.enc.bak`` the new state too, so
+        a damaged vault.enc recovers to the latest write and no deleted or
+        replaced secret stays in the backup.
         Caller must hold the lock and have verified LOADED state.
         """
         # Be self-sufficient about the config dir: in the integrated flow
@@ -410,6 +413,28 @@ class MacOSCredentialVault:
             self._state = VaultState.LOADED
             raise VaultError("vault rev read-back mismatch; external write "
                              "detected, in-memory state reloaded from disk")
+
+        self._refresh_bak(blob)
+
+    def _refresh_bak(self, blob: bytes) -> None:
+        """Make vault.enc.bak the state just written and verified.
+
+        The copy taken before the write is there to roll a failed write back;
+        once the write has verified it holds the old state, and with it any
+        password or token this write deleted or replaced (it opens with the
+        same key). So it is rewritten to the new state, or removed if it
+        cannot be: never left one write behind."""
+        try:
+            self._atomic_write(self._bak_path, blob)
+            return
+        except OSError as e:
+            _dbg(f"[Vault] persist: could not rewrite .bak ({type(e).__name__}); removing it")
+        try:
+            os.remove(self._bak_path)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            _dbg(f"[Vault] persist: could not remove .bak: {type(e).__name__}")
 
     def _atomic_write(self, path: str, data: bytes) -> None:
         """Write ``data`` to ``path`` atomically: temp file in the same dir,
