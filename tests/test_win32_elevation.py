@@ -105,9 +105,9 @@ MEDIUM, HIGH, LOW = 0x2000, 0x3000, 0x1000
 LIMITED, FULL, DEFAULT = 3, 2, 1
 
 
-def _decide(argv=(), platform="win32", integrity=MEDIUM, etype=LIMITED):
+def _decide(argv=(), platform="win32", integrity=MEDIUM, etype=LIMITED, restart_ok=False):
     return win32_elevation.decide_startup_elevation(
-        platform, list(argv), lambda: integrity, lambda: etype)
+        platform, list(argv), lambda: integrity, lambda: etype, restart_ok=restart_ok)
 
 
 def test_nothing_at_start_asks_for_administrator():
@@ -132,8 +132,27 @@ def test_started_as_administrator():
 
 
 def test_restarted_as_administrator_for_a_game():
-    d = _decide(argv=[ELEVATION_RESTART_FLAG], integrity=HIGH, etype=FULL)
+    d = _decide(argv=[ELEVATION_RESTART_FLAG], integrity=HIGH, etype=FULL, restart_ok=True)
     assert d.stamp() == "[Elevation] elevated (restarted as administrator for a game)"
+
+
+def test_the_restart_flag_alone_does_not_make_the_stamp_say_restarted():
+    """The stamp says "restarted ... for a game" only after the restart
+    check (security audit, E3 check, 5): the flag on its own is a line any
+    shortcut can carry."""
+    d = _decide(argv=[ELEVATION_RESTART_FLAG], integrity=HIGH, etype=FULL)
+    assert d.stamp() == "[Elevation] elevated (started as administrator)"
+
+
+def test_the_start_reads_the_restart_check(monkeypatch):
+    from utils import win32_integrity
+    monkeypatch.setattr(win32_integrity, "own_integrity_level", lambda: HIGH)
+    monkeypatch.setattr(win32_integrity, "own_elevation_type", lambda: FULL)
+    for ok, why in ((True, "restarted as administrator for a game"),
+                    (False, "started as administrator")):
+        monkeypatch.setattr(win32_elevation, "restart_checked", lambda argv=None, ok=ok: (ok, "x"))
+        r = win32_elevation.startup_elevation(argv=[ELEVATION_RESTART_FLAG], platform="win32")
+        assert r.reason == why
 
 
 def test_a_standard_account_is_never_offered_the_restart():
