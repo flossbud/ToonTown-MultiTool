@@ -127,7 +127,18 @@ def render_seam_ok() -> bool:
 
 def role_api():
     """status() for the app role's STATUS: the render seam and what the
-    cache asked for."""
+    cache asked for. The app's own API join lines (ports, windows, the
+    processes of each, the in-order guess) go to the role's output as
+    "API <t> <line>", each when it changes, as its debug tab shows them."""
+    from utils import ttr_api
+
+    def api_line(msg) -> None:
+        sys.stdout.write(f"\nAPI {round(now())} {msg}\n")
+        sys.stdout.flush()
+
+    ttr_api.set_log_callback(api_line)
+    ttr_api.set_debug(True)
+
     def status() -> dict:
         with RENDERS.lock:
             asked = list(RENDERS.asked)
