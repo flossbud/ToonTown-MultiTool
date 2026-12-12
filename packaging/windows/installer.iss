@@ -251,6 +251,25 @@ function RcGetCurrentProcessId: Cardinal;
 procedure RcExitProcess(Code: Cardinal);
   external 'ExitProcess@kernel32.dll stdcall';
 
+// For the uninstall window's copy in an all-users uninstall (RcAdminCopyDir).
+// Setup is a 32-bit program: a pointer fits a Cardinal.
+type
+  TRcSecurityAttributes = record
+    nLength: Cardinal;
+    lpSecurityDescriptor: Cardinal;
+    bInheritHandle: Cardinal;
+  end;
+
+function RcSddlToDescriptor(Sddl: String; Revision: Cardinal; var Descriptor: Cardinal;
+  SizeOut: Cardinal): Boolean;
+  external 'ConvertStringSecurityDescriptorToSecurityDescriptorW@advapi32.dll stdcall';
+function RcCreateDirectory(Path: String; var Attributes: TRcSecurityAttributes): Boolean;
+  external 'CreateDirectoryW@kernel32.dll stdcall';
+function RcLocalFree(Mem: Cardinal): Cardinal;
+  external 'LocalFree@kernel32.dll stdcall';
+function RcTickCount: Cardinal;
+  external 'GetTickCount@kernel32.dll stdcall';
+
 // Forward declarations: InitializeWizard references @OnConsentDeclineClick
 // and @OnConsentAcceptClick to wire the consent-page buttons, but the
 // procedure bodies live further down the file. Pascal Script requires
@@ -1248,6 +1267,55 @@ begin
   end;
 end;
 
+// A folder that only SYSTEM and administrators can change (other users may
+// read and run), made in one step with those rights: there is no moment
+// when it has the rights of its parent. False if it cannot be made or the
+// name is taken: an existing folder is never used.
+function RcMakeAdminOnlyDir(const Path: String): Boolean;
+var
+  Attributes: TRcSecurityAttributes;
+  Descriptor: Cardinal;
+begin
+  Result := False;
+  Descriptor := 0;
+  if not RcSddlToDescriptor('D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)',
+                            1, Descriptor, 0) then
+    Exit;
+  try
+    Attributes.nLength := 12;
+    Attributes.lpSecurityDescriptor := Descriptor;
+    Attributes.bInheritHandle := 0;
+    Result := RcCreateDirectory(Path, Attributes);
+  finally
+    RcLocalFree(Descriptor);
+  end;
+end;
+
+// Where an all-users uninstall copies the window it runs as administrator:
+// a new admin-only folder under {win}\Temp, where other users may add
+// files but cannot rename or delete what is not theirs. Not %TEMP%: the
+// user has full rights there, so a program of theirs could put a DLL into
+// the copy, or move the folder away and put its own in its place, before
+// the window starts. '' when no folder could be made.
+function RcAdminCopyDir: String;
+var
+  Base, Dest: String;
+  I: Integer;
+begin
+  Result := '';
+  Base := ExpandConstant('{win}') + '\Temp\ttmt-rollcall-uninstall-' +
+    IntToStr(RcGetCurrentProcessId) + '-' + IntToStr(RcTickCount);
+  for I := 1 to 20 do
+  begin
+    Dest := Base + '-' + IntToStr(I);
+    if RcMakeAdminOnlyDir(Dest) then
+    begin
+      Result := Dest;
+      Exit;
+    end;
+  end;
+end;
+
 function RcHandOverUninstall: Boolean;
 var
   Src, Dest, Params: String;
@@ -1263,9 +1331,21 @@ begin
     Log('[RollCall] no uninstall window in ' + Src);
     Exit;
   end;
-  Dest := RcTempDir + '\ttmt-rollcall-uninstall-' + IntToStr(RcGetCurrentProcessId);
-  if DirExists(Dest) then
-    DelTree(Dest, True, True, True);
+  if IsAdminInstallMode then
+  begin
+    Dest := RcAdminCopyDir;
+    if Dest = '' then
+    begin
+      Log('[RollCall] no admin-only folder for the uninstall window: the plain uninstall runs');
+      Exit;
+    end;
+  end
+  else
+  begin
+    Dest := RcTempDir + '\ttmt-rollcall-uninstall-' + IntToStr(RcGetCurrentProcessId);
+    if DirExists(Dest) then
+      DelTree(Dest, True, True, True);
+  end;
   if not RcCopyTree(Src, Dest) then
   begin
     Log('[RollCall] could not copy the uninstall window to ' + Dest);
