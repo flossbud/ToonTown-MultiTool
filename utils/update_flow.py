@@ -118,6 +118,9 @@ def whats_new_to_show(settings_manager, notes, local_tag: str,
 # ── "Next launch" ──────────────────────────────────────────────────────────
 
 
+ELEVATED_START_LINE = ("[update] MultiTool runs as administrator: the waiting update "
+                       "installs at the next normal start")
+
 # The record says which version waits, and nothing else: settings.json is a
 # file any program of the user can write, so what is run is found again from
 # the release (update_checker.fetch_release) and checked against the digest
@@ -153,7 +156,8 @@ def _is_newer_tag(local_tag: str, remote_tag: str) -> bool:
 def install_pending_at_startup(settings_manager, *, local_tag: str,
                                start_update_window: Callable[..., bool],
                                app_pid: Optional[int] = None,
-                               fetch_release: Optional[Callable] = None) -> bool:
+                               fetch_release: Optional[Callable] = None,
+                               running_elevated: Optional[Callable[[], bool]] = None) -> bool:
     """Called before the main window exists. If a downloaded build is waiting
     for "Next launch", hand over to the update window and return True: the
     caller exits.
@@ -163,11 +167,20 @@ def install_pending_at_startup(settings_manager, *, local_tag: str,
     run only when it matches the SHA-256 that release gives. Otherwise the
     app opens as usual: offline, the update check offers the update again
     later (the file kept makes it ready at once); a file that does not match
-    is deleted. Anything stale is cleared."""
+    is deleted. Anything stale is cleared.
+
+    A process that runs as administrator leaves the waiting update for a
+    normal start: the downloaded file sits in a folder a normal program can
+    write, so a check and then a run as administrator leave a gap."""
     pending = read_pending(settings_manager)
     if pending is None:
         if settings_manager.get(UPDATE_PENDING_INSTALL):
             clear_pending(settings_manager)
+        return False
+    if running_elevated is None:
+        from utils.game_start import running_elevated
+    if running_elevated():
+        print(ELEVATED_START_LINE)
         return False
     tag = pending["tag"]
     if not _is_newer_tag(local_tag, tag):
