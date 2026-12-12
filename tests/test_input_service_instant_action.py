@@ -251,16 +251,22 @@ def test_nothing_is_sent_while_routing_is_suspended(monkeypatch):
     assert sent == []
 
 
-def test_uipi_blocked_target_is_treated_like_a_normal_press(monkeypatch):
-    """Perform Action is not movement: the elevation modal's episode counter
-    ignores it, tap or hold. The tap is still attempted."""
+@pytest.mark.parametrize("instant", [[False, True, False], [False, False, False]],
+                         ids=["tap", "hold"])
+def test_uipi_blocked_target_is_treated_like_a_normal_press(monkeypatch, instant):
+    """A send to a window above MultiTool is still attempted, and no send
+    (tap or hold) raises the administrator offer: only the window's process,
+    read off the input path, does (E3)."""
     from utils.win32_integrity import Capability
-    svc, sent, _ = _svc(monkeypatch, instant=[False, True, False])
+    svc, sent, _ = _svc(monkeypatch, instant=instant)
     svc._capability_provider = lambda w: (Capability.BLOCKED_UIPI if w == "w2"
                                           else Capability.OK)
+    offered = []
+    svc.elevated_games_changed.connect(offered.append)
     svc._send_logical_action_km("keydown", "Delete", [True] * 3, [0] * 3)
-    assert ("key", "w2", "Delete") in sent
-    assert svc._uipi_holds == {} and svc._uipi_episodes == {}
+    svc._send_logical_action_km("keyup", "Delete", [True] * 3, [0] * 3)
+    assert ("key", "w2", "Delete") in sent or ("keydown", "w2", "Delete") in sent
+    assert offered == [] and svc.elevated_game_details() == []
 
 
 # ── the focused toon ────────────────────────────────────────────────────────
