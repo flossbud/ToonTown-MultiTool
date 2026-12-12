@@ -34,6 +34,13 @@ _AUR_HELPERS = ["paru", "yay", "pikaur"]
 _FLATPAK_APP_ID = "io.github.flossbud.ToonTownMultiTool"
 
 
+def _drop_run_folder(path: str) -> None:
+    """Remove a download's run folder, one _download_asset made."""
+    if update_level.refused("removing the download"):
+        return
+    shutil.rmtree(path, ignore_errors=True)
+
+
 def flatpak_app_id() -> str:
     """Return the Flatpak application ID for this app."""
     return _FLATPAK_APP_ID
@@ -174,7 +181,7 @@ class UpdateRunner(QObject):
         # the payload raw: run_in_terminal applies the flatpak-spawn --host wrap
         # once around the whole terminal argv (pre-wrapping here would double it).
         cmd = ["flatpak", "install", flatpak_install_scope(), "--reinstall", "-y", path]
-        self._spawn_terminal_or_fallback(cmd, info)
+        self._spawn_terminal_or_fallback(cmd, info, run_dir=os.path.dirname(path))
 
     def _handle_aur(self, info: dict) -> None:
         helper = find_aur_helper()
@@ -204,7 +211,7 @@ class UpdateRunner(QObject):
         # path only works on newer apt and isn't portable to all Debian-based
         # distros).
         cmd = ["pkexec", "dpkg", "-i", path]
-        self._spawn_terminal_or_fallback(cmd, info)
+        self._spawn_terminal_or_fallback(cmd, info, run_dir=os.path.dirname(path))
 
     def _handle_windows(self, info: dict) -> None:
         if update_level.refused("the installer"):
@@ -258,52 +265,36 @@ class UpdateRunner(QObject):
     def _download_asset(self, asset: dict, out_dir: Optional[str] = None) -> Optional[str]:
         if update_level.refused("the download"):
             return None
-        import requests
-        url = asset.get("browser_download_url")
-        raw_name = asset.get("name", "download") or "download"
-        name = os.path.basename(raw_name) or "download"
-        expected_size = int(asset.get("size", 0))
-        if not url:
-            return None
-        from utils.update_download import is_release_asset_url
-        if not is_release_asset_url(url):
+        from utils import update_download
+        if not update_download.is_release_asset_url(asset.get("browser_download_url")):
             _log.warning("Not downloaded: not a release file of this project")
             return None
-        # Default to the system temp dir; callers that need a host-visible path
-        # (the Flatpak handler, whose downloaded bundle is installed by a host
-        # process) pass an explicit out_dir.
-        out_dir = out_dir or tempfile.gettempdir()
-        out_path = os.path.join(out_dir, name)
+        # A folder made for this run, never a known name in a shared temp
+        # folder that another user could have made first: mkdtemp gives it
+        # mode 0700 on Linux, and on Windows the user's own %TEMP% holds it.
+        # ``out_dir`` is where it goes (the Flatpak handler's host-visible
+        # cache, a host process installs the bundle); else the temp folder.
         try:
-            # `(connect_timeout, read_timeout)`: 15s to establish, 120s
-            # between chunks. The previous single-int timeout only covered
-            # connect+headers, leaving a stalled stream to hang indefinitely.
-            with requests.get(url, stream=True, timeout=(15, 120)) as r:
-                r.raise_for_status()
-                with open(out_path, "wb") as fh:
-                    for chunk in r.iter_content(chunk_size=64 * 1024):
-                        fh.write(chunk)
-        except (requests.RequestException, OSError):
-            try:
-                os.unlink(out_path)
-            except OSError:
-                pass
+            run_dir = tempfile.mkdtemp(prefix="ttmt-update-", dir=out_dir)
+        except OSError as error:
+            _log.warning("No folder for the download: %s", error)
             return None
-        # Size sanity check (within 1% or 1 KB, whichever is larger).
-        try:
-            actual = os.path.getsize(out_path)
-            if expected_size > 0 and abs(actual - expected_size) > max(1024, expected_size // 100):
-                _log.warning(
-                    "Downloaded asset size mismatch: expected %d, got %d (path %s)",
-                    expected_size, actual, out_path,
-                )
-                return None
-        except OSError:
+        # The one download door: this project's release address only, the
+        # exact size, and the SHA-256 the release gives.
+        path, reason = update_download.fetch(asset, out_dir=run_dir)
+        if path is None:
+            _log.warning("Not downloaded (%s): %s", reason, asset.get("name"))
+            _drop_run_folder(run_dir)
             return None
-        return out_path
+        return path
 
-    def _spawn_terminal_or_fallback(self, cmd: list, info: dict) -> None:
+    def _spawn_terminal_or_fallback(self, cmd: list, info: dict,
+                                    run_dir: Optional[str] = None) -> None:
+        """``run_dir``: the download's folder, removed when the command ends
+        (kept when the player is shown the command to run themselves)."""
         def _on_exit(rc: int):
+            if run_dir:
+                _drop_run_folder(run_dir)
             if rc != 0:
                 self.failed.emit(f"Update command exited with code {rc}")
                 return
