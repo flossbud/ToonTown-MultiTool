@@ -315,10 +315,12 @@ _startup_result: StartupElevation | None = None
 
 
 def decide_startup_elevation(platform, argv, read_integrity,
-                             read_elevation_type) -> StartupElevation:
+                             read_elevation_type, restart_ok=False) -> StartupElevation:
     """Pure: this process's level and why. ``argv`` is the user argv
     (sys.argv[1:]). The readers are only called when the answer depends on
-    them. Nothing here asks for anything."""
+    them. ``restart_ok``: restart_checked's answer; "restarted ... for a
+    game" is said only then, never from the command line alone. Nothing here
+    asks for anything."""
     from utils.win32_integrity import (
         SECURITY_MANDATORY_HIGH_RID, SECURITY_MANDATORY_MEDIUM_RID,
         TOKEN_ELEVATION_TYPE_LIMITED,
@@ -332,7 +334,7 @@ def decide_startup_elevation(platform, argv, read_integrity,
     if integrity is None:
         return StartupElevation(UNKNOWN, UNREADABLE)
     if integrity >= SECURITY_MANDATORY_HIGH_RID:
-        why = RESTARTED_FOR_A_GAME if ELEVATION_RESTART_FLAG in argv else STARTED_ELEVATED
+        why = RESTARTED_FOR_A_GAME if restart_ok else STARTED_ELEVATED
         return StartupElevation(ELEVATED, why)
     if integrity < SECURITY_MANDATORY_MEDIUM_RID:
         return StartupElevation(NOT_ELEVATED, SANDBOXED)
@@ -352,9 +354,11 @@ def startup_elevation(argv=None, platform=None) -> StartupElevation:
     platform = sys.platform if platform is None else platform
     user_argv = list(sys.argv[1:]) if argv is None else list(argv)
     try:
+        restart_ok = platform == "win32" and restart_checked(user_argv)[0]
         result = decide_startup_elevation(
             platform, user_argv,
-            win32_integrity.own_integrity_level, win32_integrity.own_elevation_type)
+            win32_integrity.own_integrity_level, win32_integrity.own_elevation_type,
+            restart_ok=restart_ok)
     except Exception as e:  # noqa: BLE001
         result = StartupElevation(UNKNOWN, f"{UNREADABLE}: {e}")
     _startup_result = result
