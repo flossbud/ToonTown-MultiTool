@@ -296,21 +296,32 @@ def test_ready_with_toons_in_game_only_turns_the_chip_green(qapp, downloads):
     assert view.secondary == ("Restart anyway", "restart_now")
 
 
+def _downloaded(flow, downloads):
+    """Offer, Update now, and a real file that matches its release (restart_now
+    checks it again before it starts it)."""
+    info = _info()
+    asset = info["assets"][0]
+    asset["size"] = len(b"setup")
+    asset["digest"] = "sha256:" + hashlib.sha256(b"setup").hexdigest()
+    flow.on_update_available(info)
+    flow.update_now()
+    path = downloads / asset["name"]
+    path.write_bytes(b"setup")
+    flow.downloader.finished.emit(str(path))
+    return str(path)
+
+
 def test_restart_hands_over_to_the_update_window_and_quits(qapp, downloads):
     flow = _flow(qapp, downloads)
-    flow.on_update_available(_info())
-    flow.update_now()
-    flow.downloader.finished.emit("C:\\Temp\\setup.exe")
+    path = _downloaded(flow, downloads)
     flow.restart_now()
-    assert flow.windows == [("C:\\Temp\\setup.exe", os.getpid(), "v0.8.0-alpha.1")]
+    assert flow.windows == [(path, os.getpid(), "v0.8.0-alpha.1")]
     assert flow.quits == [1]
 
 
 def test_an_update_window_that_never_comes_up_keeps_the_app_running(qapp, downloads):
     flow = _flow(qapp, downloads, window_starts=False)
-    flow.on_update_available(_info())
-    flow.update_now()
-    flow.downloader.finished.emit("C:\\Temp\\setup.exe")
+    _downloaded(flow, downloads)
     flow.restart_now()
     assert flow.quits == []
     view = flow.view()
