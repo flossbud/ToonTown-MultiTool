@@ -2727,6 +2727,8 @@ if __name__ == "__main__":
     from utils import input_trace as _input_trace
     if _input_trace.IGNORED:
         print(_input_trace.IGNORED_LINE)
+    if _input_trace.ENABLED:
+        print(_input_trace.on_line())
     app.setWindowIcon(_resolve_app_icon())
     # No focus rectangles, and the hover-hints switch (utils/app_style.py).
     from utils.app_style import AppStyle
@@ -2763,6 +2765,8 @@ if __name__ == "__main__":
         window.log(_elevation.stamp())
     if _input_trace.IGNORED:
         window.log(_input_trace.IGNORED_LINE)
+    if _input_trace.ENABLED:
+        window.log(_input_trace.on_line())
     _wire_app_lifecycle(app, window)
     from PySide6.QtCore import QLibraryInfo as _QLI
     # Render cache, part 1: import the legacy flat cache once, BEFORE the

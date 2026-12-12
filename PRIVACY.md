@@ -67,7 +67,7 @@ For each item below: what is stored, where, and *why*.
 - **`inject_helper.log`** in the cache directory, macOS only. Diagnostic output from the helper process that delivers clicks to background game windows. **Why:** that helper runs outside the app, so its errors would otherwise be invisible.
 - **`perf_trace.log`** in the cache directory. Written only when you set `TTMT_PERF_TRACE=1`. UI timing measurements, no user data.
 - **Game output captures.** When the app launches a game it captures that game's own console output to a temporary file. These are deleted when the game exits normally and kept when it crashes, so the failure can be diagnosed. They contain whatever the game client printed. Your credentials are handed to the game through its environment, not its console, and the app masks the sensitive values when it echoes that environment to its own log.
-- **Keystroke trace, off by default.** Setting `TTMT_INPUT_TRACE=1` before launching makes the app append a line per key event to `/tmp/ttmt-input-trace.log`. Those lines contain the literal keys the input pipeline handled, which includes anything you typed into the game's chat box, and on macOS can include keys typed in other applications while a game window is open. It exists to debug input problems that cannot be reproduced from code alone. It is not exposed in the interface, is never enabled by a normal install, and requires you to set the variable yourself from a terminal. Nothing it writes is transmitted anywhere. Delete the file to remove it.
+- **Keystroke trace, off by default.** Setting `TTMT_INPUT_TRACE=1` before launching makes the app append a line per key event to `input-trace.log` in its settings folder, a file only your user account can read; the Logs page says when the trace is on. Those lines contain the literal keys the input pipeline handled, which includes anything you typed into the game's chat box, and on macOS can include keys typed in other applications while a game window is open. It exists to debug input problems that cannot be reproduced from code alone. It is not exposed in the interface, is never enabled by a normal install, and requires you to set the variable yourself from a terminal. Nothing it writes is transmitted anywhere. Delete the file to remove it.
 
 ### Other files
 
@@ -144,7 +144,7 @@ The macOS build is ad-hoc signed and has not been notarized by Apple, which is w
 - **Delete one account.** Remove it in the credentials editor (Launcher tab). The stored password and any launcher token are deleted along with the metadata, and Corporate Clash is told to revoke the device registration.
 - **Delete all accounts at once.** Use "Clear All" in the credentials editor.
 - **Delete everything the app stores.** Delete the configuration directory for your platform, listed in [Where your data is stored](#where-your-data-is-stored).
-- **Delete diagnostics.** Delete `~/.cache/toontown-multitool/`. Safe to remove at any time; the app recreates it on next launch. If you ever enabled the keystroke trace, delete `/tmp/ttmt-input-trace.log` as well.
+- **Delete diagnostics.** Delete `~/.cache/toontown-multitool/`. Safe to remove at any time; the app recreates it on next launch. If you ever enabled the keystroke trace, delete `input-trace.log` in the settings folder as well (older versions wrote it to `/tmp`).
 - **Uninstalling does not remove your configuration or cache directory.** That cleanup is your choice. The Windows uninstaller offers to remove it for you.
 
 ## Update checks

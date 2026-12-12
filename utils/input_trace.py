@@ -1,9 +1,12 @@
 """Env-gated diagnostic trace for the input / movement-grabber pipeline.
 
 Enable by setting TTMT_INPUT_TRACE=1 before launching the app. One line per
-event is appended to TTMT_INPUT_TRACE_FILE (default /tmp/ttmt-input-trace.log),
-each tagged with a millisecond timestamp. Completely inert when the env var is
-unset (the module-level flag short-circuits) and never raises.
+event is appended to TTMT_INPUT_TRACE_FILE, by default input-trace.log in the
+app's own folder (config_dir), each tagged with a millisecond timestamp. The
+lines name the keys pressed, so the file is made readable by this user alone
+(0600), and the Logs page says the trace is on and where it goes (on_line).
+Completely inert when the env var is unset (the module-level flag
+short-circuits) and never raises.
 
 Never on in a process that runs as administrator, wherever the switch came
 from (this start, the user's registry environment): its key hook sees keys
@@ -35,17 +38,48 @@ ENABLED = REQUESTED and not _runs_as_administrator()
 IGNORED_LINE = ("[Elevation] key trace off: MultiTool runs as administrator "
                 "(TTMT_INPUT_TRACE ignored)")
 IGNORED = REQUESTED and not ENABLED
-_PATH = os.environ.get("TTMT_INPUT_TRACE_FILE", "/tmp/ttmt-input-trace.log")
+# Not /tmp: there every user of the machine could read the keys. Worked out
+# at the first line, not at import (the config folder can change before).
+_PATH = os.environ.get("TTMT_INPUT_TRACE_FILE") or ""
+_made_private = False
 _t0 = time.monotonic()
+
+
+def path() -> str:
+    """Where the trace goes."""
+    global _PATH
+    if not _PATH:
+        from utils.build_flavor import config_dir
+        _PATH = os.path.join(config_dir(), "input-trace.log")
+    return _PATH
+
+
+def on_line() -> str:
+    """The line for the log and the Logs page while the trace is on."""
+    return f"[Input] key trace on: every key you press is written by name to {path()}"
 
 
 def trace(tag: str, msg: str) -> None:
     """Append one trace line. No-op unless TTMT_INPUT_TRACE is set."""
+    global _made_private
     if not ENABLED:
         return
     try:
         line = f"{(time.monotonic() - _t0) * 1000:10.1f}ms [{tag}] {msg}\n"
-        with open(_PATH, "a") as f:
-            f.write(line)
+        target = path()
+        if not _made_private:
+            folder = os.path.dirname(target)
+            if folder:
+                os.makedirs(folder, mode=0o700, exist_ok=True)
+        fd = os.open(target, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        try:
+            if not _made_private:
+                # A file left by an older version may be readable by all.
+                if os.name == "posix" and os.fstat(fd).st_uid == os.getuid():
+                    os.fchmod(fd, 0o600)
+                _made_private = True
+            os.write(fd, line.encode("utf-8", "replace"))
+        finally:
+            os.close(fd)
     except Exception:
         pass
