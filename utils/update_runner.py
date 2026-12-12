@@ -246,6 +246,12 @@ class UpdateRunner(QObject):
             box.setDefaultButton(QMessageBox.Yes)
             if box.exec() != QMessageBox.Yes:
                 return
+        # Checked against the release again: the question can have been up
+        # for as long as the player liked.
+        from utils import update_download
+        if not update_download.file_matches(path, asset):
+            self.failed.emit("The download didn\u2019t match the release, so nothing was installed.")
+            return
         try:
             # /RELAUNCH=1 tells the installer to reopen the app after this
             # silent update (we quit it below; the installer's Restart Manager

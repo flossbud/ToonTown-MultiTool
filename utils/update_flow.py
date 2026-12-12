@@ -596,6 +596,21 @@ class UpdateFlow(QObject):
             return
         if self.state not in (READY, FAILED) or not self.installer_path:
             return
+        # Checked against the release again right before it is started: it
+        # may have sat in the download folder for hours.
+        if self.asset is None or not update_download.file_matches(self.installer_path,
+                                                                  self.asset):
+            if self.asset is not None:
+                update_download.discard(self.asset)
+            print("[update] the downloaded installer no longer matches the release: "
+                  "deleted, nothing started")
+            self.installer_path = ""
+            self.received = 0
+            self.state = FAILED
+            self.fail_reason = update_download.REASON_VERIFY
+            self.changed.emit()
+            self.sheet_requested.emit(True)
+            return
         started = False
         if self._start_update_window is not None:
             try:
