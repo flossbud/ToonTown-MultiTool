@@ -50,14 +50,17 @@ def test_darwin_launch_spawns_nested_bundle_binary(tmp_path, monkeypatch):
     monkeypatch.setattr(ttr_launcher, "host_popen", fake_host_popen)
 
     launcher = ttr_launcher.TTRLauncher()
-    launcher.launch("gs", "ck", str(data_dir))
+    # A cookie no path can contain by chance: a two-letter one was found in
+    # the macOS runner's temp folder name and failed the last assert.
+    cookie = "play-cookie-7f3a91d2-not-a-path-part"
+    launcher.launch("gs", cookie, str(data_dir))
 
     assert spawned.wait(timeout=2.0), "darwin TTR launch did not spawn"
     assert captured["cmd"] == [str(binary)]
     assert captured["kwargs"]["cwd"] == str(data_dir)
-    assert captured["kwargs"]["env"]["TTR_PLAYCOOKIE"] == "ck"
+    assert captured["kwargs"]["env"]["TTR_PLAYCOOKIE"] == cookie
     assert captured["kwargs"]["env"]["TTR_GAMESERVER"] == "gs"
-    assert "ck" not in " ".join(captured["cmd"])
+    assert cookie not in " ".join(captured["cmd"])
 
 
 def test_darwin_trust_guard_keys_on_data_dir(tmp_path, monkeypatch):
