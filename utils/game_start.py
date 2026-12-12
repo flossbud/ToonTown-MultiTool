@@ -19,7 +19,11 @@ has exactly two ways:
 Whatever cannot be read or done raises GameStartRefused. There is no path
 from a failure to a start with this program's own token. On a machine with
 UAC off the shell itself runs as administrator: the game then gets what a
-double-click on the desktop gives it there, and the stamp says High.
+double-click on the desktop gives it there, and the stamp says High. That
+shell's token is a plain one (TokenElevationType Default). A shell whose
+token is the elevated half of a split token (Full: Explorer restarted as
+administrator with UAC on) is refused, and so is a "shell" window that
+belongs to this program itself: neither is the player's desktop.
 
 Links and files the app opens take the same door (open_as_desktop_user):
 when elevated they go to the desktop shell, which opens them as the player;
@@ -55,6 +59,7 @@ NO_SECLOGON = "the Secondary Logon service is off"
 UNREADABLE_SELF = "MultiTool could not read its own rights"
 UNREADABLE_SHELL = "the desktop shell's rights could not be read"
 TOO_HIGH = "the game would have run with more rights than the desktop"
+DESKTOP_ELEVATED = "the desktop itself runs as administrator"
 START_FAILED = "Windows refused to start it"
 
 
@@ -68,12 +73,17 @@ class GameStartRefused(RuntimeError):
         self.reason = reason
 
 
+# TokenElevationType
+ELEVATION_DEFAULT, ELEVATION_FULL, ELEVATION_LIMITED = 1, 2, 3
+
+
 @dataclass(frozen=True)
 class TokenFacts:
     elevated: bool          # TokenElevation
     integrity: int          # integrity RID
     user: str               # the user's SID, as a string
     session: int
+    elevation_type: int = ELEVATION_DEFAULT   # TokenElevationType
 
 
 def integrity_name(rid) -> str:
@@ -90,6 +100,35 @@ def is_elevated(facts: TokenFacts) -> bool:
 
 def _same_desktop_user(own: TokenFacts, shell: TokenFacts) -> bool:
     return own.user == shell.user and own.session == shell.session
+
+
+def _desktop_shell(api, refuse=None):
+    """The desktop shell's pid, its token (a primary copy: the caller
+    closes it) and its facts. Refuses a "shell" window that is this
+    program's own and a shell running as the elevated half of a split token
+    (both: not the player's desktop). ``refuse`` is _refuse for a game."""
+    deny = refuse or _refuse
+    try:
+        shell_pid = api.shell_pid()
+    except Exception as e:                                   # noqa: BLE001
+        deny(NO_SHELL, e)
+    if not shell_pid:
+        deny(NO_SHELL)
+    if int(shell_pid) == os.getpid():
+        deny(NO_SHELL, "the shell window is MultiTool's own")
+    try:
+        token = api.shell_token(shell_pid)
+    except Exception as e:                                   # noqa: BLE001
+        deny(UNREADABLE_SHELL, e)
+    try:
+        shell = api.token_facts(token)
+    except Exception as e:                                   # noqa: BLE001
+        api.close(token)
+        deny(UNREADABLE_SHELL, e)
+    if shell.elevation_type == ELEVATION_FULL:
+        api.close(token)
+        deny(DESKTOP_ELEVATED)
+    return shell_pid, token, shell
 
 
 def card_text(reason: str) -> str:
@@ -141,21 +180,8 @@ def start_game(argv, *, cwd=None, env=None, stdout=None, stderr=None,
 def _start_as_shell_user(api, own, argv, cwd, env, stdout, stderr):
     """The elevated way: the desktop shell's token, started suspended,
     checked, then resumed. Returns (process, its integrity)."""
+    _shell_pid, token, shell = _desktop_shell(api)
     try:
-        shell_pid = api.shell_pid()
-    except Exception as e:                                   # noqa: BLE001
-        _refuse(NO_SHELL, e)
-    if not shell_pid:
-        _refuse(NO_SHELL)
-    try:
-        token = api.shell_token(shell_pid)
-    except Exception as e:                                   # noqa: BLE001
-        _refuse(UNREADABLE_SHELL, e)
-    try:
-        try:
-            shell = api.token_facts(token)
-        except Exception as e:                               # noqa: BLE001
-            _refuse(UNREADABLE_SHELL, e)
         if not _same_desktop_user(own, shell):
             _refuse(OTHER_USER)
         try:
@@ -248,14 +274,21 @@ def running_elevated(_api=None) -> bool:
 def open_as_desktop_user(target: str, _api=None) -> bool:
     """Open a URL or a file through the desktop shell, as the player (the
     Explorer of this desktop opens it). False when that cannot be done; it
-    is then not opened."""
+    is then not opened. The shell is checked as for a game (_desktop_shell),
+    but may be another user's: what it opens runs as the desktop's user."""
     try:
         api = _api if _api is not None else _Win32Api()
+        _pid, token, _facts = _desktop_shell(api, refuse=_not_opened)
+        api.close(token)
         api.shell_open(target)
     except Exception as e:                                  # noqa: BLE001
         print(f"[Launch] not opened: {_redact(target)} {_NOTE_OPEN} [{e}]")
         return False
     return True
+
+
+def _not_opened(reason: str, detail=None, elevated: bool = True):
+    raise OSError(reason + (f": {detail}" if detail else ""))
 
 
 def _redact(target: str) -> str:
@@ -280,6 +313,7 @@ class _Win32Api:
     TOKEN_ADJUST_PRIVILEGES = 0x0020
     PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
     TokenUser, TokenSessionId, TokenElevation, TokenIntegrityLevel = 1, 12, 20, 25
+    TokenElevationType = 18
     SecurityImpersonation, TokenPrimary = 2, 1
     CREATE_SUSPENDED = 0x00000004
     CREATE_NEW_PROCESS_GROUP = 0x00000200
@@ -361,6 +395,8 @@ class _Win32Api:
         c, w = self._c, self._w
         elevated = c.cast(self._info(token, self.TokenElevation),
                           c.POINTER(w.DWORD))[0]
+        elevation_type = c.cast(self._info(token, self.TokenElevationType),
+                                c.POINTER(w.DWORD))[0]
         session = c.cast(self._info(token, self.TokenSessionId), c.POINTER(w.DWORD))[0]
         user_buf = self._info(token, self.TokenUser)
         text = w.LPWSTR()
@@ -370,7 +406,8 @@ class _Win32Api:
             user = text.value
         finally:
             self.k32.LocalFree(text)
-        return TokenFacts(bool(elevated), self._integrity(token), user, int(session))
+        return TokenFacts(bool(elevated), self._integrity(token), user, int(session),
+                          int(elevation_type))
 
     def own_facts(self) -> TokenFacts:
         tok = self._open_token(self.k32.GetCurrentProcess(), self.TOKEN_QUERY)
