@@ -179,9 +179,11 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\ToonTownMultiTool.exe"; Tas
 ; EXE owns the merge logic (utils.installer_merge); we just call it with flags.
 ; A window-driven run skips it: the window runs the same command itself, as
 ; the player, after Setup returns (its "Saving your choices" step).
+; runasoriginaluser: as the player who started Setup, never as the
+; administrator an all-users Setup raised itself to (it is their settings).
 Filename: "{app}\ToonTownMultiTool.exe"; \
   Parameters: "--apply-installer-config --check-updates={code:CheckUpdatesFlag} --keep-alive={code:KeepAliveFlag}"; \
-  Flags: runhidden waituntilterminated; \
+  Flags: runhidden waituntilterminated runasoriginaluser; \
   Check: RcNotWindowRun
 
 ; Launch the app if the user kept the "Launch" checkbox (interactive install).
@@ -193,8 +195,10 @@ Filename: "{app}\ToonTownMultiTool.exe"; \
 ; Reopen the app after a silent in-app update. The updater passes /RELAUNCH=1
 ; and closes the running app; skipifsilent on the entry above means it would
 ; otherwise stay closed, which reads to the user as "nothing happened".
+; runasoriginaluser: the app comes back at the player's level, not as the
+; administrator an all-users Setup raised itself to.
 Filename: "{app}\ToonTownMultiTool.exe"; \
-  Flags: nowait; \
+  Flags: nowait runasoriginaluser; \
   Check: WantSilentRelaunch
 
 [UninstallDelete]
