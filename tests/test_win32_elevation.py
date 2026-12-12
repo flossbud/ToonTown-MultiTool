@@ -222,22 +222,38 @@ def test_nothing_to_forward_adds_no_parameter():
     assert win32_elevation.env_forward_param({"PATH": "x", "HOME": "y"}) is None
 
 
-def test_per_process_scale_is_not_handed_down():
-    param = win32_elevation.env_forward_param(
-        {"TTMT_UI_SCALE_ACTIVE": "0.8", "TTMT_INPUT_TRACE": "1"})
+def test_the_list_of_what_is_carried():
+    """What a player's own start may set (security audit, E3 check, 1)."""
+    assert win32_elevation.ENV_FORWARDED == (
+        "TTMT_CONFIG_DIR", "TTMT_UI_SCALE", "TTMT_NEXT_UI", "TTMT_GRANDSTAND")
+
+
+NEVER_CARRIED = ["TTMT_INPUT_TRACE", "TTMT_INPUT_TRACE_FILE", "TTMT_CC_DEBUG",
+                 "TTMT_CLICK_DIAG", "TTMT_PERF_TRACE", "TTMT_OVERLAY_TRACE",
+                 "TTMT_KA_TRACE", "TTMT_UI_SCALE_ACTIVE", "TTMT_WEB_PANELS_FAKE"]
+
+
+@pytest.mark.parametrize("name", NEVER_CARRIED)
+def test_a_trace_file_or_debug_switch_is_not_carried(name):
+    """The elevated copy's key hook sees keys a normal program cannot; a
+    trace switch from the unelevated starter must not reach it."""
+    assert win32_elevation.env_forward_param({name: "1"}) is None
+    param = win32_elevation.env_forward_param({name: "1", "TTMT_UI_SCALE": "off"})
     child = {}
     win32_elevation.restore_forwarded_env(["main.py", param], child)
-    assert child == {"TTMT_INPUT_TRACE": "1"}
+    assert child == {"TTMT_UI_SCALE": "off"}
 
 
-def test_only_ttmt_names_can_be_restored():
+def test_only_listed_names_can_be_restored():
     import base64, json
     evil = base64.urlsafe_b64encode(json.dumps(
-        {"PATH": "C:/evil", "PYTHONPATH": "C:/evil", "TTMT_OK": "1", "TTMT_N": 5}
+        {"PATH": "C:/evil", "PYTHONPATH": "C:/evil", "TTMT_OK": "1", "TTMT_N": 5,
+         "TTMT_INPUT_TRACE": "1", "TTMT_INPUT_TRACE_FILE": "C:/Users/Public/k.log",
+         "ttmt_next_ui": "0"}
     ).encode()).decode()
     child = {}
     win32_elevation.restore_forwarded_env(["main.py", f"--elevation-env={evil}"], child)
-    assert child == {"TTMT_OK": "1"}
+    assert child == {"TTMT_NEXT_UI": "0"}
 
 
 @pytest.mark.parametrize("junk", ["--elevation-env=", "--elevation-env=!!!", "--elevation-env=bm90IGpzb24="])
@@ -248,7 +264,7 @@ def test_garbage_is_ignored_and_removed(junk):
 
 
 def test_oversized_environment_is_not_forwarded():
-    assert win32_elevation.env_forward_param({"TTMT_BIG": "x" * 20000}) is None
+    assert win32_elevation.env_forward_param({"TTMT_CONFIG_DIR": "x" * 20000}) is None
 
 
 def test_stale_forwarded_env_is_not_passed_on_twice():

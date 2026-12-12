@@ -32,7 +32,8 @@ HELD_BUTTONS_MASK = 0x1F00  # Button1Mask..Button5Mask: any held pointer button
 
 
 def _trace_enabled() -> bool:
-    return bool(os.environ.get("TTMT_INPUT_TRACE"))
+    from utils import input_trace
+    return input_trace.ENABLED
 
 
 def _trace(msg: str) -> None:
