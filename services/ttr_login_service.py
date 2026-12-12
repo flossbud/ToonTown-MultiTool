@@ -79,6 +79,14 @@ def find_engine_path() -> str | None:
     return None
 
 
+def _is_redirect(resp) -> bool:
+    """A 3xx reply. The sign-in posts do not follow redirects (requests would
+    send a 307's or 308's body, the password, on to the new address), so a
+    3xx reaches the caller and is a failed sign-in, never an answer."""
+    code = getattr(resp, "status_code", None)
+    return isinstance(code, int) and 300 <= code < 400
+
+
 def _server_text(data: dict, *keys: str) -> str | None:
     """The first non-blank string among `keys` in a server reply, else None."""
     for k in keys:
@@ -143,7 +151,12 @@ class TTRLoginWorker(QObject):
             return default
 
     def _decode_json_response(self, resp, failure_message: str) -> dict | None:
+        """The reply's JSON, or None after reporting a failed sign-in. A
+        redirect is never followed (the request carries a password) and never
+        read as an answer, whatever its body."""
         try:
+            if _is_redirect(resp):
+                raise ValueError("redirect")
             return resp.json()
         except ValueError:
             msg = f"{failure_message} (HTTP {resp.status_code})"
@@ -164,7 +177,7 @@ class TTRLoginWorker(QObject):
             try:
                 resp = requests.post(API_URL, data={
                     "username": username, "password": password,
-                }, headers=HEADERS, timeout=15, verify=True)
+                }, headers=HEADERS, timeout=15, verify=True, allow_redirects=False)
                 data = self._decode_json_response(resp, "Invalid response from login server.")
                 if data is None:
                     return
@@ -193,7 +206,7 @@ class TTRLoginWorker(QObject):
             try:
                 resp = requests.post(API_URL, data={
                     "appToken": token, "authToken": auth_token,
-                }, headers=HEADERS, timeout=15, verify=True)
+                }, headers=HEADERS, timeout=15, verify=True, allow_redirects=False)
                 data = self._decode_json_response(resp, "Invalid response from login server.")
                 if data is None:
                     return

@@ -25,7 +25,7 @@ import threading
 import requests
 
 from PySide6.QtCore import QObject, Signal
-from services.ttr_login_service import LoginState, _server_text
+from services.ttr_login_service import LoginState, _is_redirect, _server_text
 from services.wine_runtimes import discover_cc_installs
 
 
@@ -203,9 +203,12 @@ class CCLoginWorker(QObject):
 
     def _decode_json_response(self, resp, failure_message: str) -> dict | None:
         try:
+            if _is_redirect(resp):
+                raise ValueError("redirect")
             return resp.json()
         except ValueError:
-            print(f"[CC] _decode_json_response: non-JSON body, HTTP {resp.status_code}{_reply(resp)}")
+            what = "redirect, not followed" if _is_redirect(resp) else "non-JSON body"
+            print(f"[CC] _decode_json_response: {what}, HTTP {resp.status_code}{_reply(resp)}")
             msg = f"{failure_message} (HTTP {resp.status_code})"
             self._set_state(LoginState.FAILED, msg)
             self.login_failed.emit(msg)
@@ -259,6 +262,7 @@ class CCLoginWorker(QObject):
                     headers=CC_HEADERS,
                     timeout=15,
                     verify=True,
+                    allow_redirects=False,
                 )
                 print(f"[CC] /register: HTTP {resp.status_code}{_reply(resp)}")
                 data = self._decode_json_response(

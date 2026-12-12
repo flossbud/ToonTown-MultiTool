@@ -20,7 +20,7 @@ import requests
 from PySide6.QtCore import QObject, Signal
 
 from services.cc_login_service import CC_METADATA_URL, CC_HEADERS
-from services.ttr_patcher import place_file, local_sha1
+from services.ttr_patcher import game_file_path, place_file, local_sha1
 from utils.host_spawn import host_run, in_flatpak
 
 _MANIFEST_URL = "https://corporateclash.net/api/v1/launcher/manifest/v3/{realm}/{platform}"
@@ -116,11 +116,11 @@ def resolve_download_server(launcher_token: str, realm: str) -> tuple:
 
 
 def _local_path(game_dir: str, raw_file_path: str) -> str:
-    """Host path of a manifest file: join game_dir with the filePath. Manifest
-    paths use backslashes (windows binaries) or forward slashes (resources), so
-    normalize both to the OS separator."""
-    parts = [p for p in raw_file_path.replace("\\", "/").split("/") if p]
-    return os.path.join(game_dir, *parts)
+    """Host path of a manifest file inside game_dir. Manifest paths use
+    backslashes (windows binaries) or forward slashes (resources); a path that
+    is absolute or leaves game_dir is refused (ValueError, see
+    ttr_patcher.game_file_path)."""
+    return game_file_path(game_dir, raw_file_path)
 
 
 def _host_sha1_batch(paths: list) -> dict:

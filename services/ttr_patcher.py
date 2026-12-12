@@ -68,9 +68,38 @@ def local_sha1(path: str) -> str | None:
     return h.hexdigest()
 
 
+def game_file_path(game_dir: str, name: str) -> str:
+    """Where a manifest's file is, inside ``game_dir``; ValueError if it is
+    not. Manifest names use / or \\. A name that is absolute (a leading
+    slash or backslash, a drive letter) or that leaves the folder once
+    normalised (``..``) is refused, so a manifest can never make a patcher
+    read or write outside the game folder."""
+    def refuse():
+        return ValueError(f"the manifest names a file outside the game folder: {name!r}")
+    rel = name.replace("\\", "/")
+    if rel.startswith("/") or (len(rel) >= 2 and rel[1] == ":"):
+        raise refuse()
+    parts: list[str] = []
+    for part in rel.split("/"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if not parts:
+                raise refuse()
+            parts.pop()
+            continue
+        parts.append(part)
+    if not parts:
+        raise refuse()
+    return os.path.join(game_dir, *parts)
+
+
 def select_stale(manifest: dict, engine_dir: str) -> list[tuple[str, dict]]:
     """Return [(filename, entry)] for applicable files whose on-disk SHA1
-    doesn't match the manifest 'hash' (mismatched or missing)."""
+    doesn't match the manifest 'hash' (mismatched or missing). Every name is
+    checked first (game_file_path): one outside the game folder fails the
+    whole patch before anything is read or downloaded."""
+    paths = {filename: game_file_path(engine_dir, filename) for filename in manifest}
     stale = []
     for filename, entry in manifest.items():
         if not _applicable(entry):
@@ -78,7 +107,7 @@ def select_stale(manifest: dict, engine_dir: str) -> list[tuple[str, dict]]:
         expected = entry.get("hash")
         if not expected:
             continue
-        if local_sha1(os.path.join(engine_dir, filename)) != expected:
+        if local_sha1(paths[filename]) != expected:
             stale.append((filename, entry))
     return stale
 
@@ -177,7 +206,7 @@ class TTRPatcher(QObject):
                     for i, (filename, entry) in enumerate(stale):
                         self.progress.emit(f"Updating {filename}…", int(i / total * 100))
                         data = fetch_verified(entry, mirror)
-                        place_file(data, os.path.join(engine_dir, filename))
+                        place_file(data, game_file_path(engine_dir, filename))
                         updated.append(filename)
                     _verified_manifests[engine_dir] = msha
                     self.progress.emit("TTR game files updated.", 100)
