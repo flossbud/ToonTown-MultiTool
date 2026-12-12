@@ -150,6 +150,13 @@ def clicky(monkeypatch, tmp_path):
     return svc, sent
 
 
+
+def _mirror(svc, win):
+    """A line the app mirrored into ``win`` from the focused one's."""
+    from services.chat_ledger import MIRROR
+    svc._ledger.open(win, MIRROR, time.monotonic(), source=svc._gate_window)
+
+
 def _click(svc, t, at=(50, 50), to=None):
     svc._chat_click_source.queue.put((at, to or at, t))
 
@@ -255,13 +262,13 @@ class TestFeatures:
         svc, sent = clicky
         t = time.monotonic()
         svc.global_chat_active = True          # a keyboard-opened capture
-        svc._bg_chat_open = {"t2"}             # its mirror in t2
+        _mirror(svc, "t2")                     # its mirror in t2
         sent.clear()
         _click(svc, t)
         _drain(svc, t + 0.01)
         assert svc._chat_fsm.state is ChatState.CAPTURE_SOFT
         assert ("key", "t2", "Escape") in sent
-        assert svc._bg_chat_open == set()
+        assert not svc._ledger.is_open("t2")
 
     def test_one_letter_then_a_held_caret_key_walks_the_others_soon(self, clicky):
         """click, x, hold Up: the others walk 0.75 s into the hold (the
@@ -448,7 +455,7 @@ class TestUpDown:
         _own_wasd(svc)
         t = time.monotonic()
         svc.global_chat_active = True          # a keyboard-opened capture
-        svc._bg_chat_open = {"t2"}             # its mirror in t2
+        _mirror(svc, "t2")                     # its mirror in t2
         sent.clear()
         _down(svc, "Up", t)
         _tick(svc, t, t + 0.7)
@@ -458,7 +465,7 @@ class TestUpDown:
         _tick(svc, t + 0.75, t + 0.85)
         assert svc._chat_fsm.state is ChatState.GRACE
         assert [s for s in sent if s[1] == "t2"] == [("key", "t2", "Escape")]
-        assert svc._bg_chat_open == set()
+        assert not svc._ledger.is_open("t2")
         assert ("keydown", "t1", "w") in sent
         sent.clear()
         _up(svc, "Up", t + 1.5)
@@ -471,12 +478,12 @@ class TestUpDown:
         _own_wasd(svc, focused_set=0)
         t = time.monotonic()
         svc.global_chat_active = True
-        svc._bg_chat_open = {"t2"}
+        _mirror(svc, "t2")
         sent.clear()
         _down(svc, "w", t)
         _tick(svc, t, t + 0.85)
         assert svc._chat_fsm.state is ChatState.GRACE
-        assert ("key", "t2", "Escape") in sent and svc._bg_chat_open == set()
+        assert ("key", "t2", "Escape") in sent and not svc._ledger.is_open("t2")
 
     def test_up_held_by_a_wasd_toon_stays_a_caret_key(self, clicky):
         svc, sent = clicky

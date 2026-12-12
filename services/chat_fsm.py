@@ -67,7 +67,7 @@ class Transition:
     new: "ChatState"
     cause: str  # chord_open | mode_b_letter | burst | send | close_empty | escape
     #             demote_hold | demote_chord | demote_tap | ttl | grace_end
-    #             focus_switch | force
+    #             focus_away | focus_back | focus_switch | force
 
 
 @dataclass(frozen=True)
@@ -580,16 +580,36 @@ class ChatFsm:
 
         return TickResult(tuple(transitions))
 
-    def on_focus_change_managed(self, now: float) -> tuple:
-        """Focus moved between managed game windows. Mid-capture, the box
-        believed open belongs to the PREVIOUS window; the caller must Escape
-        it (or routed movement would type into it) and run the orphan guard
-        for bg_chat_open."""
+    def on_focus_change_managed(self, now: float, keep: bool = True) -> tuple:
+        """The focus moved off the window whose line the gate holds.
+
+        keep (the window is a listed game): the line stays open there, and
+        the ledger (services/chat_ledger.py) keeps it; nothing is sent and
+        nothing closes: ROUTE, cause "focus_away". The gate captures again
+        when the focus comes back (resume_capture).
+
+        keep=False (the line was in a window the ledger does not list, the
+        app's own): GRACE, cause "focus_switch"; the caller closes the lines
+        it mirrored from there."""
         self._armed_until = None
         self._lapsed_at = None
         if self.in_capture:
+            if keep:
+                return self._go(ChatState.ROUTE, "focus_away", now)
             return self._go(ChatState.GRACE, "focus_switch", now)
         return ()
+
+    def resume_capture(self, now: float, soft: bool = False) -> tuple:
+        """The focus came to a window whose line the ledger holds open: the
+        gate captures again, as it was there (CAPTURE_SOFT for a line
+        nothing was mirrored for), cause "focus_back". The line has text
+        as far as the gate knows, so its Enter is a send."""
+        if self.in_capture:
+            return ()
+        tr = self._go(ChatState.CAPTURE_SOFT if soft else ChatState.CAPTURE,
+                      "focus_back", now)
+        self._open_had_typing = True
+        return tr
 
     def force_route(self, now: float) -> tuple:
         """Cleanup / release_all_keys / strict-toggle / service lifecycle.

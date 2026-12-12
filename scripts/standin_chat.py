@@ -137,7 +137,7 @@ class ChatCases:
     def state(self) -> dict:
         st = self.app.status()
         return {"fsm": st["fsm"], "chat": st["chat_active"], "soft": st["soft"],
-                "bg_open": [self.names.get(int(w), w) for w in st["bg_chat_open"]],
+                "lines": {self.names.get(int(w), w): how for w, how in st["lines"].items()},
                 "chat_enabled": st["chat_enabled"], "mode_b": st["mode_b"],
                 "strict": st["strict"]}
 
@@ -210,7 +210,7 @@ class ChatCases:
         app is wrong, how long it stays wrong."""
         st = self.state()
         windows = {sd.n: open_now(sd) for sd in self.sds}
-        app_closed = not st["chat"] and not st["soft"] and not st["bg_open"]
+        app_closed = not st["chat"] and not st["soft"] and not st["lines"]
         agree = app_closed and not any(windows.values())
         self.c.ok(f"[U{tag}] {label}: afterwards the app believes every line closed, and "
                   f"every line is", agree, f"app {st}; windows open {windows}")
@@ -267,6 +267,10 @@ class ChatCases:
             if open_now(sd):
                 self.plat.post_escape(sd)
                 time.sleep(0.3)
+        if self.state()["lines"]:
+            gone = self.ask("FORGETLINES", "DONE FORGETLINES")
+            self.c.info("the check cleared the app's open lines (it closed the windows' "
+                        "lines itself)", gone[len("DONE FORGETLINES "):])
         self.run.focus(self.a)
         time.sleep(0.3)
 
@@ -726,7 +730,9 @@ class ChatCases:
         c = self.c
         self.mode("all_toons")
         time.sleep(0.3)
-        # to the other game mid-line
+        # to the other game mid-line: the line stays open, with its text, in
+        # the window the focus left and in the windows it was mirrored to
+        # (the chat ledger); the other game's own line takes the typing
         t0 = now()
         self.kb.tap("Return")
         time.sleep(0.25)
@@ -742,15 +748,50 @@ class ChatCases:
                f"moved {moved} at {round(t_move - t0)} ms; chat gate {self.gate(t0, t1)}")
         for sd in self.sds:
             c.info(f"[Uf] (to the other game) stand-in {sd.n}", self.evidence(sd, t0, t1))
+        self.judge("f", "to the other game mid-line", self.b, t0, t1, "hello")
+        for sd in (self.a, self.cc):
+            recs = sd.records(t0 - 1, t1)
+            c.ok(f"[Uf] to the other game mid-line: stand-in {sd.n}'s line stays open, "
+                 "nothing sent, nothing closed", sent_of(recs) == [] and open_now(sd)
+                 and not any(r[0] == "closed" for r in chat_of(recs)),
+                 self.evidence(sd, t0, t1))
         st = self.state()
         windows = {sd.n: open_now(sd) for sd in self.sds}
-        c.ok("[Uf] (to the other game) afterwards the app's chat state matches every window's",
-             (st["chat"] or st["soft"] or bool(st["bg_open"])) == any(windows.values())
-             and not any(windows.values()), f"app {st}; windows open {windows}")
-        for sd in self.sds:
-            if open_now(sd):
-                self.stays_open("f", "to the other game", sd)
-        self.reset_lines()
+        c.ok("[Uf] to the other game mid-line: afterwards the app's open lines are the "
+             "windows' open lines", set(st["lines"]) == {str(n) for n, o in windows.items() if o}
+             and not st["chat"], f"app {st}; windows open {windows}")
+        # the toons whose line is open stand; the focused one walks
+        time.sleep(0.3)
+        h0, h1 = self.inp.hold("Up", WALK_HOLD * 1000, repeat=False)
+        time.sleep(0.7)
+        dist = {sd.n: walked(sd, h0, h1 + 400) for sd in self.sds}
+        c.ok("[Uf] to the other game mid-line: then Up held 0.5 s in stand-in 2 walks it "
+             "alone (the toons whose line is open stand)",
+             dist[2] >= WALK_MIN and dist[1] < 0.5 and dist[3] < 0.5,
+             f"walked {dist}; chat gate {self.gate(h0 - 1, h1 + 400)}")
+        for sd in (self.a, self.cc):
+            c.ok(f"[Uf] to the other game mid-line: stand-in {sd.n}'s line still open after "
+                 "the walk, nothing typed into it", open_now(sd)
+                 and self.plat.keydowns(sd, h0, h1 + 400) == "",
+                 f"its key-downs [{self.plat.keydowns(sd, h0, h1 + 400)}]")
+        # back to stand-in 1: the gate is in its line again; Escape closes it
+        # and the line mirrored from it, unsent
+        t0 = now()
+        self.run.focus(self.a)
+        time.sleep(0.4)
+        st = self.state()
+        c.ok("[Uf] to the other game mid-line: the focus back in stand-in 1 puts the gate "
+             "back in its line", st["chat"] or st["soft"], f"app {st}; chat gate "
+             f"{self.gate(t0, now())}")
+        self.kb.tap("Escape")
+        time.sleep(0.8)
+        t1 = now()
+        for sd in (self.a, self.cc):
+            recs = sd.records(t0 - 1, t1)
+            c.ok(f"[Uf] to the other game mid-line: then Escape closes stand-in {sd.n}'s line "
+                 "with its 'hel', unsent", ("closed", "hel") in chat_of(recs)
+                 and sent_of(recs) == [] and not open_now(sd), self.evidence(sd, t0, t1))
+        self.settled("f", "to the other game mid-line, back, Escape")
         # to a plain window and back mid-line
         plain = self.plat.plain(975, 560, 290, 150)
         try:
@@ -993,7 +1034,11 @@ def role_chat(svc, wm, session, settings, keymaps, ids: dict, stock: dict):
             "fsm": svc._chat_fsm.state.name if svc._chat_fsm is not None else None,
             "chat_active": bool(svc.global_chat_active),
             "soft": bool(svc._phantom_active),
-            "bg_chat_open": sorted(svc._bg_chat_open),
+            # The lines the app believes open, per window (the chat ledger;
+            # a tree before it had the mirrored ones only).
+            "lines": ({w: how for w, (how, _src) in svc._ledger.snapshot().items()}
+                      if getattr(svc, "_ledger", None) is not None else
+                      {w: "mirror" for w in getattr(svc, "_bg_chat_open", ())}),
             "chat_enabled": list(svc.get_chat_enabled()[:len(wm.get_window_ids())])
             if svc.get_chat_enabled else None,
             "mode_b": "a" in svc.get_chat_block_list(),
@@ -1038,6 +1083,17 @@ def role_chat(svc, wm, session, settings, keymaps, ids: dict, stock: dict):
                 keymaps.update_set_key_by_id("ttr", ids["WASD"], action, key)
             write_ttr_settings(game["by_typing"])
             print(f"DONE CLIENTKEYS {json.dumps(keymaps.get_sets('ttr'))}", flush=True)
+        elif cmd == "FORGETLINES":
+            # The check closed lines itself (reset_lines): the app's record
+            # of them is cleared, as a player's Escape there would have.
+            led = getattr(svc, "_ledger", None)
+            gone = sorted(led.snapshot()) if led is not None else []
+            if led is not None:
+                led.clear()
+                svc._gate_window = None
+                if svc._chat_fsm is not None:
+                    svc._chat_fsm.force_route(time.monotonic())
+            print(f"DONE FORGETLINES {json.dumps(gone)}", flush=True)
         elif cmd == "API":
             # Which per-toon chat controls the session offers.
             print("API " + json.dumps(sorted(n for n in dir(session)

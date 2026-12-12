@@ -19,6 +19,7 @@ def _bare():
     s._xlib_unavailable_logged = False
     s.settings_manager = None
     s.logging_enabled = False
+    s._ledger = None            # no chat gate (TTMT_CHAT_FSM=0): no ledger
     return s
 
 
