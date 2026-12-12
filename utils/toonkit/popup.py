@@ -226,6 +226,14 @@ class PopupCard(ToonWidget):
     def first_focus(self) -> QWidget | None:
         return self._focus_first or self.default_key()
 
+    def typing_field(self) -> QWidget | None:
+        """The first focus when it is a field that takes typed text (the
+        ToonGuard code, a password): None for a key or a list of choices."""
+        w = self._focus_first
+        if w is not None and w.testAttribute(Qt.WA_InputMethodEnabled):
+            return w
+        return None
+
     def answer(self, value: str) -> None:
         self.answered.emit(value)
 
@@ -393,6 +401,9 @@ class PopupHost(QWidget):
         self._radius = max(0, int(radius))
         self._card: PopupCard | None = None
         self._open = False
+        # The card is shown outside the host's area while its picture flies
+        # in (a card that asks for text: see _animate_in).
+        self._parked = False
         self._answer = ""
         self._on_answer = None
         self._back: QWidget | None = None
@@ -546,7 +557,7 @@ class PopupHost(QWidget):
         if card is None:
             return
         r = self.card_rect()
-        card.setGeometry(r)
+        card.setGeometry(self._parked_rect(r) if self._parked else r)
         self.picture.set_picture(self.picture._pm, r)
         origin = self.sticker.box_origin()
         hint = self.sticker.sizeHint()
@@ -562,12 +573,24 @@ class PopupHost(QWidget):
             return
         self.picture.hide()
         self.picture.set_picture(None)
+        if self._parked:
+            self._parked = False
+            card.setGeometry(self.card_rect())
         card.show()
         card.raise_()
         self.sticker.raise_()
+        focus = QApplication.focusWidget()
+        if focus is not None and card.isAncestorOf(focus):
+            return                  # the field has had the keys from the start
         first = card.first_focus()
         if first is not None:
             first.setFocus(Qt.OtherFocusReason)
+
+    def _parked_rect(self, rest: QRect) -> QRect:
+        """Where a card waits while its picture flies in: left of the host,
+        all of it outside, so it is clipped away (shown, so its field can
+        hold the focus)."""
+        return QRect(-rest.width() - 64, rest.y(), rest.width(), rest.height())
 
     def _animate_in(self) -> None:
         card = self._card
@@ -577,7 +600,19 @@ class PopupHost(QWidget):
             self.scrim.set_opacity(1.0)
             self._land()
             return
-        card.hide()
+        field = card.typing_field()
+        if field is not None:
+            # A card that asks for text takes the keys from its first moment:
+            # its field has the focus while the picture flies in, so a code
+            # typed (or pasted by a tool) as the card shows is not lost.
+            self._parked = True
+            card.setGeometry(self._parked_rect(self.card_rect()))
+            card.show()
+            field.setFocus(Qt.OtherFocusReason)
+        else:
+            # A card that asks for a choice takes them when it lands: a key
+            # typed before is not an answer to a question not yet seen.
+            card.hide()
         self.picture.set_picture(card.grab(), self.card_rect())
         self.picture.show()
         self.picture.raise_()
@@ -600,7 +635,7 @@ class PopupHost(QWidget):
         self._answer = value or ""
         card = self._card
         motion.stop(self, "card")
-        if motion.reduced() or card is None or not card.isVisible():
+        if motion.reduced() or card is None or not card.isVisible() or self._parked:
             self._finish()
             return
         self.picture.set_picture(card.grab(), card.geometry())
@@ -627,10 +662,11 @@ class PopupHost(QWidget):
         if card is None or not self._open:
             return
         self._place_card()
-        if self.picture.isVisible() and card.isHidden():
+        if self.picture.isVisible() and (card.isHidden() or self._parked):
             self.picture.set_picture(card.grab(), self.card_rect())
 
     def _drop_card(self) -> None:
+        self._parked = False
         card, self._card = self._card, None
         if card is not None:
             for signal, slot in ((card.answered, self._answered),
