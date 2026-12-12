@@ -35,6 +35,10 @@ from utils.source_release_state import (
 
 GITHUB_API = "https://api.github.com/repos/flossbud/ToonTown-MultiTool/releases"
 CACHE_TTL_SECONDS = 6 * 60 * 60  # 6 hours
+# A last-check time this far ahead of the clock is not one this app wrote
+# (a clock set back a little is): no cache, and the next check writes a
+# real one. Without it a planted future time never ran out.
+CACHE_FUTURE_SLACK_SECONDS = 60
 HTTP_TIMEOUT = 5.0
 
 GITHUB_API_ROOT = "https://api.github.com/repos/flossbud/ToonTown-MultiTool"
@@ -372,7 +376,11 @@ def _read_cache(sm, local_app_version: str, local_build: int,
         last_at_f = float(last_at) if last_at is not None else None
     except (TypeError, ValueError):
         return None
-    if last_at_f is None or (time.time() - last_at_f) > CACHE_TTL_SECONDS:
+    now = time.time()
+    # Written in the last CACHE_TTL_SECONDS, by this clock: a time in the
+    # future, inf or nan is not a cache (every comparison with nan is False).
+    if last_at_f is None or not (now - CACHE_TTL_SECONDS <= last_at_f
+                                 <= now + CACHE_FUTURE_SLACK_SECONDS):
         return None
     raw = sm.get(UPDATE_LAST_CHECK_RESULT)
     if not raw:
