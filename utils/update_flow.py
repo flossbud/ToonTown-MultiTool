@@ -203,7 +203,11 @@ def install_pending_at_startup(settings_manager, *, local_tag: str,
         print(f"[update] waiting update {tag} not installed: its release has no "
               f"installer with a checksum")
         return False
-    path, _partial = update_download.asset_paths(asset)
+    try:
+        path, _partial = update_download.asset_paths(asset)
+    except update_download.FolderUnusable:
+        print(f"[update] waiting update {tag} not installed: the download folder is not used")
+        return False
     if not os.path.isfile(path):
         print(f"[update] waiting update {tag} not installed: the download is gone")
         return False
@@ -224,7 +228,10 @@ def discard_downloads() -> None:
     """Remove every downloaded installer: nothing is waiting for them."""
     if update_level.refused("removing the downloads"):
         return
-    directory = update_download.download_dir()
+    try:
+        directory = update_download.download_dir()
+    except update_download.FolderUnusable:
+        return
     try:
         names = os.listdir(directory)
     except OSError:
@@ -358,8 +365,11 @@ class UpdateFlow(QObject):
             from utils.update_runner import pick_asset
             self.asset = pick_asset(info.get("assets", []), suffix=".exe")
         self.state = OFFER
-        if self.managed():
-            final, _partial = update_download.asset_paths(self.asset)
+        try:
+            final = update_download.asset_paths(self.asset)[0] if self.managed() else ""
+        except update_download.FolderUnusable:
+            final = ""
+        if final:
             if update_download.file_matches(final, self.asset):
                 # Downloaded on an earlier run.
                 self.installer_path = final
@@ -485,6 +495,9 @@ class UpdateFlow(QObject):
             if self.fail_reason.startswith(update_download.REASON_NETWORK):
                 headline = "Lost the connection."
                 body = "What’s downloaded is kept, so it picks up where it stopped."
+            elif self.fail_reason.startswith(update_download.REASON_FOLDER):
+                headline = "The download folder can’t be used."
+                body = "Nothing was downloaded."
             elif self.fail_reason.startswith(update_download.REASON_DISK):
                 headline = "Couldn’t save the download."
                 body = "Check that there is free space on this drive, then try again."
