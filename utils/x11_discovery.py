@@ -57,6 +57,25 @@ def _open_display():
     return d
 
 
+def xres_client_pid(d, wid) -> int | None:
+    """The host PID of the client that holds window ``wid``, as the X server
+    knows it (X-Resource): the one XRes reader, for any Display. The server
+    sees the real process, so this is the host PID even for a game in a
+    Flatpak sandbox, where the window's own _NET_WM_PID is a namespace PID.
+    None when ``d`` is None, the server has no X-Resource, or no PID is
+    known; an X error is raised to the caller."""
+    if d is None or not d.has_extension("X-Resource"):
+        return None
+    from Xlib.ext import res as xres  # type: ignore
+    resp = d.res_query_client_ids(
+        [{"client": int(wid), "mask": xres.LocalClientPIDMask}]
+    )
+    for cid in resp.ids:
+        if cid.value:
+            return int(cid.value[0])
+    return None
+
+
 # Marker -> game. WM_CLASS substring match takes precedence; WM_NAME prefix is
 # the fallback for Wine/Proton windows whose WM_CLASS is forced to steam_proton.
 _GAME_BY_MARKER = {

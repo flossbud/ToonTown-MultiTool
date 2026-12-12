@@ -187,6 +187,26 @@ class GameRegistry:
         return GameRegistry._get_pid_for_window(wid)
 
     @staticmethod
+    def owner_for_window(wid: str) -> int | None:
+        """The process that owns window ``wid``, read from ONE source per
+        platform, so a window answers the same number every time or None.
+
+        This is the window's identity in the window list (an id whose owner
+        changed is a new window), so it must never mix sources: on Linux it
+        is XRes only. pid_for_window falls back to the window's _NET_WM_PID
+        when XRes gives nothing, and for a game in a sandbox (a Flatpak
+        install) that is another number for the same window: one XRes read
+        that failed would read as a new process and drop the toon in play.
+        Windows: GetWindowThreadProcessId; macOS: the CGWindowList owner.
+        Never raises."""
+        try:
+            if sys.platform == "win32" or sys.platform == "darwin":
+                return GameRegistry._get_pid_for_window(wid)
+            return GameRegistry._get_host_pid_for_window_xres(wid)
+        except Exception:
+            return None
+
+    @staticmethod
     def _get_host_pid_for_window_xres(wid: str) -> int | None:
         """Resolve a Linux window ID to host PID via XRes when available.
 
@@ -197,23 +217,10 @@ class GameRegistry:
         Python 3.14 GC. See [[project_py314_pyside6_gc_paint_race]].
         """
         try:
-            from Xlib.ext import res as xres
             from utils import x11_discovery
-
-            d = x11_discovery._open_display()
-            if d is None:
-                return None
-            if not d.has_extension("X-Resource"):
-                return None
-            resp = d.res_query_client_ids(
-                [{"client": int(wid), "mask": xres.LocalClientPIDMask}]
-            )
-            for cid in resp.ids:
-                if cid.value:
-                    return int(cid.value[0])
+            return x11_discovery.xres_client_pid(x11_discovery._open_display(), wid)
         except Exception:
             return None
-        return None
 
     @staticmethod
     def _tag_from_process_name(pid: int) -> str | None:

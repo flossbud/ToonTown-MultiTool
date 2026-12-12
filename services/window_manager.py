@@ -404,10 +404,13 @@ class WindowManager(QObject):
         # changed is reported gone, then added (last in launch order), so
         # everything that keys on the id starts it fresh. A process that
         # cannot be read changes nothing: the id alone decides, as before.
+        # The owner comes from one source (owner_for_window: XRes only on
+        # X11), never a fallback that names another number for the same
+        # window, so a read that fails once cannot look like a new process.
         owners = {}
         for wid in wids:
             try:
-                owners[wid] = GameRegistry.pid_for_window(wid)
+                owners[wid] = GameRegistry.owner_for_window(wid)
             except Exception:  # noqa: BLE001
                 owners[wid] = None
         gone_snapshot = None
