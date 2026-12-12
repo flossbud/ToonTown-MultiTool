@@ -133,8 +133,86 @@ def test_open_url_linux_falls_back_to_qt_when_popen_oserrors(monkeypatch):
 
 
 def test_open_url_non_linux_uses_qdesktopservices(monkeypatch):
-    """On Windows/macOS, delegate to Qt - there's no LD_* injection issue."""
+    """On Windows/macOS, delegate to Qt - there's no LD_* injection issue
+    (Windows: while MultiTool is not elevated)."""
+    from utils import game_start
     monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(game_start, "running_elevated", lambda: False)
     with patch("PySide6.QtGui.QDesktopServices.openUrl", return_value=True) as mock_qt:
         assert open_url_mod.open_url("https://example.com") is True
         mock_qt.assert_called_once()
+
+
+# ── the desktop shell's door (Windows, MultiTool elevated) ──────────────────
+
+def _elevated_windows(monkeypatch, handed=True):
+    from utils import game_start
+    opened = []
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(game_start, "running_elevated", lambda: True)
+    monkeypatch.setattr(game_start, "open_as_desktop_user",
+                        lambda target: opened.append(target) or handed)
+    return opened
+
+
+def test_elevated_a_link_goes_to_the_desktop_shell_never_to_qt(monkeypatch):
+    opened = _elevated_windows(monkeypatch)
+    no_qt = MagicMock(side_effect=AssertionError("opened with MultiTool's own rights"))
+    with patch("PySide6.QtGui.QDesktopServices.openUrl", no_qt):
+        assert open_url_mod.open_url("https://example.com/page") is True
+    assert opened == ["https://example.com/page"]
+
+
+def test_elevated_a_link_the_shell_cannot_take_is_not_opened(monkeypatch):
+    _elevated_windows(monkeypatch, handed=False)
+    no_qt = MagicMock(side_effect=AssertionError("fell back to MultiTool's own rights"))
+    with patch("PySide6.QtGui.QDesktopServices.openUrl", no_qt):
+        assert open_url_mod.open_url("https://example.com") is False
+
+
+def test_elevated_a_file_goes_to_the_desktop_shell(monkeypatch, tmp_path):
+    opened = _elevated_windows(monkeypatch)
+    log = tmp_path / "setup.log"
+    log.write_text("x")
+    no_qt = MagicMock(side_effect=AssertionError("opened with MultiTool's own rights"))
+    with patch("PySide6.QtGui.QDesktopServices.openUrl", no_qt):
+        assert open_url_mod.open_file(str(log)) is True
+    assert opened == [str(log)]
+
+
+def test_the_door_is_closed_off_windows_and_when_not_elevated(monkeypatch):
+    from utils import game_start
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert open_url_mod.through_desktop_shell("https://example.com") is None
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(game_start, "running_elevated", lambda: False)
+    assert open_url_mod.through_desktop_shell("https://example.com") is None
+
+
+def test_a_token_that_cannot_be_read_counts_as_elevated():
+    from utils import game_start
+
+    class Broken:
+        def own_facts(self):
+            raise OSError("no token")
+
+    assert game_start.running_elevated(_api=Broken()) is True
+
+
+def test_every_link_and_file_the_app_opens_asks_the_door_first():
+    """Each module that opens a link or a file with Qt or webbrowser also
+    asks through_desktop_shell (or is open_url itself)."""
+    import pathlib
+    import re
+    root = pathlib.Path(__file__).resolve().parent.parent
+    opener = re.compile(r"QDesktopServices\.openUrl\(|webbrowser\.open\(")
+    missing = []
+    for path in sorted(root.glob("**/*.py")):
+        rel = path.relative_to(root).as_posix()
+        if rel.startswith(("tests/", "scripts/", ".", "docs/", "AppDir/", "build/", "dist/")):
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
+        if opener.search(code) and "through_desktop_shell" not in code:
+            missing.append(rel)
+    assert missing == []

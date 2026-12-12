@@ -23,6 +23,7 @@ from PySide6.QtCore import QObject, Signal
 from utils import build_flavor, install_method
 from utils.install_method import InstallMethod
 from utils.terminal_launcher import run_in_terminal
+from utils.open_url import through_desktop_shell
 
 
 _log = logging.getLogger(__name__)
@@ -133,7 +134,8 @@ class UpdateRunner(QObject):
         if not url:
             self.failed.emit("Release URL missing")
             return
-        webbrowser.open(url)
+        if through_desktop_shell(url) is None:
+            webbrowser.open(url)
 
     def _handle_source(self, info: dict) -> None:
         cmd = "git pull && pip install -r requirements.txt"
@@ -328,7 +330,7 @@ class UpdateRunner(QObject):
 
     def _open_release_with_toast(self, info: dict, msg: str) -> None:
         url = info.get("html_url")
-        if url:
+        if url and through_desktop_shell(url) is None:
             webbrowser.open(url)
         self.failed.emit(f"{msg} - opening release page.")
 

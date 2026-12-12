@@ -87,7 +87,9 @@ clock for every process on the machine), and "f", the engine's frame number.
   api-mode   APPROVE, JAM or UNJAM changed how it answers
   api-name   NAME on stdin changed the toon it serves ("name", null: none)
   launch-env started as a launcher starts the game: TTR_GAMESERVER and
-             TTR_PLAYCOOKIE as it got them, and its working folder ("cwd")
+             TTR_PLAYCOOKIE as it got them, its working folder ("cwd"),
+             and on Windows the integrity level of its own token
+             ("integrity": Low, Medium, High, System)
   opening    the engine is about to open its window; "opened" once it is
              open, "built" once the scene is ready (before "ready", and
              before the first frame: until then it reads no messages)
@@ -265,6 +267,35 @@ INPUT_MSGS = KEY_MSGS | {0x0102, 0x0106} | set(range(0x0201, 0x020D))
 ORIGINS = {0: "none", 1: "hardware", 2: "injected", 4: "system"}
 # Generic modifier virtual key -> its (left, right) virtual keys.
 LIVE_SIDES = {0x10: (0xA0, 0xA1), 0x11: (0xA2, 0xA3), 0x12: (0xA4, 0xA5)}
+
+
+def own_integrity():
+    """Windows: this process's integrity level, read from its own token
+    (Low, Medium, High, System), or None."""
+    import ctypes
+    from ctypes import wintypes as w
+    k32, a32 = ctypes.WinDLL("kernel32"), ctypes.WinDLL("advapi32")
+    k32.GetCurrentProcess.restype = w.HANDLE
+    a32.OpenProcessToken.argtypes = [w.HANDLE, w.DWORD, ctypes.POINTER(w.HANDLE)]
+    a32.GetTokenInformation.argtypes = [w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.DWORD,
+                                        ctypes.POINTER(w.DWORD)]
+    a32.GetSidSubAuthorityCount.argtypes = [ctypes.c_void_p]
+    a32.GetSidSubAuthorityCount.restype = ctypes.POINTER(ctypes.c_ubyte)
+    a32.GetSidSubAuthority.argtypes = [ctypes.c_void_p, w.DWORD]
+    a32.GetSidSubAuthority.restype = ctypes.POINTER(w.DWORD)
+    tok = w.HANDLE()
+    if not a32.OpenProcessToken(k32.GetCurrentProcess(), 0x0008, ctypes.byref(tok)):
+        return None
+    need = w.DWORD()
+    a32.GetTokenInformation(tok, 25, None, 0, ctypes.byref(need))
+    buf = ctypes.create_string_buffer(max(need.value, 8))
+    ok = a32.GetTokenInformation(tok, 25, buf, len(buf), ctypes.byref(need))
+    k32.CloseHandle(tok)
+    if not ok:
+        return None
+    sid = ctypes.cast(buf, ctypes.POINTER(ctypes.c_void_p))[0]
+    rid = a32.GetSidSubAuthority(sid, a32.GetSidSubAuthorityCount(sid)[0] - 1)[0]
+    return {0x1000: "Low", 0x2000: "Medium", 0x3000: "High", 0x4000: "System"}.get(rid, hex(rid))
 
 
 def now_ms() -> float:
@@ -689,6 +720,8 @@ class Standin:
         launch = {k: os.environ[k] for k in ("TTR_GAMESERVER", "TTR_PLAYCOOKIE")
                   if k in os.environ}
         if launch:          # started by a launcher, as the game is
+            if sys.platform == "win32":
+                launch["integrity"] = own_integrity()
             self.log("launch-env", cwd=os.getcwd(), **launch)
         if a.api_from:
             name = None

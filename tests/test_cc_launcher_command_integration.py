@@ -43,7 +43,7 @@ def test_launch_calls_host_popen_with_built_command(qapp, tmp_path, monkeypatch)
         def __init__(self): self.pid = 9999
         def poll(self): return None
         def wait(self): return 0
-    monkeypatch.setattr(ccl, "host_popen",
+    monkeypatch.setattr(ccl, "start_game",
                         lambda cmd, **kw: (captured.update(cmd=cmd, kw=kw) or _Proc()))
     # Ensure wine is "available" without touching $PATH
     monkeypatch.setattr("services.wine_runtimes.is_launcher_available",
@@ -85,7 +85,7 @@ def test_launch_requests_xauthority_forwarding_for_bottles(qapp, tmp_path, monke
         def __init__(self): self.pid = 9999
         def poll(self): return None
         def wait(self): return 0
-    monkeypatch.setattr(ccl, "host_popen",
+    monkeypatch.setattr(ccl, "start_game",
                         lambda cmd, **kw: (captured.update(cmd=cmd, kw=kw) or _Proc()))
     monkeypatch.setattr("services.wine_runtimes.is_launcher_available",
                         lambda lk: True)
@@ -233,7 +233,7 @@ def test_launch_sweeps_bridge_for_prefix_before_spawning_proton(tmp_path, monkey
         spawn_event.set()
         return FakeProc()
 
-    monkeypatch.setattr("services.cc_launcher.host_popen", fake_host_popen)
+    monkeypatch.setattr("services.cc_launcher.start_game", fake_host_popen)
     monkeypatch.setattr("services.cc_launcher._is_trusted", lambda *a, **kw: True)
     monkeypatch.setattr("services.cc_launcher.resolve_effective_proton", lambda *a, **kw: str(tmp_path / "proton"))
     monkeypatch.setattr("services.wine_runtimes.is_launcher_available", lambda _l: True)
@@ -301,7 +301,7 @@ def test_launch_tears_down_bridge_after_cc_exits(qapp, monkeypatch, tmp_path):
         def wait(self):
             return 0
 
-    monkeypatch.setattr("services.cc_launcher.host_popen", lambda *a, **kw: FakeProc())
+    monkeypatch.setattr("services.cc_launcher.start_game", lambda *a, **kw: FakeProc())
     monkeypatch.setattr("services.cc_launcher._is_trusted", lambda *a, **kw: True)
     monkeypatch.setattr("services.cc_launcher.resolve_effective_proton", lambda *a, **kw: str(tmp_path / "proton"))
     monkeypatch.setattr("services.wine_runtimes.is_launcher_available", lambda _l: True)
@@ -381,7 +381,7 @@ def test_game_exited_emits_with_stderr_tail_on_nonzero_exit(qapp, tmp_path, monk
             )
         return FakeProc()
 
-    monkeypatch.setattr("services.cc_launcher.host_popen", fake_host_popen)
+    monkeypatch.setattr("services.cc_launcher.start_game", fake_host_popen)
     monkeypatch.setattr("services.cc_launcher._is_trusted", lambda *a, **kw: True)
     monkeypatch.setattr("services.wine_runtimes.is_launcher_available", lambda _l: True)
     monkeypatch.setattr(
@@ -437,3 +437,29 @@ def test_register_unregister_idempotent_and_isolated(tmp_path):
     assert not is_proton_compatdata_active(pa)
     unregister_active_proton_compatdata(pa)  # idempotent on already-absent
     assert not is_proton_compatdata_active(pa)
+
+
+def test_a_refused_start_fails_the_card_and_starts_nothing(qapp, tmp_path, monkeypatch):
+    """utils/game_start.py refused (MultiTool elevated, no safe way): the
+    card's failed state says so; no game."""
+    import time
+    from PySide6.QtCore import Qt
+    from utils.game_start import OTHER_USER, GameStartRefused, card_text
+    install = _install("wine", tmp_path)
+
+    def refused(_cmd, **_kw):
+        raise GameStartRefused(OTHER_USER)
+
+    monkeypatch.setattr(ccl, "start_game", refused)
+    monkeypatch.setattr("services.wine_runtimes.is_launcher_available", lambda lk: True)
+    failed, launched = [], []
+    launcher = ccl.CCLauncher(settings_manager=None)
+    launcher.launch_failed.connect(failed.append, Qt.DirectConnection)
+    launcher.game_launched.connect(launched.append, Qt.DirectConnection)
+    launcher.launch("srv", "tok", install, username="bob")
+    for _ in range(50):
+        if failed:
+            break
+        time.sleep(0.05)
+    assert failed == [card_text(OTHER_USER)] and launched == []
+    assert not launcher.is_running()

@@ -130,6 +130,13 @@ OPEN_WHEN_DONE = "Open {app} when it’s done"
 _TAG = re.compile(r"^[vV]?(\d+(?:\.\d+)*)(?:-([0-9A-Za-z][0-9A-Za-z.-]*))?$")
 
 
+def _open_file(path) -> bool:
+    """The failure log, with the program the system has for it; as the
+    player when this window runs as administrator (utils/open_url.py)."""
+    from utils.open_url import open_file
+    return open_file(path)
+
+
 def _plain(tag: str) -> str:
     tag = (tag or "").strip()
     return tag[1:] if tag[:1] in ("v", "V") and tag[1:2].isdigit() else tag
@@ -683,8 +690,7 @@ class GlowupWindow(QWidget):
         self.handoff = bool(handoff)
         self.engine_name = engine_name
         self._log = log or (lambda message: print(f"[RollCall] {message}", flush=True))
-        self._open_file = open_file or (
-            lambda path: QDesktopServices.openUrl(QUrl.fromLocalFile(path)))
+        self._open_file = open_file or _open_file
         self.setWindowTitle(f"{self.app} Updater")
         import os
         ico = asset_path("ToonTownMultiTool.ico")

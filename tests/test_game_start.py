@@ -1,0 +1,319 @@
+"""utils/game_start.py: a game never gets an elevated MultiTool's rights.
+
+A fake of the Windows calls drives every path here. On a real Windows the
+shell's way was checked by hand from a process above the desktop: the child
+Medium, the cookie in its environment only, both streams captured, no
+console window, a key posted to its window delivered, alive after its
+starter ended.
+"""
+import ast
+import pathlib
+import subprocess
+
+import pytest
+
+from utils import game_start as G
+
+ME = "S-1-5-21-1-2-3-1001"
+MEDIUM, HIGH, SYSTEM = 0x2000, 0x3000, 0x4000
+
+
+class FakeApi:
+    """The Windows calls, recorded. A step named in `fail` raises."""
+
+    def __init__(self, *, own=None, shell=None, child_il=MEDIUM, shell_pid=4242,
+                 fail=(), create_error=None):
+        self.own = own or G.TokenFacts(True, HIGH, ME, 1)
+        self.shell = shell or G.TokenFacts(False, MEDIUM, ME, 1)
+        self.child_il = child_il
+        self._shell_pid = shell_pid
+        self.fail = set(fail)
+        self.create_error = create_error
+        self.calls = []
+        self.closed = []
+        self.exit = None
+
+    def _step(self, name, *args):
+        self.calls.append((name,) + args)
+        if name in self.fail:
+            raise OSError(5, f"{name} failed")
+
+    def own_facts(self):
+        self._step("own_facts")
+        return self.own
+
+    def shell_pid(self):
+        self._step("shell_pid")
+        return self._shell_pid
+
+    def shell_token(self, pid):
+        self._step("shell_token", pid)
+        return "TOKEN"
+
+    def token_facts(self, token):
+        self._step("token_facts", token)
+        return self.shell
+
+    def create_with_token(self, token, argv, cwd, env, stdout, stderr):
+        self._step("create_with_token", token, tuple(argv), cwd, dict(env or {}))
+        if self.create_error is not None:
+            raise self.create_error
+        return "HPROC", "HTHREAD", 777
+
+    def process_integrity(self, h):
+        self._step("process_integrity", h)
+        return self.child_il
+
+    def process_integrity_by_pid(self, pid):
+        self.calls.append(("process_integrity_by_pid", pid))
+        return self.own.integrity
+
+    def resume(self, h):
+        self._step("resume", h)
+
+    def terminate(self, h):
+        self.calls.append(("terminate", h))
+        self.exit = 1
+
+    def close(self, h):
+        self.closed.append(h)
+
+    def wait(self, h, ms):
+        self.calls.append(("wait", h, ms))
+        return self.exit is not None
+
+    def exit_code(self, h):
+        return self.exit
+
+    def popen_own(self, argv, **kw):
+        self.calls.append(("popen_own", tuple(argv), kw["cwd"]))
+
+        class P:
+            pid = 555
+
+        return P()
+
+
+def names(api):
+    return [c[0] for c in api.calls]
+
+
+def start(api, argv=("C:/Games/TTR/TTREngine64.exe",), **kw):
+    kw.setdefault("cwd", "C:/Games/TTR")
+    kw.setdefault("env", {"TT_PLAYCOOKIE": "secret", "SYSTEMROOT": "C:/Windows"})
+    return G.start_game(list(argv), _api=api, **kw)
+
+
+# -- not elevated: as before -------------------------------------------------
+
+def test_not_elevated_the_game_starts_as_before(capsys):
+    api = FakeApi(own=G.TokenFacts(False, MEDIUM, ME, 1))
+    proc = start(api)
+    assert proc.pid == 555
+    assert ("popen_own", ("C:/Games/TTR/TTREngine64.exe",), "C:/Games/TTR") in api.calls
+    assert "shell_pid" not in names(api) and "create_with_token" not in names(api)
+    assert "[Launch] game start=own integrity=Medium pid=555" in capsys.readouterr().out
+
+
+# -- elevated: the desktop shell's token ---------------------------------------
+
+def test_elevated_the_game_gets_the_desktop_shells_token(capsys):
+    api = FakeApi()
+    proc = start(api)
+    assert names(api) == ["own_facts", "shell_pid", "shell_token", "token_facts",
+                          "create_with_token", "process_integrity", "resume"]
+    created = next(c for c in api.calls if c[0] == "create_with_token")
+    assert created[1] == "TOKEN" and created[3] == "C:/Games/TTR"
+    assert created[4]["TT_PLAYCOOKIE"] == "secret"           # by environment
+    assert all("secret" not in a for a in created[2])         # never on the line
+    assert "popen_own" not in names(api)
+    assert proc.pid == 777
+    assert "[Launch] game start=shell integrity=Medium pid=777" in capsys.readouterr().out
+    assert "TOKEN" in api.closed and "HTHREAD" in api.closed
+
+
+def test_high_integrity_without_the_elevated_flag_counts_as_elevated():
+    """A token raised to High but not 'elevated' (seen on the VM) still
+    takes the shell's way, never Popen."""
+    api = FakeApi(own=G.TokenFacts(False, HIGH, ME, 1))
+    start(api)
+    assert "popen_own" not in names(api) and "create_with_token" in names(api)
+
+
+def test_uac_off_the_shell_is_high_and_the_game_is_allowed_high(capsys):
+    api = FakeApi(shell=G.TokenFacts(True, HIGH, ME, 1), child_il=HIGH)
+    start(api)
+    assert "resume" in names(api)
+    assert "game start=shell integrity=High" in capsys.readouterr().out
+
+
+# -- fail closed: every refusal, and never Popen --------------------------------
+
+@pytest.mark.parametrize("step, reason", [
+    ("shell_pid", G.NO_SHELL),
+    ("shell_token", G.UNREADABLE_SHELL),
+    ("token_facts", G.UNREADABLE_SHELL),
+    ("create_with_token", G.START_FAILED),
+])
+def test_elevated_a_failed_step_refuses_and_never_starts_it_otherwise(step, reason, capsys):
+    api = FakeApi(fail={step})
+    with pytest.raises(G.GameStartRefused) as e:
+        start(api)
+    assert e.value.reason == reason
+    assert "popen_own" not in names(api) and "resume" not in names(api)
+    out = capsys.readouterr().out
+    assert f"[Launch] not started: {reason} (MultiTool runs as administrator" in out
+    assert "secret" not in out
+
+
+def test_no_desktop_shell_window_refuses():
+    api = FakeApi(shell_pid=0)
+    with pytest.raises(G.GameStartRefused) as e:
+        start(api)
+    assert e.value.reason == G.NO_SHELL
+    assert "popen_own" not in names(api)
+
+
+@pytest.mark.parametrize("error, reason", [
+    (PermissionError(1314, "privilege"), G.NO_PRIVILEGE),
+    (ConnectionError(1058, "seclogon"), G.NO_SECLOGON),
+])
+def test_the_start_itself_refused_says_why(error, reason):
+    api = FakeApi(create_error=error)
+    with pytest.raises(G.GameStartRefused) as e:
+        start(api)
+    assert e.value.reason == reason
+    assert "popen_own" not in names(api)
+
+
+@pytest.mark.parametrize("shell", [
+    G.TokenFacts(False, MEDIUM, "S-1-5-21-9-9-9-1002", 1),   # another user's desktop
+    G.TokenFacts(False, MEDIUM, ME, 2),                      # another session
+])
+def test_a_desktop_that_is_not_ours_refuses(shell):
+    api = FakeApi(shell=shell)
+    with pytest.raises(G.GameStartRefused) as e:
+        start(api)
+    assert e.value.reason == G.OTHER_USER
+    assert "create_with_token" not in names(api) and "popen_own" not in names(api)
+    assert "TOKEN" in api.closed
+
+
+def test_our_own_rights_unreadable_refuses():
+    api = FakeApi(fail={"own_facts"})
+    with pytest.raises(G.GameStartRefused) as e:
+        start(api)
+    assert e.value.reason == G.UNREADABLE_SELF
+    assert "popen_own" not in names(api)
+
+
+@pytest.mark.parametrize("child_il", [HIGH, SYSTEM, None])
+def test_a_suspended_game_above_the_shell_is_ended_unrun(child_il):
+    api = FakeApi(child_il=child_il)
+    with pytest.raises(G.GameStartRefused):
+        start(api)
+    assert ("terminate", "HPROC") in api.calls
+    assert "resume" not in names(api)
+    assert "HPROC" in api.closed and "HTHREAD" in api.closed
+
+
+# -- what the launchers keep -----------------------------------------------------
+
+def test_the_shell_started_process_answers_like_popen():
+    api = FakeApi()
+    proc = start(api)
+    assert proc.poll() is None
+    with pytest.raises(subprocess.TimeoutExpired):
+        proc.wait(0.01)
+    proc.kill()
+    assert ("terminate", "HPROC") in api.calls
+    assert proc.poll() == 1 and proc.wait() == 1 and proc.returncode == 1
+
+
+def test_the_environment_block():
+    block = G._env_block({"b": "2", "A": "1"})
+    assert block == "A=1\0b=2\0\0"
+    assert G._env_block(None) is None
+    with pytest.raises(ValueError):
+        G._env_block({"A=B": "x"})
+
+
+def test_off_windows_it_is_host_popen_as_before(monkeypatch):
+    seen = []
+    monkeypatch.setattr(G.sys, "platform", "linux")
+    monkeypatch.setattr(G, "host_popen", lambda argv, **kw: seen.append((argv, kw)) or "P")
+    assert G.start_game(["/games/TTREngine"], cwd="/games", env={"A": "1"},
+                        stdout=None, stderr=None) == "P"
+    assert seen == [(["/games/TTREngine"], {"cwd": "/games", "env": {"A": "1"},
+                                            "forward_xauthority": True,
+                                            "stdout": None, "stderr": None})]
+
+
+def test_the_card_says_what_happened():
+    assert G.card_text(G.NO_SHELL) == (
+        "Not started: MultiTool runs as administrator and no desktop shell is running.")
+
+
+# -- one door, by construction ------------------------------------------------------
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+
+def _calls(path, *names_):
+    tree = ast.parse((ROOT / path).read_text(encoding="utf-8"))
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            f = node.func
+            name = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", None)
+            if name in names_:
+                found.append(node)
+    return tree, found
+
+
+@pytest.mark.parametrize("path", ["services/ttr_launcher.py", "services/cc_launcher.py"])
+def test_the_launchers_start_games_only_through_start_game(path):
+    _tree, found = _calls(path, "Popen", "host_popen", "CreateProcess")
+    assert found == []
+    _tree, starts = _calls(path, "start_game")
+    assert len(starts) == 1
+
+
+def test_game_start_has_popen_only_in_the_not_elevated_way():
+    tree, found = _calls("utils/game_start.py", "Popen")
+    owner = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef):
+            for inner in ast.walk(node):
+                owner.setdefault(id(inner), node.name)
+    assert found and {owner[id(n)] for n in found} == {"popen_own"}
+
+
+def test_start_game_reaches_popen_own_only_after_reading_not_elevated():
+    """In start_game, popen_own is called in the else of `if is_elevated(own)`."""
+    tree = ast.parse((ROOT / "utils/game_start.py").read_text(encoding="utf-8"))
+    fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "start_game")
+    branch = next(n for n in ast.walk(fn) if isinstance(n, ast.If)
+                  and isinstance(n.test, ast.Call) and getattr(n.test.func, "id", "") == "is_elevated")
+    in_body = [c for n in branch.body for c in ast.walk(n)
+               if isinstance(c, ast.Call) and getattr(c.func, "attr", "") == "popen_own"]
+    in_else = [c for n in branch.orelse for c in ast.walk(n)
+               if isinstance(c, ast.Call) and getattr(c.func, "attr", "") == "popen_own"]
+    assert in_body == [] and len(in_else) == 1
+
+
+def test_our_own_rights_unreadable_says_that_on_the_card():
+    assert G.card_text(G.UNREADABLE_SELF) == "Not started: MultiTool could not read its own rights."
+
+
+def test_a_link_the_shell_cannot_take_is_refused_and_logged_without_its_path(capsys):
+    class NoCom:
+        def shell_open(self, target):
+            raise ImportError("No module named 'pythoncom'")     # RollCall's build
+
+    assert G.open_as_desktop_user("https://example.com/a/secret?x=1", _api=NoCom()) is False
+    assert G.open_as_desktop_user(r"C:\Users\p\AppData\Local\Temp\update.log", _api=NoCom()) is False
+    out = capsys.readouterr().out
+    assert "[Launch] not opened: https://example.com/… (MultiTool runs as administrator" in out
+    assert "not opened: update.log" in out
+    assert "secret" not in out and "AppData" not in out

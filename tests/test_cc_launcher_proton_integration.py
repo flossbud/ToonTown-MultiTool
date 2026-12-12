@@ -66,7 +66,7 @@ def test_override_proton_used_in_argv(qapp, tmp_path, monkeypatch):
         def __init__(self): self.pid = 9999
         def poll(self): return None
         def wait(self): return 0
-    monkeypatch.setattr(ccl, "host_popen",
+    monkeypatch.setattr(ccl, "start_game",
                         lambda cmd, **kw: (captured.update(cmd=cmd) or _Proc()))
     monkeypatch.setattr("services.wine_runtimes.is_launcher_available",
                         lambda lk: True)
@@ -100,7 +100,7 @@ def test_no_override_uses_cascade_resolved_path(qapp, tmp_path, monkeypatch):
         def __init__(self): self.pid = 9999
         def poll(self): return None
         def wait(self): return 0
-    monkeypatch.setattr(ccl, "host_popen",
+    monkeypatch.setattr(ccl, "start_game",
                         lambda cmd, **kw: (captured.update(cmd=cmd) or _Proc()))
     monkeypatch.setattr("services.wine_runtimes.is_launcher_available",
                         lambda lk: True)
@@ -138,7 +138,7 @@ def test_bottles_install_does_not_call_resolver(qapp, tmp_path, monkeypatch):
         return None
     monkeypatch.setattr(ccl, "resolve_effective_proton",
                         _resolver_should_not_be_called)
-    monkeypatch.setattr(ccl, "host_popen", lambda cmd, **kw:
+    monkeypatch.setattr(ccl, "start_game", lambda cmd, **kw:
                         type("P", (), {"pid": 1, "poll": lambda s: None,
                                        "wait": lambda s: 0})())
     monkeypatch.setattr("services.wine_runtimes.is_launcher_available",
@@ -164,7 +164,7 @@ def test_resolver_none_emits_launch_failed(qapp, tmp_path, monkeypatch):
     monkeypatch.setattr(ccl, "resolve_effective_proton",
                         lambda inst, sm_: None)
     spawn_called = {"n": 0}
-    monkeypatch.setattr(ccl, "host_popen", lambda *a, **kw:
+    monkeypatch.setattr(ccl, "start_game", lambda *a, **kw:
                         spawn_called.update(n=spawn_called["n"] + 1))
 
     failed_msgs = []
@@ -195,7 +195,7 @@ def test_cwd_is_exe_dir_not_prefix_root(qapp, tmp_path, monkeypatch):
         def __init__(self): self.pid = 9999
         def poll(self): return None
         def wait(self): return 0
-    monkeypatch.setattr(ccl, "host_popen",
+    monkeypatch.setattr(ccl, "start_game",
                         lambda cmd, **kw: (captured.update(cmd=cmd, cwd=kw.get("cwd")) or _Proc()))
     monkeypatch.setattr("services.wine_runtimes.is_launcher_available",
                         lambda lk: True)

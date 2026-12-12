@@ -13,7 +13,6 @@ Key differences from TTRLauncher:
 from __future__ import annotations
 
 import os
-import subprocess
 import sys
 import tempfile
 import threading
@@ -30,7 +29,8 @@ from services.steam_compat_mapping import steam_compat_choice
 from services.steam_proton_tools import enumerate_proton_tools
 from services.wine_runtimes import WineInstall
 from utils.game_registry import GameRegistry
-from utils.host_spawn import host_popen, host_visible_cache_dir, in_flatpak
+from utils.game_start import GameStartRefused, card_text, start_game
+from utils.host_spawn import host_visible_cache_dir, in_flatpak
 
 # ── PID → stdout-path registry ────────────────────────────────────────
 # Populated by `_run` when a CC process is spawned, popped in its
@@ -387,7 +387,6 @@ class CCLauncher(QObject):
               f"masked={masked_keys}")
 
         def _run():
-            import sys
             stdout_fd = None
             stderr_fd = None
             stdout_path = None
@@ -412,16 +411,11 @@ class CCLauncher(QObject):
                 stderr_fd, stderr_path = _mk_capture_file("ttmt-cc-stderr-")
                 stderr_fh = os.fdopen(stderr_fd, "w+b")
                 stderr_fd = None
-                kwargs = {}
-                if sys.platform == "win32" and install.launcher == "native":
-                    kwargs["creationflags"] = (
-                        subprocess.DETACHED_PROCESS
-                        | subprocess.CREATE_NEW_PROCESS_GROUP
-                        | subprocess.CREATE_BREAKAWAY_FROM_JOB
-                    )
-
                 def _spawn():
-                    return host_popen(
+                    # Windows: out of our Job, no console, and never with
+                    # this program's administrator rights
+                    # (utils/game_start.py).
+                    return start_game(
                         cmd,
                         cwd=cwd,
                         env=spawn_env,
@@ -434,7 +428,6 @@ class CCLauncher(QObject):
                         forward_xauthority=True,
                         stdout=stdout_fh,
                         stderr=stderr_fh,
-                        **kwargs,
                     )
 
                 # Pre-launch sweep: a TTMTWineInputBridge.exe left over
@@ -451,13 +444,7 @@ class CCLauncher(QObject):
                         print(f"[CCLauncher] _run: bridge pre-launch sweep error: {e}")
 
                 print(f"[CCLauncher] _run: spawning… (stdout {stdout_path}, stderr {stderr_path})")
-                try:
-                    self._game_process = _spawn()
-                except OSError as e:
-                    if sys.platform != "win32" or getattr(e, "winerror", None) != 5:
-                        raise
-                    kwargs["creationflags"] &= ~subprocess.CREATE_BREAKAWAY_FROM_JOB
-                    self._game_process = _spawn()
+                self._game_process = _spawn()
                 pid = self._game_process.pid
                 print(f"[CCLauncher] _run: spawned pid={pid}")
                 _register_stdout_path(pid, Path(stdout_path))
@@ -501,6 +488,8 @@ class CCLauncher(QObject):
                 self._game_process = None
                 self.game_exited.emit(retcode, raw_log)
 
+            except GameStartRefused as e:
+                self.launch_failed.emit(card_text(e.reason))
             except Exception as e:
                 print(f"[CCLauncher] _run: error {type(e).__name__}: {e}")
                 self.launch_failed.emit(f"Launch error: {e}")

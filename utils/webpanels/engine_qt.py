@@ -41,6 +41,7 @@ from utils.webpanels import local_access, state as S
 from utils.webpanels.panels import WebPanels
 from utils.webpanels.sites import (SITE_IDS, TTRTRACKER, instance_key, is_site, site,
                                    site_of, slot_of)
+from utils.open_url import through_desktop_shell
 
 
 def _tracker_origin(url):
@@ -52,7 +53,8 @@ def _new_window(request):
     url = request.requestedUrl()
     if (request.isUserInitiated() and url.isValid() and url.host()
             and url.scheme() in ("http", "https")):
-        QDesktopServices.openUrl(url)
+        if through_desktop_shell(url.toString()) is None:
+            QDesktopServices.openUrl(url)
 
 
 @dataclass

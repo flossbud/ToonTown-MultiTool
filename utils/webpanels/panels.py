@@ -60,6 +60,7 @@ from utils import settings_keys as sk
 from utils.webpanels import state as S
 from utils.webpanels.sites import (SITES, SITE_IDS, TTRTRACKER, instance_key,
                                    is_site, site, site_of, slot_of)
+from utils.open_url import through_desktop_shell
 
 ENGINE_ENV = "TTMT_WEB_PANELS"          # 0: no web panels at all
 FAKE_ENV = "TTMT_WEB_PANELS_FAKE"
@@ -583,6 +584,9 @@ class WebPanels(QObject):
         if not is_instance(key):
             return False
         url = self.page_url(key) or site(site_of(key)).start_url
+        handed = through_desktop_shell(url)
+        if handed is not None:
+            return handed
         try:
             from PySide6.QtGui import QDesktopServices
             return bool(QDesktopServices.openUrl(QUrl(url)))
