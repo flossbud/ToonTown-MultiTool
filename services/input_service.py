@@ -6,10 +6,12 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from functools import lru_cache
 from PySide6.QtCore import QObject, Signal
 
 from services.chat_fsm import ChatCtx, ChatFsm, ChatFsmConfig, ChatState, KeyClass, click_config
+from services.chat_ledger import KEYBOARD, MIRROR, OURS, SOFT, TYPED, ChatLedger
 from utils.cc_isolation import MOVEMENT_ACTIONS as _MOVEMENT_ACTIONS
 from utils.held_key_registry import HoldKind, HeldKeyRegistry
 from utils.key_registry import NAMED_KEYSYMS_FROM_REGISTRY, PASSTHROUGH_KEYSYMS
@@ -261,11 +263,23 @@ class InputService(QObject):
         self.chat_click_stamp = f"[Input] chat_click={self._chat_click_text}"
         self._legacy_global_chat_active = False
         self._legacy_phantom_active = False
-        # Window ids of background chat boxes WE opened by mirroring an
-        # open chord (mirror modes only). Scoped close/orphan Escapes
-        # target exactly this set; window-id keyed because toon indices
-        # remap whenever assign_windows re-sorts.
-        self._bg_chat_open: set = set()
+        # The chat lines open per game window (services/chat_ledger.py; part
+        # of the gate: none with TTMT_CHAT_FSM=0). The gate is in capture
+        # exactly when the focused window has an entry; _gate_window is the
+        # window its capture belongs to. Window-id keyed: toon indices remap
+        # whenever assign_windows re-sorts.
+        self._ledger: ChatLedger | None = ChatLedger() if self._fsm_enabled else None
+        self._gate_window: str | None = None
+        # Every change of the gate (the FSM's state) is decided AND applied
+        # under this one lock, on whichever thread makes it (the router's
+        # keys, tick and clicks; the focus slot; a release from the GUI): the
+        # FSM's state, _gate_window and the ledger change together, so no
+        # apply can find the window of another thread's capture. Re-entrant:
+        # an apply re-seeds the grabs through the focus slot, which syncs.
+        self._gate_lock = threading.RLock()
+        # Sends that belong to a line (typed into it, its open or close):
+        # per thread, the windows they may go to while their line is open.
+        self._line_tls = threading.local()
         # FSM-mode autorepeat guard: Windows delivers repeated WM_KEYDOWNs
         # for a held key; a repeat must not reset the FSM's hold-duration
         # tracking (750ms demote would never fire).
@@ -423,10 +437,13 @@ class InputService(QObject):
     def global_chat_active(self, value) -> None:
         self._legacy_global_chat_active = bool(value)
         if self._fsm_enabled:
-            if value:
-                self._chat_fsm.force_capture(time.monotonic())
-            elif self._chat_fsm.state is ChatState.CAPTURE:
-                self._chat_fsm.force_route(time.monotonic())
+            with self._gate_lock:
+                if value:
+                    self._chat_fsm.force_capture(time.monotonic())
+                    self._ledger_seed_gate(soft=False)
+                elif self._chat_fsm.state is ChatState.CAPTURE:
+                    self._chat_fsm.force_route(time.monotonic())
+                    self._ledger_unseed_gate()
 
     @property
     def _phantom_active(self) -> bool:
@@ -438,10 +455,31 @@ class InputService(QObject):
     def _phantom_active(self, value) -> None:
         self._legacy_phantom_active = bool(value)
         if self._fsm_enabled:
-            if value:
-                self._chat_fsm.force_capture_soft(time.monotonic())
-            elif self._chat_fsm.state is ChatState.CAPTURE_SOFT:
-                self._chat_fsm.force_route(time.monotonic())
+            with self._gate_lock:
+                if value:
+                    self._chat_fsm.force_capture_soft(time.monotonic())
+                    self._ledger_seed_gate(soft=True)
+                elif self._chat_fsm.state is ChatState.CAPTURE_SOFT:
+                    self._chat_fsm.force_route(time.monotonic())
+                    self._ledger_unseed_gate()
+
+    def _ledger_seed_gate(self, soft: bool) -> None:
+        """A capture forced through the properties above belongs to the
+        focused window, as one the keyboard opened would."""
+        try:
+            active = self.window_manager.get_active_window()
+        except Exception:  # noqa: BLE001
+            active = None
+        self._gate_window = str(active) if active else None
+        if self._gate_window and self._listed(self._gate_window):
+            self._ledger.open(self._gate_window, SOFT if soft else KEYBOARD,
+                              time.monotonic(), soft=soft,
+                              owner=self._window_owner(self._gate_window))
+
+    def _ledger_unseed_gate(self) -> None:
+        if self._gate_window is not None:
+            self._ledger.close(self._gate_window)
+        self._gate_window = None
 
     def start(self):
         if self.running and self.thread is not None and self.thread.is_alive():
@@ -813,12 +851,11 @@ class InputService(QObject):
         prev, self._focus_prev = self._focus_prev, (str(window_id) if window_id else None)
         if prev and prev != self._focus_prev:
             self._focus_moves.put((prev, self._focus_prev))
-        # FSM hook, BEFORE the chat/phantom grabs-off branch below: a focus
-        # switch between managed game windows during a capture means the box
-        # believed open belongs to the PREVIOUS window. Escape it (routed
-        # movement would otherwise type into it), run the orphan guard, and
-        # drop to GRACE — the properties then read False so this handler
-        # proceeds with a normal install for the new window.
+        # FSM hook, BEFORE the chat/phantom grabs-off branch below: the gate
+        # follows the focus to the new window's own line (the ledger). A line
+        # open in the window the focus left stays open there, and nothing is
+        # sent to it; a line open in the new one puts the gate in capture, so
+        # this handler keeps the grabs off for it.
         self._fsm_handle_focus_change(window_id)
         # Record intent before any grabber call so the (possibly synchronous in
         # tests, async in production) completion callback observes the right
@@ -829,18 +866,6 @@ class InputService(QObject):
         # focused toon when focus moves.
         self._drain_focused_passthrough()
         self._apply_routing(self._routing_decision(window_id), "focused")
-
-    def _on_window_ids_changed_for_grabber(self, _ids=None) -> None:
-        """Slot for WindowManager.window_ids_updated.
-
-        Routing depends on the listed game windows as well as on the focus,
-        and the window manager announces a new focus before its next scan
-        lists a new window: a game that had the keyboard before it was listed
-        was judged "not a game" and nothing looked again until the focus
-        moved. So the same decision is made again whenever the list changes,
-        and applied only when its answer changed (no grab churn, and none of
-        a focus change's side effects: the focus did not move)."""
-        self._redecide("listed while focused")
 
     def _on_keymaps_changed_for_grabber(self) -> None:
         """A keyset was edited, added, removed, hidden or moved (the game's
@@ -879,6 +904,26 @@ class InputService(QObject):
         if self._routing is not None and decision.same_as(self._routing):
             return
         self._apply_routing(decision, cause)
+
+    def _on_window_ids_changed_for_grabber(self, _ids=None) -> None:
+        """Slot for WindowManager.window_ids_updated.
+
+        Routing depends on the listed game windows as well as on the focus,
+        and the window manager announces a new focus before its next scan
+        lists a new window: a game that had the keyboard before it was listed
+        was judged "not a game" and nothing looked again until the focus
+        moved. So the same decision is made again whenever the list changes,
+        and applied only when its answer changed (no grab churn, and none of
+        a focus change's side effects: the focus did not move).
+
+        A chat line dies with its window: its entry goes, and the lines the
+        app mirrored from it are closed (nothing else would close them). The
+        list is the one the signal carried: the scan runs on its own thread,
+        and a window id another process took is announced gone, then added
+        (two signals), so by the time this queued slot runs the id can be
+        back in the window manager's list."""
+        self._ledger_retain(_ids)
+        self._redecide("listed while focused")
 
     def _routing_decision(self, window_id: str) -> "_Routing":
         """The one place that decides the key grabs for the focused window.
@@ -2369,7 +2414,12 @@ class InputService(QObject):
         for entry in self.holds.drain():
             self._dispatch_keyup_for_entry(entry, enabled, assignments)
 
-    def _send_typing_to_bg(self, key, enabled, assignments, movement_keys=None):
+    def _send_typing_to_bg(self, key, enabled, assignments, movement_keys=None,
+                           only=None):
+        """A typed key for the background toons. In a line (the gate in
+        CAPTURE) it goes into the lines mirrored from the focused one that
+        are still open, and nowhere else; ``only`` names the windows a line
+        is opening in (the mirrored open)."""
         from utils.game_registry import GameRegistry
         from utils import logical_actions
 
@@ -2378,12 +2428,34 @@ class InputService(QObject):
             movement_keys = self._movement_keys()
         window_ids = self.window_manager.get_window_ids()
         registry = GameRegistry.instance()
+        lines = self._line_targets(only)
+        if lines is not None:
+            with self._line_sends(lines):
+                self._send_typing_to_windows(key, enabled, assignments, window_ids,
+                                             active_window, registry, lines)
+            return
+        self._send_typing_to_windows(key, enabled, assignments, window_ids,
+                                     active_window, registry, None)
 
+    def _line_targets(self, only=None):
+        """The windows a key typed in the focused line goes to: ``only`` when
+        given, else (the gate in CAPTURE) the lines mirrored from the
+        focused one that are open, else None (not a line's key)."""
+        if only is not None:
+            return {str(w) for w in only}
+        if self._ledger is None or not self.global_chat_active:
+            return None
+        return set(self._ledger.mirrors_of(self._gate_window))
+
+    def _send_typing_to_windows(self, key, enabled, assignments, window_ids,
+                                active_window, registry, lines) -> None:
         for i, is_enabled in enumerate(enabled):
             if not is_enabled or i >= len(window_ids):
                 continue
             win = window_ids[i]
             if win == active_window:
+                continue
+            if lines is not None and str(win) not in lines:
                 continue
 
             toon_game = registry.get_game_for_window(str(win))
@@ -2413,11 +2485,21 @@ class InputService(QObject):
     def _send_backspace_to_background(self, enabled, assignments):
         active_window = self.window_manager.get_active_window()
         window_ids = self.window_manager.get_window_ids()
+        lines = self._line_targets()
+        if lines is not None:
+            with self._line_sends(lines):
+                self._send_backspace_to_windows(enabled, window_ids, active_window, lines)
+            return
+        self._send_backspace_to_windows(enabled, window_ids, active_window, None)
+
+    def _send_backspace_to_windows(self, enabled, window_ids, active_window, lines) -> None:
         for i, is_enabled in enumerate(enabled):
             if not is_enabled or i >= len(window_ids):
                 continue
             win = window_ids[i]
             if win == active_window:
+                continue
+            if lines is not None and str(win) not in lines:
                 continue
             if not self._is_chat_allowed(i):
                 # Backspace follows the same per-toon chat permission as the
@@ -2493,6 +2575,7 @@ class InputService(QObject):
             entering = tr.new in _capture_states and tr.old not in _capture_states
             leaving = tr.old in _capture_states and tr.new not in _capture_states
             if entering:
+                self._ledger_enter(tr)
                 # Pinned order: drain ALL held keys (movement, action AND
                 # modifier holds — a held W at chat-open must stop the bg
                 # toons), THEN ungrab so typing lands natively. The FSM state
@@ -2510,12 +2593,20 @@ class InputService(QObject):
                 self.chat_state_changed.emit(True)
                 self._resync_grabs_for_input_capture(True)
             elif leaving:
-                # Close the boxes WE opened: the pressed chord/Escape for
-                # user closes, Escape for ttl/demote/focus/force.
+                gate, self._gate_window = self._gate_window, None
+                if tr.cause == "focus_away":
+                    # The focus left the window: its line stays open there
+                    # (the ledger keeps it, with its mirrors), nothing sent.
+                    self.chat_state_changed.emit(False)
+                    self._resync_grabs_for_input_capture(False)
+                    continue
+                # The line ends: its window's entry goes, and the lines the
+                # app mirrored from it close, with the pressed chord/Escape
+                # for the player's close, Escape for ttl/demote/focus/force.
                 close_key = (pressed_key
                              if tr.cause in ("send", "close_empty", "escape")
                              and pressed_key is not None else "Escape")
-                self._fsm_close_bg_chat(close_key)
+                self._fsm_close_lines(gate, close_key)
                 self.chat_state_changed.emit(False)
                 self._resync_grabs_for_input_capture(False)
                 if tr.cause in DEMOTE_CAUSES:
@@ -2526,7 +2617,9 @@ class InputService(QObject):
                 # opened (a whisper's reply, the chat button) may have made
                 # it a line the others must not get; the capture goes on as
                 # the focused toon's alone and the lines WE opened close.
-                self._fsm_close_bg_chat("Escape")
+                self._fsm_close_mirrors(self._gate_window, "Escape")
+                if self._gate_window is not None:
+                    self._ledger.make_soft(self._gate_window)
 
     def _press_held_after_demote(self, enabled, assignments, skip_key=None) -> None:
         """The chat gate demoted a capture (DEMOTE_CAUSES): the player is
@@ -2597,34 +2690,260 @@ class InputService(QObject):
                 self.input_log.emit(f"[Input] '{key}' pressed for the background toons: "
                                     "it was held when the chat capture was demoted")
 
-    def _fsm_close_bg_chat(self, key: str) -> None:
-        """Orphan guard: a mirrored bg chat box must never outlive the
-        capture that opened it."""
-        for win in list(self._bg_chat_open):
-            try:
-                self._send_via_backend("key", win, key)
-            except Exception as e:  # noqa: BLE001
-                print(f"[InputService] fsm bg-chat close to {win} failed: {e}")
-        self._bg_chat_open.clear()
+    def _fsm_close_lines(self, gate, key: str) -> None:
+        """The gate's line ended (closed by the player, demoted, the TTL, a
+        reset): the window's entry goes, and the lines the app mirrored from
+        it close (a mirrored line never outlives the line that opened it)."""
+        self._fsm_close_mirrors(gate, key)
+        if gate is not None:
+            self._ledger.close(gate)
+            self._said_line(gate, "closed")
+
+    def _fsm_close_mirrors(self, gate, key: str) -> None:
+        """Close the lines the app mirrored from ``gate``'s line with ``key``.
+        A toon whose chat is off now (switched off, or put on passthru, while
+        the line was open) gets Escape, never Enter: its part of the line is
+        not said."""
+        mirrors = self._ledger.close_mirrors_of(gate)
+        if not mirrors:
+            return
+        allowed = set()
+        if key != "Escape":
+            window_ids = self.window_manager.get_window_ids()
+            for i, wid in enumerate(window_ids):
+                if self._is_chat_allowed(i):
+                    allowed.add(str(wid))
+        with self._line_sends(mirrors):
+            for win in mirrors:
+                close = key if win in allowed else "Escape"
+                try:
+                    self._send_via_backend("key", win, close)
+                except Exception as e:  # noqa: BLE001
+                    print(f"[InputService] fsm bg-chat close to {win} failed: {e}")
+                self._said_line(win, f"closed with {close}")
 
     def _fsm_mirror_open(self, open_key, enabled, assignments, movement_keys,
                          window_ids) -> None:
-        """Mirror the open chord (or Mode B letter) to chat-allowed bg toons
-        and record their window ids — the scope for every later close."""
+        """Mirror the open chord (or Mode B letter) to the chat-allowed bg
+        toons and record a line open in each (the ledger): the scope for
+        what is typed into it and for its close. A window whose own line is
+        open already is left out: the chord would send that line."""
         active = self.window_manager.get_active_window()
         recipients = []
         for i, is_en in enumerate(enabled):
             if not is_en or i >= len(window_ids):
                 continue
             win = window_ids[i]
-            if win == active:
+            if win == active or self._ledger.is_open(win):
                 continue
             if self._is_chat_allowed(i):
-                recipients.append(win)
+                recipients.append(str(win))
         if not recipients:
             return
-        self._send_typing_to_bg(open_key, enabled, assignments, movement_keys)
-        self._bg_chat_open.update(str(w) for w in recipients)
+        self._send_typing_to_bg(open_key, enabled, assignments, movement_keys,
+                                only=recipients)
+        now = time.monotonic()
+        for win in recipients:
+            if self._ledger.open(win, MIRROR, now, source=self._gate_window,
+                                 owner=self._window_owner(win)) is not None:
+                self._said_line(win, f"open (mirrored from {self._gate_window})")
+
+    # ── the ledger: lines open per window ──────────────────────────────────
+
+    def _listed(self, window) -> bool:
+        try:
+            return str(window) in {str(w) for w in self.window_manager.get_window_ids()}
+        except Exception:  # noqa: BLE001
+            return False
+
+    @contextmanager
+    def _line_sends(self, windows):
+        """Sends made inside are a line's own (typed into it, its open or its
+        close): they may reach those windows while their line is open."""
+        tls = self._line_tls
+        before = getattr(tls, "windows", frozenset())
+        tls.windows = before | frozenset(str(w) for w in windows)
+        try:
+            yield
+        finally:
+            tls.windows = before
+
+    def _said_line(self, window, what: str, journal: bool = False) -> None:
+        """A line opened or closed (the log panel, the trace); ``journal``
+        for the rare ones that explain a toon standing or freed, printed."""
+        msg = f"[Input] chat line {what} in {window}"
+        if journal:
+            print(msg, flush=True)
+        if _ITRACE:
+            _itrace("ledger", f"{window}: {what}; open {self._ledger.snapshot()}")
+        if self.logging_enabled:
+            self.input_log.emit(msg)
+
+    def _ledger_enter(self, tr) -> None:
+        """The gate captures: its window is the focused one, and a line the
+        player opened there is recorded (one coming back is there already)."""
+        try:
+            active = self.window_manager.get_active_window()
+        except Exception:  # noqa: BLE001
+            active = None
+        self._gate_window = str(active) if active else None
+        if tr.cause == "focus_back" or self._gate_window is None:
+            return
+        if not self._listed(self._gate_window):
+            return              # the app's own window: no game line to keep
+        soft = tr.new is ChatState.CAPTURE_SOFT
+        if self._ledger.open(self._gate_window, SOFT if soft else KEYBOARD,
+                             time.monotonic(), soft=soft,
+                             owner=self._window_owner(self._gate_window)) is not None:
+            self._said_line(self._gate_window, f"open ({tr.cause})")
+
+    def _ledger_current(self, window, entry) -> bool:
+        """False (and the entry dropped) when another process has the window
+        id now: an id that comes back on a new window starts clean."""
+        if not entry.owner:
+            return True
+        owner = self._window_owner(window)
+        if owner is None or (owner and owner != entry.owner):
+            self._ledger_drop(entry, "its window is gone or another game has its id")
+            return False
+        return True
+
+    def _ledger_drop(self, entry, why: str) -> None:
+        """An entry whose window went: the lines mirrored from it close
+        (Escape: nothing else would close them)."""
+        self._ledger.close(entry.window)
+        self._said_line(entry.window, f"forgotten ({why})", journal=True)
+        self._fsm_close_mirrors(entry.window, "Escape")
+
+    def _ledger_retain(self, listed=None) -> None:
+        """(GUI thread, the window list changed.) A line dies with its
+        window, and with its window's process: an id another game has now
+        starts clean even when the list shows the id the whole time."""
+        if self._ledger is None or not self._ledger:
+            return
+        if listed is None:
+            try:
+                listed = self.window_manager.get_window_ids()
+            except Exception:  # noqa: BLE001
+                return
+        with self._gate_lock:
+            for entry in self._ledger.retain(listed):
+                self._said_line(entry.window, "forgotten (its window is gone)", journal=True)
+                self._fsm_close_mirrors(entry.window, "Escape")
+            for w in list(self._ledger.snapshot()):
+                entry = self._ledger.get(w)
+                if entry is not None:
+                    self._ledger_current(w, entry)
+
+    def _fsm_sync_gate(self, active) -> None:
+        """The gate is in capture exactly when the focused window has a line
+        open (the ledger). Called by the focus slot and on every pass of the
+        run loop, so a focus move the slot missed or raced is put right
+        within one pass. Leaving a window keeps its line; coming to one with
+        a line open captures again."""
+        if not self._fsm_enabled:
+            return
+        fsm = self._chat_fsm
+        active = str(active) if active else None
+        # One step at a time, each decided and applied under the gate lock
+        # before the next is decided: leaving re-seeds the grabs through the
+        # focus slot, which syncs again (re-entrant, same thread) and must
+        # find the state whole.
+        with self._gate_lock:
+            gate = self._gate_window
+            if fsm.in_capture and gate != active:
+                keep = gate is not None and self._listed(gate)
+                self._fsm_apply_sync(
+                    fsm.on_focus_change_managed(time.monotonic(), keep=keep), active)
+        with self._gate_lock:
+            if not fsm.in_capture and active is not None and self._ledger:
+                entry = self._ledger.get(active)
+                if entry is not None and self._ledger_current(active, entry):
+                    self._fsm_apply_sync(
+                        fsm.resume_capture(time.monotonic(), soft=entry.soft), active)
+
+    def _fsm_apply_sync(self, trs, active) -> None:
+        if not trs:
+            return
+        if _ITRACE:
+            _itrace("fsm", f"gate follows the focus to {active}: "
+                           f"{[(t.new.name, t.cause) for t in trs]}")
+        enabled = self.get_enabled_toons()
+        self._fsm_apply_transitions(trs, enabled, self._get_assignments(enabled))
+
+    def _line_blocks(self, action, win_id) -> bool:
+        """Rule (b) of the ledger: a press or key for a background window
+        whose chat line is open is kept from it unless it belongs to that
+        line; it would type into the line. Key-ups always go."""
+        ledger = self._ledger
+        if ledger is None or not ledger or action == "keyup":
+            return False
+        w = str(win_id)
+        entry = ledger.get(w)
+        if entry is None or w in getattr(self._line_tls, "windows", ()):
+            return False
+        try:
+            active = self.window_manager.get_active_window()
+        except Exception:  # noqa: BLE001
+            active = None
+        if active is not None and str(active) == w:
+            return False            # the focused window's line is the gate's
+        if not self._ledger_current(w, entry):
+            return False
+        if not entry.said:
+            entry.said = True
+            msg = (f"[Input] {w}: its chat line is open, so its toon gets no keys "
+                   "until the line closes there")
+            print(msg, flush=True)
+            if _ITRACE:
+                _itrace("ledger", msg)
+            if self.logging_enabled:
+                self.input_log.emit(msg)
+        return True
+
+    def _note_typed_line(self, action, win_id, keysym) -> None:
+        """Rule (f): a letter the router sends to a background TTR window
+        with chat by typing on opens a line there (the game reads any letter
+        as "open chat" then), so the ledger records it, and rule (b) keeps
+        the next keys out of it until it closes."""
+        ledger = self._ledger
+        if ledger is None or action == "keyup":
+            return
+        if not (isinstance(keysym, str) and len(keysym) == 1 and keysym.isalpha()):
+            return
+        w = str(win_id)
+        if w in getattr(self._line_tls, "windows", ()) or ledger.is_open(w):
+            return
+        try:
+            active = self.window_manager.get_active_window()
+            if active is not None and str(active) == w:
+                return
+            from utils.game_registry import GameRegistry
+            if GameRegistry.instance().get_game_for_window(w) != "ttr":
+                return
+            if keysym.lower() not in self.get_chat_block_list():
+                return
+        except Exception:  # noqa: BLE001
+            return
+        if ledger.open(w, TYPED, time.monotonic(), owner=self._window_owner(w)) is not None:
+            self._said_line(w, f"open (the letter {keysym!r} opened it: chat by typing)")
+
+    def _fsm_close_ours(self) -> None:
+        """The service stops: the lines the app opened (mirrored, or opened
+        by a routed letter) close with Escape and the ledger empties; the
+        player's own lines are left as they are."""
+        if self._ledger is None:
+            return
+        with self._gate_lock:
+            gone = self._ledger.clear()
+            self._gate_window = None
+        ours = [e.window for e in gone if e.how in OURS]
+        with self._line_sends(ours):
+            for win in ours:
+                try:
+                    self._send_via_backend("key", win, "Escape")
+                except Exception as e:  # noqa: BLE001
+                    print(f"[InputService] closing the chat line in {win} failed: {e}")
 
     def _fsm_handle_keydown(self, key, now, enabled, assignments,
                             movement_keys, window_ids):
@@ -2635,10 +2954,11 @@ class InputService(QObject):
             return None
         self._fsm_seen_down.add(key)
         ctx = self._fsm_ctx(movement_keys)
-        dec = self._chat_fsm.on_keydown(key, now, ctx)
-        if dec.transitions:
-            self._fsm_apply_transitions(dec.transitions, enabled, assignments,
-                                        pressed_key=key)
+        with self._gate_lock:
+            dec = self._chat_fsm.on_keydown(key, now, ctx)
+            if dec.transitions:
+                self._fsm_apply_transitions(dec.transitions, enabled, assignments,
+                                            pressed_key=key)
         if _ITRACE and dec.kind in (KeyClass.CHORD_OPEN, KeyClass.CHORD_SEND,
                                     KeyClass.CHORD_CLOSE, KeyClass.ESCAPE_CLEAR):
             _itrace("fsm", f"key={key} verdict={dec.kind.name} "
@@ -2732,28 +3052,39 @@ class InputService(QObject):
         self._fsm_seen_down.discard(key)
         self._line_typed.pop(key, None)
         ctx = self._fsm_ctx(movement_keys, full=False)
-        res = self._chat_fsm.on_keyup(key, event_t, ctx)
-        if res.transitions:
-            self._fsm_apply_transitions(res.transitions, enabled, assignments)
+        with self._gate_lock:
+            res = self._chat_fsm.on_keyup(key, event_t, ctx)
+            if res.transitions:
+                self._fsm_apply_transitions(res.transitions, enabled, assignments)
 
     def _fsm_tick(self, now, enabled, assignments, movement_keys) -> None:
         ctx = self._fsm_ctx(movement_keys, full=False)
-        res = self._chat_fsm.on_tick(now, ctx)
-        if res.transitions:
-            self._fsm_apply_transitions(res.transitions, enabled, assignments)
+        with self._gate_lock:
+            res = self._chat_fsm.on_tick(now, ctx)
+            if res.transitions:
+                self._fsm_apply_transitions(res.transitions, enabled, assignments)
 
     def _fsm_route_cleanup(self) -> None:
-        """Cleanup-branch / release_all_keys hook: force ROUTE and run the
-        orphan guard. Idempotent and allocation-free when already ROUTE
-        (the cleanup branch runs at ~100Hz)."""
+        """Cleanup-branch / release_all_keys hook: force ROUTE. Idempotent
+        and allocation-free when already ROUTE (the cleanup branch runs at
+        ~100Hz).
+
+        The lines stay as they are (the ledger keeps them, nothing is sent):
+        the focus going outside the games, a text field of ours taking the
+        keys, a suspension, a reroute or the strict toggle close no line in
+        any game. When the focus is next on a window whose line is open, the
+        gate captures again (_fsm_sync_gate). The service's stop closes the
+        lines the app opened (_fsm_close_ours)."""
         if not self._fsm_enabled:
             return
-        trs = self._chat_fsm.force_route(time.monotonic())
-        if trs:
-            if _ITRACE:
-                _itrace("fsm", f"force_route from {trs[0].old.name}")
-            self._fsm_close_bg_chat("Escape")
-            self.chat_state_changed.emit(False)
+        with self._gate_lock:
+            trs = self._chat_fsm.force_route(time.monotonic())
+            if trs:
+                if _ITRACE:
+                    _itrace("fsm", f"force_route from {trs[0].old.name} "
+                                   f"(lines kept: {self._ledger.snapshot()})")
+                self._gate_window = None
+                self.chat_state_changed.emit(False)
         self._fsm_seen_down.clear()
         self._line_typed.clear()
 
@@ -2817,12 +3148,13 @@ class InputService(QObject):
             if not item[4]:
                 return
             self._click_pending.pop(0)
-            trs = self._chat_fsm.on_click(now)
-            if _ITRACE:
-                _itrace("fsm", f"click win={active} at={item[1]} "
-                               f"state={self._chat_fsm.state.name}")
-            if trs:
-                self._fsm_apply_transitions(trs, enabled, assignments)
+            with self._gate_lock:
+                trs = self._chat_fsm.on_click(now)
+                if _ITRACE:
+                    _itrace("fsm", f"click win={active} at={item[1]} "
+                                   f"state={self._chat_fsm.state.name}")
+                if trs:
+                    self._fsm_apply_transitions(trs, enabled, assignments)
 
     def _window_geometry(self, wid):
         try:
@@ -2831,7 +3163,9 @@ class InputService(QObject):
             return None
 
     def _fsm_handle_focus_change(self, window_id) -> None:
-        """Managed-focus-switch-mid-capture guard (see call site)."""
+        """The focus moved to a game window: the gate follows it to that
+        window's own line (see call site). Nothing is sent to the window the
+        focus left: its line, if one is open, stays open there."""
         if not self._fsm_enabled:
             return
         try:
@@ -2840,29 +3174,17 @@ class InputService(QObject):
             is_game = bool(wid) and GameRegistry.instance().get_game_for_window(wid) is not None
         except Exception:
             return
-        prev = self._fsm_prev_game_window
-        if is_game and prev and wid != prev and self._chat_fsm.in_capture:
-            trs = self._chat_fsm.on_focus_change_managed(time.monotonic())
-            if trs:
-                if _ITRACE:
-                    _itrace("fsm", f"focus-switch mid-capture: escape prev={prev}")
-                try:
-                    self._send_via_backend("key", prev, "Escape")
-                except Exception as e:  # noqa: BLE001
-                    print(f"[InputService] fsm focus-switch escape failed: {e}")
-                enabled = self.get_enabled_toons()
-                self._fsm_apply_transitions(trs, enabled,
-                                            self._get_assignments(enabled))
         if is_game:
+            self._fsm_sync_gate(wid)
             self._fsm_prev_game_window = wid
 
     def keep_alive_skip_window(self, win_id) -> bool:
         """Keep-alive must not type its key into an open chat box: skip the
-        focused window during any capture, and any bg box we mirrored open.
-        Fail-open by construction — no capture, no skips."""
+        focused window during any capture, and any window whose line is open
+        (the ledger). Fail-open by construction — no line, no skips."""
         try:
             wid = str(win_id)
-            if wid in self._bg_chat_open:
+            if self._ledger is not None and self._ledger.is_open(wid):
                 return True
             if self.global_chat_active or self._phantom_active:
                 active = self.window_manager.get_active_window()
@@ -2958,10 +3280,12 @@ class InputService(QObject):
             # Fresh service run starts from ROUTE (a restart must never
             # resurrect a stale capture), and the startup stamp is the
             # running-code proof: live validation BEGINS by confirming it.
-            self._chat_fsm.force_route(time.monotonic())
+            with self._gate_lock:
+                self._chat_fsm.force_route(time.monotonic())
+                self._ledger.clear()
+                self._gate_window = None
             self._fsm_seen_down.clear()
             self._line_typed.clear()
-            self._bg_chat_open.clear()
             try:
                 _ctx = self._fsm_ctx(frozenset())
                 stamp = (f"[chat] ChatFSM ACTIVE v3 (bound modifiers route per-toon; client modifier twins) "
@@ -2970,6 +3294,11 @@ class InputService(QObject):
                 stamp = "[chat] ChatFSM ACTIVE v3 (bound modifiers route per-toon; client modifier twins)"
             _itrace("chat", stamp)
             self.input_log.emit(stamp)
+        # The ledger is part of the gate: TTMT_CHAT_FSM=0 turns both off.
+        stamp = ("[Input] chat_ledger=on" if self._ledger is not None
+                 else "[Input] chat_ledger=off (TTMT_CHAT_FSM=0)")
+        print(stamp, flush=True)
+        self.input_log.emit(stamp)
 
         try:
             while self.running:
@@ -3045,6 +3374,8 @@ class InputService(QObject):
                         window_ids = self.window_manager.get_window_ids()
 
                     self._run_focus_moves(enabled, assignments, window_ids)
+                    if self._fsm_enabled:
+                        self._fsm_sync_gate(self.window_manager.get_active_window())
                     self._run_seat_changes()
 
                     if self._chat_click_source is not None:
@@ -3358,6 +3689,10 @@ class InputService(QObject):
                 self.release_all_keys()
             except Exception as e:  # noqa: BLE001
                 self._note_router_error(e)
+            try:
+                self._fsm_close_ours()
+            except Exception as e:  # noqa: BLE001
+                self._note_router_error(e)
 
     def _release_key(self, key, at, enabled, assignments, movement_keys) -> bool:
         """Send a real release on. True when it ended a routed hold (the
@@ -3659,7 +3994,19 @@ class InputService(QObject):
         """Route a synthetic key event through the active backend: the
         platform backend (Xlib / Win32 / MacOS), dropped-with-notice when that
         backend failed to initialize or is unavailable (win32/darwin have no
-        fallback), or the Linux user's explicit xdotool backend."""
+        fallback), or the Linux user's explicit xdotool backend.
+
+        Every synthetic key goes through here, so the chat ledger's two
+        rules hold for all of them: a press for a background window whose
+        line is open is kept from it unless it is that line's own (b), and a
+        letter that opens a line by chat by typing is recorded (f)."""
+        if self._ledger is not None:
+            if self._line_blocks(action, win_id):
+                if _ITRACE:
+                    _itrace("send", f"KEPT (its chat line is open) action={action} "
+                                    f"target={win_id} keysym={keysym}")
+                return
+            self._note_typed_line(action, win_id, keysym)
         if _ITRACE:
             try:
                 _active = self.window_manager.get_active_window()

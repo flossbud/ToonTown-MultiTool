@@ -130,6 +130,18 @@ def role_windows(svc, wm, session, settings, keymaps):
             with st["lock"]:
                 moves = [m for m in st["moves"] if m[0] >= since]
             print("NMOVES " + json.dumps(moves), flush=True)
+        elif cmd == "NLINE":
+            # A chat line the app records in that window, as for a line it
+            # mirrored there (case N, script 5: the id that comes back on a
+            # new window must start clean). Its window's process with it.
+            from services.chat_ledger import MIRROR
+            led = getattr(svc, "_ledger", None)
+            entry = None
+            if led is not None:
+                entry = led.open(str(rest), MIRROR, time.monotonic(),
+                                 source=wm.get_active_window(),
+                                 owner=svc._window_owner(rest))
+            print(f"DONE NLINE {json.dumps(entry.owner if entry else None)}", flush=True)
         elif cmd == "NARRANGENOW":
             st["arranger"].arrange_now()
             print("DONE NARRANGENOW", flush=True)
@@ -906,7 +918,7 @@ class WindowCases:
             "strip": sorted(dead & set(n.get("strips", {}))),
             "arrange": sorted(dead & set(n.get("arrange", {}).get("wins", {}))),
             "hold": sorted(dead & {p[0] for h in (n["holds"] or []) for p in h[1]}),
-            "chat": sorted(dead & (set(map(str, st.get("bg_chat_open", [])))
+            "chat": sorted(dead & (set(map(str, st.get("lines", {})))
                                    | set(n.get("line_typed", [])))),
         }
         left = {k: v for k, v in left.items() if v and not (set(v) & set(live))}
@@ -1387,6 +1399,8 @@ class WindowCases:
             mark = len(self.app.all)
             for _attempt in range(4):
                 old_id = old.hwnd
+                # A chat line recorded on the old toon's window.
+                owner = self.app.ask(f"NLINE {old.hwnd}", "DONE NLINE")[len("DONE NLINE "):]
                 self.close(old, "killed")
                 if not quick:
                     self.wait_listed()
@@ -1403,8 +1417,15 @@ class WindowCases:
             label = (f"{how}: a new window on the closed toon's id {hex(found.hwnd)}"
                      if found is not None else f"{how}: no id came back ({tried})")
             row = self.step("5", label)
-            st = self.st()["n"]
+            full = self.st()
+            st = full["n"]
             wid = str(found.hwnd) if found is not None else None
+            lines = full.get("lines", {})
+            self.c.ok(f"N5 {how}: the old toon's chat line did not come back with its id "
+                      "(the new window gets its keys: the step's walk)",
+                      not any(str(w) in (wid, str(old_id)) for w in lines),
+                      f"the app's lines {lines}; recorded on the old window with its process "
+                      f"{owner}")
             self.c.info(f"N5 {how}",
                         f"ids tried {tried}; the arranger logged a window gone: {seen_gone}; "
                         f"the new window's seat {[x for x in st['seats'] if str(x['wid']) == wid]}; "

@@ -213,7 +213,7 @@ class TestMirrorScoping:
         svc._fsm_handle_keydown("Return", time.monotonic(), enabled, assignments, mk, wids)
         assert svc._chat_fsm.state is ChatState.CAPTURE
         assert ("key", "t2", "Return") in sent      # bg box mirrored open
-        assert svc._bg_chat_open == {"t2"}
+        assert svc._ledger.mirrors_of("t1") == ["t2"]
 
     def test_close_escape_scoped_to_opened_boxes(self, monkeypatch, tmp_path):
         svc, _, sent = _build_service(monkeypatch, tmp_path,
@@ -223,47 +223,62 @@ class TestMirrorScoping:
         enabled, assignments, mk, wids = _args(svc)
         t = time.monotonic()
         svc._fsm_handle_keydown("Return", t, enabled, assignments, mk, wids)
-        assert svc._bg_chat_open == {"t2"}          # t3 is chat-blocked
+        assert svc._ledger.mirrors_of("t1") == ["t2"]   # t3 is chat-blocked
         sent.clear()
         svc._fsm_handle_keydown("Escape", t + 1.0, enabled, assignments, mk, wids)
         escapes = [(a, w) for (a, w, k) in sent if k == "Escape"]
         assert ("key", "t2") in escapes             # scoped close
         assert all(w != "t3" for (_a, w) in escapes)
-        assert svc._bg_chat_open == set()
+        assert svc._ledger.snapshot() == {}
 
     def test_focused_only_mode_never_records(self, monkeypatch, tmp_path):
         svc, _, sent = _build_service(monkeypatch, tmp_path,
                                       chat_enabled=[False, False])
         enabled, assignments, mk, wids = _args(svc)
         svc._fsm_handle_keydown("Return", time.monotonic(), enabled, assignments, mk, wids)
-        assert svc._bg_chat_open == set()
+        assert svc._ledger.mirrors_of("t1") == []
         assert all(k != "Return" for (_a, _w, k) in sent)
 
 
 # ── lifecycle: orphan guard / cleanup / stamp ────────────────────────────────
 
 class TestLifecycle:
-    def test_cleanup_orphan_guard_escapes_opened_boxes(self, monkeypatch, tmp_path):
+    def test_the_cleanup_keeps_the_lines_and_sends_nothing(self, monkeypatch, tmp_path):
+        """The chat ledger: the focus going outside the games (the cleanup
+        branch) closes no line in any game; the gate leaves the capture."""
         svc, _, sent = _build_service(monkeypatch, tmp_path,
                                       chat_enabled=[True, True])
         enabled, assignments, mk, wids = _args(svc)
         svc._fsm_handle_keydown("Return", time.monotonic(), enabled, assignments, mk, wids)
-        assert svc._bg_chat_open == {"t2"}
+        assert svc._ledger.mirrors_of("t1") == ["t2"]
         sent.clear()
         svc._fsm_route_cleanup()
-        assert ("key", "t2", "Escape") in sent
-        assert svc._bg_chat_open == set()
+        assert sent == []
+        assert svc._ledger.snapshot() == {"t1": ("keyboard", None), "t2": ("mirror", "t1")}
         assert svc._chat_fsm.state is ChatState.ROUTE
 
-    def test_release_all_keys_runs_orphan_guard(self, monkeypatch, tmp_path):
+    def test_release_all_keys_keeps_the_lines(self, monkeypatch, tmp_path):
         svc, _, sent = _build_service(monkeypatch, tmp_path,
                                       chat_enabled=[True, True])
         enabled, assignments, mk, wids = _args(svc)
         svc._fsm_handle_keydown("Return", time.monotonic(), enabled, assignments, mk, wids)
         sent.clear()
         svc.release_all_keys()
-        assert ("key", "t2", "Escape") in sent
+        assert ("key", "t2", "Escape") not in sent
         assert svc._chat_fsm.state is ChatState.ROUTE
+        assert svc._ledger.is_open("t1") and svc._ledger.is_open("t2")
+
+    def test_the_stop_closes_the_lines_the_app_opened(self, monkeypatch, tmp_path):
+        """Orphan guard at the service's end: the lines the app mirrored
+        close with Escape; the player's own line is left alone."""
+        svc, _, sent = _build_service(monkeypatch, tmp_path,
+                                      chat_enabled=[True, True])
+        enabled, assignments, mk, wids = _args(svc)
+        svc._fsm_handle_keydown("Return", time.monotonic(), enabled, assignments, mk, wids)
+        sent.clear()
+        svc._fsm_close_ours()
+        assert sent == [("key", "t2", "Escape")]
+        assert svc._ledger.snapshot() == {}
 
     def test_run_loop_emits_startup_stamp_and_whisper_flow(self, monkeypatch, tmp_path):
         """End-to-end through the real run loop: stamp on start, then the
@@ -277,7 +292,8 @@ class TestLifecycle:
         try:
             svc.start()
             deadline = time.monotonic() + 2.0
-            while not logs and time.monotonic() < deadline:
+            while (not any("ChatFSM ACTIVE" in m for m in logs)
+                   and time.monotonic() < deadline):
                 time.sleep(0.01)
             assert any("ChatFSM ACTIVE" in m for m in logs), logs
             # whisper reply: o k taps then Enter
@@ -320,7 +336,8 @@ class TestKeepAliveGate:
         svc.global_chat_active = True
         assert svc.keep_alive_skip_window("t1") is True    # focused, capture
         assert svc.keep_alive_skip_window("t2") is False   # bg, no box opened
-        svc._bg_chat_open.add("t2")
+        from services.chat_ledger import MIRROR
+        svc._ledger.open("t2", MIRROR, time.monotonic(), source="t1")
         assert svc.keep_alive_skip_window("t2") is True
 
     def test_dispatch_cycle_respects_gate_and_fails_open(self, monkeypatch, tmp_path):

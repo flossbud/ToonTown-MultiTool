@@ -910,6 +910,17 @@ class RestartCases:
                           for sd in games}
                 done = app.ask("EDITCLOSE", "DONE EDITCLOSE ")
                 self.c.info("Q7 afterwards", f"lines {closed}; form {done[len('DONE EDITCLOSE '):]}")
+                still = []
+                for sd in games:
+                    states = [r.get("state") for r in sd.records() if r["k"] == "chat"]
+                    if states and states[-1] == "open":
+                        still.append(self.label(sd.hwnd))
+                # The chat ledger: the focus round trip through a text field
+                # of ours leaves every line and its record, so this Escape
+                # closes the line it mirrored too, not Alpha's alone.
+                self.c.ok("Q7: Escape in Alpha after the round trip closes the line in every "
+                          "toon", all("closed" in v for v in closed.values()) and not still,
+                          f"lines {closed}; still open {still}")
             except Exception as e:  # noqa: BLE001
                 self.c.info("Q7 afterwards", f"not cleaned up: {e!r}")
         self.quit_row("7", "the tray's Quit", app, "tray")
