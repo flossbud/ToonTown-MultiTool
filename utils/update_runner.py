@@ -24,6 +24,7 @@ from utils import build_flavor, install_method
 from utils.install_method import InstallMethod
 from utils.terminal_launcher import run_in_terminal
 from utils.open_url import through_desktop_shell, web_link
+from utils import update_level
 
 
 _log = logging.getLogger(__name__)
@@ -113,6 +114,8 @@ class UpdateRunner(QObject):
 
     def run_update(self, release_info: dict) -> None:
         """Dispatch to the appropriate handler for the detected install method."""
+        if update_level.refused("the update"):
+            return
         method = install_method.detect()
         handler = {
             InstallMethod.WINDOWS_INSTALLER: self._handle_windows,
@@ -204,6 +207,8 @@ class UpdateRunner(QObject):
         self._spawn_terminal_or_fallback(cmd, info)
 
     def _handle_windows(self, info: dict) -> None:
+        if update_level.refused("the installer"):
+            return
         asset = pick_asset(info.get("assets", []), suffix=".exe")
         if asset is None:
             self._open_release_with_toast(info, "Couldn't find the installer for your platform")
@@ -251,6 +256,8 @@ class UpdateRunner(QObject):
     # ── Helpers ──────────────────────────────────────────────────────────
 
     def _download_asset(self, asset: dict, out_dir: Optional[str] = None) -> Optional[str]:
+        if update_level.refused("the download"):
+            return None
         import requests
         url = asset.get("browser_download_url")
         raw_name = asset.get("name", "download") or "download"

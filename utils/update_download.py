@@ -18,6 +18,7 @@ import time
 from typing import Optional
 
 from PySide6.QtCore import QObject, QThread, Signal
+from utils import update_level
 
 CHUNK = 64 * 1024
 PROGRESS_INTERVAL_S = 0.1
@@ -47,6 +48,7 @@ REASON_NETWORK = "network"        # worth resuming
 REASON_VERIFY = "verify"          # the bytes were wrong; the partial file is gone
 REASON_DISK = "disk"              # could not write
 REASON_CANCELLED = "cancelled"
+REASON_ELEVATED = "elevated"      # this copy runs as administrator (update_level)
 
 
 def download_dir() -> str:
@@ -119,6 +121,8 @@ def fetch(asset: dict, *, out_dir: Optional[str] = None, on_progress=None,
     worker thread. ``on_progress(received, total)`` is called at most about
     ten times a second; ``cancelled()`` is polled between chunks.
     """
+    if update_level.refused("the download"):
+        return None, REASON_ELEVATED
     import requests
 
     url = asset.get("browser_download_url")
@@ -207,6 +211,8 @@ def _finish(final: str, partial: str, asset: dict) -> tuple[Optional[str], str]:
 
 def discard(asset: dict, out_dir: Optional[str] = None) -> None:
     """Remove this asset's downloaded and partial files."""
+    if update_level.refused("removing the download"):
+        return
     for path in asset_paths(asset, out_dir):
         try:
             os.unlink(path)

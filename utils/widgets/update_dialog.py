@@ -37,7 +37,8 @@ class UpdateDialog(QDialog):
     remind_later = Signal()
     skip_version = Signal()
 
-    def __init__(self, release_info: dict, *, local_version_string: str, parent=None):
+    def __init__(self, release_info: dict, *, local_version_string: str, parent=None,
+                 elevated: bool = False):
         super().__init__(parent)
         self._release = release_info
         self.setWindowTitle("Update available")
@@ -58,6 +59,14 @@ class UpdateDialog(QDialog):
         sub.setObjectName("update_dialog_sub")
         sub.setWordWrap(True)
         layout.addWidget(sub)
+        if elevated:
+            # An elevated copy runs no update (utils/update_level): the
+            # version is shown, with no key that downloads or installs.
+            from utils.update_level import SHEET_LINE
+            admin = QLabel(SHEET_LINE)
+            admin.setObjectName("update_dialog_admin")
+            admin.setWordWrap(True)
+            layout.addWidget(admin)
 
         notes_label = QLabel("Release notes:")
         layout.addWidget(notes_label)
@@ -75,15 +84,19 @@ class UpdateDialog(QDialog):
         btn_row.setSpacing(8)
         self._skip_btn = QPushButton("Skip this version")
         self._later_btn = QPushButton("Remind me later")
-        self._update_btn = QPushButton("Update now")
-        self._update_btn.setDefault(True)
         self._skip_btn.clicked.connect(self._on_skip)
         self._later_btn.clicked.connect(self._on_later)
-        self._update_btn.clicked.connect(self._on_update)
         btn_row.addWidget(self._skip_btn)
         btn_row.addStretch(1)
         btn_row.addWidget(self._later_btn)
-        btn_row.addWidget(self._update_btn)
+        self._update_btn = None
+        if elevated:
+            self._later_btn.setDefault(True)
+        else:
+            self._update_btn = QPushButton("Update now")
+            self._update_btn.setDefault(True)
+            self._update_btn.clicked.connect(self._on_update)
+            btn_row.addWidget(self._update_btn)
         layout.addLayout(btn_row)
 
     def _open_release_url(self) -> None:
