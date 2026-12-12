@@ -141,7 +141,13 @@ class InputService(QObject):
     # The windows with a chat line open (the ledger) changed: ask
     # chat_line_windows(). Emitted on whatever thread changed it.
     chat_lines_changed = Signal()
-    uipi_blocked_movement_detected = Signal(object)  # details dict for the elevation modal
+    # Windows: the listed game windows whose process reads above our
+    # integrity level (UIPI: no key we send them arrives) changed. Carries
+    # the whole list, [{"window_id", "pid"}], in the window list's order: a
+    # state, not an event, so a window that connects late reads
+    # elevated_game_details() once and misses nothing (utils/elevation_offer.py).
+    # Emitted on whatever thread read it.
+    elevated_games_changed = Signal(object)
     # The key router is down (_router_failed): why, in words. The session
     # stops the broadcast on it.
     router_failed = Signal(str)
@@ -404,17 +410,13 @@ class InputService(QObject):
         self._chord_capture_state = _ccs
         _ccs.register(self._on_chord_capture_edge)
 
-        # UIPI blocked-movement episode counter + deferred modal signal state.
-        import time as _t_uipi
-        self._uipi_clock = _t_uipi.monotonic
-        self._uipi_latched = False
-        self._uipi_episodes: dict[str, list[float]] = {}   # win_id -> [timestamps]
-        self._uipi_holds: dict[str, tuple[str, float]] = {}  # key -> (win_id, down_ts)
-        self._uipi_pending = None    # details dict awaiting release before emit
+        # Games that run above us (Windows): read off the hot path from each
+        # window's process, never from a send.
         self._uipi_refresh_timer = None  # periodic off-hot-path capability refresh
         self._uipi_refresh_wired = False  # window_ids_updated connected once
-        self.UIPI_WINDOW_SECONDS = 5.0
-        self.UIPI_HOLD_SECONDS = 0.75
+        self._elevated: list[dict] = []              # listed windows reading above us
+        self._elevated_lock = threading.RLock()
+        self._elevated_said: set[tuple[str, object]] = set()   # (window id, pid) logged
 
     @property
     def keys_held(self) -> set[str]:
@@ -1295,94 +1297,38 @@ class InputService(QObject):
             self._release_focused_passthrough(key)
 
     # ------------------------------------------------------------------
-    # UIPI blocked-movement episode counter + deferred modal signal
+    # Games that run above us (Windows)
     # ------------------------------------------------------------------
 
-    def _note_blocked_movement(self, win_id, action, key):
-        """Record a movement-class action routed to a BACKGROUND target that is
-        BLOCKED_UIPI.  Arms a pending modal when the debounce trips; the modal is
-        emitted later by _release_uipi_hold so it never pops mid-hold.  Proof+intent:
-        only fires when we can PROVE delivery is blocked AND the user is actively
-        moving a background toon."""
-        from utils.cc_isolation import MOVEMENT_ACTIONS
-        from utils.win32_integrity import Capability
-        if self._uipi_latched:
-            return
-        if key in self._uipi_holds:
-            # Still held: a re-report of an already-held key is autorepeat, not a
-            # new press. Do NOT count it as a second episode and do NOT touch the
-            # original press timestamp (so the 750ms hold rule stays a true hold
-            # timer measured from the real keydown). In production the run loop
-            # dedupes autorepeat before dispatch, so this is defense in depth.
-            return
-        if action not in MOVEMENT_ACTIONS:
-            return
-        if self.global_chat_active or self._phantom_active or self._strict_drain_active:
-            return
-        try:
-            active = self.window_manager.get_active_window()
-            ids = [str(w) for w in self.window_manager.get_window_ids()]
-        except Exception:
-            return
-        if not active or str(active) not in ids:
-            return                       # active must be a managed game window (not TTMT)
-        if str(win_id) == str(active):
-            return                       # background targets only
-        if self._capability_for(win_id) is not Capability.BLOCKED_UIPI:
-            return
-        now = self._uipi_clock()
-        self._uipi_holds[key] = (str(win_id), now)
-        stamps = [t for t in self._uipi_episodes.get(str(win_id), [])
-                  if now - t <= self.UIPI_WINDOW_SECONDS]
-        stamps.append(now)
-        self._uipi_episodes[str(win_id)] = stamps
-        if len(stamps) >= 2:
-            self._arm_pending_uipi(str(win_id))
+    def elevated_games(self) -> list:
+        """The listed game windows that read above our integrity level now."""
+        return [g["window_id"] for g in self.elevated_game_details()]
 
-    def _release_uipi_hold(self, key):
-        """On movement keyup: apply the held->750ms rule, then emit any pending
-        modal once no blocked movement key remains held (so it never steals focus
-        mid-hold).  Latch is set BEFORE emit so rapid events cannot queue dupes."""
-        held = self._uipi_holds.pop(key, None)
-        if held is not None and not self._uipi_latched:
-            win_id, down_ts = held
-            if self._uipi_clock() - down_ts >= self.UIPI_HOLD_SECONDS:
-                self._arm_pending_uipi(win_id)
-        if self._uipi_pending is not None and not self._uipi_holds:
-            details = self._uipi_pending
-            self._uipi_pending = None
-            self._uipi_latched = True
-            self.uipi_blocked_movement_detected.emit(details)
+    def elevated_game_details(self) -> list:
+        """The same, as [{"window_id", "pid"}]: what elevated_games_changed
+        carries."""
+        with self._elevated_lock:
+            return [dict(g) for g in self._elevated]
 
-    def _arm_pending_uipi(self, win_id):
-        if self._uipi_latched:
-            return
-        self._uipi_pending = self._build_uipi_details(win_id)
-
-    def _build_uipi_details(self, primary_win_id):
-        """Aggregate every enabled BACKGROUND game window currently BLOCKED_UIPI."""
-        from utils.win32_integrity import Capability
-        try:
-            ids = [str(w) for w in self.window_manager.get_window_ids()]
-            active = self.window_manager.get_active_window()
-            enabled = self.get_enabled_toons()
-        except Exception:
-            ids, active, enabled = [], None, []
-        targets = []
-        for i, w in enumerate(ids):
-            if i < len(enabled) and enabled[i] and str(w) != str(active):
-                if self._capability_for(w) is Capability.BLOCKED_UIPI:
-                    targets.append({"window_id": str(w), "toon_index": i})
-        primary_idx = ids.index(str(primary_win_id)) if str(primary_win_id) in ids else -1
-        return {"window_id": str(primary_win_id), "toon_index": primary_idx, "targets": targets}
-
-    def reset_uipi_latch(self):
-        """Re-arm detection (after a successful elevated relaunch attempt or a
-        fresh service start)."""
-        self._uipi_latched = False
-        self._uipi_episodes.clear()
-        self._uipi_holds.clear()
-        self._uipi_pending = None
+    def _note_elevated(self, blocked: dict, ids: list) -> None:
+        """``blocked``: window id -> its process id, for every listed window
+        whose process reads above ours. The list is said whenever it changes
+        (a new process behind the same window id is a change); the log line
+        once per window and process."""
+        now = [{"window_id": w, "pid": blocked[w]} for w in ids if w in blocked]
+        # Said under the lock (re-entrant: a handler on this thread may read
+        # the list back), so the changes arrive in the order they were made
+        # when the router thread and the timer both read.
+        with self._elevated_lock:
+            if now == self._elevated:
+                return
+            self._elevated = now
+            for g in now:
+                if (g["window_id"], g["pid"]) not in self._elevated_said:
+                    self._elevated_said.add((g["window_id"], g["pid"]))
+                    print(f"[Elevation] a game runs as administrator: window {g['window_id']} "
+                          f"pid {g['pid']} (no key MultiTool sends it arrives)")
+            self.elevated_games_changed.emit([dict(g) for g in now])
 
     def _send_backspace_to_focused(self) -> None:
         """Deliver a BackSpace key-tap to the focused TTR window. BackSpace uses
@@ -1752,14 +1698,18 @@ class InputService(QObject):
         if self._capability_cache is None:
             return
         try:
-            ids = list(self.window_manager.get_window_ids())
+            ids = [str(w) for w in self.window_manager.get_window_ids()]
         except Exception:
             return
+        from utils.win32_integrity import Capability
+        blocked = {}
         for w in ids:
             try:
-                self._capability_cache.get(int(w))
+                if self._capability_cache.get(int(w)) is Capability.BLOCKED_UIPI:
+                    blocked[w] = self._capability_cache.pid_of(int(w))
             except Exception:
                 pass
+        self._note_elevated(blocked, ids)
 
     def _start_uipi_refresh(self) -> None:
         """Wire the off-hot-path UIPI capability refresh: on window-assignment
@@ -1937,8 +1887,6 @@ class InputService(QObject):
                     # sends nothing to it either.
                     if action == "keydown":
                         self._send_instant_tap(win, keysym, key)
-                        if win != active_window:
-                            self._note_blocked_movement(win, toon_action, key)
                         if self.logging_enabled and key != outbound:
                             self.input_log.emit(
                                 f"[Input] '{key}' -> '{outbound}' tap "
@@ -1948,8 +1896,6 @@ class InputService(QObject):
                 if keysym:
                     self._send_via_backend(action, win, keysym)
                     sent.append((win, keysym))
-                    if action == "keydown" and win != active_window:
-                        self._note_blocked_movement(win, toon_action, key)
                     if self.logging_enabled and action == "keydown" and key != outbound:
                         self.input_log.emit(
                             f"[Input] '{key}' -> '{outbound}' "
@@ -2295,7 +2241,6 @@ class InputService(QObject):
                 # BackSpace's tap path or a phantom-suppressed press): keep
                 # the legacy re-translate dispatch.
                 self._send_logical_action_km("keyup", entry.key, enabled, assignments)
-            self._release_uipi_hold(entry.key)
         elif entry.kind == HoldKind.ACTION:
             self._send_action_keyup_to_bg(entry.key, enabled, assignments)
 

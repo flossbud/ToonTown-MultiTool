@@ -351,19 +351,17 @@ def confirm_quit_game(parent: QWidget | None) -> tuple[bool, bool]:
 
 
 # ── The window's own ────────────────────────────────────────────────────
-def uipi_elevation(parent: QWidget | None, affected_toons=()) -> str:
-    """Windows blocks input to a game that runs as administrator. Returns
-    "restart" (restart MultiTool as administrator), "never" (don't ask
-    again) or "" (not now)."""
-    from utils.widgets import uipi_elevation_dialog as old
-    body = [P.text(old._BODY)]
-    if affected_toons:
-        body.append(P.message("Affected: " + ", ".join(affected_toons)))
-    body.append(P.fine(old._REMEDIATION))
-    return tk.ask(parent, "Background toons can’t move", body,
-                  [tk.PopupKey("Don’t ask again", "never"),
-                   tk.PopupKey("Not now", "", default=True),
-                   tk.PopupKey("Restart as administrator", "restart", "primary")])
+def uipi_elevation(parent: QWidget | None, can_restart: bool = True) -> str:
+    """A game runs as administrator (utils/elevation_offer.py). Returns
+    "restart" (restart MultiTool as administrator) or "" (not now / OK).
+    An account that cannot restart as itself gets OK only."""
+    from utils import elevation_offer as offer
+    if can_restart:
+        keys = [tk.PopupKey(offer.NOT_NOW, "", default=True),
+                tk.PopupKey(offer.RESTART, "restart", "primary")]
+    else:
+        keys = [tk.PopupKey(offer.OK, "", default=True)]
+    return tk.ask(parent, offer.TITLE, [P.text(offer.LINE)], keys)
 
 
 def confirm_install_update(parent: QWidget | None, tag: str) -> bool:

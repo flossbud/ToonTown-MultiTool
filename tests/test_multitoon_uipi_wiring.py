@@ -35,10 +35,9 @@ class _FakeSignal:
 
 class _FakeDialog:
     instances = []
-    def __init__(self, affected_toons=None, parent=None):
-        self.affected_toons = affected_toons
+    def __init__(self, can_restart=True, parent=None):
+        self.can_restart = can_restart
         self.restart_as_admin = _FakeSignal()
-        self.dont_ask_again = _FakeSignal()
         _FakeDialog.instances.append(self)
     def exec(self): return 0
 
@@ -51,14 +50,23 @@ def _make_tab(monkeypatch, tmp_path):
     return MultitoonTab(settings_manager=SettingsManager(), window_manager=_FakeWindowManager())
 
 
-def test_blocked_signal_shows_dialog(qt_app, monkeypatch, tmp_path):
+GAME = {"window_id": "w2", "pid": 4242}
+
+
+@pytest.mark.parametrize("can", [True, False])
+def test_an_elevated_game_shows_the_popup(qt_app, monkeypatch, tmp_path, can):
     _FakeDialog.instances = []
     monkeypatch.setattr("utils.widgets.uipi_elevation_dialog.UipiElevationDialog", _FakeDialog)
+    monkeypatch.setattr("utils.elevation_offer.can_restart", lambda: can)
     tab = _make_tab(monkeypatch, tmp_path)
     try:
-        tab._on_uipi_blocked({"window_id": "w2", "toon_index": 1, "targets": [{"window_id": "w2", "toon_index": 1}]})
+        tab.input_service.elevated_games_changed.emit([GAME])   # wired to the service
         assert len(_FakeDialog.instances) == 1
-        assert _FakeDialog.instances[0].affected_toons  # affected toons passed through
+        assert _FakeDialog.instances[0].can_restart is can
+        tab.input_service.elevated_games_changed.emit([GAME])
+        assert len(_FakeDialog.instances) == 1                  # once per window and process
+        tab.input_service.elevated_games_changed.emit([{**GAME, "pid": 5151}])
+        assert len(_FakeDialog.instances) == 2
     finally:
         tab.input_service.shutdown()
 
@@ -71,41 +79,21 @@ def test_restart_invokes_relaunch(qt_app, monkeypatch, tmp_path):
                         lambda **kw: calls.append(kw) or True)
     tab = _make_tab(monkeypatch, tmp_path)
     try:
-        tab._on_uipi_blocked({"window_id": "w2", "toon_index": 1, "targets": []})
-        dlg = _FakeDialog.instances[0]
-        dlg.restart_as_admin.emit()           # simulate clicking Restart as administrator
+        tab._on_elevated_game(GAME)
+        _FakeDialog.instances[0].restart_as_admin.emit()
         assert len(calls) == 1
     finally:
         tab.input_service.shutdown()
 
 
-def test_uac_cancel_resets_latch(qt_app, monkeypatch, tmp_path):
-    _FakeDialog.instances = []
-    monkeypatch.setattr("utils.widgets.uipi_elevation_dialog.UipiElevationDialog", _FakeDialog)
-    monkeypatch.setattr("utils.win32_elevation.relaunch_elevated", lambda **kw: False)  # UAC canceled
-    tab = _make_tab(monkeypatch, tmp_path)
-    reset_calls = []
-    monkeypatch.setattr(tab.input_service, "reset_uipi_latch", lambda: reset_calls.append(True))
-    try:
-        tab._on_uipi_blocked({"window_id": "w2", "toon_index": 1, "targets": []})
-        _FakeDialog.instances[0].restart_as_admin.emit()
-        assert reset_calls == [True]          # cancel re-arms the prompt
-    finally:
-        tab.input_service.shutdown()
-
-
-def test_dont_ask_again_persists(qt_app, monkeypatch, tmp_path):
+def test_a_stored_dont_ask_again_still_means_no_popup(qt_app, monkeypatch, tmp_path):
     _FakeDialog.instances = []
     monkeypatch.setattr("utils.widgets.uipi_elevation_dialog.UipiElevationDialog", _FakeDialog)
     tab = _make_tab(monkeypatch, tmp_path)
     try:
         from utils.settings_keys import UIPI_ELEVATION_PROMPT_DISMISSED
-        tab._on_uipi_blocked({"window_id": "w2", "toon_index": 1, "targets": []})
-        _FakeDialog.instances[0].dont_ask_again.emit()
-        assert tab.input_service.settings_manager.get(UIPI_ELEVATION_PROMPT_DISMISSED, False) is True
-        # And a subsequent blocked signal does NOT show a new dialog.
-        _FakeDialog.instances = []
-        tab._on_uipi_blocked({"window_id": "w2", "toon_index": 1, "targets": []})
+        tab.input_service.settings_manager.set(UIPI_ELEVATION_PROMPT_DISMISSED, True)
+        tab._on_elevated_game(GAME)
         assert _FakeDialog.instances == []
     finally:
         tab.input_service.shutdown()

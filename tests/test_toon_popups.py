@@ -416,17 +416,25 @@ def test_launch_error_copies_without_closing(qapp, win, monkeypatch):
 def test_uipi_elevation_answers(qapp, win):
     seen = []
     _answering(win, "restart", seen)
-    assert popups.uipi_elevation(win, ["Toon 2", "Toon 3"]) == "restart"
+    assert popups.uipi_elevation(win) == "restart"
     card = seen[0]
-    assert card.title() == "Background toons can’t move"
-    assert ("message", "Affected: Toon 2, Toon 3") in card.blocks()
+    assert card.title() == "This game is running as administrator"
+    assert ("text", "MultiTool can't send it keys or move its window.") in card.blocks()
     assert [k.text() for k in card.keys()] == [
-        "Don’t ask again", "Not now", "Restart as administrator"]
+        "Not now", "Restart MultiTool as administrator"]
     assert card.default_key().text() == "Not now"
-    _answering(win, "never")
-    assert popups.uipi_elevation(win) == "never"
     _answering(win, None)
     assert popups.uipi_elevation(win) == ""
+
+
+def test_uipi_elevation_for_an_account_that_cannot_restart_is_ok_only(qapp, win):
+    seen = []
+    _answering(win, None, seen)
+    assert popups.uipi_elevation(win, can_restart=False) == ""
+    card = seen[0]
+    assert card.title() == "This game is running as administrator"
+    assert [k.text() for k in card.keys()] == ["OK"]
+    assert len(card.blocks()) == 1               # no advice line
 
 
 def test_update_questions(qapp, win, monkeypatch):

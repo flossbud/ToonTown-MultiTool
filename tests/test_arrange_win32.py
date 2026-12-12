@@ -460,7 +460,10 @@ def test_the_controller_tiles_visible_frames_on_the_work_area():
     assert not any("refused" in line for line in lines)
 
 
-def test_an_elevated_game_is_refused_once_per_pass_with_the_reason():
+def test_an_elevated_game_is_out_of_the_layout_said_once_and_never_moved():
+    """E3: a game that runs above us is read from its process before any
+    move: no SetWindowPos for it, no refused line per pass, one line; the
+    other game is placed as if it were not there."""
     core, api, clock, lines = rig(capability=lambda h: "blocked" if h == 2 else "ok")
     api.add(1, (300, 200, 800, 600))
     api.add(2, (500, 300, 800, 600))
@@ -468,15 +471,31 @@ def test_an_elevated_game_is_refused_once_per_pass_with_the_reason():
     core.set_windows(["1", "2"])
     core.set_enabled(True)
     run(core, clock, 10)
-    refused = [line for line in lines if "refused" in line]
-    assert len(refused) == 1
-    assert "toon 2" in refused[0] and "administrator" in refused[0]
-    assert api.visible(1) == (0, 0, 960, 1128)
-    swp = [c for c in api.calls if c[0] == "swp" and c[1] == 2]
-    assert len(swp) == 1                         # the call failed: refused at once
     core.arrange_now()
     run(core, clock, 3)
-    assert len([line for line in lines if "refused" in line]) == 2
+    assert not any("refused" in line for line in lines)
+    assert len([line for line in lines if "runs as administrator" in line]) == 1
+    assert api.visible(1) == (0, 0, 1920, 1128)
+    assert [c for c in api.calls if c[0] == "swp" and c[1] == 2] == []
+
+
+def test_blocked_is_read_from_the_process_and_an_unreadable_read_keeps_the_last():
+    api = FakeApi()
+    api.add(1, (0, 0, 800, 600))
+    answers = ["blocked"]
+    b = backend(api, capability=lambda h: answers[-1])
+    assert b.state(1).blocked
+    answers.append("unknown")                    # one read that failed
+    assert b.state(1).blocked
+    answers.append("ok")
+    assert not b.state(1).blocked
+    answers.append("unknown")
+    assert not b.state(1).blocked
+    answers.append("blocked")
+    assert b.state(1).blocked
+    b.forget("1")
+    answers.append("unknown")
+    assert not b.state(1).blocked                # a new window under that id starts clean
 
 
 def test_a_minimized_game_is_placed_once_it_is_back():
@@ -598,7 +617,10 @@ def test_a_window_that_closes_while_pending_gets_no_verdict():
 
 
 def test_a_call_that_fails_refuses_at_once_with_its_reason():
-    core, api, clock, lines = rig(capability=lambda h: "blocked" if h == 2 else "ok")
+    # A game not read as running above us whose move fails anyway (the
+    # read said "ok", or could not be made): refused at once, with the
+    # call's own reason, never "pending".
+    core, api, clock, lines = rig()
     api.add(1, (300, 200, 800, 600))
     api.add(2, (500, 300, 800, 600))
     api.win[2]["refuse"] = True
@@ -606,7 +628,7 @@ def test_a_call_that_fails_refuses_at_once_with_its_reason():
     core.set_enabled(True)
     run(core, clock, 3)
     refused = [line for line in lines if "refused" in line]
-    assert len(refused) == 1 and "administrator" in refused[0]
+    assert len(refused) == 1 and "toon 2" in refused[0] and "denied" in refused[0]
     assert not any("pending" in line for line in lines)
 
 

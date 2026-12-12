@@ -3201,6 +3201,30 @@ class LaunchTab(QWidget):
 
     # ── Status updates ─────────────────────────────────────────────────────
 
+    def set_elevated_windows(self, window_ids) -> None:
+        """Windows: these game windows run as administrator and this app does
+        not (utils/elevation_offer.py). The card of the account each was
+        launched for says so while it runs; a game not launched from here has
+        no card. Joined window -> its process -> the account it was launched
+        as."""
+        from utils.elevation_offer import CARD_LINE
+        from utils.game_registry import GameRegistry
+        now = set()
+        for wid in window_ids:
+            pid = GameRegistry.pid_for_window(str(wid))
+            ga = self._toon_bridge.account_for_pid(pid) if pid else None
+            if ga is not None:
+                now.add(ga)
+        before = getattr(self, "_elevated_accounts", set())
+        self._elevated_accounts = now
+        gs = getattr(self, "grandstand", None)
+        if gs is None:
+            return
+        for game, aid in before - now:
+            gs.set_account_notice(game, aid, "")
+        for game, aid in now:
+            gs.set_account_notice(game, aid, CARD_LINE)
+
     def _update_status(self, game, account_id, state, message, raw=None):
         slot = self._slots[game].get(account_id)
         if slot is None:

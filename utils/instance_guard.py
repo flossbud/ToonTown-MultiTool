@@ -21,8 +21,9 @@ Two pieces:
   tokens of an administrator share, so an unelevated start can reach a copy
   running as administrator.
 
-Hand-overs are not second copies. The administrator relaunch (at startup, or
-"Restart as administrator" in a running window) and the Flatpak restart after
+Hand-overs are not second copies. The administrator relaunch ("Restart
+MultiTool as administrator" for a game that runs as administrator) and the
+Flatpak restart after
 an update pass the old process's pid with --handover-from; the new process
 waits for that process to let go of the lock and never asks it to show. The
 restart after a source update execs in place: same pid, and the exec dropped
@@ -415,12 +416,9 @@ class Startup(NamedTuple):
 
 
 def run_startup(argv, elevate, *, make_guard=None, out=print) -> Startup:
-    """The start of main.py, in order: the single-copy claim, then the
-    administrator step. A window run claims the lock BEFORE elevation, so a
-    second start never shows a UAC prompt first. If the elevated copy is
-    started, the lock is released for it to take over; if the prompt was
-    declined or failed, this process carries on and keeps the lock."""
-    from utils.win32_elevation import RELAUNCHED
+    """The start of main.py, in order: the single-copy claim, then reading
+    this process's level (``elevate``: utils.win32_elevation.startup_elevation;
+    it never asks for anything). A second start exits before it reads it."""
     if not is_window_run(argv):
         return Startup(None, elevate(), None)
     if make_guard is None:
@@ -434,8 +432,4 @@ def run_startup(argv, elevate, *, make_guard=None, out=print) -> Startup:
         return Startup(None, None, 0)
     if result.state == UNGUARDED:
         out(result.line())
-    elevation = elevate()
-    if getattr(elevation, "state", None) == RELAUNCHED:
-        guard.release()                     # the elevated copy takes it over
-        return Startup(None, elevation, 0)
-    return Startup(guard, elevation, None)
+    return Startup(guard, elevate(), None)

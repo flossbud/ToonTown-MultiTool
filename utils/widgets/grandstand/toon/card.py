@@ -615,6 +615,8 @@ class ToonRosterCard(RosterCard):
         self._hints()
         ink = self.ink()
         status = {"running": ink["run"], "failed": ink["bad"]}.get(self._state, ink["foot"])
+        if self._shows_notice():
+            status = ink["bad"]
         foot_font = tk.fonts.ui(FOOT_PX, 600)
         self.footer.setFont(foot_font)
         self.count.setFont(foot_font)

@@ -657,3 +657,42 @@ def test_pass_lines_name_the_windows_they_move(rig):
     run(core, clock, 1)
     assert lines[-1] == ("[Arrange] 2 windows: A 2 moved=2 [1:0x400007, 2:0x600007]"
                          " on switch on")
+
+
+# ── a game that runs above us (Windows) ─────────────────────────────────
+
+def test_a_game_running_above_us_is_out_of_the_layout_said_once_never_refused(rig):
+    """E3: Windows refuses every move of a game that runs as administrator
+    from a MultiTool that does not. It is out of the layout while it reads
+    so, said once, never a refused line or a move per pass; the others are
+    placed as if it were not there."""
+    core, wm, clock, lines = rig
+    wm.add("1")
+    wm.add("2", blocked=True)
+    start(core, wm, ["1", "2"])
+    run(core, clock, C.GRACE_S + 1)
+    for _ in range(3):
+        core.arrange_now()
+        run(core, clock, 2)
+    assert core.wins["2"].out_for == C.ADMINISTRATOR
+    assert all(w != "2" for w, _rect in wm.placed)     # never asked to move
+    assert at_plan(wm, ["1"])                          # 1 has the screen to itself
+    said = [l for l in lines if "runs as administrator" in l]
+    assert said == ["[Arrange] toon 2 (0x2) runs as administrator and MultiTool does not:"
+                    " out of the layout while it does"]
+    assert not any("refused" in l for l in lines)
+    assert any("(1 administrator)" in l for l in lines)
+
+
+def test_back_in_the_layout_when_it_no_longer_reads_above_us(rig):
+    core, wm, clock, lines = rig
+    wm.add("1")
+    wm.add("2", blocked=True)
+    start(core, wm, ["1", "2"])
+    run(core, clock, C.GRACE_S + 1)
+    wm.states["2"] = wm.states["2"]._replace(blocked=False)
+    run(core, clock, 2)
+    assert core.wins["2"].out_for is None
+    assert any("toon 2 (0x2) no longer runs as administrator: back in the layout" in l
+               for l in lines)
+    assert at_plan(wm, ["1", "2"])

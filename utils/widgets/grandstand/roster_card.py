@@ -320,6 +320,10 @@ class RosterCard(QFrame):
         self._pixmap: Optional[QPixmap] = None
         self._state = "idle"
         self._message = ""
+        # A fact about the running game for its footer, in the failed
+        # footer's colour (a game that runs as administrator:
+        # utils/elevation_offer.py). Shown only while running.
+        self._notice = ""
         self._raw_error = ""
 
         self._species_art: Optional[QPixmap] = None
@@ -551,6 +555,17 @@ class RosterCard(QFrame):
     def raw_error(self) -> str:
         return self._raw_error
 
+    def set_notice(self, text: str) -> None:
+        if (text or "") != self._notice:
+            self._notice = text or ""
+            self._apply_state()
+
+    def notice(self) -> str:
+        return self._notice
+
+    def _shows_notice(self) -> bool:
+        return self._state == "running" and bool(self._notice)
+
     def set_state(self, state: str, message: str = "", raw: str = "") -> None:
         self._state = state if state in ACTION_MAP else "idle"
         self._message = message or ""
@@ -736,7 +751,7 @@ class RosterCard(QFrame):
         if self._state == "queued" and self._message:
             return f"In queue · {self._message}"
         if self._state == "running":
-            return "Running"
+            return self._notice or "Running"
         if self._state in ("logging_in", "launching", "loading"):
             return self._message or {"logging_in": "Logging in…",
                                      "launching": "Launching…",
@@ -835,7 +850,7 @@ class RosterCard(QFrame):
             " border: none; border-radius: 8px; font-size: 11px;"
             f" font-weight: 700; padding: 0 {ACTION_PAD}px; }}")
         running = self._state == "running"
-        ink = gp.status_ink(self._state, self._is_dark)
+        ink = gp.status_ink("failed" if self._shows_notice() else self._state, self._is_dark)
         self.footer.setStyleSheet(
             f"color: {ink['text'].name()}; font-size: {FOOTER_PX}px;"
             " background: transparent;")

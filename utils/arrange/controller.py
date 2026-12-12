@@ -103,10 +103,17 @@ class _Win:
     pending: Optional[tuple] = None
 
 
-def _still_out(st) -> bool:
+ADMINISTRATOR = "administrator"      # out_for: its game runs above us (Windows)
+
+
+def _still_out(out_for, st) -> bool:
     """A window out for its state stays out while it is fullscreen or
     maximized, and while it is minimized: Windows does not say a minimized
-    window is maximized (IsZoomed), and it comes back maximized."""
+    window is maximized (IsZoomed), and it comes back maximized. One whose
+    game runs above us (Windows refuses every move) stays out while it
+    does."""
+    if out_for == ADMINISTRATOR:
+        return bool(getattr(st, "blocked", False))
     return bool(st.fullscreen or st.maximized or st.hidden)
 
 
@@ -143,6 +150,7 @@ class ArrangeCore:
         self.main = ""
         self.order: list[str] = []
         self.wins: dict[str, _Win] = {}
+        self._told_administrator: set = set()   # windows said to run above us
         self.screens: list[Screen] = []
         self.passes = 0
         self._due: Optional[float] = None
@@ -194,6 +202,7 @@ class ArrangeCore:
         forget = getattr(self.backend, "forget", None)
         for w in gone:
             del self.wins[w]             # a pending move goes with it
+            self._told_administrator.discard(w)
             if forget is not None:
                 try:
                     forget(w)
@@ -350,9 +359,19 @@ class ArrangeCore:
             states[wid] = st
             info.fullscreen_skipped = bool(st.fullscreen)
             if info.out_for:
-                if _still_out(st):
+                if _still_out(info.out_for, st):
                     continue             # the player's state: out until it leaves it
                 info.out_for = None
+            if getattr(st, "blocked", False):
+                # Windows refuses every move of a game that runs above us:
+                # out of the layout while it does, said once, never a
+                # "refused" line per pass.
+                info.out_for = ADMINISTRATOR
+                if wid not in self._told_administrator:
+                    self._told_administrator.add(wid)
+                    self._log(f"[Arrange] {self.name(wid)} runs as administrator and"
+                              " MultiTool does not: out of the layout while it does")
+                continue
             if st.fullscreen:
                 # Never touched; out by the same rule as one made fullscreen
                 # after it was placed: back by itself when it leaves it.
@@ -388,12 +407,17 @@ class ArrangeCore:
         floating = sum(1 for i in self.wins.values() if i.floating)
         skipped = sum(1 for i in self.wins.values() if i.fullscreen_skipped and not i.floating)
         maxed = sum(1 for i in self.wins.values()
-                    if i.out_for and not i.fullscreen_skipped and not i.floating)
+                    if i.out_for and i.out_for != ADMINISTRATOR
+                    and not i.fullscreen_skipped and not i.floating)
+        above = sum(1 for i in self.wins.values()
+                    if i.out_for == ADMINISTRATOR and not i.floating)
         extra = []
         if floating:
             extra.append(f"{floating} floating")
         if maxed:
             extra.append(f"{maxed} maximized")
+        if above:
+            extra.append(f"{above} administrator")
         pending = len(self._pending())
         if pending:
             extra.append(f"{pending} pending")
@@ -595,9 +619,11 @@ class ArrangeCore:
             if info.expected is None:
                 if info.out_for:
                     st = self.backend.state(wid)
-                    if not _still_out(st):
-                        self._log(f"[Arrange] {self.name(wid)} is no longer {info.out_for}: "
-                                  "back in the layout")
+                    if not _still_out(info.out_for, st):
+                        what = ("no longer runs as administrator"
+                                if info.out_for == ADMINISTRATOR
+                                else f"is no longer {info.out_for}")
+                        self._log(f"[Arrange] {self.name(wid)} {what}: back in the layout")
                         info.out_for = None
                         info.fullscreen_skipped = False
                         returning = True
