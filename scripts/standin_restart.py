@@ -76,6 +76,15 @@ WALK_MIN = 0.5
 FORWARD = {"arrow_up", "w"}
 
 
+
+def _overlap(a, b) -> bool:
+    """Two [x, y, w, h] rectangles share some area."""
+    if not a or not b:
+        return False
+    return (a[0] < b[0] + b[2] and b[0] < a[0] + a[2]
+            and a[1] < b[1] + b[3] and b[1] < a[1] + a[3])
+
+
 class RealApp(App):
     """The product in a process of its own (scripts/standin_app_main.py)."""
 
@@ -295,7 +304,7 @@ class RestartCases:
 
     # ── judges ────────────────────────────────────────────────────────────
     def judge_start(self, script, label, app, w, t_mark, before=None, focused=None,
-                    route=True) -> dict:
+                    route=True, pre=None) -> dict:
         st = w["st"]
         flags, info = [], []
         live = [str(sd.hwnd) for sd in self.games]
@@ -337,15 +346,45 @@ class RestartCases:
             asks[self.label(m[1])] = asks.get(self.label(m[1]), 0) + 1
         info.append(f"c: the start moved {moved or 'nothing'} (asks {asks or 'none'}); "
                     f"floating {[self.label(k) for k, v in (st.get('arrange') or {}).get('wins', {}).items() if v.get('floating')]}")
+        # f. the app's own window (T3): with games open it comes up below
+        # them, so it covers no strip. Read before d, whose click raises a game.
+        win = st.get("window") or {}
+        if self.games and win.get("visible") and not win.get("minimized"):
+            order = self.xw.stack()
+            own = int(win.get("xid") or 0)
+            if own in order:
+                above, covers = [], []
+                for sd in self.games:
+                    if int(sd.hwnd) not in order or order.index(own) < order.index(int(sd.hwnd)):
+                        continue
+                    above.append(self.label(sd.hwnd))
+                    g = (strips.get(str(sd.hwnd)) or {}).get("geom")
+                    if g and _overlap(win.get("geom"), g):
+                        covers.append(self.label(sd.hwnd))
+                if covers:
+                    flags.append(f"f: the app's window {win.get('geom')} is above and over the "
+                                 f"strip of {covers}")
+                info.append(f"f: the app's window is above {above or 'no game'}")
+            else:
+                info.append("f: the app's window is not in the stacking list")
         row = {"script": script, "step": label, "found_ms": w["found_ms"],
                "named_ms": w["named_ms"], "strips_ms": w["strips_ms"], "order": order,
                "seats": [[self.label(s["wid"]), s["slot"], s["keyset"], s["passthru"], s["name"]]
                          for s in seats], "moved": moved, "asks": asks}
         # d. routing
+        if focused is not None and pre is not None and pre != int(focused.hwnd):
+            info.append(f"d: {self.label(focused.hwnd)} could not be given the focus before "
+                        f"the start ({self.label(pre)} kept it)")
         if focused is not None and not self.x.has_focus(focused.hwnd):
+            # T3: a start with games open leaves the keyboard in the game.
             took = self.x.focus_window() == (st.get("window") or {}).get("xid")
-            info.append(f"d: {self.label(focused.hwnd)} lost the focus at the start, to "
-                        f"{'the app' + chr(39) + 's own window' if took else self.x.focus_window()}")
+            where = ("the app's own window" if took
+                     else self.label(self.x.focus_window()))
+            line = f"d: {self.label(focused.hwnd)} lost the focus at the start, to {where}"
+            if pre is None or pre == int(focused.hwnd):
+                flags.append(line)
+            else:
+                info.append(line + " (it did not have it before)")
             row_took = True
         else:
             row_took = False
@@ -495,13 +534,21 @@ class RestartCases:
             return None
 
     def started(self, script, label, cfg, tag, focused=None, before=None, route=True):
+        pre = None
         if focused is not None:
-            self.focus(focused)
+            # A game that has just opened can take the focus a moment later
+            # by itself: the game is given the focus until it keeps it.
+            for _ in range(3):
+                self.focus(focused)
+                time.sleep(0.8)
+                if self.x.has_focus(focused.hwnd):
+                    break
+            pre = self.x.focus_window()
         t_mark = now()
         app = self.start(cfg, tag)
         w = self.watch_start(app, [sd.hwnd for sd in self.games])
         row = self.judge_start(script, label, app, w, t_mark, before=before, focused=focused,
-                               route=route)
+                               route=route, pre=pre)
         return app, w, row
 
     # ── the scripts ───────────────────────────────────────────────────────

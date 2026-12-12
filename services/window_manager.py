@@ -47,6 +47,95 @@ NULL_FOREGROUND_GRACE_S = 0.5
 NULL_FOREGROUND_POLL_S = 0.01
 
 
+def find_game_window_candidates() -> tuple[list[str], dict[str, str]]:
+    """The game windows open now, in detection order, and the game of each
+    ("ttr" or "cc"): the candidates of one detection pass, before any
+    ordering. Blocking (an X11 tree walk can take a while under load):
+    the poll thread calls it, and the start's probe (utils/quiet_start.py)
+    calls it on a thread of its own."""
+    registry = GameRegistry.instance()
+    game_by_wid: dict[str, str] = {}
+
+    def _accept_candidate_window(wid: str) -> bool:
+        game, confirmed = registry.classify_window_for_filtering(wid)
+        return not confirmed or game is not None
+
+    wids: list[str] = []
+    import sys
+    if sys.platform == "win32":
+        try:
+            import win32gui
+            import win32con
+
+            def _is_candidate_toon_window(hwnd, title: str) -> bool:
+                if not title:
+                    return False
+                if "Toontown Rewritten" not in title and "Corporate Clash" not in title:
+                    return False
+                # Exclude non-primary/utility windows that can appear for the same process.
+                if win32gui.GetParent(hwnd):
+                    return False
+                if win32gui.GetWindow(hwnd, win32con.GW_OWNER):
+                    return False
+                style = win32gui.GetWindowLong(hwnd, win32con.GWL_STYLE)
+                ex_style = win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE)
+                if style & win32con.WS_CHILD:
+                    return False
+                if ex_style & win32con.WS_EX_TOOLWINDOW:
+                    return False
+                try:
+                    l, t, r, b = win32gui.GetClientRect(hwnd)
+                    w = max(0, r - l)
+                    h = max(0, b - t)
+                    if w < 300 or h < 200:
+                        # A minimized window's client area is empty:
+                        # read the size it has when restored. Dropped
+                        # here, a minimized game lost its seat, strip
+                        # state and arrange entry (case N, W2).
+                        from utils import win32_discovery
+                        g = win32_discovery.get_restored_window_geometry(str(hwnd))
+                        if g is None or g[2] < 300 or g[3] < 200:
+                            return False
+                except Exception:
+                    return False
+                return True
+
+            def enum_windows_proc(hwnd, lParam):
+                if win32gui.IsWindowVisible(hwnd):
+                    title = win32gui.GetWindowText(hwnd)
+                    if _is_candidate_toon_window(hwnd, title):
+                        wid = str(hwnd)
+                        if not _accept_candidate_window(wid):
+                            return
+                        wids.append(wid)
+                        game_by_wid[wid] = (
+                            "ttr" if "Toontown Rewritten" in title else "cc"
+                        )
+            win32gui.EnumWindows(enum_windows_proc, 0)
+        except Exception:
+            wids = []
+    elif sys.platform == "darwin":
+        try:
+            from utils import macos_discovery
+            for wid, game in macos_discovery.find_game_windows():
+                if not _accept_candidate_window(wid):
+                    continue
+                wids.append(wid)
+                game_by_wid[wid] = game
+        except Exception:
+            wids = []
+    else:
+        try:
+            for wid, game in x11_discovery.find_game_windows():
+                if not _accept_candidate_window(wid):
+                    continue
+                wids.append(wid)
+                game_by_wid[wid] = game
+        except Exception:
+            wids = []
+    return wids, game_by_wid
+
+
 class WindowManager(QObject):
     window_ids_updated = Signal(list)
     active_window_changed = Signal(str)
@@ -333,86 +422,7 @@ class WindowManager(QObject):
         if not self._detection_enabled:
             return
 
-        registry = GameRegistry.instance()
-        game_by_wid: dict[str, str] = {}
-
-        def _accept_candidate_window(wid: str) -> bool:
-            game, confirmed = registry.classify_window_for_filtering(wid)
-            return not confirmed or game is not None
-
-        wids: list[str] = []
-        import sys
-        if sys.platform == "win32":
-            try:
-                import win32gui
-                import win32con
-
-                def _is_candidate_toon_window(hwnd, title: str) -> bool:
-                    if not title:
-                        return False
-                    if "Toontown Rewritten" not in title and "Corporate Clash" not in title:
-                        return False
-                    # Exclude non-primary/utility windows that can appear for the same process.
-                    if win32gui.GetParent(hwnd):
-                        return False
-                    if win32gui.GetWindow(hwnd, win32con.GW_OWNER):
-                        return False
-                    style = win32gui.GetWindowLong(hwnd, win32con.GWL_STYLE)
-                    ex_style = win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE)
-                    if style & win32con.WS_CHILD:
-                        return False
-                    if ex_style & win32con.WS_EX_TOOLWINDOW:
-                        return False
-                    try:
-                        l, t, r, b = win32gui.GetClientRect(hwnd)
-                        w = max(0, r - l)
-                        h = max(0, b - t)
-                        if w < 300 or h < 200:
-                            # A minimized window's client area is empty:
-                            # read the size it has when restored. Dropped
-                            # here, a minimized game lost its seat, strip
-                            # state and arrange entry (case N, W2).
-                            from utils import win32_discovery
-                            g = win32_discovery.get_restored_window_geometry(str(hwnd))
-                            if g is None or g[2] < 300 or g[3] < 200:
-                                return False
-                    except Exception:
-                        return False
-                    return True
-
-                def enum_windows_proc(hwnd, lParam):
-                    if win32gui.IsWindowVisible(hwnd):
-                        title = win32gui.GetWindowText(hwnd)
-                        if _is_candidate_toon_window(hwnd, title):
-                            wid = str(hwnd)
-                            if not _accept_candidate_window(wid):
-                                return
-                            wids.append(wid)
-                            game_by_wid[wid] = (
-                                "ttr" if "Toontown Rewritten" in title else "cc"
-                            )
-                win32gui.EnumWindows(enum_windows_proc, 0)
-            except Exception:
-                wids = []
-        elif sys.platform == "darwin":
-            try:
-                from utils import macos_discovery
-                for wid, game in macos_discovery.find_game_windows():
-                    if not _accept_candidate_window(wid):
-                        continue
-                    wids.append(wid)
-                    game_by_wid[wid] = game
-            except Exception:
-                wids = []
-        else:
-            try:
-                for wid, game in x11_discovery.find_game_windows():
-                    if not _accept_candidate_window(wid):
-                        continue
-                    wids.append(wid)
-                    game_by_wid[wid] = game
-            except Exception:
-                wids = []
+        wids, game_by_wid = find_game_window_candidates()
 
         # The window's process is part of its identity (case N, F1). X11 hands
         # a freed id out again, and a new game's window that got a closed
