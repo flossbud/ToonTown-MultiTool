@@ -34,7 +34,7 @@ import threading
 import time
 from dataclasses import dataclass, replace
 
-from PySide6.QtCore import QObject, QTimer, Signal, Slot
+from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 
 from services.chat_handling import compute_effective_chat_enabled
 from services.click_sync_wiring import click_sync_supports_game
@@ -281,6 +281,8 @@ class ToonSession(QObject):
     keep_alive_inhibit_status = Signal(object)
     # click_sync_state() of some toon, or click_sync_error(), changed.
     click_sync_state_changed = Signal()
+    # chat_line_open() of some toon changed (the input service's ledger).
+    chat_lines_changed = Signal()
 
     # Worker threads and plain callbacks hand their results to the GUI thread
     # through these.
@@ -434,6 +436,12 @@ class ToonSession(QObject):
         router_failed = getattr(self._input_service, "router_failed", None)
         if router_failed is not None:
             router_failed.connect(self._on_router_failed)
+        # Emitted under the service's gate lock, on the router's thread or
+        # (the player's word) on ours: always queued, so the strips refresh
+        # after the lock is released.
+        lines_changed = getattr(self._input_service, "chat_lines_changed", None)
+        if lines_changed is not None:
+            lines_changed.connect(self._on_chat_lines_changed, Qt.QueuedConnection)
 
         # Click sync and ghost cursors.
         self._click_sync = (click_sync_builder or _default_click_sync)(self)
@@ -587,6 +595,36 @@ class ToonSession(QObject):
         self._prefs.update(toon_identity(toon.game, toon.name), chat=on)
         self._stamp(f"[Input] {self._label(toon)}: chat {'on' if on else 'off'}")
         self._publish()
+
+    def chat_line_open(self, window_id: str) -> bool:
+        """The app believes this toon's window has a chat line open (its
+        toon gets no routed keys until it closes): the strip's amber dot."""
+        read = getattr(self._input_service, "chat_line_windows", None)
+        return callable(read) and str(window_id) in read()
+
+    def chat_line_available(self) -> bool:
+        """Whether the player can say a line is open or closed (the gate
+        is on and the broadcast runs)."""
+        read = getattr(self._input_service, "chat_line_available", None)
+        return bool(read()) if callable(read) else False
+
+    def set_chat_line(self, window_id: str, open_: bool) -> None:
+        """The player's word (the strip's menu): this toon's window has a
+        chat line open, or not. Nothing is sent to it; the service writes
+        the journal line."""
+        setter = getattr(self._input_service, "set_chat_line", None)
+        if window_id in self._toons and callable(setter):
+            setter(window_id, bool(open_))
+
+    def toggle_chat_line(self) -> None:
+        """The hotkey: the focused toon's chat line, open or closed."""
+        toggle = getattr(self._input_service, "toggle_chat_line", None)
+        if callable(toggle):
+            toggle()
+
+    @Slot()
+    def _on_chat_lines_changed(self) -> None:
+        self.chat_lines_changed.emit()
 
     def chat_switch_shown(self) -> bool:
         """The per-toon chat switch is on the strips: the chat mode is

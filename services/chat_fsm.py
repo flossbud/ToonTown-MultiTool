@@ -67,7 +67,7 @@ class Transition:
     new: "ChatState"
     cause: str  # chord_open | mode_b_letter | burst | send | close_empty | escape
     #             demote_hold | demote_chord | demote_tap | ttl | grace_end
-    #             focus_away | focus_back | focus_switch | force
+    #             focus_away | focus_back | focus_switch | force | player
 
 
 @dataclass(frozen=True)
@@ -610,6 +610,23 @@ class ChatFsm:
                       "focus_back", now)
         self._open_had_typing = True
         return tr
+
+    def set_by_player(self, now: float, open_: bool) -> tuple:
+        """The player says whether the focused window has a chat line open
+        (the strip's menu, the hotkey), cause "player". Open: CAPTURE_SOFT
+        (nothing is mirrored for it; its Enter is a send). Closed: ROUTE at
+        once, no grace (the caller closes the lines mirrored from it)."""
+        self._armed_until = None
+        self._lapsed_at = None
+        if open_:
+            if self.in_capture:
+                return ()
+            tr = self._go(ChatState.CAPTURE_SOFT, "player", now)
+            self._open_had_typing = True
+            return tr
+        if not self.in_capture:
+            return ()
+        return self._go(ChatState.ROUTE, "player", now)
 
     def force_route(self, now: float) -> tuple:
         """Cleanup / release_all_keys / strict-toggle / service lifecycle.

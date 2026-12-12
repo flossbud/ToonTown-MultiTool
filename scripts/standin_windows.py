@@ -49,6 +49,15 @@ SAME_SCAN_MS = 2300
 
 # ── the app role's side ────────────────────────────────────────────────────
 
+def native_point(widget, point) -> list:
+    """A point of Qt's logical screen space in device pixels, where XTEST
+    and SendInput click: Qt scales each screen from its top-left."""
+    screen = widget.screen()
+    g, dpr = screen.geometry(), screen.devicePixelRatio()
+    return [round(g.x() + (point.x() - g.x()) * dpr),
+            round(g.y() + (point.y() - g.y()) * dpr)]
+
+
 def arrange_strips_state(arranger, strips) -> dict:
     """The arranger's view of every window and each float strip's state, as
     the checks report them (case N's app role, case Q's real app)."""
@@ -68,13 +77,23 @@ def arrange_strips_state(arranger, strips) -> dict:
                                       for s in list(core.screens)]}
     if strips is not None:
         out["strips"] = {}
+        from utils.strips import layout as L
         for wid, s in strips.follower.surfaces().items():
             g = s.frameGeometry()
+            # The name plate's centre on the screen in device pixels (a
+            # right-click there opens the toon menu), and the chat line dot
+            # (case Q8).
+            name = s.strip.block_rect(L.NAME)
+            at = (native_point(s.strip, s.strip.mapToGlobal(name.center().toPoint()))
+                  if name is not None else None)
             out["strips"][str(wid)] = {"shown": s.isVisible(), "presented": s.is_presented(),
                                        "opacity": round(float(s.windowOpacity()), 2),
                                        "geom": [g.x(), g.y(), g.width(), g.height()],
                                        "game": s.game_window(), "xid": int(s.winId()),
-                                       "seat": strips.seat_of(str(wid))}
+                                       "seat": strips.seat_of(str(wid)),
+                                       "chat_line": bool(getattr(s.strip.model(), "chat_line",
+                                                                 False)),
+                                       "name_at": at}
     return out
 
 
@@ -536,8 +555,8 @@ class WinDisplay:
         top = o[1] + max(6, (cl[1] - o[1]) // 2) if cl else o[1] + 12
         return o[0] + 90, top
 
-    def click(self, x, y) -> float:
-        return self.inp.click(x, y)
+    def click(self, x, y, button: int = 1) -> float:
+        return self.inp.click(x, y, button)
 
     def key(self, name, up) -> float:
         return self.inp.key(name, up)

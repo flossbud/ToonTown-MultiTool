@@ -138,6 +138,9 @@ class InputService(QObject):
     input_log = Signal(str)
     window_ids_updated = Signal(list)
     chat_state_changed = Signal(bool)  # True = chat active, False = chat inactive
+    # The windows with a chat line open (the ledger) changed: ask
+    # chat_line_windows(). Emitted on whatever thread changed it.
+    chat_lines_changed = Signal()
     uipi_blocked_movement_detected = Signal(object)  # details dict for the elevation modal
     # The key router is down (_router_failed): why, in words. The session
     # stops the broadcast on it.
@@ -268,7 +271,8 @@ class InputService(QObject):
         # exactly when the focused window has an entry; _gate_window is the
         # window its capture belongs to. Window-id keyed: toon indices remap
         # whenever assign_windows re-sorts.
-        self._ledger: ChatLedger | None = ChatLedger() if self._fsm_enabled else None
+        self._ledger: ChatLedger | None = (
+            ChatLedger(on_change=self.chat_lines_changed.emit) if self._fsm_enabled else None)
         self._gate_window: str | None = None
         # Every change of the gate (the FSM's state) is decided AND applied
         # under this one lock, on whichever thread makes it (the router's
@@ -2927,6 +2931,63 @@ class InputService(QObject):
             return
         if ledger.open(w, TYPED, time.monotonic(), owner=self._window_owner(w)) is not None:
             self._said_line(w, f"open (the letter {keysym!r} opened it: chat by typing)")
+
+    # ── the player's word on a line (the strip's menu, the hotkey) ────────────
+
+    def chat_line_windows(self) -> frozenset:
+        """The game windows the app believes have a chat line open."""
+        return self._ledger.windows() if self._ledger is not None else frozenset()
+
+    def chat_line_available(self) -> bool:
+        """The player can say a line is open or not: the gate and its ledger
+        are on (TTMT_CHAT_FSM) and the router runs."""
+        return self._ledger is not None and bool(self.running)
+
+    def set_chat_line(self, window, open_: bool) -> bool:
+        """The player says whether ``window`` has a chat line open. Nothing
+        is sent to that window. Open: its toon gets no routed keys (rule
+        (b)); for the focused window the gate captures as for a line the
+        mouse opened (nothing mirrored). Closed: the line's record goes,
+        and the lines the app mirrored from it close with Escape, as at any
+        close of that line. True when the belief changed."""
+        if not self.chat_line_available() or not window:
+            return False
+        w = str(window)
+        if not self._listed(w):
+            return False
+        try:
+            active = self.window_manager.get_active_window()
+        except Exception:  # noqa: BLE001
+            active = None
+        active = str(active) if active else None
+        now = time.monotonic()
+        with self._gate_lock:
+            was = self._ledger.is_open(w)
+            if bool(open_) == was:
+                return False
+            fsm = self._chat_fsm
+            if w == active and (open_ or (fsm.in_capture and self._gate_window == w)):
+                enabled = self.get_enabled_toons()
+                self._fsm_apply_transitions(fsm.set_by_player(now, bool(open_)), enabled,
+                                            self._get_assignments(enabled))
+            if open_ and not self._ledger.is_open(w):
+                self._ledger.open(w, SOFT, now, soft=True, owner=self._window_owner(w))
+            elif not open_ and self._ledger.is_open(w):
+                self._ledger.close(w)
+                self._fsm_close_mirrors(w, "Escape")
+        self._said_line(w, f"{'open' if open_ else 'closed'} (the player's word)",
+                        journal=True)
+        return True
+
+    def toggle_chat_line(self) -> bool:
+        """The hotkey: the focused game window's line, open or closed."""
+        try:
+            active = self.window_manager.get_active_window()
+        except Exception:  # noqa: BLE001
+            return False
+        if not active or self._ledger is None:
+            return False
+        return self.set_chat_line(active, not self._ledger.is_open(active))
 
     def _fsm_close_ours(self) -> None:
         """The service stops: the lines the app opened (mirrored, or opened

@@ -405,7 +405,9 @@ class Input:
             time.sleep(0.004)
         return t0, self.key(name, True)
 
-    def click(self, x: int, y: int) -> float:
+    def click(self, x: int, y: int, button: int = 1) -> float:
+        """A click at a screen point; button 3 is the right one."""
+        down, up = (0x0008, 0x0010) if button == 3 else (0x0002, 0x0004)
         w = self.u.GetSystemMetrics(0)
         h = self.u.GetSystemMetrics(1)
 
@@ -419,9 +421,9 @@ class Input:
         mouse(0x8001, int(x * 65535 / (w - 1)), int(y * 65535 / (h - 1)))   # move, absolute
         time.sleep(0.08)
         t = now()
-        mouse(0x0002)
+        mouse(down)
         time.sleep(0.06)
-        mouse(0x0004)
+        mouse(up)
         return t
 
     def foreground(self) -> int:

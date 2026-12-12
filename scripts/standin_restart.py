@@ -33,6 +33,12 @@ The scripts (--q-scripts):
      made-up letters and never Enter, its username empty so nothing can be
      written. What reaches the games with no line open, and with a line
      open in every toon (all_toons, a mirror mode). S2's sharp edge
+  8  (not in the default run) the chat line, the player's word: the
+     "Chat line open / closed" hotkey (bound to F8 in this script's config)
+     and the strip menu's "Chat line open", clicked on the strip. The dot
+     on every strip whose window has a line open, a picture of the strips,
+     what each game gets meanwhile (nothing at the word; no routed key to a
+     window whose line is open)
 Script 4 (games the app launched) is not here: the launch seam lives in
 the app role (scripts/standin_launch.py).
 
@@ -924,6 +930,154 @@ class RestartCases:
             except Exception as e:  # noqa: BLE001
                 self.c.info("Q7 afterwards", f"not cleaned up: {e!r}")
         self.quit_row("7", "the tray's Quit", app, "tray")
+        self.close_all()
+
+    def script8(self) -> None:
+        """The chat line, the player's word: F8 (the hotkey) in Alpha, the
+        strip menu on Bravo's strip, the dots, the keys each game gets."""
+        self.close_all()
+        games = self.open_games(3)
+        a, b, c = games
+        cfg = self.new_config("8")
+        path = os.path.join(cfg, "settings.json")
+        with open(path, encoding="utf-8") as f:
+            prefs = json.load(f)
+        prefs["hotkey_bindings"] = {"chat.line_toggle": "F8"}
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(prefs, f)
+        self.focus(a)
+        app = self.start(cfg, "8")
+        self.watch_start(app, [sd.hwnd for sd in games])
+        time.sleep(1.0)
+        stamps = app.said("[Strips] home block") + app.said("[Input] chat_ledger")
+        self.c.ok("Q8 the stamps: the strip menu's item and the dot, the ledger on",
+                  any("chat line open; chat line dot" in s for s in stamps)
+                  and any("chat_ledger=on" in s for s in stamps), " | ".join(stamps))
+        label = self.label
+
+        def look(t0):
+            st = app.status()
+            lines = {label(w): how for w, how in (st.get("lines") or {}).items()}
+            dots = sorted(label(w) for w, s in (st.get("strips") or {}).items()
+                          if s.get("chat_line"))
+            got = {label(sd.hwnd): [r["b"] for r in sd.records(t0 - 5, now())
+                                    if r["k"] == "down"] for sd in games}
+            return st, lines, dots, got
+
+        def walkers(sd) -> list:
+            self.focus(sd)
+            time.sleep(0.4)
+            t0 = self.x.key("Up", False)
+            time.sleep(0.5)
+            t1 = self.x.key("Up", True)
+            time.sleep(0.8)
+            return sorted(label(g.hwnd) for g in games if walked(g, t0, t1 + 300) > WALK_MIN)
+
+        def menu_choose(sd, want_checked):
+            st = app.status()
+            at = ((st.get("strips") or {}).get(str(sd.hwnd)) or {}).get("name_at")
+            if not at:
+                return f"no name plate for {label(sd.hwnd)}: {st.get('strips')}"
+            if hasattr(self.x, "under"):
+                strip = ((st.get("strips") or {}).get(str(sd.hwnd)) or {}).get("xid")
+                chain = self.x.under(at[0], at[1])
+                self.c.info(f"Q8 under {label(sd.hwnd)}'s name plate at {at}",
+                            f"{[hex(w) for w in chain]}; its strip {hex(strip or 0)} "
+                            f"{self.x.where(strip) if strip else None}; its game "
+                            f"{hex(int(sd.hwnd))} {self.x.where(int(sd.hwnd))}")
+            self.x.click(at[0], at[1], 3)
+            time.sleep(0.6)
+            item = json.loads(app.ask(f"MENUITEM {sd.hwnd} line", "MENUITEM ")[len("MENUITEM "):])
+            if not item.get("open") or not item.get("at"):
+                return f"the menu: {item}"
+            if item["checked"] is not want_checked:
+                return f"the item's check is {item['checked']}, should be {want_checked}: {item}"
+            self.x.click(item["at"][0], item["at"][1])
+            time.sleep(0.8)
+            return None
+
+        def pics(tag):
+            for sd in games:
+                pic = os.path.join(self.logs, f"q8-{tag}-{label(sd.hwnd)}.png")
+                app.ask(f"STRIPPIC {sd.hwnd} {pic}", "DONE STRIPPIC")
+
+        try:
+            seats = {label(s["wid"]): s["keyset"] for s in app.status().get("seats", [])}
+            self.c.info("Q8 the seats", f"{seats} (Up is forward on each)")
+            # 1. F8 in Alpha: its line open; the dot on Alpha's strip alone.
+            self.focus(a)
+            time.sleep(0.4)
+            t0 = now()
+            self.tap("F8")
+            time.sleep(1.0)
+            st, lines, dots, got = look(t0)
+            said = app.said(f"[Input] chat line open (the player's word) in {a.hwnd}")
+            self.c.ok("Q8 F8 in Alpha: its line open, the dot on its strip alone, no key to "
+                      "any game", lines == {"Alpha": "soft"} and dots == ["Alpha"]
+                      and not any(got.values()) and bool(said),
+                      f"lines {lines}; dots {dots}; keys {got}; gate {st.get('fsm')}; said "
+                      f"{said[-1:] if said else 'nothing'}")
+            pics("alpha-open")
+            # 2. Alpha's line open: Up held in Bravo never reaches Alpha.
+            moved = walkers(b)
+            self.c.ok("Q8 Alpha's line open: Up held in Bravo walks Bravo and Charlie, "
+                      "never Alpha", moved == ["Bravo", "Charlie"], f"walked {moved}")
+            # 3. The strip menu on Bravo's strip (Bravo focused): open.
+            t0 = now()
+            why = menu_choose(b, False)
+            st, lines, dots, got = look(t0)
+            self.c.ok("Q8 the menu's Chat line open on Bravo's strip: Bravo's line open "
+                      "too, both dots, no key to any game, Bravo still focused",
+                      why is None and lines == {"Alpha": "soft", "Bravo": "soft"}
+                      and dots == ["Alpha", "Bravo"] and not any(got.values())
+                      and self.x.has_focus(b.hwnd),
+                      f"{why or 'chosen'}; lines {lines}; dots {dots}; keys {got}; gate "
+                      f"{st.get('fsm')}")
+            pics("both-open")
+            # 4. Letters in Bravo with its line open go to Bravo alone.
+            self.focus(b)
+            time.sleep(0.4)
+            t0 = now()
+            for ch in "hi":
+                self.tap(ch, 40)
+                time.sleep(0.08)
+            time.sleep(0.8)
+            st, lines, dots, got = look(t0)
+            self.c.ok("Q8 letters typed in Bravo with its line open reach Bravo alone",
+                      got["Bravo"] and not got["Alpha"] and not got["Charlie"],
+                      f"keys {got}; gate {st.get('fsm')}")
+            # 5. The menu again: checked; choosing it closes Bravo's line.
+            t0 = now()
+            why = menu_choose(b, True)
+            st, lines, dots, got = look(t0)
+            self.c.ok("Q8 the menu again on Bravo's strip: checked, and choosing it closes "
+                      "Bravo's line, no key to any game",
+                      why is None and lines == {"Alpha": "soft"} and dots == ["Alpha"]
+                      and not any(got.values()),
+                      f"{why or 'chosen'}; lines {lines}; dots {dots}; keys {got}")
+            moved = walkers(b)
+            self.c.ok("Q8 Bravo's line closed: Up held in Bravo walks Bravo and Charlie, "
+                      "Alpha still kept out", moved == ["Bravo", "Charlie"], f"walked {moved}")
+            # 6. F8 in Alpha again: every line closed, every toon walks.
+            self.focus(a)
+            time.sleep(0.4)
+            t0 = now()
+            self.tap("F8")
+            time.sleep(1.0)
+            st, lines, dots, got = look(t0)
+            said = app.said(f"[Input] chat line closed (the player's word) in {a.hwnd}")
+            self.c.ok("Q8 F8 in Alpha again: its line closed, no dot, no key to any game",
+                      lines == {} and dots == [] and not any(got.values()) and bool(said),
+                      f"lines {lines}; dots {dots}; keys {got}; gate {st.get('fsm')}")
+            pics("closed")
+            moved = walkers(a)
+            self.c.ok("Q8 every line closed: Up held in Alpha walks all three",
+                      moved == ["Alpha", "Bravo", "Charlie"], f"walked {moved}")
+        finally:
+            st = app.status()
+            if st.get("holds"):
+                self.c.info("Q8 held after", str(st["holds"]))
+        self.quit_row("8", "the tray's Quit", app, "tray")
         self.close_all()
 
     def tap(self, name: str, hold_ms: float = 60) -> tuple:

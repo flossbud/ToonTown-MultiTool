@@ -50,13 +50,18 @@ open that is not.
     demotes (they move the caret in a line): two arrows held together do.
   - Enter closes the entry too, but in a game whose line was already shut
     it opens a new line there.
-  - No stale entry needs the strip's hotkey to get out: each ends by
+  - From any window: the player's word, the strip menu's "Chat line open"
+    (checked) or the "Chat line open / closed" hotkey (the focused
+    window's; unbound by default). Nothing is sent to that window.
+  - No stale entry needs the menu or the hotkey to get out: each ends by
     focusing its window and walking.
+Every window with an entry shows an amber dot on its strip.
 
-The reverse, a line the ledger does not know, is outside its reach: after
-the app starts (the ledger starts empty), and a line opened by a click
-(a whisper's reply) with nothing typed yet. Routed keys type into those
-until the player closes them, as before the ledger.
+The reverse, a line the ledger does not know: after the app starts (the
+ledger starts empty), and a line opened by a click (a whisper's reply)
+with nothing typed yet. Routed keys type into those until the player
+closes them or says the line is open (the menu, the hotkey), which records
+a soft entry.
 """
 from __future__ import annotations
 
@@ -87,9 +92,30 @@ class ChatLedger:
     """Thread-safe: the router thread sends and records, the GUI thread
     moves the focus and reads it for the strips."""
 
-    def __init__(self) -> None:
+    def __init__(self, on_change=None) -> None:
         self._lock = threading.Lock()
         self._entries: dict[str, LineEntry] = {}
+        # Called with no argument, outside the lock, after the set of
+        # windows with a line open changed (the strips' amber dot). The
+        # receiver reads windows() itself: two threads' calls may cross.
+        self._on_change = on_change
+        self._shown: frozenset = frozenset()
+
+    def _changed(self) -> None:
+        with self._lock:
+            now = frozenset(self._entries)
+            moved = now != self._shown
+            self._shown = now
+        if moved and self._on_change is not None:
+            try:
+                self._on_change()
+            except Exception as e:  # noqa: BLE001
+                print(f"[ChatLedger] change listener failed: {e}")
+
+    def windows(self) -> frozenset:
+        """The windows with a line open."""
+        with self._lock:
+            return frozenset(self._entries)
 
     def __len__(self) -> int:
         return len(self._entries)
@@ -108,7 +134,8 @@ class ChatLedger:
             entry = LineEntry(w, now, how, str(source) if source is not None else None,
                               bool(soft), int(owner or 0))
             self._entries[w] = entry
-            return entry
+        self._changed()
+        return entry
 
     def get(self, window) -> Optional[LineEntry]:
         if not self._entries:
@@ -134,7 +161,10 @@ class ChatLedger:
 
     def close(self, window) -> Optional[LineEntry]:
         with self._lock:
-            return self._entries.pop(str(window), None)
+            entry = self._entries.pop(str(window), None)
+        if entry is not None:
+            self._changed()
+        return entry
 
     def mirrors_of(self, source) -> list[str]:
         """The open lines the app mirrored from ``source``'s line."""
@@ -152,7 +182,9 @@ class ChatLedger:
             gone = [w for w, e in self._entries.items() if e.how == MIRROR and e.source == s]
             for w in gone:
                 del self._entries[w]
-            return gone
+        if gone:
+            self._changed()
+        return gone
 
     def retain(self, listed) -> list[LineEntry]:
         """Drop the entries of windows no longer listed; returns them."""
@@ -161,13 +193,17 @@ class ChatLedger:
             gone = [e for w, e in self._entries.items() if w not in keep]
             for e in gone:
                 del self._entries[e.window]
-            return gone
+        if gone:
+            self._changed()
+        return gone
 
     def clear(self) -> list[LineEntry]:
         with self._lock:
             gone = list(self._entries.values())
             self._entries.clear()
-            return gone
+        if gone:
+            self._changed()
+        return gone
 
     def snapshot(self) -> dict:
         """{window: (how, source)} for status and logs."""

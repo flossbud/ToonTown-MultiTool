@@ -107,6 +107,11 @@ def status(w) -> dict:
                        for h in list(svc.holds.entries())]
     except RuntimeError:
         st["holds"] = None
+    led = getattr(svc, "_ledger", None)
+    st["lines"] = ({w: how for w, (how, _src) in led.snapshot().items()}
+                   if led is not None else None)
+    fsm = getattr(svc, "_chat_fsm", None)
+    st["fsm"] = fsm.state.name if fsm is not None else None
     thread = getattr(svc, "thread", None)
     st["input"] = {"running": bool(getattr(svc, "running", False)),
                    "alive": bool(thread is not None and thread.is_alive())}
@@ -189,6 +194,30 @@ def handle(line: str) -> None:
             w.activateWindow()
             ed.password.setFocus(Qt.OtherFocusReason)
             out("DONE EDIT " + json.dumps(focus_info(w)))
+        elif cmd == "MENUITEM":
+            # The open strip menu of a toon: its items, and where one of
+            # them is on the screen (a real click goes there).
+            wid, key = rest.split()
+            menu = w.strips.popovers.open_content(wid)
+            if menu is None or not hasattr(menu, "items"):
+                out("MENUITEM " + json.dumps({"open": False}))
+            else:
+                items = list(menu.items())
+                i = next((n for n, it in enumerate(items) if it.key == key), None)
+                at = None
+                if i is not None:
+                    from standin_windows import native_point
+                    at = native_point(menu, menu.mapToGlobal(menu.pill_rect(i).center()
+                                                             .toPoint()))
+                out("MENUITEM " + json.dumps({
+                    "open": True, "labels": [it.label for it in items],
+                    "checked": items[i].checked if i is not None else None, "at": at}))
+        elif cmd == "STRIPPIC":
+            # A picture of a toon's strip as it is on the screen now.
+            wid, path = rest.split(" ", 1)
+            surface = w.strips.follower.surface(wid)
+            ok = surface is not None and surface.grab().save(path)
+            out(f"DONE STRIPPIC {bool(ok)}")
         elif cmd == "FOCUS":
             out("FOCUS " + json.dumps(focus_info(w)))
         elif cmd == "FOCUSPW":
