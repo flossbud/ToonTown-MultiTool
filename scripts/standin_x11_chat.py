@@ -15,11 +15,10 @@ from standin_chat import TOKEN, ChatCases
 from standin_common import now
 
 # The parts with no finding open on X11: --chat-parts' default. Out: a and
-# d (findings open on both platforms), b (Caps Lock does not reach the
-# background lines: the app's sends carry no lock state), e (the Shift+K
-# hotkey's grab takes K from a line), f (findings open on both platforms,
-# and the grab's FocusOut drops a key sent to the focused toon before it).
-SETTLED = "cgh"
+# d (findings open on both platforms), e (the Shift+K hotkey's grab takes K
+# from a line), f (findings open on both platforms, and the grab's FocusOut
+# drops a key sent to the focused toon before it).
+SETTLED = "bcgh"
 
 
 class XTypist:
