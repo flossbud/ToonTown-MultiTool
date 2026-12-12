@@ -73,6 +73,8 @@ class FakeApi:
 
     def terminate(self, h):
         self.calls.append(("terminate", h))
+        if "terminate" in self.fail:
+            raise OSError(5, "terminate failed")
         self.exit = 1
 
     def close(self, h):
@@ -218,6 +220,16 @@ def test_a_failed_resume_ends_the_game_and_closes_both_handles(capsys):
     assert {"HTHREAD", "HPROC"} <= set(api.closed)
     assert "popen_own" not in names(api)
     assert "[Launch] not started: Windows refused to start it" in capsys.readouterr().out
+
+
+def test_a_game_that_can_be_neither_resumed_nor_ended_is_said_to_be_left(capsys):
+    api = FakeApi(fail={"resume", "terminate"})
+    with pytest.raises(G.GameStartRefused) as e:
+        start(api)
+    assert e.value.reason == G.START_FAILED
+    assert {"HTHREAD", "HPROC"} <= set(api.closed)
+    out = capsys.readouterr().out
+    assert "[Launch] the game could not be resumed or ended: it is left suspended (pid" in out
 
 
 # -- fail closed: every refusal, and never Popen --------------------------------

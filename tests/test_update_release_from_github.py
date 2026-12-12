@@ -133,6 +133,9 @@ def test_an_offered_release_keeps_only_this_project_s_files(packaged, monkeypatc
     ("https://github.com.evil.example/flossbud/ToonTown-MultiTool/releases/download/v1/a", False),
     (PREFIX + "../../../other/x.exe", False),
     (PREFIX + "v1/a b.exe", False),
+    # encoded dots or slashes reach the server decoded (the audit's proof C1)
+    (PREFIX + "v1/%2e%2e/%2e%2e/%2e%2e/other/x.exe", False),
+    (PREFIX + "v1%2f..%2fx.exe", False),
     (None, False),
     ("", False),
 ])

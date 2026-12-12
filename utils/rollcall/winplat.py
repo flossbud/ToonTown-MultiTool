@@ -58,6 +58,15 @@ _k32.WaitNamedPipeW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD]
 _k32.GetCurrentProcessId.restype = wintypes.DWORD
 
 _WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+_k32.GetSystemDirectoryW.argtypes = [wintypes.LPWSTR, wintypes.UINT]
+_k32.GetSystemDirectoryW.restype = wintypes.UINT
+
+
+def _system_dir() -> str:
+    """Windows' system folder (C:\\Windows\\System32), "" when unread."""
+    buf = ctypes.create_unicode_buffer(260)
+    n = _k32.GetSystemDirectoryW(buf, 260)
+    return buf.value if 0 < n < 260 else ""
 _u32.EnumWindows.argtypes = [_WNDENUMPROC, wintypes.LPARAM]
 _u32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
 _u32.IsWindowVisible.argtypes = [wintypes.HWND]
@@ -321,7 +330,10 @@ class WindowsMachine(Machine):
     def delete_self_later(self, directory: str, log_path: str = "") -> str:
         if not directory or not os.path.isdir(directory):
             return ""
-        command = P.temp_copy_cleaner(directory, log_path)
+        system_dir = _system_dir()
+        if not system_dir:
+            return "no cleaner: the system folder could not be read"
+        command = P.temp_copy_cleaner(directory, log_path, system_dir=system_dir)
         if not command:
             return f"no cleaner: cmd cannot take the path {directory}"
         parent = os.path.dirname(directory.rstrip("\\"))
