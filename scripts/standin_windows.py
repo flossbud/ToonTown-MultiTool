@@ -70,6 +70,7 @@ def arrange_strips_state(arranger, strips) -> dict:
         for wid, s in strips.follower.surfaces().items():
             g = s.frameGeometry()
             out["strips"][str(wid)] = {"shown": s.isVisible(), "presented": s.is_presented(),
+                                       "opacity": round(float(s.windowOpacity()), 2),
                                        "geom": [g.x(), g.y(), g.width(), g.height()],
                                        "game": s.game_window(), "xid": int(s.winId()),
                                        "seat": strips.seat_of(str(wid))}
@@ -131,6 +132,14 @@ def role_windows(svc, wm, session, settings, keymaps):
         elif cmd == "NARRANGENOW":
             st["arranger"].arrange_now()
             print("DONE NARRANGENOW", flush=True)
+        elif cmd == "NGRAB":
+            # NGRAB x y w h path: a picture of that part of the screen, as
+            # drawn (layered windows included), in the app's logical pixels.
+            from PySide6.QtGui import QGuiApplication
+            x, y, w, h, path = rest.split(" ", 4)
+            ok = QGuiApplication.primaryScreen().grabWindow(
+                0, int(x), int(y), int(w), int(h)).save(path)
+            print(f"DONE NGRAB {bool(ok)}", flush=True)
         else:
             return False
         return True
@@ -918,7 +927,10 @@ class WindowCases:
                 continue
             shown = self.xw.viewable(s["xid"])
             if w in hidden:
-                if shown:
+                # On Windows a strip that shows nothing stays mapped at
+                # opacity 0 with no input region (StripSurface.conceal); on
+                # X11 the window manager unmaps it with its game.
+                if shown and s.get("presented", True) and s.get("opacity", 1.0) > 0:
                     bad[w] = "shown on a minimized window"
                 continue
             if not shown:
@@ -1084,6 +1096,25 @@ class WindowCases:
         self.floating.add(probe.hwnd) if self.wait_float(probe, 3.0) else None
         self.arrange_now()
         self.wait_quiet(now())
+
+    def strip_picture(self, script, sd, tag) -> None:
+        """A picture of the screen where sd's strip is, saved beside the
+        result (case N, W2: a minimized game's strip must show nothing),
+        with the strip's state as the app reports it."""
+        s = (self.st()["n"].get("strips") or {}).get(str(sd.hwnd))
+        if not s:
+            self.c.info(f"N{script} strip picture {tag}", "no strip")
+            return
+        x, y, w, h = s["geom"]
+        path = os.path.join(self.logs, f"N{script}-strip-{tag}.png")
+        try:
+            got = self.app.ask(f"NGRAB {x - 24} {y - 24} {w + 48} {h + 48} {path}",
+                               "DONE NGRAB")
+        except Exception as e:  # noqa: BLE001
+            got = f"not taken: {e!r}"
+        self.c.info(f"N{script} strip picture {tag}",
+                    f"{path} {got.split()[-1]}; strip {s['geom']} shown {s['shown']}, "
+                    f"presented {s.get('presented')}, opacity {s.get('opacity')}")
 
     def arrange_now(self) -> None:
         self.app.ask("NARRANGENOW", "DONE NARRANGENOW")
@@ -1389,8 +1420,10 @@ class WindowCases:
                            time.sleep(0.5), self.arrange_now()),
                   listed=False, a_pass=True)
         d = self.live[3]
+        self.strip_picture("6", d, "before")
         self.step("6", "toon 4 minimized", lambda: self.xw.minimize(d.hwnd), listed=False,
                   a_pass=False, route=False)
+        self.strip_picture("6", d, "minimized")
         self.step("6", "add one while toon 4 is minimized", lambda: self.add(), route=False)
         self.c.info("N6 the minimized one after the pass", f"{self.xw.states(d.hwnd)} at "
                     f"{self.xw.outer(d.hwnd)}; arranger "
