@@ -18,13 +18,18 @@
 # during first-launch font rendering on Linux Mint 22 (Ubuntu 24.04 base). Locking
 # below 6.9 for Pythons that still receive 6.8 wheels. The 6.8 wheels' Requires-Python
 # metadata caps at <3.13, so this pin only applies to Python 3.9-3.12.
-PySide6>=6.8,<6.9; python_version < "3.13"
+PySide6>=6.8,<6.9; python_version < "3.13" and sys_platform == "linux"
+
+# Trial (try-qt-current): the Windows and macOS builds take the current PySide6
+# (Python 3.12 on both, which the line above gave 6.8.3). Its macOS wheels need
+# macOS 14 (packaging/macos/build_env.sh). Linux keeps its pins.
+PySide6==6.12.1; sys_platform == "win32" or sys_platform == "darwin"
 
 # Pin (modern Python): PySide6 6.10+ is required for Python 3.13 and later (6.8 wheels
 # aren't built for those Pythons per their Requires-Python metadata). Skipping
 # 6.9.x for the same NULL-pointer bug as above. Broad <7 range matches the
 # existing major-version policy.
-PySide6>=6.10,<7; python_version >= "3.13"
+PySide6>=6.10,<7; python_version >= "3.13" and sys_platform == "linux"
 pynput>=1.7.6
 # Pin (macOS): the darwin_intercept Listener kwarg used by the HotkeyManager
 # suppression channel needs pynput 1.8+. Keep the unbounded floor above for

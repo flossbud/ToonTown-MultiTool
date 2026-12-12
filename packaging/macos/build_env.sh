@@ -11,6 +11,6 @@
 # clean (arm64 native AND x86_64 under Rosetta).
 export PBS_RELEASE="20260610"      # python-build-standalone release tag
 export PBS_PYTHON="3.12.13"        # cpython version (identical on both arches)
-export TTMT_LSMINVER="12.0"        # max minOS across bundled Mach-O (Qt 6.8 floor)
+export TTMT_LSMINVER="14.0"        # max minOS across bundled Mach-O (PySide6 6.12 wheels: macosx_14_0)
 # Informational: PySide6 both arches resolve from requirements.txt (the lock).
-export PYSIDE_RESOLVED="6.8.3"
+export PYSIDE_RESOLVED="6.12.1"
