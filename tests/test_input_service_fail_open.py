@@ -39,6 +39,8 @@ class _FakeWindowManager:
     def get_active_window(self):
         return self._active
 
+    _get_active = get_active_window
+
     def get_window_ids(self):
         return list(self._ids)
 
@@ -231,6 +233,29 @@ def test_the_queue_is_emptied_while_the_router_is_down(started, monkeypatch):
         q.put_nowait(("keydown", "Up"))
     # The hook puts with a timeout: a full queue would hold every key up.
     assert _until(lambda: q.empty(), timeout=1.0)
+
+
+def test_a_router_whose_every_pass_fails_ends_and_withholds_nothing(started, monkeypatch,
+                                                                    capsys):
+    """A fault that fails every pass (here a window manager without
+    get_active_window, as a test's fake had) is not one failed dispatch: the
+    router ends once no pass has finished for ROUTER_STALL_S. Left looping,
+    a process that never stopped it could not exit."""
+    svc, q = _service()
+    monkeypatch.setattr(InputService, "ROUTER_STALL_S", 0.3)
+    del svc.window_manager.__class__.get_active_window
+    try:
+        started(svc)
+        assert _until(lambda: not svc.thread.is_alive(), timeout=2.0)
+        assert svc._router_down()
+        assert svc._should_consume_grabbed_key("Up") is False
+        out = capsys.readouterr().out
+        assert out.count("caught AttributeError") == 1
+        assert "each one failed: it stops" in out
+    finally:
+        svc.window_manager.__class__.get_active_window = _FakeWindowManager._get_active
+    assert svc.recover_router() is True     # starting the toons again starts a new one
+    assert _until(lambda: svc.thread.is_alive())
 
 
 def test_a_router_that_stops_finishing_passes_is_reported(started, monkeypatch):

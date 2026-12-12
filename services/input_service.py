@@ -543,9 +543,10 @@ class InputService(QObject):
         down: a router thread that has ended is started again, one that
         finishes passes again is taken back. False: it is still stuck, and
         stays down."""
-        if self._router_failure is None:
-            return True
         thread = self.thread
+        ended = bool(self.running and thread is not None and not thread.is_alive())
+        if self._router_failure is None and not ended:
+            return True                 # (ended: before the watch's next look)
         if thread is not None and thread.is_alive():
             if time.monotonic() - self._loop_turned_at > self.ROUTER_STALL_S:
                 return False
@@ -3206,6 +3207,17 @@ class InputService(QObject):
                     bs_press_time  = None
                     bs_last_repeat = 0.0
                     self._release_after_error()
+                    if time.monotonic() - self._loop_turned_at > self.ROUTER_STALL_S:
+                        # Not one failed dispatch but a fault that fails every
+                        # pass: the router ends, and a router that has ended
+                        # withholds nothing (_router_down reads the thread).
+                        # Left looping, it ran forever where nothing reads the
+                        # watch's report, and a process that never stopped it
+                        # could not exit (the thread is not a daemon).
+                        print(f"[Input] no pass of the key router has finished for "
+                              f"{self.ROUTER_STALL_S:.0f} s, each one failed: it stops",
+                              flush=True)
+                        break
                     self._stop_event.wait(0.01)
         finally:
             try:
