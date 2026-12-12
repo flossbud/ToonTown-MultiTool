@@ -123,9 +123,16 @@ def test_fresh_nonce_per_write(vault, vault_dir):
 
 # ── AAD / tamper rejection (fail closed, never a silent empty vault) ─────────
 
+def _drop_bak(vault_dir):
+    """vault.enc.bak mirrors the last verified write, so a damaged vault.enc
+    alone recovers from it; these cases are about having no good copy."""
+    os.remove(vault_dir / "vault.enc.bak")
+
+
 def test_flipped_ciphertext_byte_is_corrupt_not_empty(vault_dir):
     v1 = MacOSCredentialVault()
     v1.set_password("a", "secret")
+    _drop_bak(vault_dir)
 
     header = _read_header(vault_dir)
     ct = bytearray(base64.b64decode(header["ct"]))
@@ -143,6 +150,7 @@ def test_flipped_ciphertext_byte_is_corrupt_not_empty(vault_dir):
 def test_tampered_header_rev_fails_aad(vault_dir):
     v1 = MacOSCredentialVault()
     v1.set_password("a", "secret")
+    _drop_bak(vault_dir)
 
     header = _read_header(vault_dir)
     header["rev"] = header["rev"] + 999  # rev is bound into the AAD
@@ -155,6 +163,7 @@ def test_tampered_header_rev_fails_aad(vault_dir):
 def test_garbage_file_is_corrupt(vault_dir):
     v1 = MacOSCredentialVault()
     v1.set_password("a", "secret")
+    _drop_bak(vault_dir)
     with open(vault_dir / "vault.enc", "wb") as f:
         f.write(b"not json at all")
 
@@ -181,8 +190,8 @@ def test_atomic_write_leaves_valid_file_and_no_temp(vault, vault_dir):
 
 def test_bak_restore_when_enc_corrupt_but_bak_good(vault_dir):
     v1 = MacOSCredentialVault()
-    v1.set_password("a", "v1-secret")   # first write: enc only, no .bak yet
-    v1.set_password("a", "v2-secret")   # second write: enc=rev2, .bak=rev1
+    v1.set_password("a", "v1-secret")
+    v1.set_password("a", "v2-secret")   # verified: enc and .bak both hold rev2
 
     assert os.path.exists(vault_dir / "vault.enc.bak")
 
@@ -195,12 +204,12 @@ def test_bak_restore_when_enc_corrupt_but_bak_good(vault_dir):
 
     v2 = MacOSCredentialVault()
     assert v2.load() == VaultState.LOADED
-    # Restored to the previous good revision's contents.
-    assert v2.get_password("a") == "v1-secret"
+    # Restored to the last verified write's contents.
+    assert v2.get_password("a") == "v2-secret"
     # The restore rewrote vault.enc so it now authenticates on its own.
     v3 = MacOSCredentialVault()
     assert v3.load() == VaultState.LOADED
-    assert v3.get_password("a") == "v1-secret"
+    assert v3.get_password("a") == "v2-secret"
 
 
 # ── Missing key over an existing vault => KEY_MISSING, no silent regen ───────
@@ -225,6 +234,7 @@ def test_missing_key_over_existing_enc_is_key_missing(vault_dir):
 def test_corrupt_vault_refuses_writes(vault_dir):
     v1 = MacOSCredentialVault()
     v1.set_password("a", "secret")
+    _drop_bak(vault_dir)
     with open(vault_dir / "vault.enc", "wb") as f:
         f.write(b"garbage")
 
