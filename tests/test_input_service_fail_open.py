@@ -168,10 +168,11 @@ def test_the_same_fault_is_reported_once(started, capsys):
     for key in ("Delete", "Insert", "End"):
         q.put(("keydown", key))
         q.put(("keyup", key))
-    assert _until(lambda: len(calls) == 3)
+    # The router counts a fault after the call raised: wait for the count,
+    # not only for the third call.
+    assert _until(lambda: len(calls) == 3 and sum(svc._router_errors.values()) == 3)
     out = capsys.readouterr().out
     assert out.count("caught RuntimeError") == 1
-    assert sum(svc._router_errors.values()) == 3
     assert svc.thread.is_alive()
 
 
