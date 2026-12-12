@@ -208,6 +208,11 @@ class InputService(QObject):
         self._routing_said: str | None = None
         self.running = False
         self.thread = None
+        # Which start the router thread belongs to: a router a newer start
+        # replaced leaves at its next turn; and every router thread started,
+        # so a new one waits for each one before it to end (_run_after).
+        self._router_gen = 0
+        self._router_threads: list = []
         self._stop_event = threading.Event()
         # Fail open (_watch_router): when the run loop last finished a pass,
         # why the router is down (None: it is not), and the errors a pass
@@ -492,7 +497,11 @@ class InputService(QObject):
         self.running = True
         self._router_failure = None
         self._loop_turned_at = time.monotonic()
-        self.thread = threading.Thread(target=self.run, daemon=False)
+        self._router_gen += 1
+        before = [t for t in self._router_threads if t.is_alive()]
+        self.thread = threading.Thread(target=self._run_after,
+                                       args=(before, self._router_gen), daemon=False)
+        self._router_threads = before + [self.thread]
         self.thread.start()
         self._start_key_grabber()
         self._start_uipi_refresh()
@@ -3318,7 +3327,32 @@ class InputService(QObject):
             hold += " unless the key reads up"
         return f"[Input] timing=wake-on-key tick={self.LOOP_TICK * 1000:g}ms {hold}"
 
-    def run(self):
+    def _run_after(self, before: list, gen: int) -> None:
+        """One router at a time. A stop that does not wait (ToonSession's
+        refresh) followed by a start left the router before still in its
+        pass, and `running` was True again when it came back to the top of
+        its loop, so it went on beside the new one: two threads taking keys
+        from one queue, and the old one's exit, which lets go of every held
+        key, landing after the new one had begun. The new router waits here,
+        off the window's thread, for every router before it to end (its exit
+        included) before it does anything, and those leave at their next
+        turn because their start is no longer the latest. One that has not
+        ended within the stall bound is stuck: the new one does not run
+        beside it but reports the router down (fail open, _router_failed);
+        starting the toons again (recover_router) waits for it again."""
+        me = threading.current_thread()
+        deadline = time.monotonic() + self.ROUTER_STALL_S
+        for thread in before:
+            if thread is not me:
+                thread.join(max(0.0, deadline - time.monotonic()))
+        if any(thread.is_alive() for thread in before if thread is not me):
+            self._router_failed("the key router before this one did not end")
+            return
+        if gen != self._router_gen or not self.running:
+            return                          # stopped, or replaced, while waiting
+        self.run(gen)
+
+    def run(self, gen=None):
         self._apply_backend_setting()
         event_queue    = self.get_event_queue()
         release_hold   = self._release_hold()
@@ -3370,7 +3404,7 @@ class InputService(QObject):
         self.input_log.emit(stamp)
 
         try:
-            while self.running:
+            while self.running and (gen is None or gen == self._router_gen):
                 try:
                     if not self.should_send_input():
                         # Edge-triggered entry log only (this branch runs ~100Hz; never
