@@ -104,8 +104,9 @@ _qt_plat = qt_platform_for(
 if _qt_plat is not None:
     # Default the Linux Qt platform to xcb (XWayland on Wayland sessions).
     # This app's input/window plumbing — services.window_manager (xdotool),
-    # services.hotkey_manager (pynput), and the broadcast-while-self-focused
-    # capture in MultiToonTool._capture_multitool_window_id — is X11-only.
+    # services.hotkey_manager (pynput), and the window id capture for
+    # hotkeys while MultiTool is in front
+    # (MultiToonTool._capture_multitool_window_id) — is X11-only.
     # Until those subsystems gain native Wayland equivalents (libei,
     # xdg-foreign, etc.), running under XWayland is the correct platform.
     # A side effect of this default is dodging a GNOME 50 native-Wayland
@@ -824,7 +825,7 @@ class MultiToonTool(QMainWindow):
         # session type. With the default QT_QPA_PLATFORM=xcb on Linux,
         # Wayland-session users actually run under XWayland, which xdotool
         # can drive. Skipping when XDG_SESSION_TYPE=wayland would silently
-        # break those users' broadcast-while-self-focused capture.
+        # break those users' hotkeys while MultiTool is in front.
         if sys.platform != "linux":
             return
         if os.environ.get("QT_QPA_PLATFORM", "").lower() == "wayland":

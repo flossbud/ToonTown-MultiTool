@@ -39,6 +39,9 @@ Commands, one per line on stdin; answers on stdout:
   FOCUSPW                FOCUSPW {focus}: the password field takes the focus
                          again (the editor moves it to the username after
                          it opens; the window gives it back elsewhere)
+  NOTEXT                 NOTEXT {focus}: the launchpad asks for the front and
+                         no widget of it keeps the keyboard focus (no text
+                         field: the text focus gate stays off)
 Lines of its own: APPMAIN TRIPWIRE {...} first, APPMAIN UP pid=<pid> once the
 main window exists, APPMAIN EXIT code=<code> when main.py returns. And
 APPTRACE <t> <what> lines, on the stand-ins' clock (standin_common.now), for
@@ -234,6 +237,14 @@ def handle(line: str) -> None:
             from PySide6.QtCore import Qt
             w.accounts_sheet._editor.password.setFocus(Qt.OtherFocusReason)
             out("FOCUSPW " + json.dumps(focus_info(w)))
+        elif cmd == "NOTEXT":
+            from PySide6.QtWidgets import QApplication
+            w.raise_()
+            w.activateWindow()
+            fw = QApplication.focusWidget()
+            if fw is not None:
+                fw.clearFocus()
+            out("NOTEXT " + json.dumps(focus_info(w)))
         elif cmd == "EDITCLOSE":
             ed = w.accounts_sheet._editor
             if ed is not None:

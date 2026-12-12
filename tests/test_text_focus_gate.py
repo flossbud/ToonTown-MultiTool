@@ -226,7 +226,10 @@ def _service(qapp, active, self_front):
 
 
 def test_the_router_sends_nothing_while_a_text_field_has_the_keys(qapp):
-    svc = _service(qapp, active="5555", self_front=True)   # MultiTool in front (Windows)
+    """With a game in front (a text field of a strip or docked panel: the game
+    keeps the front). MultiTool's own window in front routes nothing anyway
+    (tests/test_own_window_routes_nothing.py)."""
+    svc = _service(qapp, active="1001", self_front=False)
     assert svc._text_focus is text_focus.watch()
     svc._text_focus = MagicMock(active=False)
     assert svc.should_send_input()
