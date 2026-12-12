@@ -82,6 +82,7 @@ DOC_ADDRESS = "192.0.2.1"            # RFC 5737, for the tripwire's own test
 LOOPBACK_NAMES = {"localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback"}
 ENGINE_APPROVAL_KEY = "ttr_engine_dir_approved_custom_dir"   # services.ttr_launcher's
 ENGINE_DIR_KEY = "ttr_engine_dir"
+ENGINE = "TTREngine64.exe" if sys.platform == "win32" else "TTREngine"   # the launcher's
 
 
 def is_loopback(host) -> bool:
@@ -366,7 +367,10 @@ def write_engine(folder: str, engine_copy: str, game_py: str, env: dict, args: l
     """The engine folder the launcher starts: TTREngine, a script that execs
     the stand-in game in the copy of Python named TTREngine, so the process
     the launcher starts and registers is the stand-in's. Each launch logs as
-    stand-in "L<pid>" (standin-L<pid>.jsonl). Linux; returns its path."""
+    stand-in "L<pid>" (standin-L<pid>.jsonl). Returns its path. On Windows
+    see write_engine_win (engine_copy and env are not used there)."""
+    if sys.platform == "win32":
+        return write_engine_win(folder, game_py, args)
     os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, "TTREngine")
     q = shlex.quote
@@ -380,6 +384,96 @@ def write_engine(folder: str, engine_copy: str, game_py: str, env: dict, args: l
         f.write("\n".join(lines) + "\n")
     os.chmod(path, 0o755)
     return path
+
+
+ENGINE_STARTER = '''"""The stand-in check's engine: TTREngine64._pth beside this Python copy
+names this folder and ends in "import site", which imports this file. In
+the copy (and only there) it sets the render variables standin-engine.json
+carries (the launcher hands the game a reduced environment), adds the site
+folders it lists (a ._pth turns the user's own site folder off), runs the
+stand-in game it names, then ends the process: the game is never handed
+the interactive prompt. It contacts nothing."""
+import os
+import sys
+
+
+def _standin():
+    import importlib.util
+    import json
+    import site
+    here = os.path.dirname(os.path.abspath(sys.executable))
+    with open(os.path.join(here, "standin-engine.json"), encoding="utf-8") as f:
+        cfg = json.load(f)
+    os.environ.update(cfg["env"])
+    for folder in cfg["sites"]:
+        site.addsitedir(folder)
+    sys.argv = [cfg["game"]]
+    spec = importlib.util.spec_from_file_location("standin_game_engine", cfg["game"])
+    game = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(game)
+    return game.main(cfg["args"] + ["--id", "L%d" % os.getpid()])
+
+
+if os.path.basename(sys.executable).lower() == "ttrengine64.exe":
+    try:
+        _code = _standin()
+    except BaseException:
+        import traceback
+        traceback.print_exc()
+        _code = 3
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(int(_code or 0))
+'''
+
+
+def write_engine_win(folder: str, game_py: str, args: list) -> str:
+    """Windows: the launcher starts TTREngine64.exe in the engine folder with
+    no arguments and a reduced environment (no PYTHONHOME, no PYTHONPATH).
+    So the folder holds a copy of the base Python named TTREngine64.exe with
+    the DLLs it loads, a TTREngine64._pth (the copy's whole import path:
+    this folder first, then the standard library, then "import site"),
+    sitecustomize.py (ENGINE_STARTER, which "import site" runs) and
+    standin-engine.json (the game, its arguments, the site folders the
+    stand-in's own --as-engine copy sees: the base interpreter's, the
+    user's own among them, and this interpreter's; and this machine's
+    software-renderer settings, GALLIUM_ and the like, which the
+    launcher's reduced environment drops). The process the
+    launcher starts and registers is then the stand-in's. Each launch logs
+    as stand-in "L<pid>". Returns the path of TTREngine64.exe."""
+    import glob
+    import shutil
+    import subprocess
+    os.makedirs(folder, exist_ok=True)
+    base_exe = getattr(sys, "_base_executable", None) or sys.executable
+    src = os.path.dirname(os.path.abspath(base_exe))
+    exe = os.path.join(folder, ENGINE)
+    shutil.copy2(base_exe, exe)
+    for f in os.listdir(src):
+        low = f.lower()
+        if low.endswith(".dll") and (low.startswith("python") or low.startswith("vcruntime")):
+            shutil.copy2(os.path.join(src, f), os.path.join(folder, f))
+    env = dict(os.environ, PYTHONHOME=sys.base_prefix)
+    env.pop("PYTHONPATH", None)
+    out = subprocess.run([base_exe, "-c", "import json, sys; print(json.dumps(sys.path))"],
+                         env=env, capture_output=True, text=True, timeout=60,
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+    base_path = json.loads(out.strip().splitlines()[-1]) if out.strip() else []
+    sites = [p for p in [*sys.path, *base_path]
+             if p and os.path.basename(p).lower() == "site-packages" and os.path.isdir(p)]
+    lines = [folder, *glob.glob(os.path.join(sys.base_prefix, "python3*.zip")),
+             os.path.join(sys.base_prefix, "DLLs"), os.path.join(sys.base_prefix, "Lib"),
+             "import site"]
+    with open(os.path.join(folder, "TTREngine64._pth"), "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    with open(os.path.join(folder, "sitecustomize.py"), "w", encoding="utf-8") as f:
+        f.write(ENGINE_STARTER)
+    with open(os.path.join(folder, "standin-engine.json"), "w", encoding="utf-8") as f:
+        render = {k: v for k, v in os.environ.items()
+                  if k.upper().startswith(("GALLIUM_", "MESA_", "LIBGL_", "LP_"))}
+        json.dump({"game": os.path.abspath(game_py), "args": list(args),
+                   "sites": list(dict.fromkeys(sites)), "env": render}, f)
+    return exe
 
 
 # ── the app role's side ────────────────────────────────────────────────────
@@ -664,6 +758,13 @@ def engine_vars() -> dict:
 
 
 def _alive(pid: int) -> bool:
+    if sys.platform == "win32":
+        # os.kill(pid, 0) is CTRL_C_EVENT there, not a question.
+        import psutil
+        try:
+            return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+        except psutil.Error:
+            return False
     try:
         os.kill(pid, 0)
         return True
@@ -740,6 +841,16 @@ class LaunchCases:
         """The launched stand-ins, by pid, if each is still the stand-in."""
         for pid in self.pids:
             if not pid or not _alive(pid):
+                continue
+            if sys.platform == "win32":
+                import psutil
+                mine = os.path.normcase(os.path.realpath(os.path.join(self.engine, ENGINE)))
+                try:
+                    p = psutil.Process(pid)
+                    if os.path.normcase(os.path.realpath(p.exe())) == mine:
+                        p.kill()
+                except psutil.Error:
+                    pass
                 continue
             try:
                 exe = os.readlink(f"/proc/{pid}/exe")
@@ -885,9 +996,10 @@ class LaunchCases:
         env = self.first(pid, "launch-env") if pid else None
         exe = ready and os.path.basename(ready.get("exe", ""))
         c.ok(f"[L] {label}: the launcher started the engine stub as the game: the process it "
-             "registered is the stand-in's, named TTREngine, in the engine folder",
-             bool(ready) and pid == ready["pid"] and exe == "TTREngine" and bool(env)
-             and os.path.realpath(env.get("cwd", "")) == os.path.realpath(self.engine),
+             f"registered is the stand-in's, named {ENGINE}, in the engine folder",
+             bool(ready) and pid == ready["pid"] and exe == ENGINE and bool(env)
+             and os.path.normcase(os.path.realpath(env.get("cwd", "")))
+             == os.path.normcase(os.path.realpath(self.engine)),
              f"launcher pid {pid}; stand-in {ready and ready['pid']} exe {exe}; "
              f"cwd {env and env.get('cwd')}")
         issued = next((i for i in reversed(self.stub.issued) if i["username"] == user), {})
@@ -1106,7 +1218,7 @@ class LaunchCases:
             issued = next((i for i in reversed(self.stub.issued)
                            if i["username"] == names[aid]), {})
             own.append(card.get("state") == "running" and bool(ready) and pid == ready["pid"]
-                       and os.path.basename(ready.get("exe", "")) == "TTREngine"
+                       and os.path.basename(ready.get("exe", "")) == ENGINE
                        and bool(env) and env.get("TTR_PLAYCOOKIE") == issued.get("cookie"))
         c.ok("[L] party: every card runs by its own window: each launcher's process is the "
              "stand-in that owns it, and got its own account's cookie",

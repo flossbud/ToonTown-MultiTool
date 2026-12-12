@@ -60,6 +60,11 @@ Cases (--only takes the letters):
      it and Click Sync (scripts/standin_whisper.py; --whisper-parts and
      --whisper-rows)
   A  Keep-Alive's key (one keep-alive cycle, as the keep-alive thread runs it)
+  L  a stand-in launched through the app's launcher (--only L; X11's case L,
+     scripts/standin_launch.py lists its parts): the login worker on a
+     loopback stub, the engine folder a copy of Python named TTREngine64.exe
+     that a TTREngine64._pth and its sitecustomize.py turn into the stand-in
+     (the launcher passes no arguments and no PYTHONPATH)
   P  stand-ins that serve the game's local API (--only P; X11's case A,
      scripts/standin_api.py lists its parts): names, laff and beans through
      the port-to-window join (psutil's listening sockets here), the render
@@ -127,8 +132,8 @@ if ROOT not in sys.path:
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 from standin_common import (  # noqa: E402  shared with the X11 check
-    GAME, STOCK, WASD, App, Check, Standin, buttons, count, fps, held_now, inputs, jumped,
-    now, router_gaps, short, speeds, walked)
+    GAME, ORIGINS, SIZE, STOCK, WASD, App, Check, Standin, buttons, count, fps, held_now,
+    inputs, jumped, now, router_gaps, short, speeds, walked)
 MARK = 0x54544D54
 # Case V's sets (the actions not named take the stock keys, which set 0 has).
 HIDDEN_SET = {"forward": "i", "reverse": "k", "left": "j", "right": "l", "jump": "u"}
@@ -1619,6 +1624,11 @@ def main() -> int:
         os.makedirs(cfg, exist_ok=True)
         env = dict(os.environ, TTMT_CONFIG_DIR=cfg, TTMT_CHAT_CLICK=args.chat_click,
                    PYTHON_KEYRING_BACKEND="keyring.backends.null.Keyring")
+        if "L" in args.only:
+            from standin_launch import LOGIN_URL_ENV, launch_fixture
+            stub, accounts = launch_fixture(os.path.join(work, "toons.json"))
+            env.update({LOGIN_URL_ENV: stub.url, "NO_PROXY": "127.0.0.1,localhost",
+                        "no_proxy": "127.0.0.1,localhost"})
         app = App([sys.executable, os.path.abspath(__file__), "--role", "app"], env,
                   os.path.join(logs, "app.log"))
         app.expect("APP UP", limit=90)
@@ -1710,6 +1720,31 @@ def main() -> int:
         if "R" in args.only:
             c.log("== R: arrange (last: it moves the windows)")
             run.arrange_case(a, b, sds)
+        if "L" in args.only:
+            c.log("== L: a stand-in launched through the app's launcher "
+                  "(scripts/standin_launch.py)")
+            from standin_launch import LaunchCases, write_engine
+            from standin_win32_chat import Typist
+            from standin_windows import WinDisplay
+            engine = os.path.join(work, "engine")
+            extra = ["--display", args.display] if args.display else []
+            exe = write_engine(engine, "", GAME, {},
+                               ["--size", f"{SIZE[0]}x{SIZE[1]}",
+                                "--origin", f"{ORIGINS[2][0]},{ORIGINS[2][1]}", "--log", logs,
+                                "--seconds", "600", "--fps", str(args.fps), *extra,
+                                "--api-from", os.path.join(work, "toons.json")])
+            c.info("[L] the engine folder the launcher starts", f"{exe}: "
+                   + ", ".join(sorted(os.listdir(engine))))
+            disp = WinDisplay(inp)
+            launched = LaunchCases(c, app, stub, engine, accounts, logs, kb=Typist(inp),
+                                   has_focus=disp.has_focus, geometry=disp.client)
+            try:
+                launched.run()
+            finally:
+                launched.stop_standins()
+                time.sleep(1.0)
+                shutil.rmtree(engine, ignore_errors=True)
+                c.info("[L] the engine folder removed", f"exists: {os.path.exists(engine)}")
         if "P" in args.only:
             c.log("== P: stand-ins that serve the game's local API (scripts/standin_api.py, "
                   "X11's case A)")
