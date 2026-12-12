@@ -56,9 +56,16 @@ def find_game_window_candidates() -> tuple[list[str], dict[str, str]]:
     registry = GameRegistry.instance()
     game_by_wid: dict[str, str] = {}
 
-    def _accept_candidate_window(wid: str) -> bool:
+    def _accept_candidate_window(wid: str, found_as: str | None = None) -> bool:
         game, confirmed = registry.classify_window_for_filtering(wid)
-        return not confirmed or game is not None
+        if confirmed:
+            return game is not None
+        # The program could not be read. On X11 a Corporate Clash window is
+        # found by its title, which any window can carry: its class must say
+        # it is a Wine or Proton program as well (TTR is found by its class).
+        if found_as == "cc":
+            return registry.x11_class_is_cc_program(wid)
+        return True
 
     wids: list[str] = []
     import sys
@@ -127,7 +134,7 @@ def find_game_window_candidates() -> tuple[list[str], dict[str, str]]:
     else:
         try:
             for wid, game in x11_discovery.find_game_windows():
-                if not _accept_candidate_window(wid):
+                if not _accept_candidate_window(wid, game):
                     continue
                 wids.append(wid)
                 game_by_wid[wid] = game
