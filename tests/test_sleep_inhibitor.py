@@ -48,7 +48,7 @@ def test_systemd_layer_acquires_and_verifies(monkeypatch):
     monkeypatch.setattr(si, "_popen_holder", fake_popen_holder)
     # --list returns a row containing our token
     monkeypatch.setattr(si, "_run_list",
-                        lambda timeout=None: "ToonTown MultiTool 1000 jaret 1 systemd-inhibit "
+                        lambda timeout=None: "ToonTown MultiTool 1000 toony 1 systemd-inhibit "
                                 "sleep:idle Keep-Alive is active [TOKENXYZ] block\n")
     monkeypatch.setattr(si, "_close_write_fd", lambda fd: spawned.update(write_fd_open=False))
     # Layer 2 + fallback off for this test

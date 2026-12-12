@@ -34,13 +34,13 @@ class TestLocateCcPreferences:
     def test_finds_under_non_steamuser_wineuser(self, tmp_path):
         """Plain Wine prefixes may use $USER instead of steamuser."""
         prefix = tmp_path / "prefix"
-        prefs_dir = prefix / "drive_c" / "users" / "jaret" / "AppData" / "Local" / "Corporate Clash"
+        prefs_dir = prefix / "drive_c" / "users" / "toony" / "AppData" / "Local" / "Corporate Clash"
         prefs_dir.mkdir(parents=True)
         (prefs_dir / "preferences.json").write_text("{}")
         install = SimpleNamespace(launcher="wine", prefix_path=str(prefix), exe_path="")
         path = locate_cc_preferences(install)
         assert path is not None
-        assert "jaret" in str(path)
+        assert "toony" in str(path)
 
 
 class TestParseCcPreferences:

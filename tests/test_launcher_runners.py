@@ -107,7 +107,7 @@ def test_cc_launcher_exe_path_finds_new_launcher_in_program_files(tmp_path):
     pf_dir.mkdir(parents=True)
     launcher = pf_dir / "new_launcher.exe"
     launcher.write_bytes(b"")
-    game_dir = prefix / "drive_c" / "users" / "jaret" / "AppData" / "Local" / "Corporate Clash"
+    game_dir = prefix / "drive_c" / "users" / "toony" / "AppData" / "Local" / "Corporate Clash"
     game_dir.mkdir(parents=True)
     game_exe = game_dir / "CorporateClash.exe"
     game_exe.write_bytes(b"")
@@ -124,7 +124,7 @@ def test_cc_launcher_exe_path_finds_legacy_ttcclauncher(tmp_path):
     pf_dir.mkdir(parents=True)
     launcher = pf_dir / "TTCCLauncher.exe"
     launcher.write_bytes(b"")
-    game_dir = prefix / "drive_c" / "users" / "jaret" / "AppData" / "Local" / "Corporate Clash"
+    game_dir = prefix / "drive_c" / "users" / "toony" / "AppData" / "Local" / "Corporate Clash"
     game_dir.mkdir(parents=True)
     game_exe = game_dir / "CorporateClash.exe"
     game_exe.write_bytes(b"")
@@ -142,7 +142,7 @@ def test_cc_launcher_exe_path_prefers_new_launcher_over_legacy(tmp_path):
     (pf_dir / "TTCCLauncher.exe").write_bytes(b"")
     new_launcher = pf_dir / "new_launcher.exe"
     new_launcher.write_bytes(b"")
-    game_dir = prefix / "drive_c" / "users" / "jaret" / "AppData" / "Local" / "Corporate Clash"
+    game_dir = prefix / "drive_c" / "users" / "toony" / "AppData" / "Local" / "Corporate Clash"
     game_dir.mkdir(parents=True)
     game_exe = game_dir / "CorporateClash.exe"
     game_exe.write_bytes(b"")
@@ -154,7 +154,7 @@ def test_cc_launcher_exe_path_prefers_new_launcher_over_legacy(tmp_path):
 def test_cc_launcher_exe_path_finds_colocated_with_game(tmp_path):
     """Fallback path: some installs do co-locate launcher next to game."""
     prefix = tmp_path / "prefix"
-    game_dir = prefix / "drive_c" / "users" / "jaret" / "AppData" / "Local" / "Corporate Clash"
+    game_dir = prefix / "drive_c" / "users" / "toony" / "AppData" / "Local" / "Corporate Clash"
     game_dir.mkdir(parents=True)
     game_exe = game_dir / "CorporateClash.exe"
     game_exe.write_bytes(b"")
@@ -168,7 +168,7 @@ def test_cc_launcher_exe_path_finds_colocated_with_game(tmp_path):
 def test_cc_launcher_exe_path_returns_none_when_no_binary(tmp_path):
     """Nothing matches anywhere -> None so the caller can fail cleanly."""
     prefix = tmp_path / "prefix"
-    game_dir = prefix / "drive_c" / "users" / "jaret" / "AppData" / "Local" / "Corporate Clash"
+    game_dir = prefix / "drive_c" / "users" / "toony" / "AppData" / "Local" / "Corporate Clash"
     game_dir.mkdir(parents=True)
     game_exe = game_dir / "CorporateClash.exe"
     game_exe.write_bytes(b"")
