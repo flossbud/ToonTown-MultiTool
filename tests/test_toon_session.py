@@ -680,7 +680,7 @@ def test_fetch_runs_off_the_gui_thread_and_applies_on_it(make, monkeypatch, qapp
     import services.toon_session as mod
     fetch_threads = []
 
-    def fake_fetch(count, wids):
+    def fake_fetch(count, wids, **kw):
         fetch_threads.append(threading.get_ident())
         return (["Flossbud"], [""], ["#4a8fe7"], [1], [2], [3], [4], [None])
 
@@ -696,6 +696,32 @@ def test_fetch_runs_off_the_gui_thread_and_applies_on_it(make, monkeypatch, qapp
     assert rig.session._fetch_inflight == set()
 
 
+def test_a_name_lands_when_its_port_answers_before_the_scan_ends(make, monkeypatch, qapp):
+    """The scan's partial answer (one port answered, the closed ones not yet
+    refused: about 4 s on Windows) is applied at once; the whole answer
+    follows and changes nothing more."""
+    import services.toon_session as mod
+    release = threading.Event()
+
+    def fake_fetch(count, wids, on_partial=None):
+        on_partial((["Flossbud", None], ["", None], ["#4a8fe7", None],
+                    [1, None], [2, None], [3, None], [4, None], [None, None]))
+        release.wait(5)
+        return (["Flossbud", "Bravo"], ["", ""], ["#4a8fe7", "#123456"],
+                [1, 5], [2, 6], [3, 7], [4, 8], [None, None])
+
+    monkeypatch.setattr(mod, "get_toon_names_by_slot", fake_fetch)
+    rig = make(windows=["a", "b"])
+    rig.session._fetch_toon_data()
+    try:
+        assert pump(qapp, lambda: rig.session.toon("a").name == "Flossbud")
+        assert rig.session.toon("b").name is None
+    finally:
+        release.set()
+    assert pump(qapp, lambda: rig.session.toon("b").name == "Bravo")
+    assert rig.session.toon("a").name == "Flossbud"
+
+
 def test_a_fetch_is_out_of_flight_before_its_answer_lands(make, monkeypatch, qapp):
     """The worker drops its in-flight mark before it sends the answer, so a
     fetch asked for once the answer has landed is never taken for this one
@@ -708,7 +734,7 @@ def test_a_fetch_is_out_of_flight_before_its_answer_lands(make, monkeypatch, qap
             time.sleep(0.2)
             super().discard(item)
 
-    monkeypatch.setattr(mod, "get_toon_names_by_slot", lambda count, wids: (
+    monkeypatch.setattr(mod, "get_toon_names_by_slot", lambda count, wids, **kw: (
         ["Flossbud"], [""], ["#4a8fe7"], [1], [2], [3], [4], [None]))
     rig = make(windows=["a"])
     rig.session._fetch_inflight = SlowSet()

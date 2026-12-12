@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import queue
 import re
 import secrets
 import subprocess
@@ -409,16 +410,27 @@ def _empty_slots(num_slots: int):
 
 # ── Public API ────────────────────────────────────────────────────────────────
 
-def get_toon_names_by_slot(num_slots: int, current_window_ids: list = None):
+def get_toon_names_by_slot(num_slots: int, current_window_ids: list = None,
+                           on_partial=None):
     """
     Fetch toon names, styles, head colors, laff, max laff, beans on hand, bank
     beans and Cartoonival tokens ordered by slot.
     Returns (names, styles, colors, laffs, max_laffs, beans, bank, tokens) -
     all lists of length num_slots. `tokens` is None when the API omits the
     field (outside Cartoonival), never 0 - the card keys the cell off presence.
+
+    on_partial(result), when given, is called (from a thread of this scan)
+    when a port's answer changes a name, with the same tuple as it stands
+    then: a name is delivered when its own port answers, not once the closed
+    ports have been refused (about 2 s per address on Windows, where a
+    connect to a closed loopback port is refused only after its retries). A
+    partial answer pairs only the ports the process join pairs, reuses the
+    cached join when it covers them, and forgets nothing; the return value
+    is the whole scan's, as before.
     """
     found = {}  # port -> (name, style, headColor, laff, max_laff, beans, bank, tokens)
     found_lock = threading.Lock()
+    answered = queue.SimpleQueue() if on_partial is not None else None
 
     def _query(port):
         with _approved_ports_lock:
@@ -452,6 +464,8 @@ def get_toon_names_by_slot(num_slots: int, current_window_ids: list = None):
             with found_lock:
                 found[port] = (name, style, headColor, current_laff, max_laff,
                                jar_beans, bank_beans, tokens)
+            if answered is not None:
+                answered.put(port)
 
     do_full_scan = _should_full_scan(current_window_ids)
     with _approved_ports_lock:
@@ -469,8 +483,41 @@ def get_toon_names_by_slot(num_slots: int, current_window_ids: list = None):
     ]
     for t in threads:
         t.start()
+    delivering = None
+    if on_partial is not None:
+        done = threading.Event()
+        delivered = [_names_now(num_slots, current_window_ids)]
+        # Closed before the whole answer is made: no partial comes after it.
+        gate = threading.Lock()
+        closed = [False]
+
+        def _deliver():
+            while not done.is_set():
+                try:
+                    answered.get(timeout=0.05)
+                except queue.Empty:
+                    continue
+                with found_lock:
+                    so_far = dict(found)
+                try:
+                    res = _slots_from_found(so_far, num_slots, current_window_ids,
+                                            final=False)
+                    with gate:
+                        if not closed[0] and res[0] != delivered[0]:
+                            delivered[0] = list(res[0])
+                            on_partial(res)
+                except Exception as e:  # noqa: BLE001
+                    _debug_log("partial_failed", f"[TTR API] A partial answer failed: {e}")
+
+        delivering = threading.Thread(target=_deliver, daemon=True)
+        delivering.start()
     for t in threads:
         t.join(timeout=6.0)
+    if delivering is not None:
+        done.set()
+        delivering.join(timeout=2.0)
+        with gate:
+            closed[0] = True
 
     if do_full_scan:
         _mark_full_scan_done(current_window_ids)
@@ -483,6 +530,38 @@ def get_toon_names_by_slot(num_slots: int, current_window_ids: list = None):
                 if p not in found:
                     _last_logged.pop(p, None)
 
+    with found_lock:
+        so_far = dict(found)
+    return _slots_from_found(so_far, num_slots, current_window_ids, final=True)
+
+
+def _names_now(num_slots: int, current_window_ids) -> list:
+    """The names the slots have now, before a scan (as its answer lists them)."""
+    names = [None] * num_slots
+    with _wid_to_name_lock:
+        for i, wid in enumerate((current_window_ids or [])[:num_slots]):
+            names[i] = _wid_to_name.get(wid)
+    return names
+
+
+def _joined_ports(current_window_ids: list, ports: set) -> dict:
+    """The port -> window join for a partial answer: the cached one when it
+    was made for these windows and pairs every port that answered, so a port
+    answering costs no probe; else a fresh one (it lists every port that
+    listens, so the ports answering after it find it cached)."""
+    windows_fp = frozenset(current_window_ids) if current_window_ids else frozenset()
+    with _port_to_wid_lock:
+        fp = _port_to_wid_fingerprint
+        if fp is not None and fp[0] == windows_fp and ports <= set(_port_to_wid):
+            return {p: _port_to_wid[p] for p in ports}
+    return _build_port_to_window_id(current_window_ids, ports)
+
+
+def _slots_from_found(found: dict, num_slots: int, current_window_ids, final: bool):
+    """The slot tuple from the ports that answered. final=False (a partial
+    answer, while other ports may still answer): only the pairs the process
+    join makes, never the in-order guess for the rest, and no name is
+    dropped for a window whose port has not answered yet."""
     if not found:
         return _empty_slots(num_slots)
 
@@ -495,10 +574,13 @@ def get_toon_names_by_slot(num_slots: int, current_window_ids: list = None):
     found_bank   = {p: v[6] for p, v in found.items()}
     found_tokens = {p: v[7] for p, v in found.items()}
 
-    port_to_wid = _build_port_to_window_id(current_window_ids or [], set(found_names.keys()))
+    if final:
+        port_to_wid = _build_port_to_window_id(current_window_ids or [], set(found_names.keys()))
+    else:
+        port_to_wid = _joined_ports(current_window_ids or [], set(found_names.keys()))
 
     expected_mappings = min(len(found_names), len(current_window_ids or []))
-    if current_window_ids and found_names and len(port_to_wid) < expected_mappings:
+    if final and current_window_ids and found_names and len(port_to_wid) < expected_mappings:
         port_pid, wid_pid = ({}, {})
         if port_to_wid:
             # The join paired some: its two PID lists are comparable (not
@@ -563,7 +645,7 @@ def get_toon_names_by_slot(num_slots: int, current_window_ids: list = None):
                     _wid_to_tokens.pop(wid, None)
 
         # Clear out any windows that are open but no longer returned API data (e.g. logged out back to menu)
-        for wid in current_window_ids or []:
+        for wid in (current_window_ids or []) if final else []:
             if wid not in active_wids_with_data:
                 _wid_to_name.pop(wid, None)
                 _wid_to_style.pop(wid, None)
