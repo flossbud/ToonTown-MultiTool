@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import hashlib
 import os
+import stat
+import sys
 import tempfile
 import time
 from typing import Optional
@@ -49,13 +51,91 @@ REASON_VERIFY = "verify"          # the bytes were wrong; the partial file is go
 REASON_DISK = "disk"              # could not write
 REASON_CANCELLED = "cancelled"
 REASON_ELEVATED = "elevated"      # this copy runs as administrator (update_level)
+REASON_FOLDER = "folder"          # the download folder is a link or another user's
+
+
+class FolderUnusable(OSError):
+    """The download folder is not a plain folder of this user: nothing is
+    listed, written or deleted there."""
+
+
+FOLDER_LINE = ("[update] the download folder {path} is not used ({why}): nothing is "
+               "listed, written or deleted there")
+_FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+_ADMINISTRATORS = "S-1-5-32-544"
+_said_unusable = False
+
+
+def folder_problem(path: str) -> str:
+    """Why ``path`` may not hold downloads, or "" when it is a plain folder
+    (not a link or junction) that this user owns."""
+    try:
+        st = os.lstat(path)
+    except OSError as e:
+        return f"it cannot be read: {e.strerror}"
+    if stat.S_ISLNK(st.st_mode) or (getattr(st, "st_file_attributes", 0)
+                                    & _FILE_ATTRIBUTE_REPARSE_POINT):
+        return "it is a link or a junction"
+    if not stat.S_ISDIR(st.st_mode):
+        return "it is not a folder"
+    if sys.platform == "win32":
+        # The temp folder is this user's own; a folder in it owned by the
+        # Administrators group was made by an elevated copy of this user
+        # (dev elevated at every start for a while): only an elevated
+        # process can give it that owner, so it is accepted too.
+        owner, me = _owner_sid(path), _own_sid()
+        if owner is None or me is None:
+            return "its owner cannot be read"
+        if owner not in (me, _ADMINISTRATORS):
+            return "another user owns it"
+    elif st.st_uid != os.getuid():
+        return "another user owns it"
+    return ""
+
+
+def _owner_sid(path: str):
+    try:
+        import win32security
+        sd = win32security.GetFileSecurity(path, win32security.OWNER_SECURITY_INFORMATION)
+        return win32security.ConvertSidToStringSid(sd.GetSecurityDescriptorOwner())
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _own_sid():
+    try:
+        import win32api
+        import win32con
+        import win32security
+        token = win32security.OpenProcessToken(win32api.GetCurrentProcess(),
+                                               win32con.TOKEN_QUERY)
+        sid = win32security.GetTokenInformation(token, win32security.TokenUser)[0]
+        return win32security.ConvertSidToStringSid(sid)
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def download_dir() -> str:
     """Where update downloads live: one folder under the temp directory, so a
-    partial file survives a restart of the app."""
+    partial file survives a restart of the app. Made private to this user
+    when it is made; used only while it is a plain folder this user owns
+    (folder_problem): a link or junction put there would send every write
+    and every delete of an update somewhere else. Raises FolderUnusable,
+    after one log line, when it may not be used."""
+    global _said_unusable
     path = os.path.join(tempfile.gettempdir(), "ttmt-update")
-    os.makedirs(path, exist_ok=True)
+    try:
+        os.mkdir(path, 0o700)
+    except FileExistsError:
+        pass
+    except OSError as e:
+        raise FolderUnusable(f"{path}: {e.strerror}") from e
+    why = folder_problem(path)
+    if why:
+        if not _said_unusable:
+            _said_unusable = True
+            print(FOLDER_LINE.format(path=path, why=why))
+        raise FolderUnusable(f"{path}: {why}")
     return path
 
 
@@ -73,7 +153,10 @@ def expected_sha256(asset: dict) -> str:
 
 def partial_size(asset: dict, out_dir: Optional[str] = None) -> int:
     """Bytes already on disk for this asset (0 if none)."""
-    final, partial = asset_paths(asset, out_dir)
+    try:
+        final, partial = asset_paths(asset, out_dir)
+    except FolderUnusable:
+        return 0
     for path in (final, partial):
         try:
             return os.path.getsize(path)
@@ -131,7 +214,10 @@ def fetch(asset: dict, *, out_dir: Optional[str] = None, on_progress=None,
     if not is_release_asset_url(url):
         print("[update] not downloaded: not a release file of this project")
         return None, REASON_VERIFY
-    final, partial = asset_paths(asset, out_dir)
+    try:
+        final, partial = asset_paths(asset, out_dir)
+    except FolderUnusable:
+        return None, REASON_FOLDER
     expected = int(asset.get("size") or 0)
     if file_matches(final, asset):
         if on_progress:
@@ -213,7 +299,11 @@ def discard(asset: dict, out_dir: Optional[str] = None) -> None:
     """Remove this asset's downloaded and partial files."""
     if update_level.refused("removing the download"):
         return
-    for path in asset_paths(asset, out_dir):
+    try:
+        paths = asset_paths(asset, out_dir)
+    except FolderUnusable:
+        return
+    for path in paths:
         try:
             os.unlink(path)
         except OSError:
