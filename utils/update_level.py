@@ -23,9 +23,13 @@ LOG_LINE = ("[update] MultiTool runs as administrator: no update is downloaded, 
 
 
 def elevated() -> bool:
-    """This process runs as administrator, or its level cannot be read."""
-    from utils.game_start import running_elevated
-    return bool(running_elevated())
+    """This process runs as administrator, or its level cannot be read
+    (any failure counts as elevated)."""
+    try:
+        from utils.game_start import running_elevated
+        return bool(running_elevated())
+    except Exception:  # noqa: BLE001
+        return True
 
 
 def refused(what: str, *, log=print) -> bool:
