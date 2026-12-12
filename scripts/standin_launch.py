@@ -390,9 +390,10 @@ ENGINE_STARTER = '''"""The stand-in check's engine: TTREngine64._pth beside this
 names this folder and ends in "import site", which imports this file. In
 the copy (and only there) it sets the render variables standin-engine.json
 carries (the launcher hands the game a reduced environment), adds the site
-folders it lists (a ._pth turns the user's own site folder off), runs the
-stand-in game it names, then ends the process: the game is never handed
-the interactive prompt. It contacts nothing."""
+folders it lists (a ._pth copy gets only the folders listed, none of the
+install's site folders), runs the stand-in game it names, then ends the
+process: the game is never handed the interactive prompt. It contacts
+nothing."""
 import os
 import sys
 
