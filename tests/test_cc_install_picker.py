@@ -157,11 +157,11 @@ def test_dialog_code_accepted_resolves_on_instance(qapp, tmp_path):
 
 
 def test_short_path_does_not_collapse_strict_prefix(qapp, monkeypatch, tmp_path):
-    """If $HOME is /home/player, a path under /home/player2 must NOT be
+    """If $HOME is /home/toony, a path under /home/toony2 must NOT be
     rendered as ~2/... - only $HOME-rooted paths get the ~ collapse."""
     from utils.widgets.cc_install_picker import _short_path
-    monkeypatch.setenv("HOME", "/home/player")
-    assert _short_path("/home/player2/CorporateClash.exe") == "/home/player2/CorporateClash.exe"
-    assert _short_path("/home/player/CorporateClash.exe") == "~/CorporateClash.exe"
-    assert _short_path("/home/player") == "~"
+    monkeypatch.setenv("HOME", "/home/toony")
+    assert _short_path("/home/toony2/CorporateClash.exe") == "/home/toony2/CorporateClash.exe"
+    assert _short_path("/home/toony/CorporateClash.exe") == "~/CorporateClash.exe"
+    assert _short_path("/home/toony") == "~"
     assert _short_path("/var/other/CorporateClash.exe") == "/var/other/CorporateClash.exe"
