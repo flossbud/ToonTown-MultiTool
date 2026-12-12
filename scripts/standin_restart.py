@@ -704,6 +704,7 @@ class RestartCases:
                   [f"b: not restored by name: {lost}"] if lost else [],
                   [f"f: floating after the restart {floated} (Alpha before)",
                    f"f: moved by the start {list(moved)}", f"f: order {row['order']}"])
+        self.hand_moved_kept(app, a, floated, moved)
         self.quit_row("3", "the tray's Quit after the restart", app, "tray")
         self.late_name(cfg, a, b)
         # A game closed and one opened while the app was down.
@@ -748,6 +749,39 @@ class RestartCases:
                    f"b: toon_session.json {json.dumps(self.prefs(cfg2))[:200]}"])
         self.quit_row("3", "the tray's Quit, games with no name (2)", app, "tray")
         self.close_all()
+
+    def hand_moved_kept(self, app, a, floated, moved) -> None:
+        """T4: Alpha, moved by hand before the quit, is still out of the
+        layout after the restart: the start leaves it where the player left
+        it, and the others are laid out without it (as after a float in the
+        same run: a float does not re-tile the others at once, the next pass
+        does, so they may move here). Arrange now takes Alpha back."""
+        flags = []
+        if "Alpha" not in floated:
+            flags.append(f"g: Alpha (moved by hand before the quit) is not floating after the "
+                         f"restart (floating: {floated})")
+        if "Alpha" in moved:
+            flags.append(f"g: the start moved Alpha: {moved['Alpha']}")
+        kept = [ln for ln in app.said("[Arrange]") if "before the restart" in ln
+                or "hand-moved record" in ln]
+        before = self.xw.outer(a.hwnd)
+        app.ask("ARRANGENOW", "DONE ARRANGENOW")
+        end = time.monotonic() + 6
+        back = False
+        while time.monotonic() < end:
+            wins = (app.status().get("arrange") or {}).get("wins", {})
+            if not wins.get(str(a.hwnd), {}).get("floating") and self.xw.outer(a.hwnd) != before:
+                back = True
+                break
+            time.sleep(0.2)
+        time.sleep(0.5)
+        if not back:
+            flags.append("g: Arrange now did not take Alpha back into the layout")
+        self.note("3", "restart: Alpha, moved by hand before the quit, is left where it is; "
+                  "Arrange now takes it back", not flags, flags,
+                  [f"g: the start moved {sorted(moved)} (the others, laid out without Alpha)",
+                   f"g: the app: {kept}", f"g: Alpha {before} -> {self.xw.outer(a.hwnd)} on "
+                   f"Arrange now; frames {[self.xw.outer(sd.hwnd) for sd in self.games]}"])
 
     def late_name(self, cfg, a, b) -> None:
         """Bravo (saved on WASD) answers no name until after the name wait's

@@ -187,6 +187,9 @@ def handle(line: str) -> None:
             wid, on = rest.split()
             w.session.set_passthru(wid, on == "1")
             out(f"DONE PASSTHRU {wid} {on}")
+        elif cmd == "ARRANGENOW":
+            w.arranger.arrange_now()
+            out("DONE ARRANGENOW")
         elif cmd == "KEYSETS":
             out("KEYSETS " + json.dumps(w.keymap_manager.get_sets("ttr"), default=str))
         elif cmd == "ADDKEYSET":

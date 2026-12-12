@@ -244,6 +244,12 @@ class WindowManager(QObject):
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=2.0)
 
+    def owner_of(self, wid: str) -> int | None:
+        """The process that owned window ``wid`` at the last scan (the
+        window's identity, see assign_windows); None when not read."""
+        with self._lock:
+            return self._window_owners.get(str(wid))
+
     def get_window_ids(self) -> list:
         with self._lock:
             return list(self.ttr_window_ids)
