@@ -20,6 +20,7 @@ from __future__ import annotations
 import ast
 import os
 import pathlib
+import re
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -237,3 +238,50 @@ def test_the_window_id_capture_starts_nothing_on_windows(windows, owner):
     cls = getattr(__import__(module_name, fromlist=[cls_name]), cls_name)
     cls._capture_multitool_window_id(SimpleNamespace(settings_manager=None))
     assert windows == []
+
+
+# ── a command line built as one string ─────────────────────────────────────
+# cmd.exe takes a whole line, and a line names its programs by itself: the
+# start above sees only a variable (the temp-copy cleaner, rollcall/
+# protocol.py, was such a line: "cmd.exe /d /c "ping -n 3 ..."", started
+# with the temp copy's parent as its working folder). Any string of the app
+# that starts a command, or a command after & | (, with a Windows program by
+# a bare name and an argument after it is listed here.
+_WIN_PROGRAMS = (r"(?:cmd|ping|powershell|pwsh|reg|schtasks|taskkill|timeout|rundll32|"
+                 r"msiexec|wscript|cscript|whoami|net|sc|icacls|takeown|explorer|start)"
+                 r"(?:\.exe)?")
+_IN_A_LINE = re.compile(rf"(?:^|[&|(]\s*){_WIN_PROGRAMS}\s+[-/\"\d]", re.I)
+
+
+def _strings(tree):
+    docs = set()
+    for n in ast.walk(tree):
+        body = getattr(n, "body", None)
+        if (isinstance(n, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                and body and isinstance(body[0], ast.Expr)
+                and isinstance(body[0].value, ast.Constant)):
+            docs.add(id(body[0].value))
+    for n in ast.walk(tree):
+        if isinstance(n, ast.JoinedStr):
+            yield n, "".join(v.value if isinstance(v, ast.Constant) else "{}" for v in n.values)
+        elif isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs:
+            yield n, n.value
+
+
+def test_no_command_line_names_a_windows_program_by_a_bare_name():
+    found = []
+    for path in _product_files():
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node, text in _strings(tree):
+            if _IN_A_LINE.search(text):
+                found.append(f"{path.relative_to(ROOT)}:{node.lineno}: {text[:80]!r}")
+    assert found == []
+
+
+def test_the_line_check_sees_the_old_cleaner():
+    old = ('cmd.exe /d /c "ping -n 3 127.0.0.1 >nul & (for /l %i in (1,1,60) do @if exist '
+           '"C:\\T\\c\\" (rmdir /s /q "C:\\T\\c" 2>nul & if exist "C:\\T\\c\\" ping -n 2 x))"')
+    assert _IN_A_LINE.search(old)
+    assert _IN_A_LINE.search("ping -n 2 127.0.0.1 >nul")
+    assert not _IN_A_LINE.search('"C:\\Windows\\System32\\cmd.exe" /d /c ""C:\\W\\PING.EXE" -n 3"')
+    assert not _IN_A_LINE.search("Start all toons")

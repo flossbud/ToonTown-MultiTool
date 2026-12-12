@@ -82,20 +82,30 @@ TEMP_COPY_REMOVED = "temp copy removed"
 TEMP_COPY_STILL_THERE = "temp copy still there"
 
 
-def temp_copy_cleaner(directory: str, log_path: str = "", tries: int = CLEANER_TRIES) -> str:
+def temp_copy_cleaner(directory: str, log_path: str = "", tries: int = CLEANER_TRIES,
+                      system_dir: str = "") -> str:
     """The cmd.exe line that removes the window's temp copy. The window's own
     files stay locked until its process has fully exited, and that is after
     the cleaner starts, so the cleaner tries again every second, up to
     ``tries`` times, then appends what became of the folder to the log.
     "" when the folder's path cannot pass through cmd (a double quote, or a
-    percent sign cmd would expand); no log line when the log's path cannot."""
+    percent sign cmd would expand); no log line when the log's path cannot.
+
+    cmd.exe and PING.EXE are named by their full path in ``system_dir``
+    (GetSystemDirectoryW): by a bare name Windows would look in the working
+    folder (the temp copy's parent, which any program of the player can
+    write) before the system folder. "" without a usable ``system_dir``."""
     directory = directory.rstrip("\\")
+    system_dir = system_dir.rstrip("\\")
     if not directory or any(ch in directory for ch in '"%'):
+        return ""
+    if not system_dir or any(ch in system_dir for ch in '"%'):
         return ""
     folder = f'"{directory}"'
     present = f'"{directory}\\"'          # if exist "dir\" : the folder, not a file
-    wait = "ping -n 2 127.0.0.1 >nul"      # one second; timeout.exe needs a console
-    line = (f"ping -n 3 127.0.0.1 >nul & "
+    ping = f'"{system_dir}\\PING.EXE"'
+    wait = f"{ping} -n 2 127.0.0.1 >nul"   # one second; timeout.exe needs a console
+    line = (f"{ping} -n 3 127.0.0.1 >nul & "
             f"(for /l %i in (1,1,{int(tries)}) do @if exist {present} "
             f"(rmdir /s /q {folder} 2>nul & if exist {present} {wait}))")
     if log_path and not any(ch in log_path for ch in '"%'):
@@ -104,7 +114,7 @@ def temp_copy_cleaner(directory: str, log_path: str = "", tries: int = CLEANER_T
                  f"(echo [RollCall] {TEMP_COPY_STILL_THERE} after {int(tries)} tries>>{log}) "
                  f"else (echo [RollCall] {TEMP_COPY_REMOVED}>>{log}))")
     # cmd /c drops the first and the last quote of the line and runs the rest.
-    return f'cmd.exe /d /c "{line}"'
+    return f'"{system_dir}\\cmd.exe" /d /c "{line}"'
 
 
 @dataclass

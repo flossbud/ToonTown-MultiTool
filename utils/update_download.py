@@ -33,9 +33,11 @@ RELEASE_DOWNLOAD_PREFIX = "https://github.com/flossbud/ToonTown-MultiTool/releas
 
 
 def is_release_asset_url(url) -> bool:
-    """True for a release file of this project on GitHub."""
+    """True for a release file of this project on GitHub. No "%": an
+    encoded "..", "/" or "\\" would pass the plain checks and reach the
+    server decoded."""
     return (isinstance(url, str) and url.startswith(RELEASE_DOWNLOAD_PREFIX)
-            and ".." not in url and "\\" not in url
+            and ".." not in url and "\\" not in url and "%" not in url
             and not any(c.isspace() or ord(c) < 0x20 for c in url))
 
 

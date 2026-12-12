@@ -213,12 +213,19 @@ def _start_as_shell_user(api, own, argv, cwd, env, stdout, stderr):
         api.resume(hthread)
     except Exception as e:                                   # noqa: BLE001
         # Never left suspended with the play cookie in its environment.
-        for step in (lambda: api.terminate(hprocess), lambda: api.close(hthread),
-                     lambda: api.close(hprocess)):
+        ended = True
+        try:
+            api.terminate(hprocess)
+        except Exception:                                    # noqa: BLE001
+            ended = False
+        for step in (lambda: api.close(hthread), lambda: api.close(hprocess)):
             try:
                 step()
             except Exception:                                # noqa: BLE001
                 pass
+        if not ended:
+            print(f"[Launch] the game could not be resumed or ended: it is left "
+                  f"suspended (pid {pid})", flush=True)
         _refuse(START_FAILED, e)
     api.close(hthread)
     return ShellStartedProcess(api, hprocess, pid, argv), child_il

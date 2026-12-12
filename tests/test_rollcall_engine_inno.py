@@ -187,30 +187,44 @@ def test_arguments_are_quoted_for_inno():
         '"C:\\x y\\Setup.exe" /SILENT /TASKS=a,b'
 
 
+SYS = "C:\\Windows\\System32"
+
+
 def test_the_temp_copy_cleaner_retries_then_logs_what_became_of_the_folder():
     # This exact line ran under Wine's cmd (minus the cmd /c wrapper): it
     # removed a plain folder, kept trying while a file in it was held open
     # and removed it once the file was let go, and logged both outcomes.
-    line = P.temp_copy_cleaner("C:\\T\\R\\copy-3\\", "C:\\T\\R\\rc.log")
+    # cmd.exe and PING.EXE by full path (S11.3): by a bare name Windows looks
+    # in the working folder first, the temp copy's parent.
+    line = P.temp_copy_cleaner("C:\\T\\R\\copy-3\\", "C:\\T\\R\\rc.log",
+                               system_dir=SYS)
     assert line == (
-        'cmd.exe /d /c "ping -n 3 127.0.0.1 >nul & '
+        '"C:\\Windows\\System32\\cmd.exe" /d /c '
+        '""C:\\Windows\\System32\\PING.EXE" -n 3 127.0.0.1 >nul & '
         '(for /l %i in (1,1,60) do @if exist "C:\\T\\R\\copy-3\\" '
         '(rmdir /s /q "C:\\T\\R\\copy-3" 2>nul & '
-        'if exist "C:\\T\\R\\copy-3\\" ping -n 2 127.0.0.1 >nul)) & '
+        'if exist "C:\\T\\R\\copy-3\\" '
+        '"C:\\Windows\\System32\\PING.EXE" -n 2 127.0.0.1 >nul)) & '
         '(if exist "C:\\T\\R\\copy-3\\" '
         '(echo [RollCall] temp copy still there after 60 tries>>"C:\\T\\R\\rc.log") '
         'else (echo [RollCall] temp copy removed>>"C:\\T\\R\\rc.log"))"')
     spaced = P.temp_copy_cleaner("C:\\Users\\A B (x)\\Temp\\ttmt-rollcall-uninstall-9",
-                                 "C:\\Users\\A B (x)\\Temp\\rc.log")
+                                 "C:\\Users\\A B (x)\\Temp\\rc.log", system_dir=SYS)
     assert 'rmdir /s /q "C:\\Users\\A B (x)\\Temp\\ttmt-rollcall-uninstall-9"' in spaced
     assert f'{P.TEMP_COPY_REMOVED}>>"C:\\Users\\A B (x)\\Temp\\rc.log"' in spaced
 
 
 def test_a_path_cmd_would_mangle_gets_no_cleaner_or_no_log_line():
-    assert P.temp_copy_cleaner("C:\\T\\100%\\copy", "C:\\T\\rc.log") == ""
-    assert P.temp_copy_cleaner("") == ""
-    line = P.temp_copy_cleaner("C:\\T\\copy", "C:\\T\\%x%\\rc.log")
+    assert P.temp_copy_cleaner("C:\\T\\100%\\copy", "C:\\T\\rc.log", system_dir=SYS) == ""
+    assert P.temp_copy_cleaner("", system_dir=SYS) == ""
+    line = P.temp_copy_cleaner("C:\\T\\copy", "C:\\T\\%x%\\rc.log", system_dir=SYS)
     assert line and "rmdir" in line and ">>" not in line
+
+
+def test_without_the_system_folder_there_is_no_cleaner():
+    """Never a bare cmd or ping: no system folder read, no cleaner."""
+    assert P.temp_copy_cleaner("C:\\T\\copy", "C:\\T\\rc.log") == ""
+    assert P.temp_copy_cleaner("C:\\T\\copy", system_dir='C:\\W"x') == ""
 
 
 def test_the_line_reader_returns_only_complete_new_lines(tmp_path):

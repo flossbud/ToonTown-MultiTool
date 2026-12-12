@@ -233,6 +233,13 @@ def test_every_link_and_file_the_app_opens_asks_the_door_first():
     ("", False),
     (None, False),
     (["https://example.org/"], False),
+    # a shell line's own characters (S11.3): never in an encoded address
+    ('https://example.org/a"b', False),
+    ("https://example.org/a<b", False),
+    ("https://example.org/a>b", False),
+    ("https://example.org/a|b", False),
+    ("https://example.org/a^b", False),
+    ("https://example.org/a`b", False),
 ])
 def test_web_link_is_an_encoded_http_address_with_a_host(url, ok):
     assert open_url_mod.web_link(url) is ok
