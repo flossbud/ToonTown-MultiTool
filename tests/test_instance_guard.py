@@ -270,27 +270,19 @@ def test_no_window_modes_never_take_or_check_the_lock(flag):
     assert elevate.calls == 1
 
 
-def test_a_second_start_exits_before_any_administrator_prompt():
+def test_a_second_start_exits_before_reading_the_level():
     lines = []
     guard = FakeGuard(ig.Claim(ig.SHOWN, 10))
-    elevate = Elevate(win32_elevation.PROMPT)
+    elevate = Elevate(win32_elevation.NOT_ELEVATED)
     start = ig.run_startup([], elevate, make_guard=lambda: guard, out=lines.append)
     assert start.exit_code == 0
     assert elevate.calls == 0
     assert lines == ["[NextUI] already running: asked the running copy to show its window"]
 
 
-def test_the_relaunched_process_lets_go_for_its_elevated_copy():
-    guard = FakeGuard(ig.Claim(ig.OWNER))
-    start = ig.run_startup([], Elevate(win32_elevation.RELAUNCHED),
-                           make_guard=lambda: guard)
-    assert start.exit_code == 0
-    assert guard.released is True
-
-
-@pytest.mark.parametrize("state", [win32_elevation.DECLINED, win32_elevation.SKIPPED,
-                                   win32_elevation.ELEVATED])
-def test_a_declined_or_skipped_prompt_keeps_the_lock(state):
+@pytest.mark.parametrize("state", [win32_elevation.NOT_ELEVATED, win32_elevation.SKIPPED,
+                                   win32_elevation.ELEVATED, win32_elevation.UNKNOWN])
+def test_whatever_the_level_the_start_keeps_the_lock(state):
     guard = FakeGuard(ig.Claim(ig.OWNER))
     start = ig.run_startup([], Elevate(state), make_guard=lambda: guard)
     assert start.exit_code is None

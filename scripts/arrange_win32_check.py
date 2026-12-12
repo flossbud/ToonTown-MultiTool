@@ -490,8 +490,10 @@ def low_check(c, b, hwnd) -> None:
     c.ok("low integrity: the refusal names the administrator case",
          "administrator" in (got.get("refusal") or ""), got.get("refusal"))
     ctl = got.get("controller") or []
-    c.ok("low integrity, through the controller: one 'refused' line with the reason",
-         len(ctl) == 1 and "refused" in ctl[0] and "administrator" in ctl[0], ctl)
+    c.ok("low integrity, through the controller: out of the layout, said once, never "
+         "asked to move (no 'refused' line)",
+         len(ctl) == 1 and "runs as administrator" in ctl[0] and "out of the layout" in ctl[0]
+         and got.get("controller_moves") == 0, (ctl, got.get("controller_moves")))
     if after != before:                     # put it back if Windows let it through
         b.place(hwnd, before)
         b.wait_placed(hwnd, 5.0)
@@ -511,15 +513,21 @@ def low_place(hwnd: int, rect: str) -> int:
         time.sleep(0.8)
         out["after"] = b.outer_rect(hwnd)
         out["refusal"] = b.refusal(hwnd)
-        # The same through the controller: one "refused" line with the
-        # reason, then nothing more for that window.
+        # The same through the controller: the window reads as running
+        # above us before any move, so it is out of the layout, said once,
+        # and never asked to move.
         from utils.arrange.controller import ArrangeCore
         lines = []
+        moves = []
+        place = b.place
+        b.place = lambda wid, rect: moves.append(wid) or place(wid, rect)
         core = ArrangeCore(b, log=lines.append)
         core.set_windows([str(hwnd)])
         core.set_enabled(True)
         run_for(core, 6)
-        out["controller"] = [ln for ln in lines if "refused" in ln or "settled" in ln]
+        out["controller"] = [ln for ln in lines
+                             if "refused" in ln or "settled" in ln or "administrator" in ln]
+        out["controller_moves"] = len(moves)
     except Exception as e:  # noqa: BLE001
         out["exception"] = repr(e)
     print(json.dumps(out), flush=True)

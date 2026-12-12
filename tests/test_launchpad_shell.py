@@ -89,8 +89,12 @@ def test_a_wrapping_strip_grows_to_fit_its_copy(host, qapp):
     assert strip.full_text() == ADMIN_TEXT
     assert strip.height() > NOTICE_H + NOTICE_LIP              # two lines
     assert strip.heightForWidth(820) == strip.height()
-    assert strip.action_key.text() == "Restart as administrator"
+    assert strip.action_key.text() == "Restart MultiTool as administrator"
     assert strip.action_key.isVisible() and strip.close_key.isVisible()
+    strip.set_restart_shown(False)              # an account that cannot restart as itself
+    assert not strip.action_key.isVisibleTo(strip) and strip.close_key.isVisible()
+    strip.set_restart_shown(True)
+    assert strip.action_key.isVisibleTo(strip)
 
 
 def test_the_admin_strip_keeps_the_classic_banners_signals(host, qapp):

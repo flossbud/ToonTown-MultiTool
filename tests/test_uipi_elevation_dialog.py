@@ -9,38 +9,21 @@ def _app():
     return QApplication.instance() or QApplication([])
 
 
-def test_dialog_emits_restart_signal():
+def test_the_popup_says_what_happened_and_offers_the_restart():
     _app()
-    dlg = UipiElevationDialog(affected_toons=["Toon 2"])
+    dlg = UipiElevationDialog()
+    assert dlg.windowTitle() == dlg._title.text() == "This game is running as administrator"
+    assert dlg._body.text() == "MultiTool can't send it keys or move its window."
+    assert dlg.keys() == ["Not now", "Restart MultiTool as administrator"]
+    assert dlg._not_now_btn.isDefault()
     fired = []
     dlg.restart_as_admin.connect(lambda: fired.append(True))
     dlg._restart_btn.click()
     assert fired == [True]
 
 
-def test_dialog_emits_dont_ask_again():
+def test_an_account_that_cannot_restart_gets_ok_only():
     _app()
-    dlg = UipiElevationDialog(affected_toons=["Toon 2"])
-    fired = []
-    dlg.dont_ask_again.connect(lambda: fired.append(True))
-    dlg._dont_ask_btn.click()
-    assert fired == [True]
-
-
-def test_why_button_reveals_remediation():
-    _app()
-    dlg = UipiElevationDialog(affected_toons=["Toon 2"])
-    assert dlg._why_btn is not None
-    assert not dlg._remediation.isVisible() or dlg._remediation.isHidden()
-    dlg._why_btn.click()
-    assert dlg._remediation.isVisibleTo(dlg)   # revealed after clicking Why
-
-
-def test_dialog_lists_affected_toons():
-    _app()
-    dlg = UipiElevationDialog(affected_toons=["Toon 2", "Toon 3"])
-    # The affected toons appear somewhere in the dialog's text.
-    texts = []
-    for lbl in dlg.findChildren(type(dlg._title)):
-        texts.append(lbl.text())
-    assert any("Toon 2" in t and "Toon 3" in t for t in texts)
+    dlg = UipiElevationDialog(can_restart=False)
+    assert dlg.keys() == ["OK"]
+    assert dlg._restart_btn is None

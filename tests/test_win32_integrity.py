@@ -142,14 +142,12 @@ def test_is_running_elevated_off_windows_does_not_read(monkeypatch):
     assert win32_integrity.is_running_elevated() is True
 
 
-def test_should_show_admin_notice_only_when_win_not_elevated_not_dismissed():
-    f = win32_integrity.should_show_admin_notice
-    # Full truth table: only (Windows, not elevated, not dismissed) shows.
-    assert f(True, False, False) is True
-    assert f(True, True, False) is False
-    assert f(True, False, True) is False
-    assert f(True, True, True) is False
-    assert f(False, False, False) is False
-    assert f(False, False, True) is False
-    assert f(False, True, False) is False
-    assert f(False, True, True) is False
+def test_the_banner_shows_only_while_a_game_runs_above_us():
+    from utils.elevation_offer import banner_shows as f
+    # Only (Windows, not elevated, not dismissed, a game above us) shows;
+    # never on a plain start.
+    assert f(True, False, False, ["2"]) is True
+    assert f(True, False, False, []) is False
+    assert f(True, True, False, ["2"]) is False
+    assert f(True, False, True, ["2"]) is False
+    assert f(False, False, False, ["2"]) is False

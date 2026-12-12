@@ -169,6 +169,10 @@ class WindowCapabilityCache:
                 return ent[1]
         return Capability.UNKNOWN
 
+    def pid_of(self, hwnd):
+        """The window's process id now (the cheap call; no token read)."""
+        return self._pid_of(hwnd)
+
     def invalidate(self, hwnd=None):
         with self._lock:
             if hwnd is None:
@@ -218,9 +222,3 @@ def is_running_elevated() -> bool:
     if il < SECURITY_MANDATORY_MEDIUM_RID:
         return True
     return il >= SECURITY_MANDATORY_HIGH_RID
-
-
-def should_show_admin_notice(is_windows: bool, elevated: bool, dismissed: bool) -> bool:
-    """Pure show-gate for the admin-notice banner: show only on Windows, when the
-    process is not elevated, and the user has not dismissed it."""
-    return bool(is_windows and not elevated and not dismissed)

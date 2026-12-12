@@ -1527,7 +1527,9 @@ class MultitoonTab(QWidget):
         self.input_service._last_known_foreground_game = "ttr"
         self.input_service.chat_state_changed.connect(self._on_chat_state_changed)
         self.input_service.input_log.connect(self._on_input_log)
-        self.input_service.uipi_blocked_movement_detected.connect(self._on_uipi_blocked)
+        from utils import elevation_offer
+        self._elevation_offers = elevation_offer.Offers()
+        self.input_service.elevated_games_changed.connect(self._on_elevated_games)
         self.click_sync_service = None
         self._click_sync_backend = None
         self._build_click_sync()
@@ -2265,44 +2267,41 @@ class MultitoonTab(QWidget):
     def _on_input_log(self, msg):
         self.log(msg)
 
-    def _on_uipi_blocked(self, details: dict) -> None:
-        """Show the elevation modal (once per session unless dismissed) and, on
-        the user's request, relaunch elevated. Triggered when background-toon
-        input is provably being dropped by Windows UIPI."""
-        from utils.settings_keys import UIPI_ELEVATION_PROMPT_DISMISSED
+    def _on_elevated_games(self, games) -> None:
+        """The games that run above us changed: the popup for each one not
+        offered yet (utils/elevation_offer.py). This tab connects before its
+        service starts, so nothing is said before it listens."""
+        for game in self._elevation_offers.new(games):
+            self._on_elevated_game(game)
+
+    def _on_elevated_game(self, details: dict) -> None:
+        """A listed game runs as administrator (once per game window): the
+        popup (utils/elevation_offer.py), and on the player's word the
+        restart as administrator."""
+        from utils import elevation_offer
         sm = self.input_service.settings_manager
-        if sm is not None and sm.get(UIPI_ELEVATION_PROMPT_DISMISSED, False):
+        if sm is not None and not elevation_offer.popup_wanted(sm):
             return
         from utils.widgets.uipi_elevation_dialog import UipiElevationDialog
-        targets = details.get("targets") or [details]
-        toons = [f"Toon {t.get('toon_index', -1) + 1}"
-                 for t in targets if t.get("toon_index", -1) >= 0]
-        dlg = UipiElevationDialog(affected_toons=toons, parent=self.window())
+        dlg = UipiElevationDialog(can_restart=elevation_offer.can_restart(),
+                                  parent=self.window())
         self._uipi_dialog = dlg
         dlg.restart_as_admin.connect(self._do_elevated_restart)
-        if sm is not None:
-            dlg.dont_ask_again.connect(
-                lambda: sm.set(UIPI_ELEVATION_PROMPT_DISMISSED, True))
         dlg.exec()
 
     def _do_elevated_restart(self) -> None:
-        """Relaunch TTMT elevated. On UAC cancel (relaunch returns False) keep the
-        app running and re-arm the prompt so the user can try again."""
+        """Relaunch TTMT elevated. On UAC cancel (relaunch returns False) the
+        app keeps running; the banner's restart key stays for a later try."""
         from utils import win32_elevation
         sm = self.input_service.settings_manager
         # Flush settings to disk before spawning the elevated child. SettingsManager
         # persists via save(); set() already saves synchronously, so this is belt
         # and suspenders against any buffered state.
         flush = getattr(sm, "save", None) if sm is not None else None
-        ok = win32_elevation.relaunch_elevated(
+        win32_elevation.relaunch_elevated(
             flush_settings=flush,
             on_success_shutdown=self._shutdown_for_relaunch,
         )
-        if not ok:
-            try:
-                self.input_service.reset_uipi_latch()
-            except Exception:
-                pass
 
     def _shutdown_for_relaunch(self) -> None:
         try:

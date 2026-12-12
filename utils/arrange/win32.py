@@ -387,8 +387,12 @@ class Win32Api:
 # ── the backend ─────────────────────────────────────────────────────────────
 
 def _default_capability(hwnd) -> str:
+    """"blocked" (its process runs above ours), "ok", or "unknown"."""
     from utils.win32_integrity import Capability, window_capability
-    return "blocked" if window_capability(int(hwnd)) is Capability.BLOCKED_UIPI else "ok"
+    cap = window_capability(int(hwnd))
+    if cap is Capability.BLOCKED_UIPI:
+        return "blocked"
+    return "unknown" if cap is Capability.UNKNOWN else "ok"
 
 
 class _Move:
@@ -426,6 +430,7 @@ class Win32Backend:
         self._start = start
         self._labels: dict = {}
         self._errors: dict = {}
+        self._blocked_last: dict = {}
         self._moves: dict = {}
         self._lock = threading.Lock()
         self._closed = False
@@ -447,6 +452,7 @@ class Win32Backend:
         with self._lock:
             self._moves.pop(str(wid), None)
             self._errors.pop(str(wid), None)
+        self._blocked_last.pop(str(wid), None)
 
     def placed(self, wid) -> Optional[bool]:
         """Whether the window's last move returned: True, False (the call
@@ -528,7 +534,19 @@ class Win32Backend:
             full = is_fullscreen(self._api.style(hwnd), self._api.window_rect(hwnd),
                                  self._api.monitor_of(hwnd))
         return WindowState(fullscreen=full, maximized=self._api.is_zoomed(hwnd),
-                           hidden=iconic)
+                           hidden=iconic, blocked=self._blocked(wid, hwnd))
+
+    def _blocked(self, wid, hwnd) -> bool:
+        """Its process runs above ours. A read that cannot be made keeps the
+        last answer, so one failed read neither takes a window out nor puts
+        it back."""
+        try:
+            cap = self._capability(hwnd)
+        except Exception:
+            cap = "unknown"
+        if cap != "unknown":
+            self._blocked_last[str(wid)] = cap == "blocked"
+        return self._blocked_last.get(str(wid), False)
 
     def pointer_down(self) -> bool:
         # GetAsyncKeyState reads the PHYSICAL buttons; with the buttons

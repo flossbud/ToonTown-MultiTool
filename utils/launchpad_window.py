@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 import utils.ttr_api as ttr_api
 from services.toon_session import ToonSession
 from services.window_manager import WindowManager
-from utils import app_style, perf_trace
+from utils import app_style, elevation_offer, perf_trace
 from utils.build_flavor import app_name, window_title
 from utils.game_registry import GameRegistry
 from utils.keymap_manager import KeymapManager
@@ -315,7 +315,11 @@ class LaunchpadWindow(QMainWindow):
         self._build_lifecycle_and_tray()
 
         self.log(f"[Debug] {app_name()} launched.")
-        self._maybe_show_admin_notice()
+        # The session started the input service before this window connected
+        # to it: read the games above us once now, so one already listed is
+        # offered like one that comes later (utils/elevation_offer.py).
+        self._elevation_ready = True
+        self._on_elevated_games(self.session.input_service.elevated_game_details())
 
     # ── What main.py asks of a main window ─────────────────────────────────
 
@@ -365,7 +369,9 @@ class LaunchpadWindow(QMainWindow):
         ttr_api.set_log_callback(self._api_log.emit)
 
         input_service.chat_state_changed.connect(self._on_chat_state_changed)
-        input_service.uipi_blocked_movement_detected.connect(self._on_uipi_blocked)
+        self._elevation_offers = elevation_offer.Offers()
+        self._elevation_ready = False          # the strip and the cards exist
+        input_service.elevated_games_changed.connect(self._on_elevated_games)
 
     @Slot(bool)
     def _on_chat_state_changed(self, active: bool) -> None:
@@ -377,43 +383,46 @@ class LaunchpadWindow(QMainWindow):
     def chat_active(self) -> bool:
         return self._chat_active
 
-    def _on_uipi_blocked(self, details: dict) -> None:
-        """Windows: input to a background toon is provably being dropped
-        because the game runs elevated and this app does not. Offer to
-        restart elevated, once per session unless dismissed for good."""
-        from utils.settings_keys import UIPI_ELEVATION_PROMPT_DISMISSED
-        settings = self.settings_manager
-        if settings.get(UIPI_ELEVATION_PROMPT_DISMISSED, False):
+    def _on_elevated_game(self, details: dict) -> None:
+        """Windows: a listed game runs as administrator and this app does
+        not (once per game window; utils/elevation_offer.py). The popup,
+        unless the player said "don't ask again" in an earlier version."""
+        if not elevation_offer.popup_wanted(self.settings_manager):
             return
         from utils.widgets.launchpad import popups
-        targets = details.get("targets") or [details]
-        toons = [f"Toon {t.get('toon_index', -1) + 1}"
-                 for t in targets if t.get("toon_index", -1) >= 0]
 
         def ask() -> None:
             # The card is inside this window: it has to be in front first.
             self.show_for(lifecycle.CURRENT)
-            answer = popups.uipi_elevation(self, toons)
-            if answer == "never":
-                settings.set(UIPI_ELEVATION_PROMPT_DISMISSED, True)
-            elif answer == "restart":
+            answer = popups.uipi_elevation(self, elevation_offer.can_restart())
+            if answer == "restart":
                 self._restart_elevated_from_prompt()
 
         popups.when_free(self, ask)
 
+    def _on_elevated_games(self, games) -> None:
+        """The games that run above us ([{"window_id", "pid"}]) changed, or
+        were read once at the end of the build: the strip, the line on those
+        toons' cards, and the popup for each one not offered yet."""
+        if not self._elevation_ready:
+            return                     # read again at the end of the build
+        ids = elevation_offer.window_ids(games)
+        self._maybe_show_admin_notice(ids)
+        try:
+            self.launch_tab.set_elevated_windows(ids)
+        except Exception as e:  # noqa: BLE001
+            print(f"[Elevation] card line failed: {e}")
+        for game in self._elevation_offers.new(games):
+            self._on_elevated_game(game)
+
     def _restart_elevated_from_prompt(self) -> None:
         """Relaunch elevated. If the prompt is cancelled the app keeps
-        running and the detection is re-armed so the user can try again."""
+        running; the strip's restart key stays for a later try."""
         from utils import win32_elevation
-        ok = win32_elevation.relaunch_elevated(
+        win32_elevation.relaunch_elevated(
             flush_settings=getattr(self.settings_manager, "save", None),
             on_success_shutdown=self._shutdown_and_quit,
         )
-        if not ok:
-            try:
-                self.session.input_service.reset_uipi_latch()
-            except Exception:  # noqa: BLE001
-                pass
 
     # ── Hotkeys ────────────────────────────────────────────────────────────
 
@@ -1340,16 +1349,21 @@ class LaunchpadWindow(QMainWindow):
 
     # ── Administrator notice (Windows) ─────────────────────────────────────
 
-    def _maybe_show_admin_notice(self) -> None:
+    def _maybe_show_admin_notice(self, games_above=None) -> None:
+        """Windows: the strip shows while a listed game runs as administrator
+        and this app does not (utils/elevation_offer.py); never on a plain
+        start."""
         from utils.settings_keys import WINDOWS_ADMIN_NOTICE_DISMISSED
-        from utils.win32_elevation import startup_prompt_declined
-        from utils.win32_integrity import is_running_elevated, should_show_admin_notice
+        from utils.win32_integrity import is_running_elevated
+        if games_above is None:
+            service = getattr(getattr(self, "session", None), "input_service", None)
+            games_above = service.elevated_games() if service is not None else []
         dismissed = bool(self.settings_manager.get(WINDOWS_ADMIN_NOTICE_DISMISSED, False))
-        # A launch that just declined the administrator prompt always gets
-        # the warning, even if the banner was dismissed on an earlier launch.
-        dismissed = dismissed and not startup_prompt_declined()
-        if should_show_admin_notice(sys.platform == "win32", is_running_elevated(), dismissed):
-            self.admin_notice_banner.show()
+        show = elevation_offer.banner_shows(sys.platform == "win32", is_running_elevated(),
+                                            dismissed, games_above)
+        if show:
+            self.admin_notice_banner.set_restart_shown(elevation_offer.can_restart())
+        self.admin_notice_banner.setVisible(show)
 
     def _on_admin_notice_restart(self) -> None:
         from utils import win32_elevation

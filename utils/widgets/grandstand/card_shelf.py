@@ -416,6 +416,11 @@ class CardShelf(QWidget):
         if card is not None:
             card.set_state(state, message, raw)
 
+    def set_notice(self, account_id: str, text: str) -> None:
+        card = self._cards.get(account_id)
+        if card is not None:
+            card.set_notice(text)
+
     def set_selection(self, selected_ids: list, star_id: Optional[str]) -> None:
         """Paint membership and stage position. Position is 1-based and follows
         `selected_ids` as given — the caller passes the stage order (the

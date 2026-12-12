@@ -111,27 +111,31 @@ def _relaunch_params(user_argv, environ) -> list:
     return params
 
 
-# ── Elevation at startup ───────────────────────────────────────────────────
+# ── The level at startup ───────────────────────────────────────────────────
 #
-# Windows drops synthetic input sent to a window of higher integrity, so an
-# unelevated MultiTool cannot move a game that is running as administrator.
-# Rather than discover that mid-play, ask for administrator access on every
-# launch. A manifest that demands it would refuse to start when the prompt is
-# declined; asking at runtime lets a declined launch carry on (with the
-# warning banner). With consent prompts switched off Windows elevates
-# silently, and with UAC off altogether an administrator is already elevated.
+# MultiTool starts at the level it was started at: nothing asks for
+# administrator access at start. A game started the normal way runs at the
+# same level as an unelevated MultiTool, so nothing is blocked. Only a game the
+# player runs as administrator themselves is above it; MultiTool offers the
+# restart then, for that game (utils/elevation_offer.py).
 
-NO_ELEVATE_ENV = "TTMT_NO_ELEVATE"
-# Helper and one-shot modes: never the interactive app, never prompt.
-_NO_PROMPT_FLAGS = _ONE_SHOT_FLAGS | {"--ghost-renderer"}
+# Helper and one-shot modes: never the interactive app.
+_HELPER_FLAGS = _ONE_SHOT_FLAGS | {"--ghost-renderer"}
 # The same modes never open a window (the single-copy guard skips them too).
-NO_WINDOW_FLAGS = frozenset(_NO_PROMPT_FLAGS)
+NO_WINDOW_FLAGS = frozenset(_HELPER_FLAGS)
 
-ELEVATED = "elevated"        # already running as administrator
-PROMPT = "prompt"            # decision only: go and ask
-RELAUNCHED = "relaunched"    # the elevated copy is starting; this one must exit
-DECLINED = "declined"        # asked, and the answer was no (or it failed)
-SKIPPED = "skipped"          # did not ask
+ELEVATED = "elevated"          # running as administrator
+NOT_ELEVATED = "not elevated"
+SKIPPED = "skipped"            # not read (not Windows, a helper mode)
+UNKNOWN = "unknown"            # could not be read
+
+# The reasons the stamp gives.
+STARTED_ELEVATED = "started as administrator"
+RESTARTED_FOR_A_GAME = "restarted as administrator for a game"
+ASKS_WHEN_NEEDED = "asks when a game runs as administrator"
+NOT_AN_ADMINISTRATOR = "this Windows account is not an administrator"
+SANDBOXED = "sandboxed process"
+UNREADABLE = "could not read this process's integrity level"
 
 
 class StartupElevation(NamedTuple):
@@ -145,11 +149,11 @@ class StartupElevation(NamedTuple):
 _startup_result: StartupElevation | None = None
 
 
-def decide_startup_elevation(platform, argv, environ,
-                             read_integrity, read_elevation_type) -> StartupElevation:
-    """Pure decision: should this launch ask for administrator access?
-    `argv` is the user argv (sys.argv[1:]). The two readers are only called
-    when the answer depends on them."""
+def decide_startup_elevation(platform, argv, read_integrity,
+                             read_elevation_type) -> StartupElevation:
+    """Pure: this process's level and why. ``argv`` is the user argv
+    (sys.argv[1:]). The readers are only called when the answer depends on
+    them. Nothing here asks for anything."""
     from utils.win32_integrity import (
         SECURITY_MANDATORY_HIGH_RID, SECURITY_MANDATORY_MEDIUM_RID,
         TOKEN_ELEVATION_TYPE_LIMITED,
@@ -157,59 +161,56 @@ def decide_startup_elevation(platform, argv, environ,
     if platform != "win32":
         return StartupElevation(SKIPPED, "not Windows")
     for tok in argv:
-        if tok.split("=", 1)[0] in _NO_PROMPT_FLAGS:
+        if tok.split("=", 1)[0] in _HELPER_FLAGS:
             return StartupElevation(SKIPPED, f"{tok.split('=', 1)[0]} mode")
     integrity = read_integrity()
     if integrity is None:
-        return StartupElevation(SKIPPED, "could not read this process's integrity level")
+        return StartupElevation(UNKNOWN, UNREADABLE)
     if integrity >= SECURITY_MANDATORY_HIGH_RID:
-        return StartupElevation(ELEVATED, "running as administrator")
+        why = RESTARTED_FOR_A_GAME if ELEVATION_RESTART_FLAG in argv else STARTED_ELEVATED
+        return StartupElevation(ELEVATED, why)
     if integrity < SECURITY_MANDATORY_MEDIUM_RID:
-        return StartupElevation(SKIPPED, "sandboxed process cannot elevate")
-    if ELEVATION_RESTART_FLAG in argv:
-        # We are the relaunched copy and still not elevated. Asking again
-        # would loop.
-        return StartupElevation(SKIPPED, "already relaunched once and still not administrator")
-    if str(environ.get(NO_ELEVATE_ENV, "")).strip().lower() in ("1", "true", "yes", "on"):
-        return StartupElevation(SKIPPED, f"{NO_ELEVATE_ENV} is set")
+        return StartupElevation(NOT_ELEVATED, SANDBOXED)
     if read_elevation_type() != TOKEN_ELEVATION_TYPE_LIMITED:
         # A standard account can only elevate with ANOTHER account's password,
         # and the app would then run as that other user, without this user's
-        # accounts, keysets and saved logins. Do not push anyone into that.
-        return StartupElevation(SKIPPED, "this Windows account is not an administrator")
-    return StartupElevation(PROMPT, "not running as administrator")
+        # accounts, keysets and saved logins: it is never offered.
+        return StartupElevation(NOT_ELEVATED, NOT_AN_ADMINISTRATOR)
+    return StartupElevation(NOT_ELEVATED, ASKS_WHEN_NEEDED)
 
 
-def elevate_at_startup(argv=None, environ=None, platform=None) -> StartupElevation:
-    """Ask for administrator access before anything else starts. Returns a
-    RELAUNCHED result when the elevated copy was started (the caller must exit
-    at once), otherwise the reason this process carries on as it is. Never
-    raises: any failure means "carry on unelevated"."""
+def startup_elevation(argv=None, platform=None) -> StartupElevation:
+    """Read and remember this process's level at start. Never raises and
+    never asks."""
     global _startup_result
     from utils import win32_integrity
     platform = sys.platform if platform is None else platform
-    environ = os.environ if environ is None else environ
     user_argv = list(sys.argv[1:]) if argv is None else list(argv)
     try:
         result = decide_startup_elevation(
-            platform, user_argv, environ,
+            platform, user_argv,
             win32_integrity.own_integrity_level, win32_integrity.own_elevation_type)
-        if result.state == PROMPT:
-            file, _prefix = _executable_and_prefix()
-            params = _relaunch_params(user_argv, environ)
-            if _shell_execute_runas(file, params, os.getcwd()):
-                result = StartupElevation(RELAUNCHED, "administrator access granted")
-            else:
-                result = StartupElevation(DECLINED, "administrator prompt was declined")
     except Exception as e:  # noqa: BLE001
-        result = StartupElevation(SKIPPED, f"elevation check failed: {e}")
+        result = StartupElevation(UNKNOWN, f"{UNREADABLE}: {e}")
     _startup_result = result
     return result
 
 
-def startup_prompt_declined() -> bool:
-    """True when this launch asked for administrator access and was refused."""
-    return _startup_result is not None and _startup_result.state == DECLINED
+def can_restart_elevated() -> bool:
+    """True when "Restart MultiTool as administrator" can work for this same
+    user: Windows, not elevated, and an administrator's split token (the
+    consent prompt elevates the same account). False for a standard account,
+    a sandboxed process, or when the level cannot be read."""
+    if sys.platform != "win32":
+        return False
+    from utils import win32_integrity
+    try:
+        result = decide_startup_elevation(
+            "win32", [], win32_integrity.own_integrity_level,
+            win32_integrity.own_elevation_type)
+    except Exception:  # noqa: BLE001
+        return False
+    return result.state == NOT_ELEVATED and result.reason == ASKS_WHEN_NEEDED
 
 
 def _on_success_shutdown():

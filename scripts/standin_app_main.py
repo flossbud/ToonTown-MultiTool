@@ -17,7 +17,8 @@ Before main.py runs:
   - create_arranger is wrapped so the arranger's place() calls are recorded.
 
 Commands, one per line on stdin; answers on stdout:
-  STATUS                 STATUS {json}
+  STATUS                 STATUS {json} (with the toon popup up, if any, and
+                         whether the administrator strip shows)
   MOVES <since>          MOVES [[t, window, rect, ok], ...]
   QUIT tray              the tray menu's "Quit MultiTool" action is triggered
   QUIT strip <window>    the strip home menu's "Quit MultiTool" row, on that
@@ -126,6 +127,15 @@ def status(w) -> dict:
         st["cards"] = json.loads(json.dumps(w.launch_tab.launch_overview(), default=str))
     except Exception as e:  # noqa: BLE001
         st["cards"] = repr(e)
+    try:
+        host = getattr(w, "toon_popup_host", None)
+        card = host.current() if host is not None else None
+        st["popup"] = ({"title": card.title(), "keys": [k.text() for k in card.keys()]}
+                       if card is not None else None)
+    except Exception as e:  # noqa: BLE001
+        st["popup"] = repr(e)
+    strip = getattr(w, "admin_notice_banner", None)
+    st["admin_strip"] = bool(strip is not None and strip.isVisible())
     return st
 
 
@@ -381,7 +391,6 @@ def main() -> int:
         return 2
     os.environ["TTMT_WEB_PANELS"] = "0"
     os.environ["TTMT_NO_VENV_REEXEC"] = "1"
-    os.environ["TTMT_NO_ELEVATE"] = "1"
     wrap_qapplication()
     wrap_arranger()
     wrap_name_trace()

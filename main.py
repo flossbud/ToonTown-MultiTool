@@ -740,6 +740,13 @@ class MultiToonTool(QMainWindow):
         self.log(f"[Debug] {app_name()} launched.")
         # The Multitoon tab uses a single fluid pinwheel layout now; there is
         # no separate full layout to warm.
+        # Connect, then read: the banner follows the games above us
+        # (utils/elevation_offer.py) and misses no change in between.
+        try:
+            self.multitoon_tab.input_service.elevated_games_changed.connect(
+                self._maybe_show_admin_notice)
+        except Exception as e:  # noqa: BLE001
+            print(f"[Elevation] banner wiring failed: {e}")
         self._maybe_show_admin_notice()
 
     def _maybe_enter_float_mode_at_startup(self) -> bool:
@@ -915,21 +922,24 @@ class MultiToonTool(QMainWindow):
         # Session-only dismiss; nothing to persist.
         pass
 
-    def _maybe_show_admin_notice(self) -> None:
-        """Show the Windows 'run as administrator' banner when not running
-        elevated: always after a declined administrator prompt, otherwise until
-        dismissed. No-op off Windows."""
+    def _maybe_show_admin_notice(self, games_above=None) -> None:
+        """Windows: the banner shows while a listed game runs as administrator
+        and this app does not (utils/elevation_offer.py); never on a plain
+        start. ``games_above``: the window ids from the input service."""
         import sys
-        from utils.win32_integrity import is_running_elevated, should_show_admin_notice
+        from utils import elevation_offer
+        from utils.win32_integrity import is_running_elevated
         from utils.settings_keys import WINDOWS_ADMIN_NOTICE_DISMISSED
-        from utils.win32_elevation import startup_prompt_declined
+        if games_above is None:
+            service = getattr(getattr(self, "multitoon_tab", None), "input_service", None)
+            games_above = service.elevated_games() if service is not None else []
         sm = self.settings_manager
         dismissed = bool(sm.get(WINDOWS_ADMIN_NOTICE_DISMISSED, False)) if sm is not None else False
-        # A launch that just declined the administrator prompt always gets the
-        # warning, even if the banner was dismissed on some earlier launch.
-        dismissed = dismissed and not startup_prompt_declined()
-        if should_show_admin_notice(sys.platform == "win32", is_running_elevated(), dismissed):
-            self.admin_notice_banner.show()
+        show = elevation_offer.banner_shows(sys.platform == "win32", is_running_elevated(),
+                                            dismissed, games_above)
+        if show:
+            self.admin_notice_banner.set_restart_shown(elevation_offer.can_restart())
+        self.admin_notice_banner.setVisible(show)
 
     def _on_admin_notice_restart(self) -> None:
         """Relaunch MultiTool elevated. On UAC cancel (relaunch returns False),
@@ -2592,15 +2602,15 @@ def _install_pending_update() -> bool:
 if __name__ == "__main__":
     # One copy per user and config directory: a start that finds one running
     # asks it to show its window and exits (utils/instance_guard.py). Then,
-    # on Windows, ask for administrator access before anything else starts.
-    # If it is granted the elevated copy takes over (and the lock) and this
-    # process is done; if it is declined we carry on, holding the lock, and
-    # show the warning banner. Helper and one-shot modes skip both.
+    # on Windows, this process's level is read for the stamp; nothing asks
+    # for administrator access at start (a game that runs as administrator
+    # gets the offer: utils/elevation_offer.py). Helper and one-shot modes
+    # skip the lock.
     _leave_install_folder()
     from utils import instance_guard as _instance_guard
     from utils import win32_elevation as _win32_elevation
     _startup = _instance_guard.run_startup(
-        sys.argv[1:], _win32_elevation.elevate_at_startup)
+        sys.argv[1:], _win32_elevation.startup_elevation)
     if _startup.exit_code is not None:
         sys.exit(_startup.exit_code)
     _elevation, _guard = _startup.elevation, _startup.guard

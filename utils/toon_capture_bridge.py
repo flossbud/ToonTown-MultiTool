@@ -15,6 +15,10 @@ class ToonCaptureBridge:
     def record_launch(self, pid: int, game: str, account_id: str) -> None:
         self._pid_to_account[pid] = (game, account_id)
 
+    def account_for_pid(self, pid):
+        """(game, account_id) launched as process ``pid``, or None."""
+        return self._pid_to_account.get(pid)
+
     def clear_account(self, game: str, account_id: str) -> None:
         """Drop every pid mapped to (game, account_id). The game_exited signal
         carries no pid, so we clear by value; this also self-heals a leaked stale
