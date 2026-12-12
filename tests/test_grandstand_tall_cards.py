@@ -39,7 +39,7 @@ def _entry(aid="a", *, toon="Flossbud", species="dog", game="ttr",
            played="", toon_count=0, footer="Primary", login_failed=False,
            message=""):
     return RosterEntry(
-        account_id=aid, game=game, label="Gag alt", username="flossbud",
+        account_id=aid, game=game, label="Gag alt", username="demouser",
         toon_name=toon, species=species, dna="7400" if toon else "",
         accent="#4a8fe7", footer=footer, portrait_mode=mode, state=state,
         message=message, raw_error="", pose=pose, login_failed=login_failed,

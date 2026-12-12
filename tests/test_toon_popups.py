@@ -158,10 +158,10 @@ def test_clear_credentials_says_what_clearing_does_here(qapp, win):
 
 
 def test_login_failed_names_the_game_the_account_and_the_reason(qapp):
-    card = popups.login_failed_card("ttr", 1, "No password is saved for flossbud27.")
+    card = popups.login_failed_card("ttr", 1, "No password is saved for demouser27.")
     assert card.title() == "Toontown Rewritten login failed"
     assert card.blocks() == [("text", "Account 1 couldn’t sign in."),
-                             ("message", "No password is saved for flossbud27.")]
+                             ("message", "No password is saved for demouser27.")]
     assert _keys(card) == [("Edit sign-in", "plain"), ("OK", "primary")]
     assert card.default_key().text() == "OK"
     card = popups.login_failed_card("cc", 3, "x", more=2)

@@ -55,7 +55,7 @@ def test_the_three_sites_in_strip_order():
 
 # ── the button state ───────────────────────────────────────────────────────
 
-ON = S.SiteState(connected=True, account="flossbud", load=S.READY)
+ON = S.SiteState(connected=True, account="demouser", load=S.READY)
 
 
 @pytest.mark.parametrize("state, expected", [
@@ -157,10 +157,10 @@ def test_bad_values_fall_back_one_by_one():
 
 
 def test_round_trip_and_an_account_only_while_connected():
-    st = S.SiteState(show_on_strips=False, connected=True, account=" flossbud ",
+    st = S.SiteState(show_on_strips=False, connected=True, account=" demouser ",
                      panel_size=(1000, 100))
     back = S.from_saved(S.to_saved(st))
-    assert back == S.SiteState(show_on_strips=False, connected=True, account="flossbud",
+    assert back == S.SiteState(show_on_strips=False, connected=True, account="demouser",
                                panel_size=(720, 320))
     assert S.from_saved({"connected": False, "account": "x"}).account is None
 

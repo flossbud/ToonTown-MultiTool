@@ -12,8 +12,8 @@ side by side; ``--compare`` also writes them as one picture.
                                          [--compare] [--list]
 
 Seed (docs/design/design_handoff_toon_redesign/reference/demo-launcher.js):
-four TTR accounts - Hector Pepperoni / flossbud27, Flossbud / flossbud (the
-main toon), Hiro / hirofloss, Chinese Buffet / crimsondeku with two toons -
+four TTR accounts - Hector Pepperoni / demouser27, Flossbud / demouser (the
+main toon), Hiro / samplealt, Chinese Buffet / examplename with two toons -
 their saved looks (CUSTOM in the demo) and their Rendition renders from
 reference/assets/rendition/, put where ToonRenderStore reads them; nothing
 is fetched. Corporate Clash is empty, or holds two accounts with --cc two.
@@ -54,24 +54,24 @@ RENDITION = os.path.join(HANDOFF, "reference", "assets", "rendition")
 
 TTR_ACCOUNTS = (
     # id, username, toons [(name, dna, species)], look
-    ("29c699ad", "flossbud27", [
+    ("29c699ad", "demouser27", [
         ("Hector Pepperoni",
          "74130101016c1b5f1b5110250025250104002959000a0500000000202c00012b00", "duck")],
      {"accent": "#d9a04e", "pose": "portrait-surprise",
       "portrait": {"gradient": {"start": "#56c856", "end": "#e6d35a"},
                    "pattern": {"name": "chevrons", "color": "#ffffff"}}}),
-    ("b724ab77", "flossbud", [
+    ("b724ab77", "demouser", [
         ("Flossbud",
          "7401020101030003009d1b2500252501040007000000000005c100120000000000", "dog")],
      {"portrait": {"gradient": {"start": "#82a4ff", "end": "#002a97"},
                    "pattern": {"name": "stars", "color": "#ffffff"}}}),
-    ("ad6c821b", "hirofloss", [
+    ("ad6c821b", "samplealt", [
         ("Hiro",
          "740001010108200820090214000808010400202b00000000000000202c00011200", "dog")],
      {"accent": "#854ae7",
       "portrait": {"gradient": {"start": "#b1c7ff", "end": "#ff7b7b"},
                    "pattern": {"name": "dots", "color": "#000000"}}}),
-    ("69430c06", "crimsondeku", [
+    ("69430c06", "examplename", [
         # The demo says two toons and names one. The second has no render:
         # it shows the app's "no picture yet" look wherever it appears.
         ("Chinese Buffet",
@@ -83,7 +83,7 @@ TTR_ACCOUNTS = (
 )
 MAIN_TTR = "b724ab77"           # Flossbud: the demo's GAMES.ttr.main
 CC_ACCOUNTS = (                 # --cc two: Clash has no art, stock heads
-    ("c1a55001", "flossclash", [("Professor Pickles", "", "bear")],
+    ("c1a55001", "clashdemo2", [("Professor Pickles", "", "bear")],
      {"accent": "#ff8f4d"}),
     ("c1a55002", "deku_clash", [("Captain Crumbs", "", "rabbit")], {}),
 )
@@ -1103,7 +1103,7 @@ class Stage:
         from services.ttr_login_service import LoginState
         self.set_state(self.HECTOR, LoginState.RUNNING, "Game running", running=True)
         self.set_state(self.FLOSSBUD, LoginState.RUNNING, "Game running", running=True)
-        self.set_state(self.HIRO, LoginState.FAILED, "No password is saved for hirofloss.")
+        self.set_state(self.HIRO, LoginState.FAILED, "No password is saved for samplealt.")
         return self.grab()
 
     def state_04c(self):
@@ -1117,7 +1117,7 @@ class Stage:
         creds = self.tab.cred_manager
         creds.set_login_failed(self.HIRO, True, "Incorrect username or password.")
         before = {a.id for a in creds.get_accounts_metadata("ttr")}
-        creds.add_account(label="", username="newfloss", password=PASSWORD, game="ttr")
+        creds.add_account(label="", username="newdemo1", password=PASSWORD, game="ttr")
         new = next(a.id for a in creds.get_accounts_metadata("ttr") if a.id not in before)
         self._added = self._added + [new]
         self.tab._reconcile_slots()
@@ -1364,9 +1364,9 @@ class Stage:
                     os.environ[k] = v
 
     def state_22(self):
-        # The handoff's popup is account 1's: flossbud27 (Hector).
+        # The handoff's popup is account 1's: demouser27 (Hector).
         from services.ttr_login_service import LoginState
-        msg = "No password is saved for flossbud27."
+        msg = "No password is saved for demouser27."
         self.set_state(self.HECTOR, LoginState.FAILED, msg)
         return self.capture_popup(
             lambda: self.tab._show_failure_dialog("ttr", self.HECTOR, msg))

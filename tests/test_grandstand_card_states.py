@@ -18,7 +18,7 @@ ALL_STATES = ["idle", "logging_in", "launching", "loading", "queued",
 
 def _entry(aid="a", state="idle"):
     return RosterEntry(account_id=aid, game="ttr", label="Alt",
-                       username="flossbud", toon_name="Flossbud", species="cat",
+                       username="demouser", toon_name="Flossbud", species="cat",
                        dna="7400", accent="#4a8fe7", footer="Primary",
                        portrait_mode="render", state=state, message="",
                        raw_error="")

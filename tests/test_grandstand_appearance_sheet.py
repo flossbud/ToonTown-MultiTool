@@ -57,7 +57,7 @@ def _rec(name="Flossbud", dna=DNA, species="dog", game="ttr", laff=137):
     return ToonRecord(name, game, dna, laff, 137, species, None)
 
 
-def _draft(entry=None, rec=None, game="ttr", account_name="flossbud"):
+def _draft(entry=None, rec=None, game="ttr", account_name="demouser"):
     rec = _rec() if rec is None else rec
     return AppearanceDraft.for_record(
         account_id="a1", account_name=account_name, game=game,
@@ -66,7 +66,7 @@ def _draft(entry=None, rec=None, game="ttr", account_name="flossbud"):
 
 def _no_toon_draft(game="ttr"):
     return AppearanceDraft.for_record(
-        account_id="a4", account_name="crimsondeku", game=game, rec=None, entry={})
+        account_id="a4", account_name="examplename", game=game, rec=None, entry={})
 
 
 @pytest.fixture
@@ -105,7 +105,7 @@ def test_header_and_footer_copy():
 
 def test_copy_for_an_account_with_no_toon_names_the_account():
     d = _no_toon_draft()
-    assert title_for(d) == "Appearance · crimsondeku"
+    assert title_for(d) == "Appearance · examplename"
     assert subtitle_for(d) == "Toontown Rewritten · no toon discovered yet"
     assert note_for(d) == "Nothing to save until a toon is discovered"
 
@@ -646,7 +646,7 @@ def test_a_clash_icon_chosen_in_the_old_customizer_is_the_one_drawn(host):
 
 def test_an_account_with_no_toon_explains_and_edits_nothing(host):
     editor = _mount(host, _no_toon_draft(), [], None)
-    assert editor.pill.name_text() == "crimsondeku"
+    assert editor.pill.name_text() == "examplename"
     assert editor.pose_strip.isVisible() is False
     assert editor.standin.isVisible() is False
     assert editor.waiting.isVisible() is True
@@ -688,7 +688,7 @@ def test_the_pill_opens_the_switcher_listing_the_accounts_toons(host):
     QTest.mouseClick(editor.pill, Qt.LeftButton)
     assert switcher.isVisible() is True
     assert switcher.width() == SWITCHER_W == 300
-    assert switcher.heading_text() == "3 toons on flossbud"
+    assert switcher.heading_text() == "3 toons on demouser"
     assert [r.toon for r in switcher.rows()] == [
         "Flossbud", "Pepper Fizzlebounce", "Sir Wackyhopper"]
     assert [r.meta for r in switcher.rows()] == [
@@ -744,7 +744,7 @@ def test_rename_ghosts_collapse_in_the_switcher(host):
     editor = _mount(host, _draft(), toons, "Flossbud")
     QTest.mouseClick(editor.pill, Qt.LeftButton)
     assert [r.toon for r in editor.switcher.rows()] == ["Katsuro", "Flossbud"]
-    assert editor.switcher.heading_text() == "2 toons on flossbud"
+    assert editor.switcher.heading_text() == "2 toons on demouser"
 
 
 def test_the_switcher_explains_an_account_with_no_toons(host):
@@ -752,7 +752,7 @@ def test_the_switcher_explains_an_account_with_no_toons(host):
     QTest.mouseClick(editor.pill, Qt.LeftButton)
     assert editor.switcher.isVisible() is True
     assert editor.switcher.rows() == []
-    assert editor.switcher.heading_text() == "Toons on crimsondeku"
+    assert editor.switcher.heading_text() == "Toons on examplename"
     assert editor.switcher.note_text() == SWITCHER_EMPTY
     assert switcher_heading(1, "x") == "1 toon on x"
 

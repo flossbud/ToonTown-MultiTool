@@ -18,7 +18,7 @@ from utils.widgets.grandstand.draft import (
 
 def _draft(mode=MODE_EDIT, **kw):
     base = dict(id="a" if mode == MODE_EDIT else "", game="ttr", mode=mode,
-                label="Gag alt", username="flossbud", password="pw",
+                label="Gag alt", username="demouser", password="pw",
                 keyring_has_password=True, keyring_readable=True)
     base.update(kw)
     return AccountDraft(**base)
@@ -97,7 +97,7 @@ def test_a_password_with_edge_spaces_is_written_exactly_as_typed():
 
 def test_display_name_prefers_the_label():
     assert _draft().display_name == "Gag alt"
-    assert _draft(label="").display_name == "flossbud"
+    assert _draft(label="").display_name == "demouser"
     assert _draft(label="", username="").display_name == ""
 
 

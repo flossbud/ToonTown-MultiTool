@@ -423,7 +423,7 @@ def _child(out: str) -> int:
         other._hot = 2
         b.put("pointer on the 3rd", other)
         b.heading("rows: a site, an install folder, three keys under a title")
-        site = tk.Row("ToonHQ", "Connected as flossbud · toonhq.org", is_dark=is_dark)
+        site = tk.Row("ToonHQ", "Connected as demouser · toonhq.org", is_dark=is_dark)
         site.set_leading(tk.Emblem(QPixmap(asset_path("toonhq.png")), is_dark=is_dark))
         site.add_control(tk.SoftKey("Disconnect", display=True, is_dark=is_dark))
         site.add_control(tk.Switch(True, T.CATEGORY["sites"], is_dark=is_dark))
@@ -463,7 +463,7 @@ def _child(out: str) -> int:
         b.heading("editor field (38): empty, typed, refused, with an icon key")
         b.put("empty", tk.Field("Username", size="editor", is_dark=is_dark), width=200)
         typed = tk.Field("Username", size="editor", is_dark=is_dark)
-        typed.setText("flossbud27")
+        typed.setText("demouser27")
         b.put("typed", typed, width=200)
         bad = tk.Field("Toon name", size="editor", is_dark=is_dark)
         bad.setText("???")
@@ -480,7 +480,7 @@ def _child(out: str) -> int:
         one = tk.Field("Label", size="editor", parent=form, is_dark=is_dark)
         one.setText("Hector Pepperoni")
         two = tk.Field("Username", size="editor", parent=form, is_dark=is_dark)
-        two.setText("flossbud27")
+        two.setText("demouser27")
         one.setGeometry(0, 0, 210, 38)
         two.setGeometry(222, 0, 210, 38)
         form.setMinimumHeight(38)
@@ -506,7 +506,7 @@ def _child(out: str) -> int:
         fail = tk.PopupCard(
             "Toontown Rewritten login failed",
             [P.text("Account 1 couldn’t sign in."),
-             P.message("No password is saved for flossbud27."),
+             P.message("No password is saved for demouser27."),
              P.fine("2 more accounts failed the same way.")],
             [tk.PopupKey("Edit sign-in", "edit"),
              tk.PopupKey("OK", "ok", "primary", default=True)], is_dark=is_dark)

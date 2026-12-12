@@ -203,7 +203,7 @@ from utils.widgets.grandstand.toon import card as tc  # noqa: E402
 
 def _entry(aid="a", *, toon="Flossbud", state="idle", message="", login_failed=False):
     e = RosterEntry(
-        account_id=aid, game="ttr", label="Gag alt", username="flossbud",
+        account_id=aid, game="ttr", label="Gag alt", username="demouser",
         toon_name=toon, species="dog", dna="7400" if toon else "",
         accent="#4a8fe7", footer="Played today", portrait_mode="render",
         state=state, message=message, raw_error=message)
@@ -278,7 +278,7 @@ def test_running_shows_the_dot_and_a_red_stop_and_no_badge(hosted, qapp):
 
 
 def test_a_failed_sign_in_shows_the_reason_in_the_danger_text(hosted, qapp):
-    hosted.set_state("failed", "No password is saved for flossbud.")
+    hosted.set_state("failed", "No password is saved for demouser.")
     t = T.tokens(False)
     assert "No password" in hosted.footer.toolTip()
     assert T.css(t.danger_text) in hosted.footer.styleSheet()

@@ -31,7 +31,7 @@ DNA = "74050102013b1b301bb31b12001212010400113800020000016000000000020800"
 
 def _draft(entry=None, *, game="ttr", toon="Flossbud", species="dog", dna=DNA):
     return AppearanceDraft.from_entry(
-        account_id="a1", account_name="flossbud", game=game, toon_name=toon,
+        account_id="a1", account_name="demouser", game=game, toon_name=toon,
         species=species, dna=dna, accent_fallback="#4a8fe7", entry=entry or {})
 
 

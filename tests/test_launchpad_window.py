@@ -701,19 +701,19 @@ def test_the_port_lists_the_launchers_accounts_and_follows_them(window):
     assert port.accounts() == []
     seen = []
     port.changed.connect(lambda: seen.append(1))
-    ttr = _add_account(window, "ttr", "flossbud", label="Main")
-    cc = _add_account(window, "cc", "clashmain")
+    ttr = _add_account(window, "ttr", "demouser", label="Main")
+    cc = _add_account(window, "cc", "clashdemo")
     assert seen == [1, 1]
     assert port.accounts() == [
         PortAccount(ttr, "ttr", "Main", "idle", ""),
-        PortAccount(cc, "cc", "clashmain", "idle", ""),
+        PortAccount(cc, "cc", "clashdemo", "idle", ""),
     ]
 
 
 def test_the_port_reports_a_launch_in_progress(window):
     from services.ttr_login_service import LoginState
     port = window.launcher_port
-    account_id = _add_account(window, "ttr", "flossbud")
+    account_id = _add_account(window, "ttr", "demouser")
     seen = []
     port.changed.connect(lambda: seen.append(1))
     window.launch_tab._slots["ttr"][account_id].state = LoginState.LOGGING_IN
@@ -726,7 +726,7 @@ def test_the_port_launches_through_the_launcher(window, monkeypatch):
     launched = []
     monkeypatch.setattr(window.launch_tab, "_on_launch",
                         lambda game, account_id: launched.append((game, account_id)))
-    account_id = _add_account(window, "cc", "clashmain")
+    account_id = _add_account(window, "cc", "clashdemo")
     assert window.launcher_port.launch(account_id) is True
     assert launched == [("cc", account_id)]
     assert window.launcher_port.launch("nope") is False

@@ -709,8 +709,8 @@ def test_a_sites_status_words():
     from utils.webpanels.sites import site
     from utils.widgets.launchpad import integrations as sites_ui
     hq, tracker = site("toonhq"), site("ttrtracker")
-    on = S.SiteState(connected=True, account="flossbud")
-    assert sites_ui.status_text(hq, on) == "Connected as flossbud \u00b7 toonhq.org"
+    on = S.SiteState(connected=True, account="demouser")
+    assert sites_ui.status_text(hq, on) == "Connected as demouser \u00b7 toonhq.org"
     assert sites_ui.status_text(hq, on.with_(account=None)) == "Connected \u00b7 toonhq.org"
     assert sites_ui.status_text(hq, S.SiteState()) == "Not connected \u00b7 toonhq.org"
     assert sites_ui.status_text(tracker, S.SiteState()) == (

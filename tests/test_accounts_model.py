@@ -20,8 +20,8 @@ def toons(n, played=None):
 # ── AccountInfo ─────────────────────────────────────────────────────────────
 
 def test_title_prefers_the_label():
-    assert AccountInfo("a", "ttr", "flossbud").title == "flossbud"
-    assert AccountInfo("a", "ttr", "flossbud", label="Main").title == "Main"
+    assert AccountInfo("a", "ttr", "demouser").title == "demouser"
+    assert AccountInfo("a", "ttr", "demouser", label="Main").title == "Main"
 
 
 def test_primary_is_the_starred_toon_else_the_most_recent():
@@ -130,8 +130,8 @@ def test_toon_played_line():
 
 
 def test_confirm_copy_names_the_account():
-    account = AccountInfo("a", "ttr", "flossbud3", label="Alt")
-    assert m.forget_question(account) == "Forget the saved login for flossbud3?"
+    account = AccountInfo("a", "ttr", "demouser3", label="Alt")
+    assert m.forget_question(account) == "Forget the saved login for demouser3?"
     assert m.remove_question(account) == "Remove Alt from the launcher?"
 
 
@@ -148,8 +148,8 @@ def backend(qapp):
 def test_demo_matches_the_design_render(backend):
     ttr, cc = backend.accounts("ttr"), backend.accounts("cc")
     assert [a.username for a in ttr] == [
-        "flossbud", "flossbud27", "hirofloss", "crimsondeku", "flossbud3"]
-    assert [a.username for a in cc] == ["flossbud", "clashmain", "fizz@example"]
+        "demouser", "demouser27", "samplealt", "examplename", "demouser3"]
+    assert [a.username for a in cc] == ["demouser", "clashdemo", "fizz@example"]
     assert [m.status_text(a) for a in ttr][-1] == "Login failed"
     assert m.status_text(cc[1]) == "Running"
     assert m.account_sub(ttr[1]) == "Hector Pepperoni · 6 of 6 toons"
@@ -176,13 +176,13 @@ def test_add_account_stops_at_the_ceiling(backend):
 
 
 def test_save_login_clears_a_rejected_sign_in(backend):
-    assert backend.save_login("t5", "flossbud3", "better", True) is True
+    assert backend.save_login("t5", "demouser3", "better", True) is True
     account = backend.account("t5")
     assert (account.login, account.failed_reason) == (LOGIN_SAVED, None)
 
 
 def test_save_login_without_keeping_it_asks_at_launch(backend):
-    backend.save_login("t1", "flossbud", "pw", False)
+    backend.save_login("t1", "demouser", "pw", False)
     assert backend.account("t1").login == LOGIN_NONE
 
 
