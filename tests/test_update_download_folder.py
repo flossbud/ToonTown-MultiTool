@@ -6,6 +6,7 @@ after one "no update". Now nothing is listed, written or deleted there, one
 log line says so, and a download fails as "folder"."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import stat
@@ -95,11 +96,15 @@ def test_the_offer_reads_nothing_there_and_a_download_fails_as_folder(temp, qapp
 
 
 def test_a_waiting_update_is_not_run_from_a_linked_folder(temp):
+    """The linked folder holds the very file the release names (size and
+    SHA-256 right): before the fix it was run from there."""
     _link(temp)
     settings = Settings()
     settings.set(UPDATE_PENDING_INSTALL, json.dumps({"tag": "v0.8.0-alpha.2"}))
     release = _info()
-    release["assets"][0]["digest"] = "sha256:" + "ab" * 32
+    body = (temp.elsewhere / "Setup.exe").read_bytes()
+    release["assets"][0].update(name="Setup.exe", size=len(body),
+                                digest="sha256:" + hashlib.sha256(body).hexdigest())
     started = []
     assert update_flow.install_pending_at_startup(
         settings, local_tag="v0.8.0-alpha.1", fetch_release=lambda tag: release,
