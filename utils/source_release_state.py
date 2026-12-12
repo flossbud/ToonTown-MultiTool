@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+import sys
 import urllib.parse
 from enum import Enum, auto
 from pathlib import Path
@@ -46,6 +47,10 @@ class ReleaseState(Enum):
 
 
 def _default_runner(args, timeout: float = _GIT_TIMEOUT) -> Tuple[int, str]:
+    if sys.platform == "win32":
+        # "git" is a bare name Windows looks up in the working folder and
+        # PATH; not started there (the callers fall back to comparing versions).
+        return (-1, "")
     try:
         r = subprocess.run(
             ["git", *args],

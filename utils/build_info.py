@@ -5,6 +5,7 @@ paths cache the result process-wide so we don't shell out repeatedly.
 from __future__ import annotations
 
 import subprocess
+import sys
 from pathlib import Path
 from typing import Optional
 
@@ -33,6 +34,11 @@ def _load() -> dict:
     number = 0
     sha = "unknown"
     try:
+        if sys.platform == "win32":
+            # "git" is a bare name, which Windows looks up in the working
+            # folder and PATH, places a program without administrator rights
+            # can write to. A run from source on Windows shows "unknown".
+            raise FileNotFoundError("git is not started on Windows")
         r = subprocess.run(
             ["git", "rev-list", "--count", "HEAD"],
             capture_output=True, text=True, timeout=5, cwd=_REPO_ROOT,

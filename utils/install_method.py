@@ -37,6 +37,13 @@ def detect() -> InstallMethod:
 def _detect_uncached() -> InstallMethod:
     if sys.platform == "win32" and getattr(sys, "frozen", False):
         return InstallMethod.WINDOWS_INSTALLER
+    if not sys.platform.startswith("linux"):
+        # The rest are Linux packages. Their markers are environment
+        # variables and files any program can make elsewhere (C:\\etc\\
+        # arch-release), and a run from source on Windows would otherwise
+        # start "pacman" or "dpkg" by bare name, which Windows looks up in
+        # folders a program without administrator rights can write to.
+        return InstallMethod.SOURCE
 
     if os.environ.get("APPIMAGE"):
         return InstallMethod.APPIMAGE

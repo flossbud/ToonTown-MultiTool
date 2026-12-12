@@ -6,20 +6,43 @@ the sandbox. `flatpak-spawn --host CMD ARGS` proxies a command to the host
 session bus and runs it outside the sandbox.
 
 Outside Flatpak, the helpers fall through to the original argv unchanged.
+On Windows they refuse a program named without its full path
+(_refuse_bare_name_on_windows).
 """
 
 from __future__ import annotations
 
+import ntpath
 import os
 import shutil
 import subprocess
+import sys
 
 
 _FLATPAK_INFO = "/.flatpak-info"
 
 
 def in_flatpak() -> bool:
-    return os.path.exists(_FLATPAK_INFO)
+    """Inside a Flatpak sandbox. Flatpak is Linux only; elsewhere the
+    marker's path names a place any program may create (on Windows
+    C:\\.flatpak-info, a folder any user can make), and a True here would
+    send every host_* call through a "flatpak-spawn" looked up by name."""
+    return sys.platform.startswith("linux") and os.path.exists(_FLATPAK_INFO)
+
+
+def _refuse_bare_name_on_windows(argv) -> None:
+    """Windows looks a bare program name up in the app's folder, the working
+    folder and PATH, places a program without administrator rights can write
+    to: from an elevated MultiTool that program would run as administrator.
+    The bare names these helpers are given are Linux host tools; on Windows a
+    program must be named by its full path. FileNotFoundError, as for a tool
+    that is not installed."""
+    if sys.platform != "win32":
+        return
+    argv = list(argv)
+    prog = str(argv[0]) if argv else ""
+    if not ntpath.isabs(prog):
+        raise FileNotFoundError(f"not started on Windows: {prog!r} is not a full path")
 
 
 def host_argv(argv):
@@ -61,12 +84,14 @@ def _clean_host_env() -> dict:
 
 
 def host_run(argv, **kwargs):
+    _refuse_bare_name_on_windows(argv)
     if "env" not in kwargs:
         kwargs["env"] = _clean_host_env()
     return subprocess.run(host_argv(argv), **kwargs)
 
 
 def host_check_output(argv, **kwargs):
+    _refuse_bare_name_on_windows(argv)
     if "env" not in kwargs:
         kwargs["env"] = _clean_host_env()
     return subprocess.check_output(host_argv(argv), **kwargs)
@@ -206,6 +231,7 @@ def host_popen(argv, **kwargs):
     Strips env vars whose values are sandbox-internal so the host process
     inherits the correct host defaults from flatpak-portal.
     """
+    _refuse_bare_name_on_windows(argv)
     forward_xauthority = kwargs.pop("forward_xauthority", False)
     if not in_flatpak():
         return subprocess.Popen(argv, **kwargs)
