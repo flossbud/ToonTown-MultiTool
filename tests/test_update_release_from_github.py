@@ -21,6 +21,7 @@ from utils.settings_keys import UPDATE_LAST_CHECK_AT, UPDATE_LAST_CHECK_RESULT
 PREFIX = "https://github.com/flossbud/ToonTown-MultiTool/releases/download/"
 GOOD = PREFIX + "v2.4.0/ToonTownMultiTool-Setup-v2.4.0.exe"
 PLANTED = "http://127.0.0.1:8000/evil.exe"
+SHA = "sha256:" + "0" * 64
 
 
 class Store:
@@ -95,7 +96,7 @@ def test_a_planted_cache_is_replaced_by_the_real_release(packaged, monkeypatch):
     real = {"tag_name": "v2.4.0", "name": "v2.4.0", "body": "Real notes", "draft": False,
             "prerelease": False, "html_url": "https://github.com/r",
             "assets": [{"name": "ToonTownMultiTool-Setup-v2.4.0.exe",
-                        "browser_download_url": GOOD, "size": 10}]}
+                        "browser_download_url": GOOD, "size": 10, "digest": SHA}]}
     monkeypatch.setattr("requests.get", lambda *a, **k: Response([real]))
     result = update_checker._perform_check(store, manual=False)
     assert result["kind"] == "update"
@@ -114,11 +115,12 @@ def test_a_cached_no_update_still_needs_no_network(packaged, monkeypatch):
 def test_an_offered_release_keeps_only_this_project_s_files(packaged, monkeypatch):
     real = {"tag_name": "v2.4.0", "name": "v2.4.0", "body": "", "draft": False,
             "prerelease": False, "html_url": "https://github.com/r",
-            "assets": [{"name": "a.exe", "browser_download_url": GOOD, "size": 1},
-                       {"name": "b.exe", "browser_download_url": PLANTED, "size": 1},
+            "assets": [{"name": "a.exe", "browser_download_url": GOOD, "size": 1, "digest": SHA},
+                       {"name": "b.exe", "browser_download_url": PLANTED, "size": 1, "digest": SHA},
                        {"name": "c.exe", "browser_download_url":
-                        "https://github.com/someone/else/releases/download/v1/c.exe", "size": 1},
-                       {"name": "d.exe"}]}
+                        "https://github.com/someone/else/releases/download/v1/c.exe", "size": 1,
+                        "digest": SHA},
+                       {"name": "d.exe", "digest": SHA}]}
     monkeypatch.setattr("requests.get", lambda *a, **k: Response([real]))
     info = update_checker._perform_check(Store(), manual=True)["info"]
     assert [a["name"] for a in info["assets"]] == ["a.exe"]

@@ -1,5 +1,6 @@
 """The in-app update flow: chip, sheet views, actions, "Next launch",
 What's new, and the structured release notes behind them."""
+import hashlib
 import json
 import os
 
@@ -321,6 +322,7 @@ def test_a_build_downloaded_on_an_earlier_run_is_ready_at_once(qapp, downloads):
     info = _info()
     asset = info["assets"][0]
     asset["size"] = 10
+    asset["digest"] = "sha256:" + hashlib.sha256(b"0123456789").hexdigest()
     (downloads / asset["name"]).write_bytes(b"0123456789")
     flow = _flow(qapp, downloads)
     flow.on_update_available(info)
