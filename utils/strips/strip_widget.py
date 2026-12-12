@@ -28,10 +28,13 @@ MARGIN = 14.0
 
 # The blocks that dim with a disabled toon: their shadows weaken with them.
 _DIMMING = (L.PORTRAIT, L.NAME, L.KEEP_ALIVE, L.CLICK_SYNC, L.INSTANT_ACTION,
-            L.KEYSET, L.ADD)
+            L.CHAT, L.KEYSET, L.ADD)
 
 INSTANT_ACTION_TIP = ("Instant action: the Perform Action key is sent as a "
                       "quick tap, never held.")
+CHAT_ON_TIP = "Chat on"
+CHAT_OFF_TIP = "Chat off"
+CHAT_PASSTHRU_TIP = "Chat off (passthru)"
 
 # State changes cross-fade: fills and glows in 140 ms, the dim of a disabled
 # toon in 200 ms. Nothing moves, so there is nothing to animate when the
@@ -299,6 +302,7 @@ class StripWidget(QWidget):
         before = self._snapshot() if self._may_animate() else None
         self._model = model
         self._relayout()
+        self._describe()
         if before is not None and self._layout.blocks == old_layout.blocks:
             self._fade_from = before
             self._fade.stop()
@@ -307,6 +311,34 @@ class StripWidget(QWidget):
         else:
             self._end_fade()
         self._sync_spinner()
+
+    def _describe(self) -> None:
+        """The strip's accessible name and description: one painted widget,
+        so its tools' states are one string (no accessibility factory:
+        a Python one crashes once a web view takes the focus)."""
+        m = self._model
+
+        def state(on) -> str:
+            return "on" if on else "off"
+
+        parts = []
+        if m.keep_alive is not None:
+            parts.append(f"Keep-Alive {state(m.keep_alive)}")
+        if m.click_sync is not None:
+            parts.append("Click Sync not working" if m.click_sync_failed
+                         else f"Click Sync {state(m.click_sync_lit)}")
+        if m.instant_action is not None:
+            parts.append(f"Instant action {state(m.instant_action)}")
+        if m.chat is not None:
+            parts.append(CHAT_PASSTHRU_TIP if m.chat_disabled
+                         else f"Chat {state(m.chat)}")
+        parts.append("passthru" if m.passthru else f"keyset {m.lit_keyset}")
+        self.setAccessibleName(f"{m.name} strip")
+        self.setAccessibleDescription(", ".join(parts))
+
+    def _inert(self, block) -> bool:
+        """A block that shows but cannot be switched: chat on passthru."""
+        return block.kind == L.CHAT and self._model.chat_disabled
 
     def set_reduced_motion_fn(self, fn) -> None:
         """Replace the reduced-motion test (tests; a host with its own rule)."""
@@ -713,7 +745,7 @@ class StripWidget(QWidget):
                 pt.glow_home(p, b.rect, m.home_open)
             elif b.kind == L.SEPARATOR:
                 pt.glow_separator(p, b.rect)
-            elif b.kind in (L.KEEP_ALIVE, L.CLICK_SYNC, L.INSTANT_ACTION):
+            elif b.kind in (L.KEEP_ALIVE, L.CLICK_SYNC, L.INSTANT_ACTION, L.CHAT):
                 on = self._tool_on(b.kind)
                 pt.glow_tool(p, b.rect, pt.tool_colour(b.kind), on, tone)
             elif b.kind == L.KEYSET:
@@ -834,6 +866,14 @@ class StripWidget(QWidget):
             hover = self._hover == b.key
             if b.kind in (L.KEEP_ALIVE, L.INSTANT_ACTION):
                 pt.tool(p, self._nudged(b), b.kind, self._tool_on(b.kind), tone, hover)
+            elif b.kind == L.CHAT:
+                if m.chat_disabled:
+                    p.save()
+                    p.setOpacity(p.opacity() * tokens.FLAT_DIM_OPACITY)
+                    pt.tool(p, b.rect, b.kind, False, tone, False)
+                    p.restore()
+                else:
+                    pt.tool(p, self._nudged(b), b.kind, m.chat_lit, tone, hover)
             elif b.kind == L.CLICK_SYNC:
                 pt.tool(p, self._nudged(b), b.kind, m.click_sync_lit, tone, hover)
                 if m.click_sync_failed:
@@ -901,7 +941,7 @@ class StripWidget(QWidget):
             self.setCursor(Qt.OpenHandCursor if on_grip else Qt.SizeFDiagCursor)
             return
         block = self._hit(event.position())
-        self._set_hover(block.key if block else None)
+        self._set_hover(block.key if block and not self._inert(block) else None)
 
     def enterEvent(self, event) -> None:
         self.show_grip()
@@ -933,8 +973,9 @@ class StripWidget(QWidget):
             event.ignore()
             return
         if event.button() == Qt.LeftButton:
-            self._pressed = block.key
-            self.update()
+            if not self._inert(block):      # taken, so it does not reach the game
+                self._pressed = block.key
+                self.update()
         elif event.button() == Qt.RightButton:
             self.context_requested.emit(block.kind, block.number)
         event.accept()
@@ -1166,6 +1207,8 @@ class StripWidget(QWidget):
             return bool(m.keep_alive)
         if kind == L.INSTANT_ACTION:
             return bool(m.instant_action)
+        if kind == L.CHAT:
+            return m.chat_lit
         return m.click_sync_lit
 
     def tooltip_for(self, block: L.Block) -> str:
@@ -1175,6 +1218,10 @@ class StripWidget(QWidget):
         if block.kind == L.INSTANT_ACTION:
             note = m.instant_action_note
             return f"{INSTANT_ACTION_TIP} {note}" if note else INSTANT_ACTION_TIP
+        if block.kind == L.CHAT:
+            if m.chat_disabled:
+                return CHAT_PASSTHRU_TIP
+            return CHAT_ON_TIP if m.chat else CHAT_OFF_TIP
         if block.kind == L.CLICK_SYNC:
             if m.click_sync_state == "error":
                 return f"Click Sync: {m.click_sync_error or 'not working'}"

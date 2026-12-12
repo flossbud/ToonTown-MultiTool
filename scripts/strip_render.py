@@ -72,7 +72,7 @@ STATES = [
     ("one-keyset", FLOSSBUD.with_(keysets=(1,)), 560, (28, 107)),
     ("eight-keysets", HECTOR.with_(keysets=tuple(range(1, 9)), active=5,
                                    show_add=False), 560, (588, 107)),
-    ("toon-disabled", HECTOR.with_(enabled=False), 560, (28, 248)),
+    ("toon-passthru", HECTOR.with_(passthru=True), 560, (28, 248)),
     ("tools-off", LINUX.with_(keep_alive=False, click_sync=False), 560, (588, 248)),
     ("at-rest", FLOSSBUD, 560, (28, 389)),
     ("narrow", LINUX, 320, (588, 546)),
@@ -84,7 +84,22 @@ STATES = [
     ("stopped", FLOSSBUD.with_(home=True, running=False), 560, None),
     ("features-off", MOE.with_(keep_alive=None, click_sync=None), 560, None),
     ("long-name", HECTOR.with_(name="Captain Fluffy McSparkle"), 560, None),
+    ("chat-on", FLOSSBUD.with_(instant_action=False, chat=True), 560, None),
+    ("chat-off", FLOSSBUD.with_(instant_action=False, chat=False), 560, None),
+    ("chat-passthru", FLOSSBUD.with_(instant_action=False, chat=True, passthru=True),
+     560, None),
+    ("chat-narrow", LINUX.with_(instant_action=True, chat=False), 320, None),
 ]
+
+# Per-toon chat (the Per-toon chat mode's block), down the page; the
+# viewport stripes, sky, grass and dark across.
+CHAT_STATES = (
+    FLOSSBUD.with_(instant_action=False),                           # other modes
+    FLOSSBUD.with_(instant_action=False, chat=True),
+    FLOSSBUD.with_(instant_action=False, chat=False),
+    FLOSSBUD.with_(instant_action=False, chat=True, passthru=True),
+    FLOSSBUD.with_(instant_action=False, chat=True, running=False),
+)
 CROP_H = 96
 
 
@@ -158,7 +173,7 @@ def render_state(style: str, model: StripModel, width: int,
 
 SIZE_STATES = (FLOSSBUD.with_(home=True, keysets=(1, 2, 3), active=2,
                               click_sync=False),
-               HECTOR.with_(enabled=False, hidden_sets=True))
+               HECTOR.with_(passthru=True, hidden_sets=True))
 SIZE_W = 780
 
 
@@ -185,6 +200,26 @@ def render_sizes(style: str) -> QImage:
                 sp.drawImage(QPoint(x, cy), image)
                 cy += image.height()
         y += height + int(gap * dpr)
+    sp.end()
+    return sheet
+
+
+def render_chat(style: str) -> QImage:
+    """CHAT_STATES down the page, the stripes and BACKGROUNDS across."""
+    dpr, gap = ARGS.scale, 8
+    colours = (None,) + tuple(c for _n, c in BACKGROUNDS)
+    cols = [[render_state(style, model, 560, None, colour) for model in CHAT_STATES]
+            for colour in colours]
+    height = sum(img.height() for img in cols[0]) + gap * dpr * (len(CHAT_STATES) - 1)
+    sheet = QImage(int((len(colours) * (560 + gap) + gap) * dpr),
+                   int(height + 2 * gap * dpr), QImage.Format_ARGB32_Premultiplied)
+    sheet.fill(QColor("#101114"))
+    sp = QPainter(sheet)
+    for col, images in enumerate(cols):
+        x, y = int((gap + col * (560 + gap)) * dpr), int(gap * dpr)
+        for image in images:
+            sp.drawImage(QPoint(x, y), image)
+            y += image.height() + int(gap * dpr)
     sp.end()
     return sheet
 
@@ -263,6 +298,7 @@ def main() -> int:
         sheet.save(os.path.join(ARGS.outdir, f"{style}-sheet.png"))
         render_sizes(style).save(os.path.join(ARGS.outdir, f"{style}-sizes.png"))
         render_locked_editors(style).save(os.path.join(ARGS.outdir, f"{style}-editor-locked.png"))
+        render_chat(style).save(os.path.join(ARGS.outdir, f"{style}-chat.png"))
 
         if ARGS.compare:
             design = QImage(os.path.join(ARGS.compare, f"{style}-03-states.png"))

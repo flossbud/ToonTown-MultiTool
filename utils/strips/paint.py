@@ -501,6 +501,8 @@ class StripPainter:
             glyphs.paint_mouse(p, glyphs.centred_square(rect, s.glyph_mouse), colour)
         elif kind == "instant_action":
             glyphs.paint_bolt(p, glyphs.centred_square(rect, s.glyph_bolt), colour)
+        elif kind == "chat":
+            glyphs.paint_bubble(p, glyphs.centred_square(rect, s.glyph_bubble), colour)
         elif kind == "add":
             glyphs.paint_plus(p, glyphs.centred_square(rect, s.glyph_plus), colour)
 
@@ -688,6 +690,8 @@ class StripPainter:
             return tokens.KEEP_ALIVE
         if kind == "click_sync":
             return tokens.CLICK_SYNC
+        if kind == "chat":
+            return tokens.CHAT
         return tokens.INSTANT_ACTION
 
 
@@ -860,7 +864,12 @@ class FlatPainter(StripPainter):
         p.setRenderHint(QPainter.Antialiasing, True)
         p.fillPath(path, QColor(c if on else dk(c, 30)))
         self._veil(p, path, hover)
-        self._glyph(p, rect, kind, WHITE if on else tokens.rgba(255, 255, 255, 0.5))
+        if on and kind == "chat":
+            # The neutral grey is light: white would barely show on it.
+            ink = QColor(tokens.POPOVER_BASE)
+        else:
+            ink = WHITE if on else tokens.rgba(255, 255, 255, 0.5)
+        self._glyph(p, rect, kind, ink)
 
     def keyset(self, p, rect, number, active, tone=identity, hover=False):
         c = tokens.set_color(number)

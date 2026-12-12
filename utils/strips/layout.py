@@ -19,6 +19,7 @@ NAME = "name"
 KEEP_ALIVE = "keep_alive"
 CLICK_SYNC = "click_sync"
 INSTANT_ACTION = "instant_action"
+CHAT = "chat"
 SEPARATOR = "sep"
 KEYSET = "keyset"
 ADD = "add"
@@ -40,7 +41,7 @@ WEB_KINDS = tuple(web_kind(s) for s in WEB_SITES)
 
 # Kinds that take the pointer. Separators are decoration.
 INTERACTIVE = (HOME, PORTRAIT, NAME, KEEP_ALIVE, CLICK_SYNC, INSTANT_ACTION,
-               KEYSET, ADD, *WEB_KINDS)
+               CHAT, KEYSET, ADD, *WEB_KINDS)
 
 
 def tool_kinds(model: StripModel) -> list[str]:
@@ -48,7 +49,8 @@ def tool_kinds(model: StripModel) -> list[str]:
     model has no block."""
     return [k for k, on in ((KEEP_ALIVE, model.keep_alive),
                             (CLICK_SYNC, model.click_sync),
-                            (INSTANT_ACTION, model.instant_action))
+                            (INSTANT_ACTION, model.instant_action),
+                            (CHAT, model.chat))
             if on is not None]
 
 # Narrow-window collapse, in the order it is applied.

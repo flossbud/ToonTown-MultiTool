@@ -63,6 +63,29 @@ def paint_bolt(p: QPainter, rect: QRectF, color) -> None:
     p.restore()
 
 
+def paint_bubble(p: QPainter, rect: QRectF, color) -> None:
+    """Per-toon chat: a speech bubble, a rounded box with its tail down and
+    to the left."""
+    _begin(p, rect)
+    p.setPen(_stroke(color, 2.4))
+    p.setBrush(Qt.NoBrush)
+    path = QPainterPath()
+    path.moveTo(7.5, 3.5)
+    path.lineTo(16.5, 3.5)
+    path.quadTo(21.0, 3.5, 21.0, 8.0)
+    path.lineTo(21.0, 11.5)
+    path.quadTo(21.0, 16.0, 16.5, 16.0)
+    path.lineTo(12.0, 16.0)
+    path.lineTo(7.0, 20.5)
+    path.lineTo(7.8, 16.0)
+    path.quadTo(3.0, 15.6, 3.0, 11.5)
+    path.lineTo(3.0, 8.0)
+    path.quadTo(3.0, 3.5, 7.5, 3.5)
+    path.closeSubpath()
+    p.drawPath(path)
+    p.restore()
+
+
 def paint_stopwatch(p: QPainter, rect: QRectF, color) -> None:
     """Keep-Alive: a stopwatch, the same mark as the classic window's toggle
     (utils/icon_factory.make_stopwatch_icon): a ring centred on (12, 14), the

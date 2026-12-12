@@ -29,6 +29,9 @@ INSTANT_ACTION = "#2ec4c6"
 BRAND_BLUE = "#0077ff"
 WARNING = "#ffb020"
 ADD_MENU = "#bbbbbb"
+# Per-toon chat: the strip's neutral grey. It is a state of the toon, not a
+# tool with an identity colour of its own.
+CHAT = ADD_MENU
 POPOVER_BASE = "#161616"
 MAX_SETS = 8
 
@@ -164,6 +167,7 @@ class StripStyle:
     glyph_bolt: float = 14.0
     glyph_stopwatch: float = 16.0
     glyph_mouse: float = 15.0
+    glyph_bubble: float = 15.0
     glyph_plus: float = 13.0
 
     @property

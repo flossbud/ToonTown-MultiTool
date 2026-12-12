@@ -93,6 +93,11 @@ def _instant_action_available(session) -> bool:
     return bool(read()) if callable(read) else True
 
 
+def _chat_switch_shown(session) -> bool:
+    read = getattr(session, "chat_switch_shown", None)
+    return bool(read()) if callable(read) else False
+
+
 def build_model(toon, *, home: bool, running: bool,
                 keep_alive_available: bool, click_sync_available: bool,
                 keysets: KeysetView, portrait=None,
@@ -100,7 +105,8 @@ def build_model(toon, *, home: bool, running: bool,
                 click_sync_error: str = "",
                 portrait_frame: tuple = (1.0, 0.0, 0.0, 0.0),
                 web: tuple = (),
-                instant_action_available: bool = True) -> StripModel:
+                instant_action_available: bool = True,
+                chat_switch: bool = False) -> StripModel:
     """What one toon's strip shows. Pure: same inputs, same model. `web` is
     the web panel emblems, (site id, Button) pairs in strip order (see
     utils/webpanels/state.py)."""
@@ -127,6 +133,9 @@ def build_model(toon, *, home: bool, running: bool,
                         if toon.game == "ttr" and instant_action_available else None),
         instant_action_note=(getattr(toon, "instant_action_note", "") or ""
                              if toon.game == "ttr" and instant_action_available else ""),
+        # Per-toon chat has a block in the Per-toon chat mode only, where the
+        # toon's own flag decides; the toon keeps it underneath otherwise.
+        chat=bool(getattr(toon, "chat", True)) if chat_switch else None,
         keysets=keysets.visible_numbers(toon.game),
         active=keysets.number_for(toon.game, toon.keyset_id),
         passthru=bool(getattr(toon, "passthru", False)),
@@ -754,6 +763,7 @@ class StripController(QObject):
             keep_alive_available=self._session.keep_alive_available(),
             click_sync_available=self._session.click_sync_available(),
             instant_action_available=_instant_action_available(self._session),
+            chat_switch=_chat_switch_shown(self._session),
             keysets=self._keysets,
             portrait=portrait,
             home_open=window_id in self._home_open,
@@ -849,6 +859,9 @@ class StripController(QObject):
             self._session.set_click_sync(wid, not toon.click_sync)
         elif kind == L.INSTANT_ACTION:
             self._session.set_instant_action(wid, not toon.instant_action)
+        elif kind == L.CHAT:
+            if not getattr(toon, "passthru", False):
+                self._session.set_chat(wid, not getattr(toon, "chat", True))
         elif kind == L.ADD:
             hidden = self._keysets.hidden_numbers(toon.game)
             if hidden:

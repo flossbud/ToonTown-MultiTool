@@ -53,6 +53,8 @@ from utils.settings_keys import (
     KEEP_ALIVE_CONSENT_ACKNOWLEDGED,
     KEEP_ALIVE_ENABLED,
     STRICT_TTR_SEPARATION,
+    CHAT_HANDLING_MODE,
+    CHAT_HANDLING_PER_TOON,
 )
 from utils.ttr_api import (
     clear_stale_names,
@@ -139,6 +141,10 @@ class ToonState:
     # Passthru: no keyset. The toon takes nothing pressed in another window
     # and moves only on its own keys while its window has the focus.
     passthru: bool = False
+    # Per-toon chat (the Per-toon chat mode's switch on the strip): the toon's
+    # chat line follows the player's. Kept as the toon's own choice; a toon on
+    # passthru takes no chat whatever it says.
+    chat: bool = True
 
     @property
     def identity(self) -> str | None:
@@ -219,7 +225,7 @@ class _Toon:
         "window_id", "slot", "game", "name", "named_as", "species", "dna", "color",
         "keep_alive", "rapid_fire", "click_sync",
         "instant_action", "keyset_id", "passthru", "keyset_chosen", "counters_locked",
-        "counters_chosen",
+        "counters_chosen", "chat", "chat_chosen",
         "beans", "bank", "tokens", "laff", "max_laff", "state", "name_wait_until",
     )
 
@@ -241,6 +247,8 @@ class _Toon:
         self.keyset_chosen = False   # set by the user in this window's life
         self.counters_locked = False
         self.counters_chosen = False
+        self.chat = True             # per-toon chat; a new toon is on
+        self.chat_chosen = False     # set by the user in this window's life
         self.beans = None
         self.bank = None
         self.tokens = None
@@ -462,6 +470,7 @@ class ToonSession(QObject):
         self._keep_alive_was_available = self.keep_alive_available()
         self._click_sync_was_available = self.click_sync_available()
         self._instant_action_was_available = self.instant_action_available()
+        self._chat_switch_was_shown = self.chat_switch_shown()
         self._apply_click_sync_master()
 
         if hasattr(window_manager, "get_window_ids"):
@@ -562,6 +571,27 @@ class ToonSession(QObject):
         self._publish()
         # Saved per seat with the profile, like keep-alive.
         self._autosave_active_profile()
+
+    def set_chat(self, window_id: str, on: bool) -> None:
+        """Per-toon chat: in the Per-toon chat mode, whether this toon's chat
+        line follows the player's. Remembered by toon name, like the keyset;
+        a profile does not decide it. Nothing changes for a toon on passthru
+        (it takes no chat, and its block is disabled): its value is kept for
+        when passthru ends."""
+        toon = self._toons.get(window_id)
+        on = bool(on)
+        if toon is None or toon.passthru or toon.chat == on:
+            return
+        toon.chat = on
+        toon.chat_chosen = True
+        self._prefs.update(toon_identity(toon.game, toon.name), chat=on)
+        self._stamp(f"[Input] {self._label(toon)}: chat {'on' if on else 'off'}")
+        self._publish()
+
+    def chat_switch_shown(self) -> bool:
+        """The per-toon chat switch is on the strips: the chat mode is
+        Per-toon, the one mode where a toon's own flag decides."""
+        return self._get_chat_handling_mode() == CHAT_HANDLING_PER_TOON
 
     def set_click_sync(self, window_id: str, on: bool) -> None:
         toon = self._toons.get(window_id)
@@ -893,6 +923,7 @@ class ToonSession(QObject):
             instant_action=toon.instant_action and toon.game == GAME_TTR,
             instant_action_note=self._instant_action_note(toon),
             passthru=toon.passthru,
+            chat=toon.chat,
         )
 
     def _instant_action_note(self, toon: _Toon) -> str:
@@ -1008,7 +1039,7 @@ class ToonSession(QObject):
             # gets its keys natively (InputService, _routing_decision).
             enabled[slot] = self._running and not toon.passthru
             passthru[slot] = toon.passthru
-            chat[slot] = not toon.passthru         # the per_toon mode's raw flag
+            chat[slot] = toon.chat and not toon.passthru   # the per_toon mode's raw flag
             assignments[slot] = self._keysets.index(toon.game, toon.keyset_id)
             if enabled[slot] and assignments[slot] != 0:
                 in_use.setdefault(toon.game, set()).add(assignments[slot])
@@ -1281,6 +1312,10 @@ class ToonSession(QObject):
             self._prefs.update(identity, counters_locked=toon.counters_locked)
         elif "counters_locked" in stored:
             toon.counters_locked = bool(stored["counters_locked"])
+        if toon.chat_chosen:
+            self._prefs.update(identity, chat=toon.chat)
+        elif "chat" in stored:
+            toon.chat = bool(stored["chat"])
 
     def _name_lands(self, toon: _Toon, name: str | None, final: bool, now: float) -> None:
         """A scan's answer for the toon: its name (or none). A seat the name
@@ -1309,6 +1344,8 @@ class ToonSession(QObject):
             toon.keyset_chosen = False
             toon.counters_chosen = False
             toon.counters_locked = False
+            toon.chat_chosen = False
+            toon.chat = True
             toon.keyset_id = self._keysets.lowest_visible(toon.game)
             toon.passthru = False
             profile = self._active_profile_data()
@@ -1385,6 +1422,14 @@ class ToonSession(QObject):
             return
         if key == STRICT_TTR_SEPARATION:
             self._publish()             # Instant action's tooltip caveat
+            return
+        if key == CHAT_HANDLING_MODE:
+            # The per-toon chat switch is on the strips in one mode only.
+            shown = self.chat_switch_shown()
+            self._publish()
+            if shown != self._chat_switch_was_shown:
+                self._chat_switch_was_shown = shown
+                self.features_changed.emit()
             return
         if key == CLICK_SYNC_ENABLED:
             self._apply_click_sync_master()

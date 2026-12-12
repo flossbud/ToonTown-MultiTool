@@ -105,6 +105,10 @@ class ChatCases:
     def passthru(self, sd, on):
         self.ask(f"PASSTHRU {sd.hwnd} {1 if on else 0}", "DONE PASSTHRU")
 
+    def chat_switch(self, sd, on):
+        """The toon's per-toon chat switch (its strip's chat block)."""
+        self.ask(f"CHAT {sd.hwnd} {1 if on else 0}", "DONE CHAT")
+
     def by_typing(self, on):
         self.ask(f"CHATBYTYPING {1 if on else 0}", "DONE CHATBYTYPING")
         for sd in self.sds:
@@ -275,9 +279,9 @@ class ChatCases:
         api = json.loads(self.ask("API", "API ")[len("API "):])
         c.ok("[Ua] per_toon: the toon session offers a per-toon chat switch (the Settings "
              "choice reads \"Pick the toons one by one\")",
-             any(n.startswith("set_") for n in api),
-             f"its chat names: {api}; the per_toon flag of each toon is 'not on passthru' "
-             f"(ToonSession._rebuild_slot_views)")
+             "set_chat" in api,
+             f"its chat names: {api}; the per_toon flag of each toon is its own switch "
+             f"and not on passthru (ToonSession._rebuild_slot_views)")
         modes = (("focused_only", {1}), ("all_toons", {1, 2, 3}),
                  ("keyset_dynamic", {1, 2}), ("per_toon", {1, 2, 3}))
         for m, gets in modes:
@@ -299,6 +303,20 @@ class ChatCases:
             if m == "keyset_dynamic":
                 self.keyset(self.cc, "Default")
             time.sleep(0.4)
+            if m == "per_toon":
+                # The switch itself: stand-in 3's chat off, then on again.
+                self.chat_switch(self.cc, False)
+                time.sleep(0.4)
+                word = "three keeps out"
+                t0, t1 = self.line(word)
+                self.judge_all("a", "per_toon, stand-in 3's chat switched off", t0, t1,
+                               {1: word, 2: word, 3: None})
+                self.chat_switch(self.cc, True)
+                time.sleep(0.4)
+                word = "three is back"
+                t0, t1 = self.line(word)
+                self.judge_all("a", "per_toon, stand-in 3's chat switched on again", t0, t1,
+                               {1: word, 2: word, 3: word})
         self.mode("all_toons")
 
     # ── b: what is typed ─────────────────────────────────────────────────
@@ -992,6 +1010,10 @@ def role_chat(svc, wm, session, settings, keymaps, ids: dict, stock: dict):
             wid, on = rest.split()
             session.set_passthru(wid, on == "1")
             print("DONE PASSTHRU", flush=True)
+        elif cmd == "CHAT":
+            wid, on = rest.split()
+            session.set_chat(wid, on == "1")
+            print("DONE CHAT", flush=True)
         elif cmd == "CLICKSYNC":
             wid, on = rest.split()
             session.set_click_sync(wid, on == "1")
