@@ -238,6 +238,16 @@ class XWin:
     def atom(self, name: str) -> int:
         return self.d.intern_atom(name)
 
+    def stack(self) -> list:
+        """The managed windows, bottom to top (_NET_CLIENT_LIST_STACKING)."""
+        try:
+            prop = self.atom("_NET_CLIENT_LIST_STACKING")
+            with self.lock:
+                p = self.root.get_full_property(prop, 0)
+            return [int(v) for v in p.value] if p else []
+        except Exception:  # noqa: BLE001
+            return []
+
     def frame(self, wid: int):
         try:
             with self.lock:
@@ -478,6 +488,21 @@ class WinDisplay:
             return self.events[-1][0] if self.events else 0.0
 
     # -- the display -----------------------------------------------------
+    def stack(self) -> list:
+        """The visible top-level windows, bottom to top (the GetTopWindow /
+        GW_HWNDNEXT walk, which is top first)."""
+        c, wt = self.ctypes, self.wt
+        top, nxt = self.u.GetTopWindow, self.u.GetWindow
+        top.argtypes, top.restype = [wt.HWND], wt.HWND
+        nxt.argtypes, nxt.restype = [wt.HWND, wt.UINT], wt.HWND
+        out = []
+        h = top(None)
+        while h:
+            if self.u.IsWindowVisible(h) and not self.u.IsIconic(h):
+                out.append(int(c.cast(h, c.c_void_p).value or 0))
+            h = nxt(h, 2)                                     # GW_HWNDNEXT
+        return out[::-1]
+
     def frame(self, wid):
         return int(wid) if self.api.is_window(int(wid)) else None
 

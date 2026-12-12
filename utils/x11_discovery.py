@@ -57,6 +57,18 @@ def _open_display():
     return d
 
 
+def close_thread_display() -> None:
+    """Close this thread's connection, for a thread that is about to end
+    (the start's probe, utils/quiet_start.py)."""
+    d = getattr(_thread_local, "display", None)
+    _thread_local.display = None
+    if d is not None:
+        try:
+            d.close()
+        except Exception:
+            pass
+
+
 def xres_client_pid(d, wid) -> int | None:
     """The host PID of the client that holds window ``wid``, as the X server
     knows it (X-Resource): the one XRes reader, for any Display. The server

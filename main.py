@@ -2483,7 +2483,7 @@ def _self_check_exit(code: int) -> None:
     sys.exit(code)
 
 
-def _show_or_float_at_startup(window, *, settings, env, _show=None) -> None:
+def _show_or_float_at_startup(window, *, settings, env, _show=None, probe=None) -> None:
     """Map the main window and/or enter Float UI in the artifact-free order.
 
     Plain-show window modes (PURE_FRAMELESS / NATIVE_TITLE_BAR) attempt the
@@ -2495,19 +2495,32 @@ def _show_or_float_at_startup(window, *, settings, env, _show=None) -> None:
     keep the historical show -> enter -> hide order; the brief map there is
     the price of the bootstrap, not a regression.
 
-    `_show` is injectable for tests; defaults to show_with_bootstrap."""
+    `_show` is injectable for tests; defaults to show_with_bootstrap.
+
+    `probe` (utils/quiet_start.py, the launchpad only): with game windows
+    already open the window is shown behind them, without the keyboard."""
     from utils.x11_frameless_bootstrap import (
         NATIVE_TITLE_BAR, PURE_FRAMELESS, resolve_mode_for_env,
         show_with_bootstrap,
     )
     shower = _show or show_with_bootstrap
     mode = resolve_mode_for_env(settings, env)
+
+    def show() -> None:
+        if probe is None:
+            shower(window, settings=settings, env=env)
+            return
+        from utils import quiet_start
+        print(quiet_start.show_at_start(
+            window, lambda: shower(window, settings=settings, env=env), probe.result()),
+            flush=True)
+
     if mode in (PURE_FRAMELESS, NATIVE_TITLE_BAR):
         if window._maybe_enter_float_mode_at_startup():
             return
-        shower(window, settings=settings, env=env)
+        show()
         return
-    shower(window, settings=settings, env=env)
+    show()
     window._maybe_enter_float_mode_at_startup()
 
 
@@ -2699,6 +2712,13 @@ if __name__ == "__main__":
         QGuiApplication.setDesktopFileName(desktop_file_name)
     app = QApplication(sys.argv)
     release_qt_env()
+    # The game windows open at this start, read while the window is built:
+    # with games open the launchpad comes up behind them (utils/quiet_start.py).
+    from utils.launchpad_window import next_ui_enabled as _next_ui_enabled
+    _start_probe = None
+    if _next_ui_enabled():
+        from utils.quiet_start import GameWindowProbe
+        _start_probe = GameWindowProbe()
     if _guard is not None:
         _guard.listen()             # later starts ask this copy for its window
     print(_ui_scale.stamp())
@@ -2762,7 +2782,7 @@ if __name__ == "__main__":
     # plain-show window modes: entering the overlay BEFORE the first show
     # means the main window is never mapped at all on a float launch, so it
     # cannot flash on screen between show() and the overlay's hide().
-    _show_or_float_at_startup(window, settings=window.settings_manager, env={
+    _show_or_float_at_startup(window, settings=window.settings_manager, probe=_start_probe, env={
         "platform": sys.platform,
         "session_type": os.getenv("XDG_SESSION_TYPE", "").lower(),
         "qpa_platform": app.platformName(),
