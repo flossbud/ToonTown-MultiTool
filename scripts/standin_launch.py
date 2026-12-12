@@ -782,10 +782,13 @@ class LaunchCases:
     (user, password) by role (launch_fixture)."""
 
     def __init__(self, c, app, stub, engine: str, accounts: dict, log_dir: str,
-                 kb=None, has_focus=None, geometry=None) -> None:
+                 kb=None, has_focus=None, geometry=None, activate=None) -> None:
         self.c, self.app, self.stub, self.engine = c, app, stub, engine
         self.accounts, self.logs = accounts, log_dir
         self.kb, self.has_focus = kb, has_focus        # real keys, for the code
+        # wid -> bool: the player's click on the app's window before Play,
+        # where the app cannot take the foreground by itself (Windows).
+        self.activate = activate
         self.geometry = geometry                       # wid -> client (x, y, w, h)
         self.base: list = []                           # the windows before case L
         self.aids: dict = {}
@@ -1117,6 +1120,11 @@ class LaunchCases:
         # The code typed with real keys into the card's field once its caret
         # shows (the card has the focus while it flies in: keys typed then
         # are the card's, not the field's), then Return.
+        if self.activate is not None:
+            host = self.app.status()["launch"]["host_wid"]
+            c.info("[L] two-factor with a code: the player clicks the app's window first, as "
+                   "Play is clicked there (Windows gives the foreground only to a click)",
+                   f"window {host} has the foreground: {self.activate(host)}")
         t0, launched = self.launch(aid)
         popup = self.wait_popup(title)
         t_up = now()
