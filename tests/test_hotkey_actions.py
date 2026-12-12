@@ -24,7 +24,7 @@ def test_registry_ids_and_defaults():
         "overlay.toggle_cards", "overlay.scale_up", "overlay.scale_down",
         "launch.slot_1", "launch.slot_2", "launch.slot_3", "launch.slot_4",
         "service.toggle", "keepalive.toggle_all", "clicksync.toggle",
-        "app.refresh",
+        "chat.line_toggle", "app.refresh",
         "profile.load_1", "profile.load_2", "profile.load_3",
         "profile.load_4", "profile.load_5",
     ]

@@ -200,7 +200,7 @@ def test_card_partially_collapsed_by_default(settings_tab):
     visible_ids = [a.id for a in ACTIONS if a.category == first_category]
     hidden_ids = [a.id for a in ACTIONS if a.category != first_category]
     assert len(visible_ids) == 3
-    assert len(hidden_ids) == 13
+    assert len(hidden_ids) == 14
     for aid in visible_ids:
         assert tab._hotkey_rows[aid].isVisibleTo(card)
     for aid in hidden_ids:
