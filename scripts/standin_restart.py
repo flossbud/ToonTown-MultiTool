@@ -996,6 +996,15 @@ class RestartCases:
             time.sleep(0.8)
             return None
 
+        def but_hotkey(got, sd) -> dict:
+            """On Windows the hook withholds only keys a keyset binds: a
+            hotkey's own key reaches the focused game too, as every hotkey's
+            does there (X11's grab takes it). Any other key still counts."""
+            if self.platform != "win32":
+                return got
+            return {k: [b for b in v if not (k == label(sd.hwnd) and b == "f8")]
+                    for k, v in got.items()}
+
         def pics(tag):
             for sd in games:
                 pic = os.path.join(self.logs, f"q8-{tag}-{label(sd.hwnd)}.png")
@@ -1013,8 +1022,9 @@ class RestartCases:
             st, lines, dots, got = look(t0)
             said = app.said(f"[Input] chat line open (the player's word) in {a.hwnd}")
             self.c.ok("Q8 F8 in Alpha: its line open, the dot on its strip alone, no key to "
-                      "any game", lines == {"Alpha": "soft"} and dots == ["Alpha"]
-                      and not any(got.values()) and bool(said),
+                      "any game but F8 itself on Windows", lines == {"Alpha": "soft"}
+                      and dots == ["Alpha"] and not any(but_hotkey(got, a).values())
+                      and bool(said),
                       f"lines {lines}; dots {dots}; keys {got}; gate {st.get('fsm')}; said "
                       f"{said[-1:] if said else 'nothing'}")
             pics("alpha-open")
@@ -1066,8 +1076,10 @@ class RestartCases:
             time.sleep(1.0)
             st, lines, dots, got = look(t0)
             said = app.said(f"[Input] chat line closed (the player's word) in {a.hwnd}")
-            self.c.ok("Q8 F8 in Alpha again: its line closed, no dot, no key to any game",
-                      lines == {} and dots == [] and not any(got.values()) and bool(said),
+            self.c.ok("Q8 F8 in Alpha again: its line closed, no dot, no key to any game "
+                      "but F8 itself on Windows",
+                      lines == {} and dots == [] and not any(but_hotkey(got, a).values())
+                      and bool(said),
                       f"lines {lines}; dots {dots}; keys {got}; gate {st.get('fsm')}")
             pics("closed")
             moved = walkers(a)
