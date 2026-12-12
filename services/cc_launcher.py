@@ -20,7 +20,7 @@ import threading
 from dataclasses import replace
 from pathlib import Path
 from PySide6.QtCore import QObject, Signal
-from services.cc_login_service import CC_DEFAULT_REALM, CC_ENGINE_SEARCH_PATHS
+from services.cc_login_service import CC_DEFAULT_REALM, CC_ENGINE_SEARCH_PATHS, cc_debug
 from services.launcher_env import build_launcher_env
 from services.wine_runtimes import (
     register_active_proton_compatdata,
@@ -219,6 +219,24 @@ def resolve_effective_proton(install: WineInstall, settings_manager) -> str | No
     return None
 
 
+def _print_child_output(label: str, content: str, path: str, retcode) -> None:
+    """One line about a stream the game wrote; its text (up to 4000
+    characters) only with TTMT_CC_DEBUG=1, as it can carry the player's
+    toon names, chat and paths."""
+    if not content:
+        print(f"[CCLauncher] _run: {label} from child (rc={retcode}): <empty>")
+        return
+    if not cc_debug():
+        print(f"[CCLauncher] _run: {label} from child (rc={retcode}): "
+              f"{len(content.splitlines())} lines in {path}")
+        return
+    snippet = content
+    if len(snippet) > 4000:
+        snippet = snippet[:4000] + f"\n…(+{len(content)-4000} more bytes; full at {path})"
+    print(f"[CCLauncher] _run: {label} from child (rc={retcode}):\n{snippet}\n"
+          f"[CCLauncher] _run: --- end {label} ---")
+
+
 class CCLauncher(QObject):
     game_launched = Signal(int)     # (pid)
     game_exited = Signal(int, str)  # (return_code, raw_log_tail)
@@ -261,19 +279,9 @@ class CCLauncher(QObject):
             build_launch_command, ensure_bottle_env_allowlist, is_launcher_available,
         )
 
-        # TODO(ttmt-beta → main): gate the [CCLauncher] / [CC] / [wine_runtimes]
-        # print() diagnostics behind a single env var (e.g. TTMT_LAUNCH_DEBUG)
-        # before the next stable release. The verbose output is invaluable for
-        # debugging the new-launcher-protocol path on real user machines, but
-        # it spams journalctl --user with token-shaped strings (even masked)
-        # in production. Refactor: define _log = print if os.environ.get(...)
-        # else lambda *a, **kw: None at module top, replace print() calls.
-        # Touches: services/cc_login_service.py, services/cc_launcher.py,
-        # services/wine_runtimes.py, tabs/launch_tab.py.
-
-        print(f"[CCLauncher] launch: gameserver='{gameserver}' "
-              f"token_len={len(game_token) if game_token else 0} "
-              f"user_len={len(username) if username else 0} realm='{realm_slug}' "
+        # Nothing of the play cookie is printed. The game's own output is
+        # printed only with TTMT_CC_DEBUG=1 (services/cc_login_service.cc_debug).
+        print(f"[CCLauncher] launch: gameserver='{gameserver}' realm='{realm_slug}' "
               f"install.launcher={install.launcher!r} "
               f"install.exe_path={install.exe_path!r} "
               f"install.prefix_path={install.prefix_path!r}")
@@ -472,21 +480,12 @@ class CCLauncher(QObject):
                     except Exception as e:
                         return f"<failed to read capture: {e}>"
 
-                def _dump(label, content, path):
-                    if not content:
-                        print(f"[CCLauncher] _run: {label} from child (rc={retcode}): <empty>")
-                        return
-                    snippet = content
-                    if len(snippet) > 4000:
-                        snippet = snippet[:4000] + f"\n…(+{len(content)-4000} more bytes; full at {path})"
-                    print(f"[CCLauncher] _run: {label} from child (rc={retcode}):\n{snippet}\n[CCLauncher] _run: --- end {label} ---")
-
                 # Read both streams regardless of exit code so we can
                 # diagnose silent exits where rc=0 but nothing happens.
                 stdout_content = _read_capture(stdout_fh)
                 stderr_content = _read_capture(stderr_fh)
-                _dump("stdout", stdout_content, stdout_path)
-                _dump("stderr", stderr_content, stderr_path)
+                _print_child_output("stdout", stdout_content, stdout_path, retcode)
+                _print_child_output("stderr", stderr_content, stderr_path, retcode)
 
                 # Build a tail-of-streams payload for game_exited(raw_text).
                 # The Launch tab pipes this into the expanded error modal so

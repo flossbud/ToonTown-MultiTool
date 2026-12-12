@@ -918,7 +918,7 @@ class StripController(QObject):
         try:
             self._launcher.launch(account_id)
         except Exception as exc:
-            print(f"[Strips] launch of account {account_id} failed: {exc}")
+            print(f"[Strips] launch of account {account_id[:8]} failed: {exc}")
         self._refresh_home_panel()
 
     def _home_panels(self) -> list[tuple[str, HomePanel]]:

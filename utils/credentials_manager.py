@@ -1465,7 +1465,7 @@ class CredentialsManager:
             return False
 
         if not self._use_keyring:
-            _dbg(f"WARNING: account {account_id} added but password held in-memory only (keyring unavailable)")
+            _dbg(f"WARNING: account {account_id[:8]} added but password held in-memory only (keyring unavailable)")
 
         entry = {
             "id": account_id,
