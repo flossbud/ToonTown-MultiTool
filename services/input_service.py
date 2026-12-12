@@ -1435,7 +1435,36 @@ class InputService(QObject):
         should_suppress = getattr(grabber, "should_suppress", None)
         if should_suppress is None:
             return False
-        return bool(should_suppress(keysym))
+        if not bool(should_suppress(keysym)):
+            return False
+        return not self._another_program_in_front()
+
+    def _another_program_in_front(self) -> bool:
+        """(The keyboard hook, Windows only.) The window in front right now,
+        read at the key: a window that is neither the game the poll last saw
+        in front nor any other listed game. Its key is then never withheld:
+        the poll reads the focus every 0.1 s, and a key typed in the next
+        program within that time was taken from it (security audit area 3,
+        note 5). No window in front (the moment between two game windows)
+        and another game in front leave the decision to the poll's reading:
+        nobody would get the key natively, and a game would get it twice
+        (natively and from the router)."""
+        if sys.platform != "win32":
+            return False
+        try:
+            import ctypes
+            hwnd = ctypes.windll.user32.GetForegroundWindow()
+        except Exception:  # noqa: BLE001
+            return False
+        if not hwnd:
+            return False
+        wid = str(int(hwnd))
+        try:
+            if wid == str(self.window_manager.get_active_window()):
+                return False
+            return wid not in {str(w) for w in self.window_manager.get_window_ids()}
+        except Exception:  # noqa: BLE001
+            return False
 
     def grabber_keysym_for_vk(self, vk):
         """Bridge from HotkeyManager's win32 event filter to the grabber's
