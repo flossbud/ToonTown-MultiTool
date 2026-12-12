@@ -88,6 +88,9 @@ class WindowManager(QObject):
         # windows, and a list that followed them would renumber every toon.
         self._launch_mode = False
         self._launch_order: list[str] = []
+        # The process that owns each listed window, as last read: part of the
+        # window's identity (assign_windows).
+        self._window_owners: dict[str, int] = {}
 
         self._lock = threading.Lock()
         self._running = False
@@ -394,6 +397,36 @@ class WindowManager(QObject):
             except Exception:
                 wids = []
 
+        # The window's process is part of its identity (case N, F1). X11 hands
+        # a freed id out again, and a new game's window that got a closed
+        # one's id between two scans was taken for the old toon: its seat, its
+        # place in launch order, its arrange entry. An id whose process
+        # changed is reported gone, then added (last in launch order), so
+        # everything that keys on the id starts it fresh. A process that
+        # cannot be read changes nothing: the id alone decides, as before.
+        owners = {}
+        for wid in wids:
+            try:
+                owners[wid] = GameRegistry.pid_for_window(wid)
+            except Exception:  # noqa: BLE001
+                owners[wid] = None
+        gone_snapshot = None
+        with self._lock:
+            replaced = [w for w in self.ttr_window_ids
+                        if owners.get(w) and self._window_owners.get(w)
+                        and owners[w] != self._window_owners[w]]
+            if replaced:
+                self.ttr_window_ids = [w for w in self.ttr_window_ids if w not in replaced]
+                self._launch_order = [w for w in self._launch_order if w not in replaced]
+                for w in replaced:
+                    self.window_games.pop(w, None)
+                    self._window_owners.pop(w, None)
+                gone_snapshot = list(self.ttr_window_ids)
+        if gone_snapshot is not None:
+            print(f"[Windows] a new process has the id of {replaced}: gone, then added",
+                  flush=True)
+            self.window_ids_updated.emit(gone_snapshot)
+
         ordered, slot_cells = self._assign_cells_to_wids(wids)
         if self.launch_order():
             ordered, slot_cells = self._launch_ordered(ordered)
@@ -408,6 +441,10 @@ class WindowManager(QObject):
                 self.slot_cells = list(slot_cells)
             self.window_games = {
                 wid: game_by_wid[wid] for wid in new_ids if wid in game_by_wid
+            }
+            self._window_owners = {
+                wid: owners.get(wid) or self._window_owners.get(wid)
+                for wid in new_ids if owners.get(wid) or self._window_owners.get(wid)
             }
             snapshot = list(self.ttr_window_ids)
             cells_snapshot = list(self.slot_cells)
