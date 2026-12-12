@@ -13,14 +13,14 @@ from typing import NamedTuple
 
 ELEVATION_RESTART_FLAG = "--elevation-restart=uipi"
 
-# Windows starts an elevated process with a fresh environment, so variables
-# set for this launch (TTMT_CONFIG_DIR, TTMT_UI_SCALE, the trace switches ...)
-# would silently vanish from the elevated copy. They ride along on the command
-# line instead, and restore_forwarded_env() puts them back first thing.
+# Windows starts an elevated process with a fresh environment, so a variable
+# set for this one start would vanish from the elevated copy. These ride along
+# on the command line, and restore_forwarded_env() puts them back first thing.
+# Only these: what a player's own start may set. Never a trace switch, a file
+# name or a debug switch: the elevated copy's key hook sees keys a normal
+# program cannot, and it must not write them where a normal program said.
 ENV_FORWARD_FLAG = "--elevation-env"
-_ENV_FORWARD_PREFIX = "TTMT_"
-# Decided per process, never handed down.
-_ENV_NOT_FORWARDED = {"TTMT_UI_SCALE_ACTIVE"}
+ENV_FORWARDED = ("TTMT_CONFIG_DIR", "TTMT_UI_SCALE", "TTMT_NEXT_UI", "TTMT_GRANDSTAND")
 _ENV_PARAM_MAX_CHARS = 8000
 
 # The process that started the elevated copy, so the copy can tell its
@@ -63,11 +63,10 @@ def build_relaunch_params(argv) -> list:
 
 
 def env_forward_param(environ) -> str | None:
-    """`--elevation-env=<data>` carrying this process's TTMT_* variables, or
-    None when there are none (or far too many to fit a command line)."""
-    carried = {k: v for k, v in environ.items()
-               if k.upper().startswith(_ENV_FORWARD_PREFIX)
-               and k.upper() not in _ENV_NOT_FORWARDED}
+    """`--elevation-env=<data>` carrying this process's ENV_FORWARDED
+    variables, or None when there are none (or far too many to fit a
+    command line)."""
+    carried = {k.upper(): v for k, v in environ.items() if k.upper() in ENV_FORWARDED}
     if not carried:
         return None
     data = base64.urlsafe_b64encode(
@@ -80,8 +79,9 @@ def env_forward_param(environ) -> str | None:
 def restore_forwarded_env(argv=None, environ=None) -> int:
     """Put back the variables an unelevated parent forwarded, and take the
     flag out of argv. Must run before anything reads a TTMT_* variable.
-    Only TTMT_* names are accepted, so the command line cannot be used to set
-    anything else. Returns how many variables were restored; never raises."""
+    Only ENV_FORWARDED names are accepted, so the command line cannot be used
+    to set anything else. Returns how many variables were restored; never
+    raises."""
     argv = sys.argv if argv is None else argv
     environ = os.environ if environ is None else environ
     restored = 0
@@ -91,9 +91,8 @@ def restore_forwarded_env(argv=None, environ=None) -> int:
             carried = json.loads(base64.urlsafe_b64decode(tok.split("=", 1)[1]))
             for key, value in carried.items():
                 if (isinstance(key, str) and isinstance(value, str)
-                        and key.upper().startswith(_ENV_FORWARD_PREFIX)
-                        and key.upper() not in _ENV_NOT_FORWARDED):
-                    environ[key] = value
+                        and key.upper() in ENV_FORWARDED):
+                    environ[key.upper()] = value
                     restored += 1
         except Exception:
             pass
