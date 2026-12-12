@@ -14,6 +14,11 @@ import sys
 import pytest
 from PySide6.QtWidgets import QApplication
 
+# psutil reads sys.platform when it is first imported. The tests below set the
+# platform before the settings rows (which import psutil) are first loaded, so
+# load it here, under the real platform; run alone, this file failed 8 of 8.
+import psutil  # noqa: F401
+
 from services.wine_runtimes import WineInstall
 from services.steam_proton_tools import ProtonTool
 
