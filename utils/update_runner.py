@@ -258,6 +258,10 @@ class UpdateRunner(QObject):
         expected_size = int(asset.get("size", 0))
         if not url:
             return None
+        from utils.update_download import is_release_asset_url
+        if not is_release_asset_url(url):
+            _log.warning("Not downloaded: not a release file of this project")
+            return None
         # Default to the system temp dir; callers that need a host-visible path
         # (the Flatpak handler, whose downloaded bundle is installed by a host
         # process) pass an explicit out_dir.

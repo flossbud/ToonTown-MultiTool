@@ -7,7 +7,7 @@ import requests
 from utils import update_download as dl
 
 DATA = bytes(range(256)) * 400            # 102,400 bytes
-URL = "https://example.invalid/Setup.exe"
+URL = "https://github.com/flossbud/ToonTown-MultiTool/releases/download/v9.9.9/Setup.exe"
 
 
 def _asset(data=DATA, digest=True):

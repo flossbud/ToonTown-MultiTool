@@ -15,7 +15,7 @@ from typing import List, Optional
 import requests
 from PySide6.QtCore import QObject, QThread, Signal
 
-from utils import build_info, version
+from utils import build_info, update_download, version
 from utils.settings_keys import (
     UPDATE_LAST_CHECK_AT,
     UPDATE_LAST_CHECK_RESULT,
@@ -230,14 +230,20 @@ def _perform_check(sm, *, manual: bool) -> dict:
         "local_head": local_head,
     }
 
-    # 1. Cache (auto only).
+    # 1. Cache (auto only). It may say "no update", or a version that the
+    # policy then turns down (skipped, a source run past it). An update is
+    # never offered from it: settings.json is a file any program of the user
+    # can write, so what is offered, and later run, comes from the release
+    # fetched below.
     if not manual:
         hit = _read_cache(sm, local_app_version, local_build, local_head)
         if hit is not None:
             release, resolved_sha = hit
             if release is None:
                 return {"kind": "none"}
-            return _apply_policy(release, resolved_sha, ctx, from_cache=True)
+            cached = _apply_policy(release, resolved_sha, ctx, from_cache=True)
+            if cached["kind"] != "update":
+                return cached
 
     # 2. Network.
     try:
@@ -308,7 +314,7 @@ def _apply_policy(release, resolved_sha, ctx, *, from_cache: bool) -> dict:
         "body": release.get("body", ""),
         "html_url": release.get("html_url", ""),
         "build_number": remote_build,
-        "assets": release.get("assets", []),
+        "assets": update_download.release_assets(release),
     }
     cache(resolved_sha)
     return {"kind": "update", "info": info}
@@ -371,12 +377,10 @@ def _write_cache(sm, chosen, resolved_sha, local_app_version: str,
         "release": None,
     }
     if chosen is not None:
+        # The version only: never a path, an address or a list of files.
         payload["release"] = {
             "tag_name": chosen["tag_name"],
-            "body": chosen.get("body", ""),
-            "html_url": chosen.get("html_url", ""),
             "build_number": chosen.get("build_number", 0),
-            "assets": chosen.get("assets", []),
         }
     try:
         sm.set(UPDATE_LAST_CHECK_AT, time.time())
