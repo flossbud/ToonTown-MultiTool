@@ -48,8 +48,9 @@ The parts, one account each:
              later and is let in, and the game runs as above
   two-factor the stub asks for a code: the ToonGuard card asks the player;
              cancelled there, the card is idle and nothing is sent; then
-             the code typed with real keys into the card goes out with the
-             stub's token and the game runs
+             the code, typed with real keys the moment the card is seen
+             (while it flies in, as a tool that types it would), goes out
+             with the stub's token and the game runs
   party      four accounts: the cards dragged into a new order, picked in
              another, Play. They sign in in card order 650 ms apart, each
              game runs with its own cookie, the windows join the app's list
@@ -624,7 +625,8 @@ def role_launcher(wm, settings, session=None):
         focus = QApplication.focusWidget()
         return {"title": card.title(), "body": card.body_text(),
                 "keys": [[k.text, k.value] for k in card._specs],
-                "focus": (focus.accessibleName() or type(focus).__name__) if focus else None}
+                "focus": (focus.accessibleName() or type(focus).__name__) if focus else None,
+                "flying": bool(host.picture.isVisible())}     # its picture: not landed
 
     def arrange_state():
         a = st["arranger"]
@@ -1118,32 +1120,38 @@ class LaunchCases:
         if self.kb is None or self.has_focus is None:
             c.info("[L] two-factor with a code", "skipped: no keyboard on this platform yet")
             return
-        # The code typed with real keys into the card's field once its caret
-        # shows (the card has the focus while it flies in: keys typed then
-        # are the card's, not the field's), then Return.
+        # The code typed with real keys the moment the card is seen and the
+        # window has the keyboard, as a tool that types it would, then
+        # Return: the card's field has the keys while the card flies in.
         if self.activate is not None:
             host = self.app.status()["launch"]["host_wid"]
             c.info("[L] two-factor with a code: the player clicks the app's window first, as "
                    "Play is clicked there (Windows gives the foreground only to a click)",
                    f"window {host} has the foreground: {self.activate(host)}")
         t0, launched = self.launch(aid)
-        popup = self.wait_popup(title)
-        t_up = now()
-        wid = self.app.status()["launch"]["host_wid"]
-        end = time.monotonic() + 5
+        popup, wid, x_focus, t_seen = None, None, False, None
+        end = time.monotonic() + 15
         while time.monotonic() < end:
-            popup = self.app.status()["launch"]["popup"] or popup
-            if self.has_focus(wid) and popup.get("focus") == "ToonGuard code":
-                break
-            time.sleep(0.05)
-        x_focus = self.has_focus(wid)
-        focused = x_focus and popup.get("focus") == "ToonGuard code"
-        c.info("[L] two-factor with a code: the field took the focus",
-               f"{round(now() - t_up)} ms after the card was seen up (polled every 200 ms)")
+            launch = self.app.status()["launch"]
+            popup = launch["popup"]
+            if popup and popup["title"] == title:
+                t_seen = t_seen or now()
+                wid = launch["host_wid"]
+                x_focus = self.has_focus(wid)
+                if x_focus:
+                    break
+            time.sleep(0.03)
+        focused = x_focus and bool(popup) and popup.get("focus") == "ToonGuard code"
+        flying = bool(popup) and popup.get("flying") is True
         code = self.stub.codes[user]
-        if focused:
+        t_type = now()
+        if x_focus:
             self.kb.text(code)
             self.kb.tap("Return")
+        c.info("[L] two-factor with a code: typing began as the card was seen",
+               f"{round(t_type - t_seen) if t_seen else None} ms after it was first seen (polled "
+               f"every 30 ms); the card still flying in: {flying}; the code and Return typed in "
+               f"{round(now() - t_type)} ms")
         card, ready, pid, _seen = self.until_running(aid, t0)
         states, logs, logins = self.since(t0, aid)
         c.info("[L] two-factor with a code: the card's states", f"{states}; log {logs}")
