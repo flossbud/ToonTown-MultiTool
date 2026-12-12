@@ -152,6 +152,11 @@ class InputService(QObject):
     # router may go without finishing a pass before it is reported down.
     ROUTER_WATCH_S            = 0.25
     ROUTER_STALL_S            = 2.0
+    # Evidence from real machines, no behaviour (_pass_finished): a pass
+    # longer than ROUTER_SLOW_S is said in the log, at most one line per
+    # ROUTER_SLOW_EVERY_S, with the longest since the last line.
+    ROUTER_SLOW_S             = 0.5
+    ROUTER_SLOW_EVERY_S       = 10.0
 
     def __init__(self, window_manager, get_enabled_toons, get_movement_modes, get_event_queue_func,
                  get_chat_enabled=None, settings_manager=None,
@@ -203,6 +208,10 @@ class InputService(QObject):
         # why the router is down (None: it is not), and the errors a pass
         # caught, counted by place (_note_router_error).
         self._loop_turned_at = 0.0
+        # The longest pass over ROUTER_SLOW_S not said yet, and when the last
+        # such line was written (_pass_finished).
+        self._slow_pass_s = 0.0
+        self._slow_pass_said_at: float | None = None
         self._router_failure: str | None = None
         self._router_errors: dict = {}
         self._watchdog = None
@@ -516,6 +525,33 @@ class InputService(QObject):
             elif stalled:
                 self._router_failed("the key router has not finished a pass for "
                                     f"{now - self._loop_turned_at:.1f} s")
+
+    def _pass_finished(self, now: float | None = None) -> None:
+        """A pass of the run loop has finished: mark it for the watch, and
+        say in the log when it took longer than ROUTER_SLOW_S.
+
+        A pass is what the watch measures against ROUTER_STALL_S: the time
+        from the pass before. The 2 s bound was measured on stand-ins only;
+        "[Input] a pass of the key router took N ms", at most one line per
+        ROUTER_SLOW_EVERY_S with the longest since the last line, shows how
+        near a real machine with its games comes to it before anybody is
+        stopped by it. Nothing else changes."""
+        if now is None:
+            now = time.monotonic()
+        took = now - self._loop_turned_at
+        self._loop_turned_at = now
+        if took > self.ROUTER_SLOW_S and took > self._slow_pass_s:
+            self._slow_pass_s = took
+        if not self._slow_pass_s:
+            return
+        if (self._slow_pass_said_at is not None
+                and now - self._slow_pass_said_at < self.ROUTER_SLOW_EVERY_S):
+            return
+        line = f"[Input] a pass of the key router took {self._slow_pass_s * 1000:.0f} ms"
+        self._slow_pass_s = 0.0
+        self._slow_pass_said_at = now
+        print(line, flush=True)
+        self.input_log.emit(line)
 
     def _router_failed(self, reason: str) -> None:
         """The router is down: say so, let the grabs go (nothing is withheld
@@ -2973,7 +3009,7 @@ class InputService(QObject):
                         pending_keyups.clear()
                         bs_press_time  = None
                         bs_last_repeat = 0.0
-                        self._loop_turned_at = time.monotonic()
+                        self._pass_finished()
                         self._stop_event.wait(0.01)
                         continue
 
@@ -3288,7 +3324,7 @@ class InputService(QObject):
                                 self._send_backspace_to_background(enabled, assignments)
                                 self._send_backspace_to_focused()
 
-                    self._loop_turned_at = time.monotonic()
+                    self._pass_finished()
                     self._wait_for_key(event_queue, self.LOOP_TICK)
                 except Exception as e:  # noqa: BLE001
                     # One pass failed (case N, W1: a send raised and ended the
