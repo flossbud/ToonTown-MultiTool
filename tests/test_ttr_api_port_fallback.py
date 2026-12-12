@@ -1,12 +1,14 @@
 """utils/ttr_api.get_toon_names_by_slot's partial fallback: the ports the
 PID join could not place, paired with the windows it could not place.
 
-A port and a window whose processes are both known are two processes (the
-join pairs one process's own), so they are never paired: a game past the
-session's windows must not lend its toon to a window whose own API does not
-answer (the stand-in checks' case A "fifth"). A pair with an unknown side
-is kept, in order, as before; and when the join paired nothing at all (its
-PID lists may not be comparable) the order fallback stands as it was.
+Once the probe sees processes on both sides the join is the whole answer:
+a game past the session's windows must not lend its toon to a window whose
+own API does not answer (the stand-in checks' case A "fifth"), nor a game
+started or closed while the scan ran (case A "names" and "approval" on
+Windows: the scan's window list lacks the window of a game that answered,
+or the game's process is gone by the probe). The in-order guess stays only
+for a probe that saw no process on one side (it failed, or a sandbox cannot
+see the game's sockets).
 
 Run: TTMT_NO_VENV_REEXEC=1 pytest tests/test_ttr_api_port_fallback.py -v
 """
@@ -61,27 +63,62 @@ def test_a_game_past_the_windows_lends_its_toon_to_no_window(scan):
     assert names == [None, None, "Bravo", "Alpha"]
 
 
-def test_a_window_with_no_known_process_still_takes_a_left_over_port(scan):
+def test_a_window_with_no_known_process_takes_no_left_over_port(scan):
+    """Before, Bravo went to w1 in order."""
     names = scan(["w1", "w2"], {1547: "w2"},
                  {1547: 10, 1548: 11},
                  {"w2": 10})                    # w1: its process unknown
-    assert names == ["Bravo", "Alpha"]
+    assert names == [None, "Alpha"]
 
 
-def test_a_port_with_no_known_process_still_goes_to_a_left_over_window(scan):
+def test_a_port_with_no_known_process_goes_to_no_left_over_window(scan):
+    """A game that answered and closed before the probe. Before, Bravo
+    went to w1 and Echo to w2 in order."""
     names = scan(["w1", "w2", "w3"], {1547: "w3"},
                  {1547: 10},                    # 1548's and 1549's unknown
                  {"w1": 20, "w2": 21, "w3": 10})
-    assert names == ["Bravo", "Echo", "Alpha"]
+    assert names == [None, None, "Alpha"]
 
 
-def test_when_the_join_paired_nothing_the_order_fallback_stands(scan):
-    """Both PID lists known but no pair: they may be two namespaces (a
-    sandbox), so the join's misses prove nothing; in order, as before."""
+def test_ports_the_probe_could_not_see_go_in_order(scan):
+    """No port's process known (a sandbox that cannot see the game's
+    sockets): the order is the only guess, as before."""
+    names = scan(["w1", "w2"], {}, {}, {"w1": 20, "w2": 21})
+    assert names == ["Alpha", "Bravo"]
+
+
+def test_windows_the_probe_could_not_see_go_in_order(scan):
+    names = scan(["w1", "w2"], {}, {1547: 10, 1548: 11, 1549: 12}, {})
+    assert names == ["Alpha", "Bravo"]
+
+
+def test_when_the_join_paired_nothing_no_port_goes_to_another_known_process(scan):
+    """Both PID lists known but no pair: each answering game's window is
+    not in this scan's list. Before, Alpha went to w1, Bravo to w2, Echo to
+    w3 in order."""
     names = scan(["w1", "w2", "w3"], {},
                  {1547: 1000, 1548: 1001, 1549: 1002},
                  {"w1": 5, "w2": 6, "w3": 7})
-    assert names == ["Alpha", "Bravo", "Echo"]
+    assert names == [None, None, None]
+
+
+def test_a_game_started_during_the_scan_lends_its_toon_to_no_window(scan):
+    """Case A "names" on Windows: the scan began with w1 alone (its game's
+    API does not answer); Alpha's game started and answered during it, its
+    window not yet in the list. Before, Alpha went to w1."""
+    names = scan(["w1"], {}, {1547: 2188, 1548: 10500, 1549: 2836}, {"w1": 8260})
+    assert names == [None]
+
+
+def test_games_closed_during_the_scan_lend_nothing(scan):
+    """Case A "approval" on Windows: the scan's list holds w1 and w2 (no
+    API) and two windows closed during it (a dead window reads some PID);
+    Alpha's and Echo's games answered before they closed, Bravo's window is
+    past the session's four. Before: Alpha on w1, Bravo on w2, Echo on w3."""
+    names = scan(["w1", "w2", "w3", "w4"], {},
+                 {1548: 10500},
+                 {"w1": 8260, "w2": 6420, "w3": 1754798480, "w4": 1754798480})
+    assert names == [None, None, None, None]
 
 
 def test_a_failed_probe_keeps_the_order_fallback(scan):

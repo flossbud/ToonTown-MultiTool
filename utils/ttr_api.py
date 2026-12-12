@@ -581,29 +581,26 @@ def _slots_from_found(found: dict, num_slots: int, current_window_ids, final: bo
 
     expected_mappings = min(len(found_names), len(current_window_ids or []))
     if final and current_window_ids and found_names and len(port_to_wid) < expected_mappings:
-        port_pid, wid_pid = ({}, {})
-        if port_to_wid:
-            # The join paired some: its two PID lists are comparable (not
-            # two namespaces), so its misses are real.
-            with _port_to_wid_lock:
-                port_pid, wid_pid = _port_to_wid_pids
-        mapped_ports = set(port_to_wid)
-        mapped_wids = set(port_to_wid.values())
-        remaining_ports = [p for p in sorted(found_names.keys()) if p not in mapped_ports]
-        remaining_wids = [wid for wid in current_window_ids if wid not in mapped_wids]
-        # In order, as before, but never a port and a window whose processes
-        # are both known: the join pairs those when they are one process, so
-        # left over they are two (a game past the session's windows would
-        # lend its toon to a window whose own API does not answer). A pair
-        # with an unknown side is the only guess there is, and is kept, as
-        # is every pair when the join paired nothing.
-        for port in remaining_ports:
-            for wid in remaining_wids:
-                if port_pid.get(port) is not None and wid_pid.get(wid) is not None:
-                    continue
-                port_to_wid[port] = wid
-                remaining_wids.remove(wid)
-                break
+        # The in-order guess only when the probe saw no process on one side
+        # (it failed, or a sandbox cannot see the game's sockets): then it
+        # is the only guess there is. Once it sees processes on both sides,
+        # the join is the whole answer, also when it paired nothing. A port
+        # or window it left over is a game whose window is not in this
+        # scan's list (started, closed or past the session's windows while
+        # the scan ran: a closed game's port can have answered after its
+        # process is gone) or a window whose game's API does not answer;
+        # pairing them in order lends one game's toon to another's window.
+        # Both lists are host PIDs on every platform (psutil and the
+        # window's thread on Windows, ss on the host and XRes or NSpid on
+        # Linux, one snapshot on macOS).
+        with _port_to_wid_lock:
+            port_pid, wid_pid = _port_to_wid_pids
+        if not port_pid or not wid_pid:
+            mapped_wids = set(port_to_wid.values())
+            remaining_wids = [wid for wid in current_window_ids if wid not in mapped_wids]
+            for port in sorted(found_names.keys()):
+                if port not in port_to_wid and remaining_wids:
+                    port_to_wid[port] = remaining_wids.pop(0)
 
         _debug_log(
             "port_to_wid_fallback",
