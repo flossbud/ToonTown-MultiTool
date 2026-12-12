@@ -123,7 +123,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 from standin_common import (  # noqa: E402  shared with the X11 check
     GAME, STOCK, WASD, App, Check, Standin, buttons, count, fps, held_now, inputs, jumped,
-    now, short, speeds, walked)
+    now, router_gaps, short, speeds, walked)
 MARK = 0x54544D54
 # Case V's sets (the actions not named take the stock keys, which set 0 has).
 HIDDEN_SET = {"forward": "i", "reverse": "k", "left": "j", "right": "l", "jump": "u"}
@@ -247,6 +247,8 @@ def role_app() -> int:
             commands.put(line.strip())
         commands.put("QUIT")
 
+    router = router_gaps(svc)
+
     def status() -> dict:
         g = svc._key_grabber
         routing = getattr(svc, "_routing", None)
@@ -259,6 +261,7 @@ def role_app() -> int:
             "click_stamp": svc.chat_click_stamp,
             "listening": bool(wiring.hotkey_manager.is_listening),
             "arrange": arrange_state(),
+            "router": router(),
             **chat_status(),
             **win_status(),
         }
@@ -1729,6 +1732,11 @@ def main() -> int:
                 c.log("  " + json.dumps(row))
     finally:
         if app is not None:
+            try:
+                c.info("the key router's longest gap between two passes (ms)",
+                       json.dumps(app.status().get("router")))
+            except Exception as e:  # noqa: BLE001
+                c.info("the key router's longest gap between two passes", f"not read: {e}")
             app.stop()
         for sd in sds:
             sd.stop()
