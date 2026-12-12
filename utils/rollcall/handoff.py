@@ -15,6 +15,7 @@ back to the old silent update (/SILENT /SUPPRESSMSGBOXES /RELAUNCH=1).
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -30,9 +31,22 @@ _CREATE_NEW_PROCESS_GROUP = 0x00000200
 _CREATE_BREAKAWAY_FROM_JOB = 0x01000000
 
 
-def update_args(*, app_pid: int, from_version: str, ready_file: str) -> list:
-    return ["/RCMODE=update", f"/RCPID={int(app_pid)}", f"/RCFROM={from_version}",
+_SHA256_RE = re.compile(r"[0-9a-f]{64}")
+
+
+def update_args(*, app_pid: int, from_version: str, ready_file: str,
+                sha256: str = "") -> list:
+    """``sha256``: the installer's, as its release gives it. The update window
+    checks Setup against it and holds the file before it starts it (an
+    all-users Setup asks for administrator: the consent is then given to the
+    bytes that were checked). ValueError for anything that is not one."""
+    args = ["/RCMODE=update", f"/RCPID={int(app_pid)}", f"/RCFROM={from_version}",
             f"/RCREADY={ready_file}"]
+    if sha256:
+        if not _SHA256_RE.fullmatch(sha256):
+            raise ValueError("not a SHA-256 for the update window")
+        args.append(f"/RCSHA256={sha256}")
+    return args
 
 
 def setup_working_dir() -> str:
@@ -68,6 +82,7 @@ def _popen(command: str):
 
 
 def start_update_window(setup_path: str, *, app_pid: int, from_version: str,
+                        sha256: str = "",
                         timeout_s: float = READY_TIMEOUT_S, popen=_popen,
                         clock=time.monotonic, sleep=time.sleep, log=print) -> bool:
     """Start Setup in update mode; True once the update window is up."""
@@ -81,7 +96,7 @@ def start_update_window(setup_path: str, *, app_pid: int, from_version: str,
     P.remove(ready)
     try:
         command = P.command_line(setup_path, update_args(
-            app_pid=app_pid, from_version=from_version, ready_file=ready))
+            app_pid=app_pid, from_version=from_version, ready_file=ready, sha256=sha256))
     except ValueError as error:
         log(f"[RollCall] handoff: {error}")
         return False

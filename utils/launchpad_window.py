@@ -75,14 +75,16 @@ def next_ui_enabled(environ=None) -> bool:
 _RELEASES_URL = "https://github.com/flossbud/ToonTown-MultiTool/releases"
 
 
-def _start_update_window(setup_path: str, *, app_pid: int, from_version: str) -> bool:
+def _start_update_window(setup_path: str, *, app_pid: int, from_version: str,
+                         sha256: str = "") -> bool:
     """Start the downloaded Setup in update mode. True once its window is up
     (the app may then quit); False if it never came up."""
     try:
         from utils.rollcall.handoff import start_update_window
     except ImportError:
         return False
-    return bool(start_update_window(setup_path, app_pid=app_pid, from_version=from_version))
+    return bool(start_update_window(setup_path, app_pid=app_pid, from_version=from_version,
+                                    sha256=sha256))
 
 
 def _quit_app() -> None:

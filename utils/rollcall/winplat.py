@@ -12,7 +12,7 @@ import subprocess
 from ctypes import wintypes
 
 from utils.rollcall import protocol as P
-from utils.rollcall.engine_inno import InstallRecord, Machine
+from utils.rollcall.engine_inno import FileHold, InstallRecord, Machine
 
 _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
 _u32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -37,6 +37,14 @@ CREATE_NO_WINDOW = 0x08000000
 _k32.OpenProcess.restype = wintypes.HANDLE
 _k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
 _k32.CloseHandle.argtypes = [wintypes.HANDLE]
+_k32.CreateFileW.restype = wintypes.HANDLE
+_k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                             wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+_GENERIC_READ = 0x80000000
+_FILE_SHARE_READ = 0x1
+_OPEN_EXISTING = 3
+_FILE_ATTRIBUTE_NORMAL = 0x80
+_INVALID_HANDLE = wintypes.HANDLE(-1).value
 _k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
 _k32.WaitForSingleObject.restype = wintypes.DWORD
 _k32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
@@ -304,6 +312,24 @@ class WindowsMachine(Machine):
             return rm.RmShutdown(session, 0, None) == 0
         finally:
             rm.RmEndSession(session)
+
+    def hold_file(self, path: str):
+        # Read sharing only: while this handle is open nobody can open the
+        # file to write, rename, replace or delete it (each needs write or
+        # delete access, which the sharing refuses), and starting it still
+        # works (image loading asks for read and execute). Python's own
+        # open() shares writing too, so it is opened here.
+        handle = _k32.CreateFileW(path, _GENERIC_READ, _FILE_SHARE_READ, None,
+                                  _OPEN_EXISTING, _FILE_ATTRIBUTE_NORMAL, None)
+        if not handle or handle == _INVALID_HANDLE:
+            return None
+        import msvcrt
+        try:
+            fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+        except OSError:
+            _k32.CloseHandle(handle)
+            return None
+        return FileHold(os.fdopen(fd, "rb"))
 
     def start(self, exe: str, args, cwd: str = ""):
         # One string, quoted for Inno's parser (utils/rollcall/protocol.py).

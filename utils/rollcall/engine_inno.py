@@ -69,9 +69,41 @@ class InstallRecord:
     deselected_tasks: tuple = ()
 
 
+class FileHold:
+    """A file kept open for reading. On Windows (winplat) it is opened with
+    read sharing only, so nobody can write, rename, replace or delete it
+    until close(); elsewhere (tests) it is a plain read handle."""
+
+    def __init__(self, fh):
+        self._fh = fh
+
+    def sha256(self) -> str:
+        """The file's SHA-256, read from the top through this handle."""
+        import hashlib
+        self._fh.seek(0)
+        digest = hashlib.sha256()
+        for block in iter(lambda: self._fh.read(1024 * 1024), b""):
+            digest.update(block)
+        return digest.hexdigest()
+
+    def close(self) -> None:
+        try:
+            self._fh.close()
+        except OSError:
+            pass
+
+
 class Machine:
     """The calls the engine makes. Pure-Python parts live here; the Windows
     ones in winplat.WindowsMachine."""
+
+    def hold_file(self, path: str) -> FileHold | None:
+        """Open ``path`` to check it and keep it as checked (FileHold); None
+        if it cannot be opened."""
+        try:
+            return FileHold(open(path, "rb"))
+        except OSError:
+            return None
 
     # Registry and settings
     def read_install(self, app_id: str, app_name: str) -> InstallRecord | None:
@@ -333,12 +365,16 @@ class InnoEngine(Engine):
                  ready_file: str = "", app_pid: int = 0, from_version: str = "",
                  uninstaller: str = "", app_dir: str = "", self_dir: str = "",
                  log_path: str = "", test_fail_at: int = -1, test_cancel_at: int = -1,
-                 parent=None):
+                 setup_sha256: str = "", parent=None):
         super().__init__(parent)
         self._m = machine
         self._mode = mode
         self._flavor = flavor
         self._setup = setup_path
+        # Update mode: the installer's SHA-256 as the app checked it (--sha256);
+        # "" from an app that passes none. See _hold_setup.
+        self._setup_sha256 = setup_sha256
+        self._setup_hold: FileHold | None = None
         self._ready = ready_file
         self._app_pid = app_pid
         self._from = from_version
@@ -521,6 +557,7 @@ class InnoEngine(Engine):
     def _fail(self, failure: Failure) -> None:
         self._timer.stop()
         self._set_phase("")
+        self._release_setup()
         self._last_failure = failure
         self.log(f"failed at step {failure.step}: {failure.headline} {failure.body}"
                  f" [{failure.detail}] intact={failure.previous_intact} log={failure.log_path}")
@@ -529,6 +566,7 @@ class InnoEngine(Engine):
     def _finish(self) -> None:
         self._timer.stop()
         self._set_phase("")
+        self._release_setup()
         self._last_failure = None
         self._resume_step = 0
         self._record_read = False
@@ -539,6 +577,7 @@ class InnoEngine(Engine):
     def _cancelled(self) -> None:
         self._timer.stop()
         self._set_phase("")
+        self._release_setup()
         self._resume_step = 0
         self._record_read = False
         self._drop_run_dir()
@@ -552,6 +591,43 @@ class InnoEngine(Engine):
             self._m.remove_tree(self._run_dir)
         self._run_dir = ""
         self._progress = ""
+
+    def _hold_setup(self) -> bool:
+        """Update mode, when the app passed the installer's SHA-256: open
+        Setup so that nobody can write, rename or replace it (FileHold),
+        check it through that handle, and keep it held until this run ends.
+        An all-users Setup asks for administrator, and the consent is for
+        this file, in a folder any program of the user can write: held, it
+        is given to the bytes the app checked. True with no checksum (an
+        older app passes none: Setup starts as before)."""
+        if not self._setup_sha256:
+            return True
+        self._release_setup()
+        if not re.fullmatch(r"[0-9a-f]{64}", self._setup_sha256):
+            self.log("setup not started: the checksum passed for it is not a SHA-256")
+            return False
+        hold = self._m.hold_file(self._setup)
+        if hold is None:
+            self.log(f"setup not started: {self._setup} could not be opened to check it")
+            return False
+        try:
+            matches = hold.sha256() == self._setup_sha256
+        except OSError as error:
+            self.log(f"setup not started: {self._setup} could not be read: {error}")
+            matches = False
+        if not matches:
+            hold.close()
+            self.log(f"setup not started: {self._setup} no longer matches the update "
+                     "that was checked")
+            return False
+        self._setup_hold = hold
+        self.log("setup checked against the update and held until this run ends")
+        return True
+
+    def _release_setup(self) -> None:
+        if self._setup_hold is not None:
+            self._setup_hold.close()
+            self._setup_hold = None
 
     def _start_setup(self, args) -> bool:
         self.log("setup: " + P.command_line(self._setup, args))
@@ -858,6 +934,12 @@ class InnoEngine(Engine):
         args += [f"/LOG={self._setup_log}", f"/RCPROGRESS={self._progress}"]
         if self._test_fail_at >= 0:
             args.append(f"/RCTESTFAIL={self._test_fail_at}")
+        if not self._hold_setup():
+            self._fail(Failure(
+                step=1, headline="The update didn’t finish.",
+                body="The update file changed after it was checked, so nothing was changed.",
+                detail=self._setup, log_path=self._log_path, previous_intact=True))
+            return
         self._emit(1, 0.0)
         if not self._start_setup(args):
             self._fail(Failure(
@@ -1414,6 +1496,7 @@ def parse_args(argv) -> argparse.Namespace:
     parser.add_argument("--uninstaller", default="")
     parser.add_argument("--app-dir", default="")
     parser.add_argument("--self-dir", default="")
+    parser.add_argument("--sha256", default="")
     parser.add_argument("--test-fail-at", type=int, default=-1)
     parser.add_argument("--test-cancel-at", type=int, default=-1)
     args, unknown = parser.parse_known_args(list(argv))
@@ -1435,7 +1518,8 @@ def build_engine(mode: str, argv, *, machine: Machine | None = None) -> Engine:
                         ready_file=args.ready_file, app_pid=args.app_pid,
                         from_version=args.from_version, uninstaller=args.uninstaller,
                         app_dir=args.app_dir, self_dir=args.self_dir, log_path=args.log,
-                        test_fail_at=args.test_fail_at, test_cancel_at=args.test_cancel_at)
+                        test_fail_at=args.test_fail_at, test_cancel_at=args.test_cancel_at,
+                        setup_sha256=args.sha256)
     if args.unknown:
         engine.log(f"engine ignored unknown flags: {args.unknown}")
     return engine

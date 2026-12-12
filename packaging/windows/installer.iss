@@ -26,7 +26,9 @@
 ; one line per event to <file> (see RcLine); <file>.pause and <file>.cancel
 ; are the window's requests. /RCMODE=update /RCPID= /RCFROM= /RCREADY= start
 ; the update window instead (the running app passes them; utils/rollcall/
-; handoff.py). /RCARGS="..." is appended to rollcall's command line (CI).
+; handoff.py), and /RCSHA256= is this Setup's checksum as the app checked it,
+; passed to the window as --sha256. /RCARGS="..." is appended to rollcall's
+; command line (CI).
 ;
 ; Silent runs WITHOUT /RCPROGRESS are the legacy path (older apps update with
 ; /SILENT /SUPPRESSMSGBOXES /RELAUNCH=1, and admins deploy with /VERYSILENT):
@@ -722,6 +724,19 @@ begin
   RcExitProcess(Code);
 end;
 
+// True for 64 lower-case hex digits: the installer's SHA-256 as the app
+// passes it (/RCSHA256=). Anything else is not handed on to the window.
+function RcIsSha256(const Value: String): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  if Length(Value) <> 64 then Exit;
+  for I := 1 to 64 do
+    if Pos(Value[I], '0123456789abcdef') = 0 then Exit;
+  Result := True;
+end;
+
 function RcRunWindow(const Mode, ReadyFile: String; var Code: Integer): Boolean;
 var
   Exe, Dir, Params: String;
@@ -751,8 +766,14 @@ begin
     ' --ready-file ' + AddQuotes(ReadyFile) +
     RcFlavorArgs;
   if Mode = 'update' then
+  begin
     Params := Params + ' --app-pid ' + RcParam('RCPID') +
       ' --from-version ' + AddQuotes(RcParam('RCFROM'));
+    // The window checks Setup against it and holds the file before it
+    // starts it (an all-users Setup asks for administrator).
+    if RcIsSha256(RcParam('RCSHA256')) then
+      Params := Params + ' --sha256 ' + RcParam('RCSHA256');
+  end;
   if RcParam('RCARGS') <> '' then
     Params := Params + ' ' + RcParam('RCARGS');
   RcStampWindowLog('{#BuildKind} {#MyAppVersion} build {#MyBuildNumber} flavor={#MyAppFlavor}: starting the ' + Mode + ' window');
