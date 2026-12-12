@@ -107,6 +107,19 @@ def test_external_window(monkeypatch, url, gesture, opened):
     assert urls == ([QUrl(url)] if opened else [])
 
 
+def test_a_link_goes_to_the_desktop_shell_encoded(monkeypatch):
+    """Elevated, a new window's link goes to the desktop shell as text. The
+    decoded form would turn %20 into a space, which a browser registered
+    with a bare %1 reads as more arguments (security audit, S1 check, P3)."""
+    handed = []
+    monkeypatch.setattr(engine, "through_desktop_shell", lambda t: handed.append(t) or True)
+    monkeypatch.setattr(engine.QDesktopServices, "openUrl",
+                        lambda u: pytest.fail("opened with MultiTool's own rights"))
+    raw = "https://example.org/a%22%20--flag%20b"
+    engine._new_window(SimpleNamespace(requestedUrl=lambda: QUrl(raw), isUserInitiated=lambda: True))
+    assert handed == [raw]
+
+
 class Settings(dict):
     set = dict.__setitem__
 

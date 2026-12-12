@@ -216,3 +216,23 @@ def test_every_link_and_file_the_app_opens_asks_the_door_first():
         if opener.search(code) and "through_desktop_shell" not in code:
             missing.append(rel)
     assert missing == []
+
+
+@pytest.mark.parametrize("url, ok", [
+    ("https://github.com/o/r/releases/tag/v1", True),
+    ("http://example.org/", True),
+    ("HTTPS://example.org/a%20b", True),
+    ("https://example.org/a b", False),
+    ("https://example.org/a\tb", False),
+    ("https:///path", False),
+    ("file:///C:/Windows/notepad.exe", False),
+    ("C:\\Windows\\notepad.exe", False),
+    ("\\\\host\\share\\x.exe", False),
+    ("javascript:alert(1)", False),
+    ("ms-settings:", False),
+    ("", False),
+    (None, False),
+    (["https://example.org/"], False),
+])
+def test_web_link_is_an_encoded_http_address_with_a_host(url, ok):
+    assert open_url_mod.web_link(url) is ok

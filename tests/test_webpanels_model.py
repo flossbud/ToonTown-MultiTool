@@ -697,6 +697,32 @@ def test_open_in_browser_uses_the_page_address(fake, monkeypatch):
                       "https://toonhq.org/groups/"]
 
 
+def test_open_in_browser_hands_the_shell_the_encoded_address(fake, monkeypatch):
+    """The page address is kept decoded for the address line; the link
+    handed to the desktop shell is encoded (security audit, S1 check, P3)."""
+    from utils.webpanels import panels as panels_mod
+    handed = []
+    monkeypatch.setattr(panels_mod, "through_desktop_shell", lambda t: handed.append(t) or True)
+    panels = fake(pins={"toonhq": "ready"})
+    panels.page_widget("toonhq@1").set_path('/a" --flag b')
+    assert panels.page_url("toonhq@1") == 'https://toonhq.org/a%22 --flag b'
+    assert panels.open_in_browser("toonhq@1")
+    assert handed == ["https://toonhq.org/a%22%20--flag%20b"]
+
+
+def test_open_in_browser_opens_only_a_web_address(fake, monkeypatch):
+    from utils.webpanels import panels as panels_mod
+    handed = []
+    monkeypatch.setattr(panels_mod, "through_desktop_shell", lambda t: handed.append(t) or True)
+    monkeypatch.setattr("PySide6.QtGui.QDesktopServices.openUrl",
+                        lambda u: pytest.fail(f"opened {u.toString()}"))
+    panels = fake(pins={"toonhq": "ready"})
+    panels.page_widget("toonhq@1")
+    monkeypatch.setattr(type(panels), "page_url", lambda self, key: "file:///C:/Windows/notepad.exe")
+    assert panels.open_in_browser("toonhq@1") is False
+    assert handed == []
+
+
 def test_the_fake_page_lives_from_the_first_load_until_disconnect(fake):
     import shiboken6
     panels = fake(pins={"toonhq": "ready"})
