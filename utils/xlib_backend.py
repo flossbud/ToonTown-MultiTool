@@ -79,6 +79,24 @@ class XlibBackend:
             print(f"[XlibBackend] XRes PID query failed for window {win_id_str}: {e}")
         return None
 
+    def window_owner(self, win_id_str: str) -> int | None:
+        """The process that owns the window: None when the window no longer
+        exists, 0 when it is there but its owner cannot be read (see
+        InputService._window_owner). XRes names the client that holds the
+        id, so a freed id that a new client has taken reads as the new one."""
+        if not self._display:
+            return 0
+        from Xlib import error as xerror
+        try:
+            win = self._display.create_resource_object("window", int(win_id_str))
+            win.get_geometry()
+        except (xerror.BadWindow, xerror.BadDrawable):
+            return None
+        except Exception:
+            return 0
+        pid = self.get_window_pid(win_id_str)
+        return int(pid) if pid else 0
+
     def _keycode_for(self, keysym_str: str):
         """Convert an xdotool-style keysym string to an X keycode."""
         ks = XK.string_to_keysym(keysym_str)
