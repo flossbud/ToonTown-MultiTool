@@ -6,8 +6,22 @@ process (elevation_offer.Offers, the window's own record)."""
 import queue
 from unittest.mock import MagicMock
 
+import pytest
+
 from services.input_service import InputService
+from utils.game_registry import GameRegistry
 from utils.win32_integrity import Capability, WindowCapabilityCache
+
+NOT_A_GAME = {}       # pid -> what the program check answers, when not "ttr"
+
+
+@pytest.fixture(autouse=True)
+def programs(monkeypatch):
+    """Every process is the game's program unless a test says otherwise."""
+    NOT_A_GAME.clear()
+    monkeypatch.setattr(GameRegistry, "game_of_program",
+                        staticmethod(lambda pid: NOT_A_GAME.get(pid, "ttr")))
+    return NOT_A_GAME
 
 
 class _Clock:
@@ -129,3 +143,27 @@ def test_the_movement_key_heuristic_is_gone():
     for name in ("_note_blocked_movement", "_release_uipi_hold", "reset_uipi_latch",
                  "uipi_blocked_movement_detected", "elevated_game_seen"):
         assert not hasattr(InputService, name), name
+
+
+# ── only a game's program is offered (security audit, E3 check, 3) ─────────
+
+def test_a_window_above_us_that_is_not_a_game_s_program_is_not_offered(programs, capsys):
+    """A window is listed by its title when its program cannot be read, and
+    any program can take a game's title."""
+    programs[4242] = None
+    s, changes, clock, _reads, _wm = _svc({2: Capability.BLOCKED_UIPI}, {2: 4242})
+    for t in (0.0, 4.0):
+        clock.t = t
+        s._refresh_uipi_capabilities()
+    assert changes == [] and s.elevated_games() == []
+    out = capsys.readouterr().out
+    assert out.count("window 2 pid 4242 runs above MultiTool but is not a game's program") == 1
+    assert "a game runs as administrator" not in out
+
+
+def test_only_the_game_among_two_windows_above_us_is_offered(programs):
+    programs[5151] = None
+    s, changes, _clock, _reads, _wm = _svc(
+        {2: Capability.BLOCKED_UIPI, 3: Capability.BLOCKED_UIPI}, {2: 4242, 3: 5151})
+    s._refresh_uipi_capabilities()
+    assert changes == [[{"window_id": "2", "pid": 4242}]]

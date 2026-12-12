@@ -1701,12 +1701,26 @@ class InputService(QObject):
             ids = [str(w) for w in self.window_manager.get_window_ids()]
         except Exception:
             return
+        from utils.game_registry import GameRegistry
         from utils.win32_integrity import Capability
         blocked = {}
         for w in ids:
             try:
-                if self._capability_cache.get(int(w)) is Capability.BLOCKED_UIPI:
-                    blocked[w] = self._capability_cache.pid_of(int(w))
+                if self._capability_cache.get(int(w)) is not Capability.BLOCKED_UIPI:
+                    continue
+                pid = self._capability_cache.pid_of(int(w))
+                # Offered only for a game's own program: a window is listed
+                # by its title when its program cannot be read, and any
+                # program can take a game's title.
+                if GameRegistry.game_of_program(pid) is not None:
+                    blocked[w] = pid
+                else:
+                    with self._elevated_lock:
+                        said = (w, pid) in self._elevated_said
+                        self._elevated_said.add((w, pid))
+                    if not said:
+                        print(f"[Elevation] window {w} pid {pid} runs above MultiTool "
+                              f"but is not a game's program: nothing offered")
             except Exception:
                 pass
         self._note_elevated(blocked, ids)

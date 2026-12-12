@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import errno
 import logging
+import ntpath
 import os
 import sys
 import threading
@@ -297,19 +298,14 @@ class GameRegistry:
         """Return the lowercase executable basename for a PID."""
         try:
             if sys.platform == "win32":
-                import win32api
-                import win32process
-                import win32con
-                handle = win32api.OpenProcess(
-                    win32con.PROCESS_QUERY_LIMITED_INFORMATION, False, pid
-                )
-                try:
-                    exe = win32process.GetModuleFileNameEx(handle, 0)
-                except (OSError, AttributeError) as e:
-                    logger.warning("Win32 process query failed for PID %d: %s", pid, e)
+                # QueryFullProcessImageNameW: the read made for the
+                # limited handle, which is granted across integrity levels
+                # (a game that runs as administrator included).
+                from utils import win32_process
+                exe = win32_process.image_path(pid)
+                if not exe:
+                    logger.debug("Process name lookup failed for PID %s", pid)
                     return None
-                finally:
-                    win32api.CloseHandle(handle)
             else:
                 exe = os.readlink(f"/proc/{pid}/exe")
         except (OSError, FileNotFoundError) as e:
@@ -326,4 +322,14 @@ class GameRegistry:
             # keyboard hook kept withholding the game's keys.
             logger.debug("Process name lookup failed for PID %d: %s", pid, e)
             return None
-        return os.path.basename(exe).lower()
+        return ntpath.basename(exe).lower() if sys.platform == "win32" \
+            else os.path.basename(exe).lower()
+
+    @staticmethod
+    def game_of_program(pid) -> str | None:
+        """"ttr" / "cc" when the process's program was read and is a game's;
+        None when it is another program or cannot be read."""
+        if pid is None:
+            return None
+        name = GameRegistry._get_process_name(pid)
+        return _KNOWN_PROCESSES.get(name) if name else None
