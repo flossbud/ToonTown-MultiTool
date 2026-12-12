@@ -209,7 +209,17 @@ def _start_as_shell_user(api, own, argv, cwd, env, stdout, stderr):
         _refuse(TOO_HIGH if child_il is not None else UNREADABLE_SHELL,
                 detail or f"game {integrity_name(child_il)}, "
                           f"desktop {integrity_name(shell.integrity)}")
-    api.resume(hthread)
+    try:
+        api.resume(hthread)
+    except Exception as e:                                   # noqa: BLE001
+        # Never left suspended with the play cookie in its environment.
+        for step in (lambda: api.terminate(hprocess), lambda: api.close(hthread),
+                     lambda: api.close(hprocess)):
+            try:
+                step()
+            except Exception:                                # noqa: BLE001
+                pass
+        _refuse(START_FAILED, e)
     api.close(hthread)
     return ShellStartedProcess(api, hprocess, pid, argv), child_il
 

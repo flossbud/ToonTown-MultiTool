@@ -206,6 +206,20 @@ def test_links_take_the_same_shell_check(shell, shell_pid, opened, capsys):
     assert api.closed == (["TOKEN"] if shell_pid != "self" else [])
 
 
+# -- a resume that fails (security audit, S1 check, finding 3) -----------------
+
+def test_a_failed_resume_ends_the_game_and_closes_both_handles(capsys):
+    """Never left suspended with the play cookie in its environment."""
+    api = FakeApi(fail={"resume"})
+    with pytest.raises(G.GameStartRefused) as e:
+        start(api)
+    assert e.value.reason == G.START_FAILED
+    assert ("terminate", "HPROC") in api.calls
+    assert {"HTHREAD", "HPROC"} <= set(api.closed)
+    assert "popen_own" not in names(api)
+    assert "[Launch] not started: Windows refused to start it" in capsys.readouterr().out
+
+
 # -- fail closed: every refusal, and never Popen --------------------------------
 
 @pytest.mark.parametrize("step, reason", [
