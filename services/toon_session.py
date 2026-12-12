@@ -1348,8 +1348,14 @@ class ToonSession(QObject):
             ttr_answer = None
             try:
                 if ttr_wids and ttr_on:
+                    # Each name as its own port answers (on Windows a
+                    # closed port takes about 2 s to refuse); the whole
+                    # answer follows.
                     ttr_answer = (gen, list(ttr_wids),
-                                  get_toon_names_by_slot(len(ttr_wids), ttr_wids))
+                                  get_toon_names_by_slot(
+                                      len(ttr_wids), ttr_wids,
+                                      on_partial=lambda res: self._ttr_data_ready.emit(
+                                          (gen, list(ttr_wids), res))))
                 if cc_wids and cc_on:
                     cc_api.get_toon_data_threaded(
                         len(cc_wids), cc_wids,
