@@ -269,6 +269,32 @@ def _perform_check(sm, *, manual: bool) -> dict:
     return _apply_policy(chosen, None, ctx, from_cache=False)
 
 
+# A waiting update is checked against its release at start, before the
+# window: that read may hold the start this long (connect, then read).
+START_FETCH_TIMEOUT = 3.0
+_TAG_RE = re.compile(r"v\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?")
+
+
+def fetch_release(tag, timeout: float = START_FETCH_TIMEOUT):
+    """The release named ``tag``, read again from GitHub's API (https, the
+    fixed host), or None when it cannot be read or is not that release."""
+    if not isinstance(tag, str) or not _TAG_RE.fullmatch(tag):
+        return None
+    try:
+        resp = requests.get(
+            f"{GITHUB_API}/tags/{tag}",
+            headers={"User-Agent": f"ToonTownMultiTool/{version.APP_VERSION}",
+                     "Accept": "application/vnd.github+json"},
+            timeout=timeout)
+        resp.raise_for_status()
+        release = resp.json()
+    except (requests.RequestException, ValueError):
+        return None
+    if not isinstance(release, dict) or release.get("tag_name") != tag:
+        return None
+    return release
+
+
 def _apply_policy(release, resolved_sha, ctx, *, from_cache: bool) -> dict:
     """Single policy funnel for cache hits AND fresh fetches."""
     sm = ctx["sm"]

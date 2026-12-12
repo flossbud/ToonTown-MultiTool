@@ -157,3 +157,39 @@ def test_the_classic_updater_refuses_any_other_address(monkeypatch, tmp_path):
     monkeypatch.setattr("requests.get", lambda *a, **k: pytest.fail("downloaded"))
     asset = {"name": "x.deb", "browser_download_url": PLANTED, "size": 1}
     assert UpdateRunner(None)._download_asset(asset, out_dir=str(tmp_path)) is None
+
+
+# ── the release of a waiting update, read again at start ────────────────────
+
+@pytest.mark.parametrize("tag", ["v1.2.3", "v0.8.0-alpha.2"])
+def test_fetch_release_asks_the_fixed_host_for_that_tag_only(monkeypatch, tag):
+    asked = []
+
+    def get(url, *a, **k):
+        asked.append((url, k.get("timeout")))
+        return Response({"tag_name": tag, "assets": []})
+
+    monkeypatch.setattr("requests.get", get)
+    assert update_checker.fetch_release(tag)["tag_name"] == tag
+    assert asked == [(f"{update_checker.GITHUB_API}/tags/{tag}",
+                      update_checker.START_FETCH_TIMEOUT)]
+    assert update_checker.START_FETCH_TIMEOUT <= 3.0
+
+
+@pytest.mark.parametrize("tag", ["../../evil", "v1.2.3/../x", "v1.2.3?x=1", "1.2", "", None,
+                                 "v1.2.3#", "v1.2.3 ", "v1.2.3\n"])
+def test_fetch_release_refuses_a_tag_that_is_not_a_version(monkeypatch, tag):
+    monkeypatch.setattr("requests.get", lambda *a, **k: pytest.fail("asked"))
+    assert update_checker.fetch_release(tag) is None
+
+
+def test_fetch_release_refuses_another_release_s_answer(monkeypatch):
+    monkeypatch.setattr("requests.get", lambda *a, **k: Response({"tag_name": "v9.9.9"}))
+    assert update_checker.fetch_release("v1.2.3") is None
+
+
+def test_fetch_release_offline_is_none(monkeypatch):
+    def offline(*a, **k):
+        raise requests.ConnectionError("offline")
+    monkeypatch.setattr("requests.get", offline)
+    assert update_checker.fetch_release("v1.2.3") is None

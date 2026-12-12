@@ -118,6 +118,12 @@ def whats_new_to_show(settings_manager, notes, local_tag: str,
 # ── "Next launch" ──────────────────────────────────────────────────────────
 
 
+# The record says which version waits, and nothing else: settings.json is a
+# file any program of the user can write, so what is run is found again from
+# the release (update_checker.fetch_release) and checked against the digest
+# GitHub gives for it. A "path" in an older record is never read.
+
+
 def read_pending(settings_manager) -> Optional[dict]:
     raw = settings_manager.get(UPDATE_PENDING_INSTALL)
     if not raw:
@@ -126,20 +132,14 @@ def read_pending(settings_manager) -> Optional[dict]:
         data = json.loads(raw) if isinstance(raw, str) else dict(raw)
     except (TypeError, ValueError):
         return None
-    if not isinstance(data, dict) or not data.get("tag") or not data.get("path"):
+    if not isinstance(data, dict) or not isinstance(data.get("tag"), str) or not data["tag"]:
         return None
-    return data
+    return {"tag": data["tag"]}
 
 
-def clear_pending(settings_manager, delete_file: bool = False) -> None:
-    pending = read_pending(settings_manager)
+def clear_pending(settings_manager) -> None:
     if settings_manager.get(UPDATE_PENDING_INSTALL):
         settings_manager.set(UPDATE_PENDING_INSTALL, "")
-    if delete_file and pending:
-        try:
-            os.unlink(pending["path"])
-        except OSError:
-            pass
 
 
 def _is_newer_tag(local_tag: str, remote_tag: str) -> bool:
@@ -152,31 +152,53 @@ def _is_newer_tag(local_tag: str, remote_tag: str) -> bool:
 
 def install_pending_at_startup(settings_manager, *, local_tag: str,
                                start_update_window: Callable[..., bool],
-                               app_pid: Optional[int] = None) -> bool:
+                               app_pid: Optional[int] = None,
+                               fetch_release: Optional[Callable] = None) -> bool:
     """Called before the main window exists. If a downloaded build is waiting
     for "Next launch", hand over to the update window and return True: the
-    caller exits. Anything stale (already installed, file gone or wrong size)
-    is cleared and startup carries on."""
+    caller exits.
+
+    The waiting version's release is read again from GitHub (at most about
+    3 s: update_checker.START_FETCH_TIMEOUT) and the downloaded installer is
+    run only when it matches the SHA-256 that release gives. Otherwise the
+    app opens as usual: offline, the update check offers the update again
+    later (the file kept makes it ready at once); a file that does not match
+    is deleted. Anything stale is cleared."""
     pending = read_pending(settings_manager)
     if pending is None:
         if settings_manager.get(UPDATE_PENDING_INSTALL):
             clear_pending(settings_manager)
         return False
-    path, tag = str(pending["path"]), str(pending["tag"])
+    tag = pending["tag"]
     if not _is_newer_tag(local_tag, tag):
-        clear_pending(settings_manager, delete_file=True)     # it is installed
-        return False
-    size = int(pending.get("size") or 0)
-    try:
-        actual = os.path.getsize(path)
-    except OSError:
-        actual = -1
-    if actual <= 0 or (size > 0 and actual != size):
-        clear_pending(settings_manager)
+        clear_pending(settings_manager)                       # it is installed
+        discard_downloads()
         return False
     # One attempt per waiting build: a window that will not start must not
     # keep the app from opening on every launch.
     clear_pending(settings_manager)
+    if fetch_release is None:
+        from utils.update_checker import fetch_release
+    release = fetch_release(tag)
+    if release is None:
+        print(f"[update] waiting update {tag} not installed: its release could not be "
+              f"read from GitHub (the update check offers it again)")
+        return False
+    from utils.update_runner import pick_asset
+    asset = pick_asset(update_download.release_assets(release), suffix=".exe")
+    if asset is None or not update_download.expected_sha256(asset):
+        print(f"[update] waiting update {tag} not installed: its release has no "
+              f"installer with a checksum")
+        return False
+    path, _partial = update_download.asset_paths(asset)
+    if not os.path.isfile(path):
+        print(f"[update] waiting update {tag} not installed: the download is gone")
+        return False
+    if not update_download.file_matches(path, asset):
+        update_download.discard(asset)
+        print(f"[update] waiting update {tag} not installed: the downloaded file did not "
+              f"match the release, and was deleted")
+        return False
     try:
         return bool(start_update_window(
             path, app_pid=app_pid or os.getpid(), from_version=local_tag))
@@ -520,9 +542,7 @@ class UpdateFlow(QObject):
         """Install the downloaded build the next time the app starts."""
         if self.state != READY or not self.installer_path:
             return
-        self._sm.set(UPDATE_PENDING_INSTALL, json.dumps({
-            "tag": self.tag(), "path": self.installer_path,
-            "size": int((self.asset or {}).get("size") or 0)}))
+        self._sm.set(UPDATE_PENDING_INSTALL, json.dumps({"tag": self.tag()}))
         self.sheet_requested.emit(False)
 
     # ── From the downloader ────────────────────────────────────────────────
