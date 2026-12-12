@@ -49,6 +49,86 @@ jobs:
     needs: build-windows
     uses: ./.github/workflows/test-windows.yml
 
+  # The Setup and Updater zips through the scan a browser's download gets:
+  # IAttachmentExecute::Save with the source address, which Chrome and Edge
+  # call after a download. That scan is the only one that flagged a build's
+  # zip (Defender's cloud verdict "Trojan:Script/Wacatac.B!ml"); an
+  # on-demand scan said clean. The zips are fetched as GitHub serves them to
+  # anyone who downloads them, and each exe is checked bare as well. EICAR's
+  # test file goes through the same call first: if it is not flagged,
+  # Defender here is not really scanning and the summary says "NOT A VALID
+  # CHECK ON THIS RUNNER" (scripts/defender_download_check.ps1). CI only.
+  check-windows-download:
+    needs: build-windows
+    runs-on: windows-latest
+    timeout-minutes: 30
+    # A probe first: whether a hosted runner's Defender can do this at all.
+    # It reports and does not turn the run red until it has shown that.
+    continue-on-error: true
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Get the Setup
+        uses: actions/download-artifact@v8
+        with:
+          name: windows-installer
+          path: installer-in
+
+      - name: Get the Updater
+        uses: actions/download-artifact@v8
+        with:
+          name: windows-updater
+          path: updater-in
+
+      - name: Get the zips as GitHub serves them
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          New-Item -ItemType Directory -Force served | Out-Null
+          $list = gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts?per_page=100" `
+            --jq '.artifacts[] | select(.name == "windows-installer" or .name == "windows-updater") | "\(.name) \(.id)"'
+          foreach ($line in $list) {
+            $name, $id = $line -split ' '
+            curl.exe -sSfL -H "Authorization: Bearer $env:GH_TOKEN" -o "served\$name.zip" `
+              "https://api.github.com/repos/${{ github.repository }}/actions/artifacts/$id/zip"
+            if ($LASTEXITCODE -ne 0) { throw "could not fetch $name ($id)" }
+            "{0}: artifact {1}, {2} bytes" -f $name, $id, (Get-Item "served\$name.zip").Length
+          }
+          # This run's artifacts, listed while it still runs.
+          if (@(Get-ChildItem served -Filter *.zip).Count -ne 2) { throw "expected the two served zips, got: $list" }
+
+      - name: Download check
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem installer-in -Filter *.exe | Select-Object -First 1).FullName
+          $updater = (Get-ChildItem updater-in -Filter *.exe | Select-Object -First 1).FullName
+          $zips = (Get-ChildItem served -Filter *.zip | ForEach-Object FullName) -join ';'
+          $out = Join-Path $env:RUNNER_TEMP "download-check\result.txt"
+          New-Item -ItemType Directory -Force (Split-Path $out) | Out-Null
+          # Windows PowerShell: the Defender cmdlets and the shell's COM
+          # objects, as on a player's machine.
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\defender_download_check.ps1 `
+            -Probe -SwitchOn -Zips $zips -Bare "$setup;$updater" -Out $out
+          $code = $LASTEXITCODE
+          "### Download check (Defender, as after a browser download)" >> $env:GITHUB_STEP_SUMMARY
+          '```' >> $env:GITHUB_STEP_SUMMARY
+          Get-Content $out >> $env:GITHUB_STEP_SUMMARY
+          '```' >> $env:GITHUB_STEP_SUMMARY
+          if ($code -eq 2) { throw "NOT A VALID CHECK ON THIS RUNNER" }
+          if ($code -ne 0) { throw "download check: a file was flagged ($code)" }
+
+      - name: Upload the result
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: download-check-windows
+          path: ${{ runner.temp }}/download-check
+          if-no-files-found: warn
+
   # Arranging game windows on the runner's real desktop, from source:
   # stand-in game windows, the Win32 backend and the controller rules,
   # PASS/FAIL per item (scripts/arrange_win32_check.py). CI only: the
