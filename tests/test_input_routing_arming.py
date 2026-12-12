@@ -512,7 +512,11 @@ def _until(cond, limit=2.0) -> bool:
     return cond()
 
 
-GRAB_RETRY_BOUND = 0.5      # a retry every 0.25 s, plus the run loop's tick
+# Once the keyboard is free, the grab is taken by the next retry: at most two
+# tries after it (one may have been under way when it was let go). Judged by
+# the rig's count of tries, not the clock: a busy machine slows every try
+# alike, and a wall-clock bound failed one long run by 22 ms.
+GRAB_RETRY_TRIES = 2
 
 
 def _grab_lines(out: str) -> list:
@@ -530,11 +534,11 @@ def test_a_refused_keyboard_grab_is_taken_once_the_other_client_lets_go(x11_rig,
     assert _until(lambda: rig.keyboard.tries >= 3, 1.5), "the refused grab is not tried again"
     assert not rig.svc._ttr_grabs_active             # strict waits for the grant
     assert not rig.svc._strict_ttr_active()
+    released_at = rig.keyboard.tries
     rig.keyboard.held_by_other = False               # the other client lets go
-    t = time.monotonic()
-    assert _until(lambda: rig.svc._ttr_grabs_active, 1.0), (
+    assert _until(lambda: rig.svc._ttr_grabs_active, 5.0), (
         "strict routing stays off after the keyboard is free, with no focus change")
-    assert time.monotonic() - t < GRAB_RETRY_BOUND
+    assert rig.keyboard.tries - released_at <= GRAB_RETRY_TRIES
     assert rig.svc._strict_ttr_active()
     assert grabber._grab_ok and grabber._current_canonical == "arrows"
     tries = rig.keyboard.tries
