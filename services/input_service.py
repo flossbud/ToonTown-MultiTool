@@ -588,6 +588,25 @@ class InputService(QObject):
             elif stalled:
                 self._router_failed("the key router has not finished a pass for "
                                     f"{now - self._loop_turned_at:.1f} s")
+            else:
+                # The router decides with the focus the window manager's
+                # thread reads: if that is dead or silent, the router is as
+                # good as down (a game would keep the keys typed anywhere).
+                problem = self._focus_watch_problem(now, since)
+                if problem is not None:
+                    self._router_failed(problem)
+
+    def _focus_watch_problem(self, now: float, since: float = 0.0) -> str | None:
+        """The window manager's word on its focus thread (WindowManager.
+        focus_watch_problem): a reason it is dead or silent, or None."""
+        check = getattr(self.window_manager, "focus_watch_problem", None)
+        if not callable(check):
+            return None
+        try:
+            problem = check(now, since)
+        except Exception:  # noqa: BLE001
+            return None
+        return problem if isinstance(problem, str) else None
 
     def _pass_finished(self, now: float | None = None) -> None:
         """A pass of the run loop has finished: mark it for the watch, and
@@ -656,6 +675,14 @@ class InputService(QObject):
         ended = bool(self.running and thread is not None and not thread.is_alive())
         if self._router_failure is None and not ended:
             return True                 # (ended: before the watch's next look)
+        focus = self._focus_watch_problem(time.monotonic())
+        if focus == "the focus watch has stopped":
+            self.window_manager.start()
+            line = "[Input] the focus watch was started again"
+            print(line, flush=True)
+            self.input_log.emit(line)
+        elif focus is not None:
+            return False                # the focus is still not read
         if thread is not None and thread.is_alive():
             if time.monotonic() - self._loop_turned_at > self.ROUTER_STALL_S:
                 return False

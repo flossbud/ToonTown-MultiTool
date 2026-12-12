@@ -148,6 +148,21 @@ class WindowManager(QObject):
     cell_assignment_changed = Signal(list)
 
     POLL_INTERVAL = 0.1
+    # The focus watch (focus_watch_problem): every reader of the focus (the
+    # router, the keyboard hook, the X11 grab, the hotkeys) gets it from the
+    # poll loop below. Read in full longer ago than FOCUS_SILENT_S, it is no
+    # longer trusted and the key router is reported down (fail open). A gap
+    # longer than FOCUS_SLOW_S is said in the log, at most one line per
+    # FOCUS_SLOW_EVERY_S, with the longest since the last line.
+    # The window scan runs on the same thread between two reads, and takes
+    # longer than a read: 664 ms with ten stand-in windows on an idle Xvfb,
+    # "several seconds" on a loaded Wayland session (enable_detection). While
+    # one is under way the bound is FOCUS_SCAN_SILENT_S, so a slow scan does
+    # not stop the player's toons; one that never returns still does.
+    FOCUS_SILENT_S = 2.0
+    FOCUS_SCAN_SILENT_S = 10.0
+    FOCUS_SLOW_S = 0.5
+    FOCUS_SLOW_EVERY_S = 10.0
 
     def __init__(self, settings_manager=None):
         super().__init__()
@@ -187,7 +202,15 @@ class WindowManager(QObject):
         self._lock = threading.Lock()
         self._running = False
         self._thread = None
-        
+        # When the poll loop last read the focus in full, the longest gap not
+        # said yet and when the last such line was written, and the errors
+        # the loop caught, counted by place (focus_watch_problem).
+        self._focus_read_at = 0.0
+        self._scan_started_at: float | None = None
+        self._slow_focus_s = 0.0
+        self._slow_focus_said_at: float | None = None
+        self._poll_errors: dict = {}
+
         self.multitool_id = None
 
     def start(self):
@@ -196,8 +219,32 @@ class WindowManager(QObject):
         if self.settings_manager:
             self.multitool_id = str(self.settings_manager.get("multitool_window_id", ""))
         self._running = True
-        self._thread = threading.Thread(target=self._poll_loop, daemon=True)
+        self._focus_read_at = time.monotonic()
+        self._thread = threading.Thread(
+            target=self._poll_loop, name="ttmt-focus-watch", daemon=True)
         self._thread.start()
+
+    def focus_watch_problem(self, now: float, since: float = 0.0) -> str | None:
+        """Why the focus this object reports can no longer be trusted, or
+        None: the poll loop has ended, or has not read the focus in full for
+        FOCUS_SILENT_S (an error on every read, or one call that never
+        returns). ``since``: the caller was itself held up until then (the
+        whole process paused), so the wait counts from there. A loop that
+        was never started, or was stopped on purpose, is no fault."""
+        thread = self._thread
+        if thread is None or not self._running:
+            return None
+        if not thread.is_alive():
+            return "the focus watch has stopped"
+        silent = now - max(self._focus_read_at, since)
+        scan = self._scan_started_at
+        if scan is not None and scan >= self._focus_read_at:
+            if silent > self.FOCUS_SCAN_SILENT_S:
+                return f"the window scan has not finished for {now - scan:.1f} s"
+            return None
+        if silent > self.FOCUS_SILENT_S:
+            return f"the focus has not been read for {now - self._focus_read_at:.1f} s"
+        return None
 
     def enable_detection(self):
         self._detection_enabled = True
@@ -338,21 +385,69 @@ class WindowManager(QObject):
     def _poll_loop(self):
         last_assign_time = 0
 
+        # An error in a pass is caught, logged and the loop goes on: if this
+        # thread ended, the focus every reader gets would stay on the game it
+        # was last on, and the hook or the grab would go on taking the keys
+        # typed anywhere. A pass that fails to read the focus does not count
+        # as a read: focus_watch_problem then says so after FOCUS_SILENT_S.
         while self._running:
-            if not self._detection_enabled:
-                time.sleep(self.POLL_INTERVAL)
-                continue
-
-            wait = self._poll_active(time.monotonic())
-
-            # Periodically re-assign windows (e.g. every 2 seconds) just in case
-            now = time.monotonic()
-            if now - last_assign_time > 2.0:
-                self.assign_windows()
-                self.refresh_geometry()
-                last_assign_time = now
-
+            wait = self.POLL_INTERVAL
+            try:
+                if not self._detection_enabled:
+                    self._focus_read(time.monotonic())   # no focus is kept
+                else:
+                    wait = self._poll_active(time.monotonic())
+                    now = time.monotonic()
+                    self._focus_read(now)
+                    # Periodically re-assign windows (e.g. every 2 seconds) just in case
+                    if now - last_assign_time > 2.0:
+                        last_assign_time = now
+                        self._scan_started_at = time.monotonic()
+                        try:
+                            self.assign_windows()
+                            self.refresh_geometry()
+                        finally:
+                            self._scan_started_at = None
+            except Exception as e:  # noqa: BLE001
+                self._note_poll_error(e)
             time.sleep(wait)
+
+    def _focus_read(self, now: float) -> None:
+        """The focus was read in full: mark it for focus_watch_problem, and
+        say in the log when the gap since the last read was over FOCUS_SLOW_S
+        (evidence for the FOCUS_SILENT_S bound from real machines; the window
+        scan runs on this thread between two reads)."""
+        took = now - self._focus_read_at
+        self._focus_read_at = now
+        if took > self.FOCUS_SLOW_S and took > self._slow_focus_s:
+            self._slow_focus_s = took
+        if not self._slow_focus_s:
+            return
+        if (self._slow_focus_said_at is not None
+                and now - self._slow_focus_said_at < self.FOCUS_SLOW_EVERY_S):
+            return
+        print(f"[Windows] the focus was not read for {self._slow_focus_s * 1000:.0f} ms",
+              flush=True)
+        self._slow_focus_s = 0.0
+        self._slow_focus_said_at = now
+
+    def _note_poll_error(self, exc: BaseException) -> None:
+        """An error a pass of the poll loop caught: its traceback the first
+        time it comes from a place, a count after that."""
+        import traceback
+        frames = traceback.extract_tb(exc.__traceback__)
+        last = frames[-1] if frames else None
+        place = (type(exc).__name__, last.filename if last else "?",
+                 last.lineno if last else 0)
+        seen = self._poll_errors.get(place, 0)
+        self._poll_errors[place] = seen + 1
+        if seen:
+            return
+        import os
+        text = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+        print(f"[Windows] the focus watch caught {type(exc).__name__} at "
+              f"{os.path.basename(place[1])}:{place[2]} (reported once per place):\n{text}",
+              end="", flush=True)
 
     def _poll_active(self, now: float) -> float:
         """One look at the active window: record it, report a change
