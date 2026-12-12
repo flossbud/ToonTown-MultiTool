@@ -272,6 +272,7 @@ class CredentialsManager:
             self._init_macos_vault()
 
         self._cleanup_legacy_fallback_file()
+        self._remove_v1_leftover(config_dir)
 
         self._migrate_from_v1(config_dir)
         self._load()
@@ -346,10 +347,14 @@ class CredentialsManager:
             uid = str(os.getuid())
             material = f"{machine_id}:{uid}".encode()
 
-            # NOTE: The v1 salt is static (known weakness). This is acceptable
-            # because: (a) migration runs exactly once, (b) the .enc file is
-            # deleted immediately after, and (c) v2 stores passwords in the
-            # OS keyring with no file-based encryption at all.
+            # NOTE: The v1 key comes from /etc/machine-id (readable by every
+            # user) and the uid, with a static salt: anyone who can read the
+            # file can open it. So the file must not outlive the migration:
+            # once every password reads back from the keyring and
+            # accounts.json holds the accounts, it is overwritten and removed
+            # (a credentials.enc.migrated an older version left is removed at
+            # start, and by Clear). v2 stores passwords in the OS keyring with
+            # no file-based encryption at all.
             kdf = PBKDF2HMAC(
                 algorithm=hashes.SHA256(),
                 length=32,
@@ -364,28 +369,41 @@ class CredentialsManager:
             decrypted = fernet.decrypt(encrypted)
             old_accounts = json.loads(decrypted.decode())
             
+            added = []
+            unconfirmed = 0
             for acc in old_accounts:
                 account_id = str(uuid.uuid4())
                 password = acc.get("password", "")
-                
+
                 if password:
                     self._set_password(account_id, password)
-                
-                self._accounts.append({
+                    if not self._password_is_stored(account_id, password):
+                        unconfirmed += 1
+
+                added.append({
                     "id": account_id,
                     "label": acc.get("label", ""),
                     "username": acc.get("username", "")
                 })
-            
+
+            self._accounts.extend(added)
             self._save()
 
-            backup_path = old_path + ".migrated"
-            try:
-                import shutil
-                shutil.move(old_path, backup_path)
-                _dbg("[CredentialsManager] Migration successful. Old file archived as .migrated")
-            except Exception as e:
-                _dbg(f"[CredentialsManager] Warning: could not archive old credentials: {e}")
+            if unconfirmed or not self._saved_ids_include(a["id"] for a in added):
+                # Not all of it is safe elsewhere: take this attempt back and
+                # keep the file, so the next start tries again (no doubles).
+                for a in added:
+                    self._accounts.remove(a)
+                    self._delete_password(a["id"])
+                self._save()
+                _dbg(f"[CredentialsManager] v1 migration not confirmed ({unconfirmed} passwords "
+                     "did not read back from the keyring); the v1 file is kept for the next start.")
+                return
+
+            if self._shred(old_path):
+                _dbg("[CredentialsManager] Migration successful. The v1 file is overwritten and removed.")
+            else:
+                _dbg("[CredentialsManager] Migration successful, but the v1 file could not be removed.")
 
             self._deferred_v1_migration = False
             
@@ -414,18 +432,72 @@ class CredentialsManager:
 
     def _cleanup_legacy_fallback_file(self):
         if os.path.exists(self._fallback_path):
-            try:
-                if stat.S_ISREG(os.lstat(self._fallback_path).st_mode):
-                    size = os.path.getsize(self._fallback_path)
-                    with open(self._fallback_path, "wb") as f:
-                        f.write(b"\x00" * size)
-                os.remove(self._fallback_path)
-                self._legacy_fallback_deleted = True
-            except Exception as e:
-                _dbg(f"[CredentialsManager] Failed to delete legacy fallback password store: {type(e).__name__}")
-                self._legacy_fallback_deleted = False
+            self._legacy_fallback_deleted = self._shred(self._fallback_path)
+            if not self._legacy_fallback_deleted:
+                _dbg("[CredentialsManager] Failed to delete legacy fallback password store")
         else:
             self._legacy_fallback_deleted = False
+
+    @staticmethod
+    def _shred(path: str) -> bool:
+        """Overwrite a regular file with zeros, then remove it. True when it
+        is gone. (On a copy-on-write file system such as btrfs the zeros go
+        to new blocks; the removal is what counts.)"""
+        try:
+            if stat.S_ISREG(os.lstat(path).st_mode):
+                size = os.path.getsize(path)
+                with open(path, "r+b") as f:
+                    f.write(b"\x00" * size)
+                    f.flush()
+                    os.fsync(f.fileno())
+            os.remove(path)
+            return True
+        except FileNotFoundError:
+            return True
+        except Exception as e:  # noqa: BLE001
+            _dbg(f"[CredentialsManager] could not remove {os.path.basename(path)}: {type(e).__name__}")
+            return False
+
+    def _remove_v1_leftover(self, config_dir: str) -> None:
+        """credentials.enc.migrated: what older versions left after the v1
+        migration (renamed, not removed). Its accounts are in the keyring
+        since then, and it opens with what anyone can read on this machine."""
+        path = os.path.join(config_dir, "credentials.enc.migrated")
+        if os.path.lexists(path) and self._shred(path):
+            _dbg("[CredentialsManager] Removed credentials.enc.migrated (left by an older version).")
+
+    def _remove_v1_files(self) -> None:
+        """Clear: the v1 password file goes too, migrated or not (one whose
+        migration never ran holds saved passwords as well). A file that cannot
+        be removed is logged, and the next start tries again."""
+        config_dir = os.path.dirname(self._path)
+        for name in ("credentials.enc.migrated", "credentials.enc"):
+            path = os.path.join(config_dir, name)
+            if os.path.lexists(path) and self._shred(path):
+                _dbg(f"[Credentials] clear: removed {name}")
+        self._deferred_v1_migration = False
+
+    def _password_is_stored(self, account_id: str, password: str) -> bool:
+        """The password reads back from where it is kept between sessions
+        (the keyring, or the vault on macOS), not only from this session's
+        memory."""
+        if self._macos_vault is not None:
+            try:
+                return self._macos_vault.get_password(account_id) == password
+            except Exception:  # noqa: BLE001
+                return False
+        if not self._use_keyring:
+            return False
+        ok, value = self._try_keyring_call(keyring.get_password, keyring_service(), account_id, timeout=1.5)
+        return bool(ok) and value == password
+
+    def _saved_ids_include(self, ids) -> bool:
+        try:
+            with open(self._path, "r") as f:
+                saved = {a.get("id") for a in json.load(f)}
+        except (OSError, ValueError, AttributeError):
+            return False
+        return set(ids) <= saved
 
     def _init_macos_vault(self) -> None:
         """Wire up the macOS credential vault (darwin only).
@@ -1722,6 +1794,7 @@ class CredentialsManager:
             a[NO_SAVED_PASSWORD_KEY] = True
             a.pop(LOGIN_FAILED_KEY, None)
             a.pop(LOGIN_FAILED_REASON_KEY, None)
+        self._remove_v1_files()
         self._save()
         self._emit_change()
         _dbg(f"[Credentials] clear: {len(self._accounts)} accounts, "
