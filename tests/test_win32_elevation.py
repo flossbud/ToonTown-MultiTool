@@ -213,7 +213,7 @@ def test_ttmt_variables_survive_the_relaunch():
     param = win32_elevation.env_forward_param(parent)
     argv = ["main.py", "--debug", param, ELEVATION_RESTART_FLAG]
     child = {}
-    assert win32_elevation.restore_forwarded_env(argv, child) == 2
+    assert win32_elevation.restore_forwarded_env(argv, child, checked=True) == 2
     assert child == {"TTMT_CONFIG_DIR": r"C:\cfg dir", "TTMT_UI_SCALE": "off"}
     assert argv == ["main.py", "--debug", ELEVATION_RESTART_FLAG]   # flag consumed
 
@@ -240,7 +240,7 @@ def test_a_trace_file_or_debug_switch_is_not_carried(name):
     assert win32_elevation.env_forward_param({name: "1"}) is None
     param = win32_elevation.env_forward_param({name: "1", "TTMT_UI_SCALE": "off"})
     child = {}
-    win32_elevation.restore_forwarded_env(["main.py", param], child)
+    win32_elevation.restore_forwarded_env(["main.py", param], child, checked=True)
     assert child == {"TTMT_UI_SCALE": "off"}
 
 
@@ -252,14 +252,14 @@ def test_only_listed_names_can_be_restored():
          "ttmt_next_ui": "0"}
     ).encode()).decode()
     child = {}
-    win32_elevation.restore_forwarded_env(["main.py", f"--elevation-env={evil}"], child)
+    win32_elevation.restore_forwarded_env(["main.py", f"--elevation-env={evil}"], child, checked=True)
     assert child == {"TTMT_NEXT_UI": "0"}
 
 
 @pytest.mark.parametrize("junk", ["--elevation-env=", "--elevation-env=!!!", "--elevation-env=bm90IGpzb24="])
 def test_garbage_is_ignored_and_removed(junk):
     argv, child = ["main.py", junk, "--debug"], {}
-    assert win32_elevation.restore_forwarded_env(argv, child) == 0
+    assert win32_elevation.restore_forwarded_env(argv, child, checked=True) == 0
     assert argv == ["main.py", "--debug"] and child == {}
 
 
@@ -280,5 +280,5 @@ def test_the_restart_carries_the_environment(monkeypatch):
     monkeypatch.setenv("TTMT_CONFIG_DIR", "C:/c")
     win32_elevation.relaunch_elevated(argv=[], on_success_shutdown=lambda: None)
     child = {}
-    win32_elevation.restore_forwarded_env(["main.py"] + captured["params"], child)
+    win32_elevation.restore_forwarded_env(["main.py"] + captured["params"], child, checked=True)
     assert child.get("TTMT_CONFIG_DIR") == "C:/c"

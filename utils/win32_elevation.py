@@ -28,6 +28,11 @@ _ENV_PARAM_MAX_CHARS = 8000
 # other running copy. See utils/instance_guard.py.
 HANDOVER_FLAG = "--handover-from"
 
+# The predecessor stays until the elevated copy has looked at it (the check
+# below needs it alive), then quits; at most this long.
+_HANDOVER_EVENT = "Local\\ToonTownMultiTool-restart-checked-{pid}"
+_HANDOVER_WAIT_MS = 5000
+
 # One-shot/internal modes that must NOT be forwarded into the relaunched GUI.
 _ONE_SHOT_FLAGS = {"--self-check", "--self-check-keyring", "--apply-installer-config"}
 # Flags that consume a following value (so we drop the value too).
@@ -76,17 +81,26 @@ def env_forward_param(environ) -> str | None:
     return f"{ENV_FORWARD_FLAG}={data}"
 
 
-def restore_forwarded_env(argv=None, environ=None) -> int:
+def restore_forwarded_env(argv=None, environ=None, checked=None) -> int:
     """Put back the variables an unelevated parent forwarded, and take the
     flag out of argv. Must run before anything reads a TTMT_* variable.
     Only ENV_FORWARDED names are accepted, so the command line cannot be used
-    to set anything else. Returns how many variables were restored; never
-    raises."""
+    to set anything else, and only from a checked restart (restart_check):
+    otherwise the flag is taken out unread. ``checked`` is that check's
+    answer (True/False) when the caller already has it. Returns how many
+    variables were restored; never raises."""
     argv = sys.argv if argv is None else argv
     environ = os.environ if environ is None else environ
     restored = 0
-    for tok in [t for t in argv[1:] if t.split("=", 1)[0] == ENV_FORWARD_FLAG]:
+    tokens = [t for t in argv[1:] if t.split("=", 1)[0] == ENV_FORWARD_FLAG]
+    why = "not a checked restart"
+    if tokens and checked is None:
+        checked, why = restart_checked(argv[1:])
+    for tok in tokens:
         argv.remove(tok)
+        if not checked:
+            print(f"[Elevation] forwarded settings dropped unread ({why})")
+            continue
         try:
             carried = json.loads(base64.urlsafe_b64decode(tok.split("=", 1)[1]))
             for key, value in carried.items():
@@ -97,6 +111,158 @@ def restore_forwarded_env(argv=None, environ=None) -> int:
         except Exception:
             pass
     return restored
+
+
+# ── Is this the restart MultiTool asked for? ──────────────────────────────
+#
+# --elevation-env (and the stamp's "restarted ... for a game") are believed
+# only when: Windows; this process runs as administrator; both the restart
+# flag and --handover-from are on the command line; and the predecessor it
+# names is alive, is this same program, started before this process, and is
+# this process's parent (a run from source in a venv: the venv's python.exe
+# launcher in between). Anything else: dropped unread.
+
+_restart_result: tuple | None = None
+
+
+def _same_path(a, b) -> bool:
+    return bool(a) and bool(b) and os.path.normcase(os.path.abspath(a)) == \
+        os.path.normcase(os.path.abspath(b))
+
+
+def predecessor_named(argv):
+    """The pid after --handover-from, or None."""
+    for tok in argv:
+        name, _, value = tok.partition("=")
+        if name == HANDOVER_FLAG:
+            try:
+                pid = int(value)
+            except ValueError:
+                return None
+            return pid if pid > 0 else None
+    return None
+
+
+def restart_check(argv, *, platform, facts, own_pid, launcher=None) -> tuple:
+    """Pure over ``facts``: (True, "checked") or (False, why)."""
+    if platform != "win32":
+        return False, "not Windows"
+    if ELEVATION_RESTART_FLAG not in argv:
+        return False, "no restart flag"
+    pred = predecessor_named(argv)
+    if pred is None:
+        return False, "no predecessor named"
+    try:
+        if not facts.elevated():
+            return False, "not elevated"
+        parents = facts.parents()
+        parent = parents.get(own_pid)
+        if parent != pred:
+            through_launcher = (launcher and parent and parents.get(parent) == pred
+                                and _same_path(facts.image(parent), launcher))
+            if not through_launcher:
+                return False, "the predecessor is not this process's parent"
+        if not facts.alive(pred):
+            return False, "the predecessor has ended"
+        if not _same_path(facts.image(own_pid), facts.image(pred)):
+            return False, "the predecessor is another program"
+        t_pred, t_own = facts.created(pred), facts.created(own_pid)
+        if t_pred is None or t_own is None or not t_pred < t_own:
+            return False, "the predecessor did not start before this process"
+    except Exception as e:  # noqa: BLE001
+        return False, f"could not be checked: {e}"
+    return True, "checked"
+
+
+def restart_checked(argv=None) -> tuple:
+    """restart_check for this process, read once; then tells the predecessor
+    it may quit. Never raises."""
+    global _restart_result
+    if _restart_result is None:
+        argv = list(sys.argv[1:]) if argv is None else list(argv)
+        try:
+            facts = _WinFacts() if sys.platform == "win32" else None
+            launcher = None if getattr(sys, "frozen", False) else sys.executable
+            _restart_result = restart_check(argv, platform=sys.platform, facts=facts,
+                                            own_pid=os.getpid(), launcher=launcher)
+        except Exception as e:  # noqa: BLE001
+            _restart_result = (False, f"could not be checked: {e}")
+        pred = predecessor_named(argv)
+        if sys.platform == "win32" and pred is not None:
+            _signal_handover(pred)
+    return _restart_result
+
+
+class _WinFacts:
+    """The Windows reads restart_check needs. Tests use a fake."""
+
+    def elevated(self) -> bool:
+        from utils.win32_integrity import own_integrity_level
+        il = own_integrity_level()
+        return il is not None and il >= 0x3000
+
+    def parents(self) -> dict:
+        from utils import win32_process
+        return win32_process.parents()
+
+    def image(self, pid):
+        from utils import win32_process
+        return win32_process.image_path(pid)
+
+    def alive(self, pid) -> bool:
+        from utils import win32_process
+        return win32_process.alive(pid)
+
+    def created(self, pid):
+        from utils import win32_process
+        return win32_process.created(pid)
+
+
+def _handover_event():
+    """The predecessor's side: an unset event the elevated copy sets once it
+    has looked at this process. None when it cannot be made."""
+    try:
+        import ctypes
+        from ctypes import wintypes as w
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.CreateEventW.restype = w.HANDLE
+        k.CreateEventW.argtypes = [ctypes.c_void_p, w.BOOL, w.BOOL, w.LPCWSTR]
+        return k.CreateEventW(None, True, False, _HANDOVER_EVENT.format(pid=os.getpid())) or None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _wait_handover(event, ms=_HANDOVER_WAIT_MS) -> None:
+    if not event:
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes as w
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.WaitForSingleObject.argtypes = [w.HANDLE, w.DWORD]
+        k.CloseHandle.argtypes = [w.HANDLE]
+        k.WaitForSingleObject(event, ms)
+        k.CloseHandle(event)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _signal_handover(pred) -> None:
+    """The elevated copy's side: tell the predecessor it may quit."""
+    try:
+        import ctypes
+        from ctypes import wintypes as w
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.OpenEventW.restype = w.HANDLE
+        k.OpenEventW.argtypes = [w.DWORD, w.BOOL, w.LPCWSTR]
+        k.SetEvent.argtypes = [w.HANDLE]
+        k.CloseHandle.argtypes = [w.HANDLE]
+        h = k.OpenEventW(0x0002, False, _HANDOVER_EVENT.format(pid=int(pred)))  # EVENT_MODIFY_STATE
+        if h:
+            k.SetEvent(h)
+            k.CloseHandle(h)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _relaunch_params(user_argv, environ) -> list:
@@ -272,7 +438,12 @@ def relaunch_elevated(argv=None, on_success_shutdown=None, flush_settings=None) 
     user_argv = list(sys.argv[1:]) if argv is None else list(argv)
     file, _prefix = _executable_and_prefix()
     params = _relaunch_params(user_argv, os.environ)
+    event = _handover_event()
     if not _shell_execute_runas(file, params, os.getcwd()):
+        _wait_handover(event, 0)
         return False
+    # The elevated copy checks that this process started it; stay until it
+    # has looked (or 5 s).
+    _wait_handover(event)
     (on_success_shutdown or _on_success_shutdown)()
     return True

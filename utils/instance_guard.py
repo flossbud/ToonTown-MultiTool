@@ -132,16 +132,8 @@ def handover_arg() -> str:
 
 def predecessor_of(argv) -> int | None:
     """The pid passed with --handover-from, if any."""
-    from utils.win32_elevation import HANDOVER_FLAG
-    for tok in argv:
-        name, _, value = tok.partition("=")
-        if name == HANDOVER_FLAG:
-            try:
-                pid = int(value)
-            except ValueError:
-                return None
-            return pid if pid > 0 else None
-    return None
+    from utils.win32_elevation import predecessor_named
+    return predecessor_named(argv)
 
 
 # ── The lock ───────────────────────────────────────────────────────────────

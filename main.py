@@ -13,12 +13,14 @@ for _ttmt_stream in ("stdout", "stderr"):
         setattr(sys, _ttmt_stream, open(os.devnull, "w", encoding="utf-8"))
 del _ttmt_stream
 
-# Windows: when this is the copy relaunched as administrator, restore the
-# TTMT_* variables the unelevated copy forwarded (an elevated process starts
-# with a fresh environment). First, because the lines below already read them.
-from utils.win32_elevation import restore_forwarded_env as _restore_forwarded_env
-_restore_forwarded_env()
-del _restore_forwarded_env
+# Windows: when this is the copy relaunched as administrator, check that the
+# copy before it started it (which also tells that copy it may quit), then
+# restore the variables it forwarded (an elevated process starts with a fresh
+# environment). First, because the lines below already read them.
+from utils.win32_elevation import (
+    restart_checked as _restart_checked, restore_forwarded_env as _restore_forwarded_env)
+_restore_forwarded_env(checked=_restart_checked()[0])
+del _restart_checked, _restore_forwarded_env
 
 # Crash diagnostics: faulthandler dumps a Python traceback for all threads
 # on SIGSEGV/SIGBUS/SIGABRT. Python 3.14 + PySide6 6.10 has a known class
