@@ -1235,6 +1235,8 @@ def main() -> int:
                     help="the app's TTMT_CHAT_CLICK (the click as chat evidence): 0 (off, the "
                          "default), 1 (every feature) or a comma list")
     ap.add_argument("--q-scripts", default="12356", help="case Q's scripts")
+    ap.add_argument("--q-api-v6", action="store_true",
+                    help="case Q's stand-ins serve their API on ::1 too, as the game does")
     ap.add_argument("--n-scripts", default="123456789", help="case N's scripts, by number")
     ap.add_argument("--whisper-rows", default=None, help="case W's matrix rows (e.g. 0-9)")
     ap.add_argument("--fps", type=int, default=60, help="the stand-ins' frame rate")
@@ -1466,6 +1468,7 @@ def main() -> int:
                 c, x, XWin(x), FrameWatch(display), lambda n, extra, origin: Standin(
                     n, logs, args.fps, "p3tinydisplay", env=env, origin=origin, args=extra),
                 logs, work, env, "x11")
+            q_cases.api_v6 = args.q_api_v6
             try:
                 q_cases.run(args.q_scripts)
             finally:

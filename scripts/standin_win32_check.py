@@ -1545,6 +1545,8 @@ def main() -> int:
     ap.add_argument("--out", default=None, help="result file (default: beside the logs)")
     ap.add_argument("--only", default="FBKVMCTUASHR", help="the cases to run, by letter")
     ap.add_argument("--q-scripts", default="12356", help="case Q's scripts")
+    ap.add_argument("--q-api-v6", action="store_true",
+                    help="case Q's stand-ins serve their API on ::1 too, as the game does")
     ap.add_argument("--n-scripts", default="123456789S", help="case N's scripts (S: a busy "
                     "game thread, Windows only)")
     ap.add_argument("--fps", type=int, default=60, help="the stand-ins' frame rate")
@@ -1720,6 +1722,7 @@ def main() -> int:
                 c, disp, disp, disp, lambda n, extra, origin: Standin(
                     n, logs, args.fps, args.display, origin=origin, args=extra),
                 logs, logs, dict(os.environ), "win32")
+            q_cases.api_v6 = args.q_api_v6
             try:
                 q_cases.run(args.q_scripts)
             finally:
