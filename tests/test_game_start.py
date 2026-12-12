@@ -249,9 +249,18 @@ def test_off_windows_it_is_host_popen_as_before(monkeypatch):
                                             "stdout": None, "stderr": None})]
 
 
-def test_the_card_says_what_happened():
-    assert G.card_text(G.NO_SHELL) == (
-        "Not started: MultiTool runs as administrator and no desktop shell is running.")
+@pytest.mark.parametrize("reason, card", [
+    (G.NO_SHELL, "Not started: no desktop shell is running."),
+    (G.OTHER_USER, "Not started: the desktop belongs to another user."),
+    (G.NO_PRIVILEGE, "Not started: Windows did not let MultiTool start it as the desktop user."),
+    (G.NO_SECLOGON, "Not started: the Secondary Logon service is off."),
+    (G.UNREADABLE_SELF, "Not started: MultiTool could not read its own rights."),
+    (G.UNREADABLE_SHELL, "Not started: the desktop shell's rights could not be read."),
+    (G.TOO_HIGH, "Not started: the game would have run with more rights than the desktop."),
+    (G.START_FAILED, "Not started: Windows refused to start it."),
+])
+def test_the_card_says_what_happened_in_the_reason_alone(reason, card):
+    assert G.card_text(reason) == card
 
 
 # -- one door, by construction ------------------------------------------------------
@@ -301,9 +310,6 @@ def test_start_game_reaches_popen_own_only_after_reading_not_elevated():
                if isinstance(c, ast.Call) and getattr(c.func, "attr", "") == "popen_own"]
     assert in_body == [] and len(in_else) == 1
 
-
-def test_our_own_rights_unreadable_says_that_on_the_card():
-    assert G.card_text(G.UNREADABLE_SELF) == "Not started: MultiTool could not read its own rights."
 
 
 def test_a_link_the_shell_cannot_take_is_refused_and_logged_without_its_path(capsys):

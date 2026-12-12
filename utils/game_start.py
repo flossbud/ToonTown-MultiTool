@@ -52,7 +52,7 @@ NO_SHELL = "no desktop shell is running"
 OTHER_USER = "the desktop belongs to another user"
 NO_PRIVILEGE = "Windows did not let MultiTool start it as the desktop user"
 NO_SECLOGON = "the Secondary Logon service is off"
-UNREADABLE_SELF = "this program's rights could not be read"
+UNREADABLE_SELF = "MultiTool could not read its own rights"
 UNREADABLE_SHELL = "the desktop shell's rights could not be read"
 TOO_HIGH = "the game would have run with more rights than the desktop"
 START_FAILED = "Windows refused to start it"
@@ -93,10 +93,9 @@ def _same_desktop_user(own: TokenFacts, shell: TokenFacts) -> bool:
 
 
 def card_text(reason: str) -> str:
-    """The launch card's failed text for a refused start."""
-    if reason == UNREADABLE_SELF:
-        return "Not started: MultiTool could not read its own rights."
-    return f"Not started: MultiTool runs as administrator and {reason}."
+    """The launch card's failed text for a refused start: the reason alone
+    (the log line also says that MultiTool runs as administrator)."""
+    return f"Not started: {reason}."
 
 
 def _refuse(reason: str, detail=None, elevated: bool = True):
