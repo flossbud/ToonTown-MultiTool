@@ -26,6 +26,18 @@ Commands, one per line on stdin; answers on stdout:
   PASSTHRU <window> 0|1  the toon's passthru, as its strip sets it
   KEYSETS                KEYSETS [set, ...]: the game "ttr"'s keysets
   ADDKEYSET <name>       DONE ADDKEYSET <id>: a keyset with the WASD walk keys
+  EDIT <game>            DONE EDIT {focus}: the launchpad's add-account form
+                         opens and its password field takes the focus. The
+                         username stays empty, so nothing can be written
+                         (ToonAccountsSheet._commit needs one); only made-up
+                         letters are typed there, never Enter
+  FOCUS                  FOCUS {focus}: the widget with the keyboard focus,
+                         whether it takes text, what the password field holds
+  EDITCLOSE              DONE EDITCLOSE {accounts}: both fields emptied and
+                         the draft dropped (close_editor(force=True))
+  FOCUSPW                FOCUSPW {focus}: the password field takes the focus
+                         again (the editor moves it to the username after
+                         it opens; the window gives it back elsewhere)
 Lines of its own: APPMAIN TRIPWIRE {...} first, APPMAIN UP pid=<pid> once the
 main window exists, APPMAIN EXIT code=<code> when main.py returns.
 
@@ -105,6 +117,22 @@ def status(w) -> dict:
     return st
 
 
+def focus_info(w) -> dict:
+    from PySide6.QtWidgets import QApplication, QLineEdit
+    fw = QApplication.focusWidget()
+    sheet = getattr(w, "accounts_sheet", None) if w is not None else None
+    ed = getattr(sheet, "_editor", None)
+    pw = getattr(ed, "password", None)
+    return {"widget": type(fw).__name__ if fw is not None else None,
+            "takes_text": isinstance(fw, QLineEdit),
+            "password_field": fw is not None and fw is pw,
+            "password_text": pw.text() if pw is not None else None,
+            "username_text": ed.username.text() if ed is not None else None,
+            "username_read_only": bool(ed is not None and ed.username.isReadOnly()),
+            "window_active": bool(w is not None and w.isActiveWindow()),
+            "window_xid": int(w.winId()) if w is not None else None}
+
+
 def handle(line: str) -> None:
     w = BRIDGE.window if BRIDGE is not None else None
     cmd, _, rest = line.strip().partition(" ")
@@ -140,6 +168,35 @@ def handle(line: str) -> None:
             from standin_common import WASD
             sid = w.keymap_manager.add_set("ttr", rest or "WASD", WASD)
             out(f"DONE ADDKEYSET {sid}")
+        elif cmd == "EDIT":
+            from PySide6.QtCore import Qt
+            if w.accounts_sheet._editor is None:
+                w.open_add(rest or "ttr")
+            ed = w.accounts_sheet._editor
+            # Read-only: no stray letter can land in the one field that
+            # would let a close write an account.
+            ed.username.setReadOnly(True)
+            ed.username.clear()
+            ed.password.clear()
+            w.raise_()
+            w.activateWindow()
+            ed.password.setFocus(Qt.OtherFocusReason)
+            out("DONE EDIT " + json.dumps(focus_info(w)))
+        elif cmd == "FOCUS":
+            out("FOCUS " + json.dumps(focus_info(w)))
+        elif cmd == "FOCUSPW":
+            from PySide6.QtCore import Qt
+            w.accounts_sheet._editor.password.setFocus(Qt.OtherFocusReason)
+            out("FOCUSPW " + json.dumps(focus_info(w)))
+        elif cmd == "EDITCLOSE":
+            ed = w.accounts_sheet._editor
+            if ed is not None:
+                ed.username.clear()
+                ed.password.clear()
+            w.accounts_sheet.close_editor(force=True)
+            out("DONE EDITCLOSE " + json.dumps(
+                {"accounts": len(w.accounts_backend.accounts("ttr")),
+                 "editor": w.accounts_sheet._editor is not None}))
         else:
             out(f"ERROR unknown command {cmd!r}")
     except Exception as e:  # noqa: BLE001

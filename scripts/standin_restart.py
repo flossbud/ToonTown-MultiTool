@@ -26,6 +26,11 @@ The scripts (--q-scripts):
      another config folder
   6  start with a game focused and nothing touched (forward held without a
      click), with a game minimized, with one fullscreen, with one per screen
+  7  (not in the default run) letters typed into a text field of ours while
+     the launchpad is in front: the add-account form's password field, with
+     made-up letters and never Enter, its username empty so nothing can be
+     written. What reaches the games with no line open, and with a line
+     open in every toon (all_toons, a mirror mode). S2's sharp edge
 Script 4 (games the app launched) is not here: the launch seam lives in
 the app role (scripts/standin_launch.py).
 
@@ -785,6 +790,114 @@ class RestartCases:
                        f"Alpha at {self.xw.outer(a.hwnd)}, Bravo at {self.xw.outer(b.hwnd)}"])
             self.quit_row("6", "the tray's Quit (two screens)", app, "tray")
         self.close_all()
+
+    def script7(self) -> None:
+        """Letters typed into a text field of ours with the launchpad in
+        front (S2's sharp edge): no line open, then a line open in every toon."""
+        self.close_all()
+        games = self.open_games(3, api=False)
+        a = games[0]
+        cfg = self.new_config("7")
+        path = os.path.join(cfg, "settings.json")
+        with open(path, encoding="utf-8") as f:
+            prefs = json.load(f)
+        prefs["chat_handling_mode"] = "all_toons"
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(prefs, f)
+        self.focus(a)
+        app = self.start(cfg, "7")
+        self.watch_start(app, [sd.hwnd for sd in games])
+        time.sleep(1.0)
+        try:
+            self.typed_into_ours(app, games, "no line open", "qxvj")
+            # A line open in every toon: Enter in Alpha, which all_toons mirrors.
+            self.focus(a)
+            time.sleep(0.4)
+            t0 = now()
+            self.tap("Return")
+            time.sleep(1.2)
+            opened = {self.label(sd.hwnd): [r.get("state") for r in sd.records(t0 - 5, now())
+                                             if r["k"] == "chat"] for sd in games}
+            self.typed_into_ours(app, games, "a line open in every toon (all_toons)", "pzkm",
+                                 opened)
+        finally:
+            # The lines closed with Escape in Alpha (mirrored), never Enter;
+            # the form emptied and its draft dropped.
+            try:
+                self.focus(a)
+                time.sleep(0.4)
+                t0 = now()
+                self.tap("Escape")
+                time.sleep(1.2)
+                closed = {self.label(sd.hwnd): [r.get("state") for r in
+                                                sd.records(t0 - 5, now()) if r["k"] == "chat"]
+                          for sd in games}
+                done = app.ask("EDITCLOSE", "DONE EDITCLOSE ")
+                self.c.info("Q7 afterwards", f"lines {closed}; form {done[len('DONE EDITCLOSE '):]}")
+            except Exception as e:  # noqa: BLE001
+                self.c.info("Q7 afterwards", f"not cleaned up: {e!r}")
+        self.quit_row("7", "the tray's Quit", app, "tray")
+        self.close_all()
+
+    def tap(self, name: str, hold_ms: float = 60) -> tuple:
+        t0 = self.x.key(name, False)
+        time.sleep(hold_ms / 1000)
+        return t0, self.x.key(name, True)
+
+    def typed_into_ours(self, app, games, label, letters, opened=None) -> None:
+        """The add-account form's password field takes the focus with the
+        launchpad in front; made-up letters are typed; what each game got."""
+        info0 = json.loads(app.ask("EDIT ttr", "DONE EDIT ")[len("DONE EDIT "):])
+        lp = info0["window_xid"]
+        self.xw.activate(lp)
+        end = time.monotonic() + 3
+        while time.monotonic() < end and not self.x.has_focus(lp):
+            time.sleep(0.05)
+        time.sleep(0.4)
+        end = time.monotonic() + 3
+        while True:
+            before = json.loads(app.ask("FOCUSPW", "FOCUSPW ")[len("FOCUSPW "):])
+            time.sleep(0.3)
+            before = json.loads(app.ask("FOCUS", "FOCUS ")[len("FOCUS "):])
+            if (before["password_field"] and before["window_active"]) \
+                    or time.monotonic() > end:
+                break
+        flags, info = [], []
+        if not (before["password_field"] and before["window_active"]):
+            flags.append(f"the password field did not have the focus: {before}")
+        t0 = now()
+        for ch in letters:
+            self.tap(ch, 40)
+            time.sleep(0.08)
+        t1 = now()
+        time.sleep(1.2)
+        after = json.loads(app.ask("FOCUS", "FOCUS ")[len("FOCUS "):])
+        st = app.status()
+        got = {}
+        lines = {}
+        for sd in games:
+            recs = sd.records(t0 - 5, t1 + 1000)
+            got[self.label(sd.hwnd)] = [r["b"] for r in recs if r["k"] == "down"]
+            texts = [r.get("text") for r in recs if r["k"] == "chat-text"]
+            if texts:
+                lines[self.label(sd.hwnd)] = texts[-1]
+        reached = {k: v for k, v in got.items() if v}
+        if reached:
+            flags.append(f"letters typed into our field reached the games: {reached}")
+        if lines:
+            flags.append(f"and landed in their chat lines: {lines}")
+        if st.get("holds"):
+            flags.append(f"held after: {st['holds']}")
+        info.append(f"our field holds {after['password_text']!r} (typed {letters!r}), "
+                    f"the username {after['username_text']!r}; "
+                    f"focus {after['widget']}, launchpad active {after['window_active']}")
+        if opened is not None:
+            info.append(f"lines opened by Enter in Alpha: {opened}")
+        gate = app.said("[Input] text focus")
+        info.append(f"the app's text focus lines: {gate[-3:] if gate else 'none (no gate)'}")
+        info.append(f"key-downs per game {got}")
+        self.note("7", f"letters typed into our password field, launchpad in front, {label}",
+                  True, flags, info)
 
     # ── the run ───────────────────────────────────────────────────────────
     def run(self, scripts: str = SCRIPTS) -> None:
