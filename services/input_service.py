@@ -289,6 +289,9 @@ class InputService(QObject):
         # handed from the GUI thread to the run loop, where the holds live;
         # and keys to press again whose gate opened (_repress_gate).
         self._focus_moves: queue.Queue = queue.Queue()
+        # Toons whose seat came from their names (or whose name wait ended)
+        # while keys may be held: redecide_holds, _run_seat_changes.
+        self._seat_changes: queue.Queue = queue.Queue()
         self._repress_ready: queue.Queue = queue.Queue()
         self._focus_prev = None
         self._start_gate = self._start_repress_gate
@@ -1953,6 +1956,86 @@ class InputService(QObject):
                     self.input_log.emit(f"[Input] '{key}' pressed again in {win}: it lost "
                                         "the focus while the key was held")
 
+    # ── a seat that came from a toon's name while keys are held ─────────
+
+    def redecide_holds(self, window_id) -> None:
+        """(Any thread.) The toon in ``window_id`` took the seat remembered
+        for it from its name, or stopped waiting for its name at a start
+        (ToonSession, "The name wait at a start"): the run loop decides each
+        key still held again for it. Not for a seat the player changes: a
+        hold keeps what its key-down decided then."""
+        self._seat_changes.put(str(window_id))
+
+    def _run_seat_changes(self) -> None:
+        while True:
+            try:
+                wid = self._seat_changes.get_nowait()
+            except queue.Empty:
+                return
+            self._redecide_holds_for(wid)
+
+    def _redecide_holds_for(self, wid: str) -> None:
+        """Each held movement key again for one toon, as a key-down now would
+        decide it (_send_logical_action_km, _toon_binding): what its seat
+        takes goes down in its window, what its seat does not take comes up.
+        Only the keys a toon keeps walking on (REPRESS_ACTIONS, as for a
+        focus move); nothing while a chat line is open (keys are not routed
+        then). The focused window's own keys stay its own: it gets a key from
+        here only where the key-down would have sent it one (TTR: strict, the
+        key withheld from it; CC: a key that is not CC's own)."""
+        if len(self.holds) == 0 or self.keymap_manager is None:
+            return
+        if self.global_chat_active or self._phantom_active:
+            return
+        try:
+            ids = [str(w) for w in self.window_manager.get_window_ids()]
+            active = str(self.window_manager.get_active_window() or "")
+        except Exception:  # noqa: BLE001
+            return
+        if wid not in ids:
+            return
+        i = ids.index(wid)
+        enabled = self.get_enabled_toons()
+        assignments = self._get_assignments(enabled)
+        routed = i < len(enabled) and bool(enabled[i])
+        from utils.game_registry import GameRegistry
+        game = GameRegistry.instance().get_game_for_window(wid) or "ttr"
+        set_idx = assignments[i] if i < len(assignments) else 0
+        said = []
+        for entry in self.holds.entries():
+            if entry.kind is not HoldKind.MOVEMENT or entry.sends is None:
+                continue
+            want = None
+            if routed:
+                action, out_key = self._toon_binding(game, set_idx, entry.key)
+                if action not in REPRESS_ACTIONS:
+                    pass
+                elif wid != active:
+                    want = self._resolve_keysym(out_key)
+                elif game == "cc":
+                    # As the key-down: the canonical key reaches it natively.
+                    want = None if entry.key == out_key else self._resolve_keysym(out_key)
+                elif self._strict_ttr_active() and self._focused_native_key_suppressed(entry.key):
+                    want = self._resolve_keysym(out_key)
+            had = [(str(w), ks) for w, ks in entry.sends if str(w) == wid]
+            owners = dict(entry.owners)
+            for w, ks in had:
+                if ks == want:
+                    continue
+                if self._owner_changed(w, owners.get(w, 0)):
+                    self._say_not_released(entry.key, w)
+                else:
+                    self._send_via_backend("keyup", w, ks)
+                self.holds.remove_send(entry.key, (w, ks))
+                said.append(f"'{entry.key}' up ({ks})")
+            if want and (wid, want) not in had:
+                self._send_via_backend("keydown", wid, want)
+                self.holds.add_send(entry.key, (wid, want), self._window_owner(wid))
+                said.append(f"'{entry.key}' down ({want})")
+        if said:
+            print(f"[Input] held keys decided again for {wid} (a seat from its name, or "
+                  f"its wait for one over): {', '.join(said)}", flush=True)
+
     def _repeat_continues_a_press(self, key) -> bool:
         """A key-down repeating a key that is still down (the Windows hook
         knows: "keyrepeat"). A press the router took repeats as a keydown
@@ -1993,7 +2076,7 @@ class InputService(QObject):
     def _drop_focus_moves(self) -> None:
         """The focus is on no game: the cleanup drain released every hold,
         so nothing is pressed again."""
-        for q in (self._focus_moves, self._repress_ready):
+        for q in (self._focus_moves, self._repress_ready, self._seat_changes):
             while True:
                 try:
                     q.get_nowait()
@@ -2926,6 +3009,7 @@ class InputService(QObject):
                         window_ids = self.window_manager.get_window_ids()
 
                     self._run_focus_moves(enabled, assignments, window_ids)
+                    self._run_seat_changes()
 
                     if self._chat_click_source is not None:
                         self._fsm_drain_clicks(now, enabled, assignments)

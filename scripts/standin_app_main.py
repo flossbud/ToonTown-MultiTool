@@ -96,8 +96,11 @@ def status(w) -> dict:
     svc = session.input_service
     st["windows"] = [str(x) for x in wm.get_window_ids()]
     st["launch_order"] = bool(wm.launch_order())
+    waiting = list(getattr(session, "_slot_waiting", []) or [])
     st["seats"] = [{"wid": t.window_id, "slot": t.slot, "keyset": t.keyset_id,
-                    "passthru": t.passthru, "name": t.name} for t in session.toons()]
+                    "passthru": t.passthru, "name": t.name,
+                    "waiting": bool(t.slot < len(waiting) and waiting[t.slot])}
+                   for t in session.toons()]
     st.update(arrange_strips_state(getattr(w, "arranger", None), getattr(w, "strips", None)))
     try:
         st["holds"] = [[h.key, [list(p) for p in (h.sends or ())], h.focus]

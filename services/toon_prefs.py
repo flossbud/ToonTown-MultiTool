@@ -71,6 +71,11 @@ class ToonPrefs:
         with self._lock:
             return dict(self._entries.get(identity, {}))
 
+    def entries(self) -> dict:
+        """Every stored entry, by identity (copies)."""
+        with self._lock:
+            return {k: dict(v) for k, v in self._entries.items()}
+
     def update(self, identity: str | None, **fields) -> None:
         """Merge ``fields`` into the entry for ``identity`` and persist."""
         if not identity or not fields:

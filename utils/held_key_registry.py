@@ -89,6 +89,24 @@ class HeldKeyRegistry:
                                      owners=tuple(owners.items()))
         return True
 
+    def remove_send(self, key: str, pair) -> bool:
+        """Forget one delivered (window_id, keysym) pair of a held key (its
+        key-up was sent on its own), and the window's owner once the window
+        has no pair left. False when the key is not held or has no such pair."""
+        entry = self._entries.get(key)
+        if entry is None or entry.sends is None:
+            return False
+        pair = tuple(pair)
+        sends = tuple(p for p in entry.sends if tuple(p) != pair)
+        if len(sends) == len(entry.sends):
+            return False
+        win = str(pair[0])
+        owners = entry.owners
+        if not any(str(w) == win for w, _ in sends):
+            owners = tuple((w, o) for w, o in entry.owners if str(w) != win)
+        self._entries[key] = replace(entry, sends=sends, owners=owners)
+        return True
+
     def get(self, key: str) -> Optional[HeldKey]:
         return self._entries.get(key)
 
