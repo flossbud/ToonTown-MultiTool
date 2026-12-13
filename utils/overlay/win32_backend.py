@@ -256,6 +256,19 @@ class Win32OverlayBackend(OverlayBackend):
             overlay_trace(f"win32 key-session BEGIN error: {e}")
             return False
 
+    def carry_key_session(self, window) -> bool:
+        """Qt gave the session's window a new HWND (the old one is destroyed):
+        the session begins on the new one and keeps the window it hands the
+        foreground back to at its end (the game, read when the session first
+        began), not whatever has the foreground now."""
+        sess = self._key_session
+        prev_fg = sess.get("prev_fg") if sess else None
+        ok = self.begin_key_session(window)
+        if self._key_session is not None and prev_fg:
+            self._key_session["prev_fg"] = prev_fg
+        overlay_trace(f"win32 key-session CARRIED ok={ok} prev_fg={prev_fg}")
+        return ok
+
     def end_key_session(self, window, restore: bool = True) -> None:
         """Close the capture session: re-assert ``WS_EX_NOACTIVATE`` and hand the
         foreground back to whatever the user was in (the game). Idempotent; a call

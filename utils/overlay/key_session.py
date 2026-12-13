@@ -68,6 +68,28 @@ def begin(widget) -> bool:
         return False
 
 
+def carry(widget) -> bool:
+    """The widget's window was given a new native window by Qt while a
+    session was open: the session goes on in the new one. The backend keeps
+    what the session hands the keyboard back to at its end (Windows: the
+    window that had the foreground when it began, the game). Returns whether
+    the new native window has the keyboard."""
+    if os.environ.get("TTMT_NO_KEY_SESSION"):
+        return False
+    w = _session_window(widget)
+    if w is None:
+        return False
+    backend = _get_backend()
+    carry_fn = (getattr(backend, "carry_key_session", None)
+                or getattr(backend, "begin_key_session", None))
+    if carry_fn is None:
+        return False
+    try:
+        return bool(carry_fn(w))
+    except Exception:
+        return False
+
+
 def end(widget, restore: bool = True) -> None:
     """End the session. `restore` False: do not hand the foreground back
     (the player has already clicked into another window)."""

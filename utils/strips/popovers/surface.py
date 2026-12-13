@@ -7,7 +7,7 @@ manager keeps it over the strip, which it keeps over the game window.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import (QAbstractAnimation, QEasingCurve, QPoint, QRect, Qt,
+from PySide6.QtCore import (QAbstractAnimation, QEasingCurve, QEvent, QPoint, QRect, Qt,
                             QTimer, Signal, QVariantAnimation)
 from PySide6.QtGui import QRegion
 from PySide6.QtWidgets import QWidget
@@ -41,6 +41,7 @@ class PopoverSurface(QWidget):
         content.move(0, 0)
         self._above: int | None = None     # window id this surface stacks over
         self._prepared = False
+        self._prepared_for: int | None = None   # the native window prepare last ran for
         self._attached = False
         self._concealed = True
         self._covered = False
@@ -71,7 +72,7 @@ class PopoverSurface(QWidget):
         if not self.isVisible():
             if not self._prepared:
                 self._prepared = True
-                self.winId()
+                self._prepared_for = int(self.winId())
                 try:
                     self._strategy.prepare(self, self._backend)
                 except Exception:
@@ -115,6 +116,44 @@ class PopoverSurface(QWidget):
         self.hide()
         self.dismissed.emit()
         self.deleteLater()
+
+    # -- a native window made again ------------------------------------------
+    # Qt can replace the native window of a widget that is already shown: a
+    # page that draws on the GPU (a site's web view on the Mac, Windows, X11
+    # with GL) put into a window made without that surface makes
+    # QWidget::setParent destroy it, make another, and show that one as
+    # before. The new one has none of what prepare set (the Mac panel's
+    # level, its non-activating bits and its class; the X11 skip lists; the
+    # Windows tool-window bits). Qt sends WinIdChange for each new native
+    # window before it shows it, so prepare runs here before its map, as it
+    # does for the first one, whatever made it again.
+
+    def event(self, event) -> bool:
+        if event.type() == QEvent.WinIdChange:
+            self._native_window_changed()
+        return super().event(event)
+
+    def _native_window_changed(self) -> None:
+        if self._prepared_for is None or self._gone:
+            return                        # the first one: present() prepares it
+        try:
+            wid = int(self.internalWinId() or 0)
+        except (RuntimeError, TypeError, ValueError):
+            return
+        if not wid or wid == self._prepared_for:
+            return                        # destroyed (0), or already prepared
+        self._prepared_for = wid
+        try:
+            self._strategy.prepare(self, self._backend)
+        except Exception:
+            pass
+        self._attached = False
+        QTimer.singleShot(0, self, self._restack)
+        self._native_window_replaced()
+
+    def _native_window_replaced(self) -> None:
+        """For subclasses: a new native window was prepared, not yet shown;
+        its attach is queued."""
 
     def paintEvent(self, _event) -> None:
         if not self._attached:

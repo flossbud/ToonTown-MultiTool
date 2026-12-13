@@ -686,6 +686,75 @@ def test_the_page_moves_between_windows_and_is_never_destroyed(world):
     assert w.pres.popped(HQ1) is None and page.window() is w.pres.docked("102").surface
 
 
+def _pages_at_first_show(monkeypatch):
+    """What each docked window's card holds when the window is first shown."""
+    seen = []
+    present = P.DockedSurface.present
+
+    def recording(self, top_left, above):
+        if not self.isVisible():
+            seen.append(self.content.host.page())
+        return present(self, top_left, above)
+
+    monkeypatch.setattr(P.DockedSurface, "present", recording)
+    return seen
+
+
+def test_a_loaded_page_is_in_the_docked_window_before_it_is_first_shown(world, monkeypatch):
+    seen = _pages_at_first_show(monkeypatch)
+    w = world()
+    d = open_docked(w)
+    page = w.web.page_widget(HQ1)
+    assert seen == [page] and d.card.host.current() is page
+
+
+def test_docking_a_popped_window_moves_its_page_in_before_the_first_show(world, monkeypatch):
+    w = world()
+    w.web.pop_out(HQ1)
+    settle()
+    page = w.web.page_widget(HQ1)
+    assert w.pres.popped(HQ1).host.page() is page
+    seen = _pages_at_first_show(monkeypatch)
+    w.web.dock(HQ1)
+    settle()
+    d = w.pres.docked("102")
+    assert seen == [page] and w.pres.popped(HQ1) is None
+    assert d.card.host.page() is page and d.card.host.current() is page
+    assert page.window() is d.surface and page.isVisible()
+
+
+def test_a_docked_open_of_a_page_that_draws_on_the_gpu_makes_one_native_window(
+        world, monkeypatch):
+    """A page asking for an RHI surface (QRhiWidget stands in for the web
+    view, which asks for one on the GPU) put into a window already shown
+    makes Qt replace the window (test_docked_surface_recreate.py). Put in
+    before the first show, the window is made once, with that surface."""
+    from PySide6.QtCore import QEvent
+    from PySide6.QtWidgets import QRhiWidget, QVBoxLayout
+    from utils.webpanels import fake_page
+    made = fake_page.FakePage.__init__
+
+    def with_gpu(self, *a, **k):
+        made(self, *a, **k)
+        gpu = QRhiWidget(self)
+        gpu.setFixedSize(16, 16)
+
+    monkeypatch.setattr(fake_page.FakePage, "__init__", with_gpu)
+    ids = []
+    event = P.DockedSurface.event
+
+    def counting(self, e):
+        if e.type() == QEvent.WinIdChange and int(self.internalWinId() or 0):
+            ids.append(int(self.internalWinId()))
+        return event(self, e)
+
+    monkeypatch.setattr(P.DockedSurface, "event", counting)
+    w = world()
+    d = open_docked(w)
+    assert d.card.host.page() is w.web.page_widget(HQ1)
+    assert len(ids) == 1 and int(d.surface.winId()) == ids[0]
+
+
 def test_a_not_connected_emblem_docks_the_connect_card_and_asks_for_no_page(world, monkeypatch):
     w = world(pins={"toonhq": "ready", "ttrtracker": "not_connected"})
     asked = []
