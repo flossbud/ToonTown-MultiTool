@@ -118,7 +118,12 @@ jobs:
           '```' >> $env:GITHUB_STEP_SUMMARY
           Get-Content $out >> $env:GITHUB_STEP_SUMMARY
           '```' >> $env:GITHUB_STEP_SUMMARY
-          if ($code -eq 2) { throw "NOT A VALID CHECK ON THIS RUNNER" }
+          if ($code -eq 2) {
+            # Defender here did not flag EICAR even after the switches: this
+            # runner cannot do the check, the test PC stays the only place.
+            "::warning title=Download check::NOT A VALID CHECK ON THIS RUNNER (EICAR was not flagged); check the build on a test PC"
+            exit 0
+          }
           if ($code -ne 0) { throw "download check: a file was flagged ($code)" }
 
       - name: Upload the result

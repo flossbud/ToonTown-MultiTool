@@ -28,9 +28,11 @@
 #
 # -Probe prints Defender's state (Get-MpComputerStatus, Get-MpPreference).
 # -SwitchOn turns on, for this machine, what the check needs (real-time
-# monitoring, the download scan, cloud lookups) and prints the state again:
-# for a CI runner only. Sample submission is left as it is (sending a build
-# to Microsoft is not this check's business).
+# monitoring, the download scan, cloud lookups, archive scanning) and takes
+# away the path exclusions (GitHub's runner excludes C:\ and D:\), prints the
+# state again, and puts every setting it changed back before it exits: for a
+# CI runner only. Sample submission is left as it is (sending a build to
+# Microsoft is not this check's business).
 #
 # Exit code: 0 all files clean and the check valid; 1 a file flagged or not
 # there; 2 the check is not valid here; 3 a usage error.
@@ -134,25 +136,59 @@ function Show-Defender([string]$when) {
     } catch { Say "  Get-MpPreference failed: $($_.Exception.Message)" }
 }
 
+$script:wasSet = [ordered]@{}        # what Switch-On changed, for Switch-Back
+$script:wasExcluded = @()
+
 function Switch-On {
     Say "== Switching on what the check needs (this machine only)"
     $want = [ordered]@{
         DisableRealtimeMonitoring = $false
         DisableIOAVProtection     = $false
         DisableBlockAtFirstSeen   = $false
+        DisableArchiveScanning    = $false      # the served builds are zips
         MAPSReporting             = 2          # Advanced: cloud lookups
     }
+    $before = $null
+    try { $before = Get-MpPreference -ErrorAction Stop } catch { }
     foreach ($k in $want.Keys) {
         try {
             $arg = @{ $k = $want[$k]; ErrorAction = "Stop" }
             Set-MpPreference @arg
+            if ($before -and $before.$k -ne $want[$k]) { $script:wasSet[$k] = $before.$k }
             Say "  $k -> $($want[$k]): done"
         } catch { Say "  $k -> $($want[$k]): FAILED $($_.Exception.Message)" }
+    }
+    # A path excluded from scanning is never scanned, the call included.
+    $paths = @($(if ($before) { $before.ExclusionPath }) | Where-Object { $_ })
+    if ($paths.Count) {
+        try {
+            Remove-MpPreference -ExclusionPath $paths -ErrorAction Stop
+            $script:wasExcluded = $paths
+            Say "  ExclusionPath $($paths -join '; ') -> removed"
+        } catch { Say "  ExclusionPath $($paths -join '; ') -> FAILED $($_.Exception.Message)" }
     }
     # A Defender that was switched off may need its service to pick it up.
     Start-Sleep -Seconds 5
     try { Update-MpSignature -ErrorAction Stop; Say "  signatures updated" }
     catch { Say "  Update-MpSignature: $($_.Exception.Message)" }
+}
+
+function Switch-Back {
+    if (-not ($script:wasSet.Count -or $script:wasExcluded.Count)) { return }
+    Say "== Putting the settings back"
+    foreach ($k in $script:wasSet.Keys) {
+        try {
+            $arg = @{ $k = $script:wasSet[$k]; ErrorAction = "Stop" }
+            Set-MpPreference @arg
+            Say "  $k -> $($script:wasSet[$k]): back"
+        } catch { Say "  $k -> $($script:wasSet[$k]): FAILED $($_.Exception.Message)" }
+    }
+    if ($script:wasExcluded.Count) {
+        try {
+            Add-MpPreference -ExclusionPath $script:wasExcluded -ErrorAction Stop
+            Say "  ExclusionPath $($script:wasExcluded -join '; '): back"
+        } catch { Say "  ExclusionPath: FAILED $($_.Exception.Message)" }
+    }
 }
 
 function Detections-For([string]$path, [datetime]$since) {
@@ -211,6 +247,7 @@ if ($SwitchOn) { Switch-On; Show-Defender "after switching on" }
 
 if (-not $ZipList.Count -and -not $BareList.Count) {
     Say "usage: give -Zips and/or -Bare (each a list separated by ';')"
+    Switch-Back
     exit 3
 }
 
@@ -279,11 +316,12 @@ if (-not $valid) {
     Say "ALL CLEAN (the check flagged EICAR, so it can fail here)"
 }
 
+Remove-Item -LiteralPath $Work -Recurse -Force -ErrorAction SilentlyContinue
+Switch-Back
 if ($Out) {
     New-Item -ItemType Directory -Force (Split-Path $Out) -ErrorAction SilentlyContinue | Out-Null
     $lines | Set-Content -LiteralPath $Out -Encoding UTF8
 }
-Remove-Item -LiteralPath $Work -Recurse -Force -ErrorAction SilentlyContinue
 if (-not $valid) { exit 2 }
 if ($flagged.Count) { exit 1 }
 exit 0
