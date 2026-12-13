@@ -807,11 +807,14 @@ class RestartCases:
         wid = str(b.hwnd)
         t0 = self.x.key("Up", False)
         timeline, t_bound, t_named, unjam_at = [], None, None, None
+        t_waiting = None                     # the last poll that saw Bravo waiting
         end = time.monotonic() + LATE_NAME_HOLD_S
         while time.monotonic() < end:
             st = app.status()
             seat = next((x for x in st.get("seats", []) if x["wid"] == wid), None)
             timeline.append((st["t"], seat))
+            if seat and seat.get("waiting"):
+                t_waiting = st["t"]
             if seat and t_bound is None and not seat.get("waiting") and not seat["name"]:
                 t_bound = st["t"]
             if t_bound is not None and unjam_at is None and st["t"] - t_bound > 1500:
@@ -829,7 +832,12 @@ class RestartCases:
         waits = app.said("[Input] name wait:")
         again = [ln for ln in app.said("[Input] held keys decided again") if wid in ln]
         g = self.got(b, t0 - 5, t1 + 500)
-        waited_m = walked(b, t0, t_bound) if t_bound else walked(b, t0, t1)
+        # The wait ends between two polls and Bravo gets the key at once, so
+        # only up to the last poll that saw it waiting is "while waiting".
+        if t_bound is None:
+            waited_m = walked(b, t0, t1)
+        else:
+            waited_m = walked(b, t0, t_waiting) if t_waiting is not None else 0.0
         routed_m = walked(b, t_bound, t_named) if t_bound and t_named else 0.0
         after_m = walked(b, t_named + 300, t1) if t_named else 0.0
         ups = [round(r["t"] - t_named) for r in b.records(t0, t1 + 500)
