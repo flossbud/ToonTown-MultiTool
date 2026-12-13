@@ -125,7 +125,9 @@ class _Rig:
     def press(self, key) -> list[tuple[str, str, str]]:
         """Physical keydown. Returns what the dispatcher delivered."""
         assert self._hook(WM_KEYDOWN, key), f"{key} should be withheld"
-        assert self.q.get_nowait() == ("keydown", key)
+        kind, k, withheld = self.q.get_nowait()
+        assert (kind, k, withheld) == ("keydown", key, True)
+        self.svc._press_marks[key] = withheld   # the run loop keeps it at the press
         enabled, assignments, mk = self._args()
         before = len(self.sent)
         self.svc._fsm_handle_keydown(
@@ -134,11 +136,14 @@ class _Rig:
 
     def release(self, key) -> list[tuple[str, str, str]]:
         assert self._hook(WM_KEYUP, key), f"{key} release should be withheld"
-        assert self.q.get_nowait() == ("keyup", key)
+        assert self.q.get_nowait() == ("keyup", key, True)
         enabled, assignments, mk = self._args()
         before = len(self.sent)
-        self.svc._fsm_handle_keyup(key, time.monotonic(), enabled, assignments, mk)
-        self.svc._dispatch_keyup(key, enabled, assignments)
+        try:
+            self.svc._fsm_handle_keyup(key, time.monotonic(), enabled, assignments, mk)
+            self.svc._dispatch_keyup(key, enabled, assignments)
+        finally:
+            self.svc._press_marks.pop(key, None)   # as _release_key does
         return self.sent[before:]
 
 

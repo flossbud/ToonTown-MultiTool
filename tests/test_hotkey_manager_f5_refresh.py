@@ -278,5 +278,5 @@ def test_no_stranded_keyup_when_chord_key_held_past_modifiers():
     events = []
     while not q.empty():
         events.append(q.get_nowait())
-    assert ("keydown", "h") in events                 # the miss was enqueued
-    assert ("keyup", "h") in events                   # ...and its keyup passed
+    assert ("keydown", "h", False) in events          # the miss was enqueued
+    assert ("keyup", "h", False) in events            # ...and its keyup passed

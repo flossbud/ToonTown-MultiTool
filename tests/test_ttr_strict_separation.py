@@ -3,9 +3,12 @@
 Run: TTMT_NO_VENV_REEXEC=1 QT_QPA_PLATFORM=offscreen pytest tests/test_ttr_strict_separation.py -v
 """
 from types import SimpleNamespace
+
+import pytest
 from unittest.mock import MagicMock
 
 from services.input_service import STRICT_TTR_SEPARATION
+from tests.key_event_helpers import HookQueue, bind, mark, stand_in_hook
 
 
 def _make_service(monkeypatch, tmp_path, active_wid="100", windows=None,
@@ -143,6 +146,9 @@ def _capture_sends(svc):
     # _strict_ttr_active() (grabber-not-None AND _ttr_grabs_active) is True.
     svc._key_grabber = object()
     svc._ttr_grabs_active = True
+    # The press's mark: the full grab this grabber stands for withholds every
+    # key while the grabs are in (services/key_events).
+    svc._press_withheld = lambda key: stand_in_hook(svc, key)
     return sends
 
 
@@ -816,27 +822,36 @@ def _make_focused_ttr_service(monkeypatch, tmp_path, needs_passthrough):
     return svc
 
 
-def test_focused_ttr_window_none_when_grabber_skips_passthrough(monkeypatch, tmp_path):
-    # Windows grabber: needs_focused_passthrough False -> focused-passthrough OFF.
-    svc = _make_focused_ttr_service(monkeypatch, tmp_path, needs_passthrough=False)
-    assert svc._strict_ttr_active() is True          # strict really is active
-    assert svc._focused_ttr_window() is None          # but passthrough is disabled
+@pytest.mark.parametrize("needs_passthrough", [False, True],
+                         ids=["non-exclusive", "full-grab"])
+def test_the_focused_window_follows_the_press_mark(monkeypatch, tmp_path,
+                                                   needs_passthrough):
+    """The focused game gets a key from the router only when the hook
+    withheld the press, whatever the grabber: a non-exclusive hook (Windows,
+    macOS) withholds bound keys under strict too, and those have no other
+    way in (I1)."""
+    svc = _make_focused_ttr_service(monkeypatch, tmp_path, needs_passthrough)
+    assert svc._strict_ttr_active() is True
+    mark(svc, "Return", True)
+    assert svc._focused_ttr_window_for("Return") == "ttr-1"
+    mark(svc, "Return", False)
+    assert svc._focused_ttr_window_for("Return") is None
 
 
-def test_focused_ttr_window_set_when_grabber_needs_passthrough(monkeypatch, tmp_path):
-    # X11 grabber: needs_focused_passthrough True -> focused-passthrough ON.
-    svc = _make_focused_ttr_service(monkeypatch, tmp_path, needs_passthrough=True)
-    assert svc._focused_ttr_window() == "ttr-1"
-
-
-def test_send_passthrough_to_focused_noop_on_windows_grabber(monkeypatch, tmp_path):
-    svc = _make_focused_ttr_service(monkeypatch, tmp_path, needs_passthrough=False)
+@pytest.mark.parametrize("needs_passthrough", [False, True],
+                         ids=["non-exclusive", "full-grab"])
+@pytest.mark.parametrize("withheld", [False, True], ids=["native", "withheld"])
+def test_send_passthrough_to_focused_sends_only_a_withheld_press(
+        monkeypatch, tmp_path, needs_passthrough, withheld):
+    svc = _make_focused_ttr_service(monkeypatch, tmp_path, needs_passthrough)
     sends = []
     svc._send_via_backend = lambda action, win, keysym, modifiers=None: sends.append(
         (action, str(win), keysym)
     )
+    mark(svc, "Return", withheld)
     svc._send_passthrough_to_focused("Return")
-    assert sends == []   # no double-delivery; Return reaches the window natively
+    # native: the window has it already (no double); withheld: the one way in
+    assert sends == ([("keydown", "ttr-1", "Return")] if withheld else [])
 
 
 def test_escape_closes_chat_through_run_loop_ttr(monkeypatch, tmp_path):
@@ -885,7 +900,7 @@ def test_escape_closes_chat_through_run_loop_ttr(monkeypatch, tmp_path):
         set=lambda k, v: store.__setitem__(k, v),
         on_change=lambda cb: None,
     )
-    eq: queue.Queue = queue.Queue()
+    eq: queue.Queue = HookQueue()
     svc = InputService(
         window_manager=wm,
         get_enabled_toons=lambda: [True, True],
@@ -895,6 +910,7 @@ def test_escape_closes_chat_through_run_loop_ttr(monkeypatch, tmp_path):
         get_keymap_assignments=lambda: [0, 0],
         settings_manager=sm,
     )
+    bind(svc)
     svc._send_via_backend = lambda *a, **k: None
     svc._resolve_keysym = lambda k: k
 

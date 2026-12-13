@@ -80,6 +80,13 @@ INSTANT_NOTE_KEYSET = (
 INSTANT_NOTE_PLATFORM = (
     "While its own window has focus it gets your real key, held as long as "
     "you hold it.")
+INSTANT_NOTE_MAC_MODIFIER = (
+    "While its own window has focus it gets your real key, held as long as "
+    "you hold it: on a Mac a modifier key cannot be held back.")
+# The modifier keys a keyset can bind (macOS's key tap cannot withhold them:
+# they come as flagsChanged, which it passes).
+_MODIFIER_KEYSYMS = frozenset({"Shift_L", "Shift_R", "Control_L", "Control_R",
+                               "Alt_L", "Alt_R", "Super_L", "Super_R", "Meta_L", "Meta_R"})
 
 
 def slot_flags(values) -> list[bool]:
@@ -973,7 +980,9 @@ class ToonSession(QObject):
         keyset that moves with WASD or the arrows; anywhere else the game
         reads the player's real key. Dynamic gates (a Windows game running as
         administrator, macOS without Accessibility, a capture in progress)
-        are not shown here."""
+        are not shown here. On a Mac a modifier key cannot be withheld (the
+        key tap passes flagsChanged), so a toon whose Perform Action is a
+        modifier gets the real key there."""
         if toon.game != GAME_TTR:
             return ""
         if sys.platform not in ("linux", "win32", "darwin"):
@@ -990,11 +999,20 @@ class ToonSession(QObject):
         if manager is None:
             return ""
         try:
-            forward = manager.get_key_for_action(
-                toon.game, self._keysets.index(toon.game, toon.keyset_id), "forward")
+            set_idx = self._keysets.index(toon.game, toon.keyset_id)
+            forward = manager.get_key_for_action(toon.game, set_idx, "forward")
         except Exception:  # noqa: BLE001
             return ""
-        return "" if forward in ("w", "Up") else INSTANT_NOTE_KEYSET
+        if forward not in ("w", "Up"):
+            return INSTANT_NOTE_KEYSET
+        if sys.platform == "darwin":
+            try:
+                action = manager.get_key_for_action(toon.game, set_idx, "action")
+            except Exception:  # noqa: BLE001
+                action = None
+            if action in _MODIFIER_KEYSYMS:
+                return INSTANT_NOTE_MAC_MODIFIER
+        return ""
 
     def _passthru_stamp(self) -> str:
         seats = [i + 1 for i, on in enumerate(self._slot_passthru) if on]

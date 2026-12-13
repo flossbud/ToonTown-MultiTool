@@ -173,16 +173,18 @@ class MacOSBackend:
             return False
         return self._post_to_pid(pid, vk, down, flags)
 
-    def send_keydown(self, win_id_str, keysym_str, state=0) -> bool:
+    def send_keydown(self, win_id_str, keysym_str, state=0, modifiers=None) -> bool:
         # A modifier keydown joins the held set BEFORE we compute flags, so its
         # own event already carries the flag (e.g. Shift_L down -> FLAG_SHIFT).
+        # modifiers: the player's modifier keysyms down (a key sent as typed:
+        # a capital stays a capital); they ride along, the held set unchanged.
         if _mk.flag_for_modifier_keysym(keysym_str) is not None:
             self._held_mod_keys.add(keysym_str)
         return self._send_once(
             win_id_str, keysym_str, True,
-            _mk.flags_for_modifiers(self._held_mod_keys))
+            _mk.flags_for_modifiers(self._held_mod_keys) | _mk.flags_for_modifiers(modifiers))
 
-    def send_keyup(self, win_id_str, keysym_str, state=0) -> bool:
+    def send_keyup(self, win_id_str, keysym_str, state=0, modifiers=None) -> bool:
         # A modifier keyup leaves the held set BEFORE we compute flags, so the
         # release event reflects the state AFTER release (Shift_L up -> flag
         # cleared, unless the other Shift is still held).
@@ -190,7 +192,7 @@ class MacOSBackend:
             self._held_mod_keys.discard(keysym_str)
         return self._send_once(
             win_id_str, keysym_str, False,
-            _mk.flags_for_modifiers(self._held_mod_keys))
+            _mk.flags_for_modifiers(self._held_mod_keys) | _mk.flags_for_modifiers(modifiers))
 
     def send_key(self, win_id_str, keysym_str, modifiers=None) -> bool:
         # One-shot combo: ride along any currently-held modifiers so it cannot

@@ -11,6 +11,8 @@ from functools import lru_cache
 from PySide6.QtCore import QObject, Signal
 
 from services.chat_fsm import ChatCtx, ChatFsm, ChatFsmConfig, ChatState, KeyClass, click_config
+from services.chat_fsm import _is_typeable as _typeable
+from services import key_events
 from services.chat_ledger import KEYBOARD, MIRROR, OURS, SOFT, TYPED, ChatLedger
 from utils.cc_isolation import MOVEMENT_ACTIONS as _MOVEMENT_ACTIONS
 from utils.held_key_registry import HoldKind, HeldKeyRegistry
@@ -65,6 +67,39 @@ OWN_WINDOW_STAMP = ("[Input] keys in a window of MultiTool's move no toon: "
 # A BackSpace that a keyset binds (Perform Action) is that action outside a
 # chat line, never a chat edit there (services/chat_fsm.py).
 BOUND_BACKSPACE_STAMP = "[Input] a bound BackSpace is its action outside a chat line"
+
+# How a press the keyboard hook WITHHELD reaches the focused game, for each
+# chat-gate verdict (I1). The law: a withheld press reaches the focused game
+# by exactly one path, or is eaten on purpose; a press the hook let through
+# is never sent there again. The hook's decision rides with each press
+# (services/key_events) and is kept for its repeats and its key-up
+# (_press_marks); nothing works it out again later.
+#   ROUTER:   the router's own send for the toon (_send_logical_action_km):
+#             its keyset's binding, a tap with Instant action or the key held.
+#             A key the focused toon's own keyset does not bind is another
+#             toon's key under strict separation: eaten on purpose.
+#   AS_TYPED: the key itself, as the player typed it (_deliver_as_typed):
+#             once, its modifiers down at that moment, its key-up paired,
+#             its repeats forwarded; BackSpace as taps.
+# A verdict without an answer here fails at import.
+ROUTER, AS_TYPED = "router", "as typed"
+FOCUSED_DELIVERY = {
+    KeyClass.MOVEMENT: ROUTER,
+    KeyClass.MODIFIER: AS_TYPED,
+    KeyClass.TYPING: AS_TYPED,
+    KeyClass.SUPPRESS: AS_TYPED,
+    KeyClass.EDIT: AS_TYPED,
+    KeyClass.ACTION: AS_TYPED,
+    KeyClass.CHORD_OPEN: AS_TYPED,
+    KeyClass.CHORD_SEND: AS_TYPED,
+    KeyClass.CHORD_CLOSE: AS_TYPED,
+    KeyClass.ESCAPE_CLEAR: AS_TYPED,
+}
+if set(FOCUSED_DELIVERY) != set(KeyClass):
+    raise ImportError("FOCUSED_DELIVERY has no answer for "
+                      f"{sorted(k.name for k in set(KeyClass) - set(FOCUSED_DELIVERY))}")
+WITHHELD_STAMP = ("[Input] withheld keys: each reaches the focused game once, "
+                  "from the router (the hook marks each press)")
 
 WASD_KEYS     = frozenset({'w', 'a', 's', 'd'})
 MOVEMENT_KEYS = WASD_KEYS | frozenset({'Up', 'Down', 'Left', 'Right', 'space'})
@@ -387,6 +422,14 @@ class InputService(QObject):
         # keydown can at worst send a paired keyup right after the keydown,
         # which is the desired focus-away behavior (no corruption, no double-send).
         self._focused_passthrough_sent: dict[str, tuple[str, str]] = {}
+        # key -> the hook's decision for the press now down (True: withheld
+        # from the window in front). Set at the press's key-down, used for
+        # its repeats and its key-up, dropped at the key-up (I1).
+        self._press_marks: dict[str, bool] = {}
+        # Modifier keys physically down, from the hook's events in order:
+        # what a key sent "as typed" carries.
+        self._mods_down: set = set()
+        self._unmarked_said: set = set()
         # key -> the owner of that window at the keydown (_window_owner)
         self._focused_passthrough_owner: dict[str, object] = {}
         self._key_grabber = None
@@ -1259,23 +1302,20 @@ class InputService(QObject):
         except Exception as e:  # noqa: BLE001
             print(f"[InputService] passthrough send failed: {e}")
 
-    def _focused_ttr_window(self) -> str | None:
-        """Return the active window id when strict TTR separation is ACTIVE
-        (native delivery suppressed) AND the active window is a TTR window;
-        else None. Shared gate for the focused-passthrough send helpers.
-        Exception-safe: any failure resolves to None (no-op delivery)."""
+    def _press_withheld(self, key) -> bool:
+        """The hook's decision for the press of ``key`` now down: True when
+        the window in front did not get it natively (services/key_events).
+        No press known: False (nothing to deliver)."""
+        return bool(self._press_marks.get(key, False))
+
+    def _focused_ttr_window_for(self, key) -> str | None:
+        """The focused window, when it is a TTR window and the hook WITHHELD
+        the press of ``key`` from it: the router is then its only delivery
+        there. None for a press the window got natively (sending it again
+        would double it). Exception-safe: any failure is None."""
+        if not self._press_withheld(key):
+            return None
         try:
-            if not self._strict_ttr_active():
-                return None
-            # Focused-passthrough exists only because the X11 active grab steals
-            # ALL keyboard events. A grabber that does not redirect everything
-            # (the Win32 non-exclusive hook) lets non-movement keys reach the
-            # focused window natively; re-sending them would double them.
-            grabber = self._key_grabber
-            if grabber is not None and not getattr(
-                grabber, "needs_focused_passthrough", True
-            ):
-                return None
             active = self.window_manager.get_active_window()
             if not active:
                 return None
@@ -1286,12 +1326,35 @@ class InputService(QObject):
         except Exception:
             return None
 
+    def _typed_modifiers(self) -> list:
+        """The modifier keys down now, as the hook's events say: what a key
+        sent as typed carries (a capital stays a capital)."""
+        return sorted(self._mods_down)
+
+    def _send_typed(self, action, win, keysym) -> None:
+        mods = self._typed_modifiers()
+        if mods:
+            self._send_via_backend(action, win, keysym, mods)
+        else:
+            self._send_via_backend(action, win, keysym)
+
+    def _deliver_as_typed(self, key) -> None:
+        """FOCUSED_DELIVERY's AS_TYPED: a withheld press to the focused game
+        as the player typed it. BackSpace as a tap (its repeats are taps
+        too); any other key down now, its key-up paired at the release."""
+        if key == "BackSpace":
+            self._send_backspace_to_focused()
+        else:
+            self._send_passthrough_to_focused(key)
+
     def _send_passthrough_to_focused(self, key: str) -> None:
-        """Deliver a non-movement key to the focused TTR window via the reliable
-        pynput-driven path (XSendEvent), recording it for a paired release. The
-        grabber's passthrough re-send is lossy under XWayland; this is the
-        reliable replacement. No-op unless strict is active + active is TTR."""
-        active = self._focused_ttr_window()
+        """Deliver a key to the focused TTR window as typed, recording it for
+        a paired release. Only for a press the hook withheld from it
+        (_focused_ttr_window_for); its modifiers down at that moment ride
+        with it (X11: the event's state; macOS: its flags; Windows: the game
+        reads its own key state, so a Shift it did not get natively is not
+        carried)."""
+        active = self._focused_ttr_window_for(key)
         if active is None:
             return
         # Defensive: a duplicate keydown without an intervening release would
@@ -1306,7 +1369,7 @@ class InputService(QObject):
             _itrace("focus_passthru",
                     f"keydown key={key} keysym={keysym} target={active}")
         try:
-            self._send_via_backend("keydown", active, keysym)
+            self._send_typed("keydown", active, keysym)
         except Exception as e:  # noqa: BLE001
             print(f"[InputService] focused passthrough keydown failed: {e}")
 
@@ -1371,10 +1434,11 @@ class InputService(QObject):
             self.elevated_games_changed.emit([dict(g) for g in now])
 
     def _send_backspace_to_focused(self) -> None:
-        """Deliver a BackSpace key-tap to the focused TTR window. BackSpace uses
-        a 'key' tap (like the bg path) rather than the keydown/keyup registry,
-        so the repeat timer can re-send it; no paired release is needed."""
-        active = self._focused_ttr_window()
+        """Deliver a BackSpace key-tap to the focused TTR window, for a
+        BackSpace press the hook withheld from it. BackSpace uses a 'key' tap
+        (like the bg path) rather than the keydown/keyup registry, so the
+        repeat timer can re-send it; no paired release is needed."""
+        active = self._focused_ttr_window_for("BackSpace")
         if active is None:
             return
         try:
@@ -1466,6 +1530,21 @@ class InputService(QObject):
             if wid == str(self.window_manager.get_active_window()):
                 return False
             return wid not in {str(w) for w in self.window_manager.get_window_ids()}
+        except Exception:  # noqa: BLE001
+            return False
+
+    def grabber_withholds_now(self, keysym, press=True) -> bool:
+        """(X11) Bridge from HotkeyManager's on_press to the key grab: whether
+        a key pressed now is withheld from the window in front, read now
+        (utils/x11_movement_grabber.withholds_now). False with no grabber or
+        one that withholds by its own hook (Windows, macOS: there the hook's
+        own decision rides with the press)."""
+        grabber = self._key_grabber
+        read = getattr(grabber, "withholds_now", None)
+        if read is None:
+            return False
+        try:
+            return bool(read(keysym, press=press))
         except Exception:  # noqa: BLE001
             return False
 
@@ -1701,32 +1780,6 @@ class InputService(QObject):
             and self._focused_strict_delivery_safe()
         )
 
-    def _focused_native_key_suppressed(self, key) -> bool:
-        """Whether the grabber actually WITHHELD `key` from the focused window's
-        native delivery, so re-synthesizing it to the focused toon is correct
-        (the synth is the only delivery) rather than a double.
-
-        A full-grab grabber (X11, needs_focused_passthrough=True) redirects ALL
-        keyboard events, so every key is withheld. A NON-EXCLUSIVE grab
-        (macOS/Win32, needs_focused_passthrough=False) withholds only the keys it
-        actively suppresses; action keys that map to a logical action but are not
-        in the suppressed movement set (jump=space, tasks=t) reach the focused
-        window natively and must NOT be re-synthesized. should_suppress() is the
-        same predicate the OS hook uses to decide native suppression, so it is the
-        authoritative per-key truth. Defaults to True (pre-fix synth behavior) for
-        a missing grabber/predicate so this never strands the focused toon."""
-        grabber = self._key_grabber
-        if grabber is None:
-            return True
-        if getattr(grabber, "needs_focused_passthrough", True):
-            return True
-        should_suppress = getattr(grabber, "should_suppress", None)
-        if should_suppress is None:
-            return True
-        try:
-            return bool(should_suppress(key))
-        except Exception:
-            return True
 
     def _capability_for(self, win_id):
         """UIPI delivery capability for a window id, via the injected provider.
@@ -1945,21 +1998,18 @@ class InputService(QObject):
             else:
                 outbound = out_key
                 if win == active_window and not self._strict_drain_active:
-                    # The focused window keeps its NATIVE key unless the grabber
-                    # actually withheld it; re-synthesizing a key it received
-                    # natively double-delivers (the macOS/Win32 "space/t double,
-                    # wasd don't" bug). Skip the focused-toon synth when strict is
-                    # not enforceable (toggle OFF or grabs not installed) OR this
-                    # specific key was not suppressed. A full-grab grabber (X11)
-                    # withholds every key, so its synth stays unconditional; a
-                    # non-exclusive grab (macOS/Win32) withholds only the keys it
-                    # suppresses, so action keys like jump/space reach the focused
-                    # window natively and must not be re-synthesized.
+                    # FOCUSED_DELIVERY's ROUTER: the focused window gets the
+                    # router's send only for a press the hook withheld from it
+                    # (the hook's own decision for this press, _press_marks).
+                    # A press it got natively is never sent again (the
+                    # macOS/Win32 "space/t double" bug); a withheld one is
+                    # sent here, or eaten on purpose when its keyset does
+                    # not bind the key (another toon's key). Never worked
+                    # out again from the grabs as they are now.
                     # _strict_drain_active bypasses this skip during an explicit
                     # synchronous drain on toggle-off / capture-open, so the
                     # focused toon's synthesized keydown is paired with a keyup.
-                    if not self._strict_ttr_active() \
-                            or not self._focused_native_key_suppressed(key):
+                    if not self._press_withheld(key):
                         continue
                 keysym = self._resolve_keysym(outbound)
                 if keysym and toon_action == INSTANT_ACTION and self._instant_action_for(i):
@@ -2138,7 +2188,7 @@ class InputService(QObject):
                 elif game == "cc":
                     # As the key-down: the canonical key reaches it natively.
                     want = None if entry.key == out_key else self._resolve_keysym(out_key)
-                elif self._strict_ttr_active() and self._focused_native_key_suppressed(entry.key):
+                elif self._press_withheld(entry.key):
                     want = self._resolve_keysym(out_key)
             had = [(str(w), ks) for w, ks in entry.sends if str(w) == wid]
             owners = dict(entry.owners)
@@ -3063,11 +3113,11 @@ class InputService(QObject):
             _itrace("fsm", f"key={key} verdict={dec.kind.name} "
                            f"state={self._chat_fsm.state.name}")
 
-        # Focused passthrough parity with the legacy dispatcher: every key
-        # except BackSpace (its own branch) and movement-as-movement (the
-        # router delivers focused).
-        if key != "BackSpace" and dec.kind is not KeyClass.MOVEMENT:
-            self._send_passthrough_to_focused(key)
+        # The focused game: a press the hook withheld from it reaches it by
+        # the path FOCUSED_DELIVERY names for this verdict (ROUTER: in the
+        # MOVEMENT branch below); a press it got natively, by none.
+        if FOCUSED_DELIVERY[dec.kind] is AS_TYPED:
+            self._deliver_as_typed(key)
 
         if dec.kind is KeyClass.MODIFIER:
             if self.holds.acquire(key, HoldKind.MODIFIER, now):
@@ -3097,7 +3147,6 @@ class InputService(QObject):
                 self._record_sends(key, [], self.window_manager.get_active_window())
                 self._log_key(key, "pressed")
                 self._send_backspace_to_background(enabled, assignments)
-                self._send_backspace_to_focused()
                 if self.global_chat_active:
                     self._line_typed[key] = "edit"
         elif dec.kind is KeyClass.CHORD_OPEN:
@@ -3105,15 +3154,11 @@ class InputService(QObject):
             self._fsm_mirror_open(dec.open_key or key, enabled, assignments,
                                   movement_keys, window_ids)
         elif dec.kind is KeyClass.SUPPRESS:
+            # Kept from the others, not from the focused line: a withheld one
+            # (a BackSpace that starts a capture under the X11 grab, which
+            # takes every press) went to it as typed above.
             if key not in self.bg_typing_held:
                 self.bg_typing_held.add(key)
-            if key == "BackSpace":
-                # Kept from the others, not from the focused line: a
-                # BackSpace that starts a capture (TTMT_CHAT_CLICK burst) was
-                # pressed under the X11 grab, which takes every press, and
-                # the passthrough above leaves BackSpace to its EDIT branch.
-                # No-op once the grabs are off (then it went natively).
-                self._send_backspace_to_focused()
         else:
             # CHORD_SEND / CHORD_CLOSE / ESCAPE_CLEAR: terminal — never fall
             # through to typing or ACTION broadcast (an unbound Escape must
@@ -3129,15 +3174,26 @@ class InputService(QObject):
 
     def _fsm_repeat(self, key, enabled, assignments, movement_keys) -> None:
         """A repeat of a key still down, as the focused window gets it: on
-        Windows the hook's "keyrepeat", on macOS a key-down with no key-up
-        before it, on X11 a press that finds its release still buffered (the
-        server repeats a key as a release and a press). While a line is
+        Windows and macOS the hook's "keyrepeat", on X11 a press that finds
+        its release still buffered (the server repeats a key as a release and
+        a press). It follows its press's decision, never the state now: a
+        typeable key the focused game got as typed repeats there as typed,
+        and one it got natively repeats there natively. While a line is
         open, a key whose press was typed into the background lines is
         posted to them once more, the way its press was: each line then
         gets exactly the presses and repeats the focused line got, whatever
         the keyboard's repeat delay and rate, and nothing else repeats them
         (the BackSpace timer runs only outside a line). Every other repeat
         does nothing here, as before."""
+        # A typeable key the hook withheld and the focused game got as typed
+        # repeats there as typed (BackSpace: its taps, below and in the
+        # run loop's timer).
+        sent = self._focused_passthrough_sent.get(key)
+        if sent is not None and key != "BackSpace" and _typeable(key):
+            try:
+                self._send_typed("keydown", sent[0], sent[1])
+            except Exception as e:  # noqa: BLE001
+                print(f"[InputService] focused passthrough repeat failed: {e}")
         how = self._line_typed.get(key)
         if how is None or not self.global_chat_active:
             return
@@ -3438,6 +3494,8 @@ class InputService(QObject):
         self.input_log.emit(stamp)
         print(OWN_WINDOW_STAMP, flush=True)
         self.input_log.emit(OWN_WINDOW_STAMP)
+        print(WITHHELD_STAMP, flush=True)
+        self.input_log.emit(WITHHELD_STAMP)
         if self._fsm_enabled:
             print(BOUND_BACKSPACE_STAMP, flush=True)
             self.input_log.emit(BOUND_BACKSPACE_STAMP)
@@ -3531,9 +3589,14 @@ class InputService(QObject):
 
                     while not event_queue.empty():
                         try:
-                            action, key = event_queue.get_nowait()
+                            item = event_queue.get_nowait()
                         except queue.Empty:
                             break
+                        parsed = key_events.read(item)
+                        if parsed is None:
+                            self._refuse_unmarked(item)
+                            continue
+                        action, key, withheld = parsed
 
                         if action == "hotkey":
                             # A typeable hotkey chord (HotkeyManager): a hotkey
@@ -3545,6 +3608,16 @@ class InputService(QObject):
                                     fire()
                                 continue
                             action = "keydown" if first else "keyrepeat"
+
+                        if key in MODIFIER_KEYS:
+                            if action == "keyup":
+                                self._mods_down.discard(key)
+                            else:
+                                self._mods_down.add(key)
+                        # A new press: the hook's decision for it holds for
+                        # its repeats and its key-up (X11 repeats come as a
+                        # buffered key-up and a key-down: the dedup below).
+                        fresh = action == "keydown" and key not in pending_keyups
 
                         if action == "keyrepeat":
                             if not self._repeat_continues_a_press(key):
@@ -3589,6 +3662,8 @@ class InputService(QObject):
                             continue
 
                         if action == "keydown":
+                            if fresh:
+                                self._press_marks[key] = withheld
 
                             if self._fsm_enabled:
                                 dec = self._fsm_handle_keydown(
@@ -3844,13 +3919,27 @@ class InputService(QObject):
 
     def _release_key(self, key, at, enabled, assignments, movement_keys) -> bool:
         """Send a real release on. True when it ended a routed hold (the
-        BackSpace repeat stops)."""
-        if self._fsm_enabled:
-            # Evidence bookkeeping. `at` is the event time (avoids the flush
-            # skew on tap measurements); routing stays with the dispatch below.
-            self._fsm_handle_keyup(key, at, enabled, assignments, movement_keys)
-        self._release_focused_passthrough(key)
-        return bool(self._dispatch_keyup(key, enabled, assignments))
+        BackSpace repeat stops). It follows its press's decision (the mark,
+        dropped after it)."""
+        try:
+            if self._fsm_enabled:
+                # Evidence bookkeeping. `at` is the event time (avoids the flush
+                # skew on tap measurements); routing stays with the dispatch below.
+                self._fsm_handle_keyup(key, at, enabled, assignments, movement_keys)
+            self._release_focused_passthrough(key)
+            return bool(self._dispatch_keyup(key, enabled, assignments))
+        finally:
+            self._press_marks.pop(key, None)
+
+    def _refuse_unmarked(self, item) -> None:
+        """A queued item without the hook's decision for its press is not
+        routed (services/key_events): said once per kind."""
+        kind = item[0] if isinstance(item, tuple) and item else type(item).__name__
+        if kind in self._unmarked_said:
+            return
+        self._unmarked_said.add(kind)
+        print(f"[Input] a key event without the hook's decision was not routed: {item!r}",
+              flush=True)
 
     def _line_open(self) -> bool:
         """The app believes a chat line is open in the focused game (the
@@ -4192,10 +4281,14 @@ class InputService(QObject):
         # W1: the key-ups after the failing one never went out).
         try:
             if self._xlib:
+                # A key-down or key-up with modifiers: a key sent as typed
+                # (_deliver_as_typed), its modifiers down at that moment.
                 if action == "keydown":
-                    success = self._xlib.send_keydown(win_id, keysym)
+                    success = (self._xlib.send_keydown(win_id, keysym, modifiers=modifiers)
+                               if modifiers else self._xlib.send_keydown(win_id, keysym))
                 elif action == "keyup":
-                    success = self._xlib.send_keyup(win_id, keysym)
+                    success = (self._xlib.send_keyup(win_id, keysym, modifiers=modifiers)
+                               if modifiers else self._xlib.send_keyup(win_id, keysym))
                 elif action == "key":
                     success = self._xlib.send_key(win_id, keysym, modifiers)
             elif self._xlib_backend_failed or sys.platform != "linux":

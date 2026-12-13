@@ -80,6 +80,7 @@ class HotkeyWiring(QObject):
             hotkey_repeat_ok=self._repeat_ok_ids,
             vk_keysym_lookup=input_service.grabber_keysym_for_vk,
             router_running=getattr(input_service, "routes_hotkeys", None),
+            withheld_now=getattr(input_service, "grabber_withholds_now", None),
         )
         # hotkey_triggered is emitted on the listener thread; the connection
         # to a QObject slot hops to the GUI thread. Emission is gated by

@@ -15,6 +15,7 @@ import pytest
 
 import services.input_service as input_service
 from services.input_service import INSTANT_ACTION_TAP_GAP_S, InputService
+from tests.key_event_helpers import HookQueue, bind, mark
 from tests.test_input_service_perform_action_routing import (
     _FakeKeymap, _FakeRegistry, _FakeWindowManager,
 )
@@ -158,11 +159,13 @@ def _run_loop_svc(monkeypatch, q, **kwargs):
     # No platform grabber (see the platform pin in
     # test_input_service_perform_action_routing.py).
     monkeypatch.setattr(sys, "platform", "freebsd14")
-    return _svc(monkeypatch, queue_obj=q, **kwargs)
+    svc, sent, flags = _svc(monkeypatch, queue_obj=q, **kwargs)
+    bind(svc)
+    return svc, sent, flags
 
 
 def test_held_with_auto_repeat_is_one_tap_and_the_keyup_sends_nothing(monkeypatch):
-    q = queue.Queue()
+    q = HookQueue()
     svc, sent, _ = _run_loop_svc(monkeypatch, q, instant=[False, True, False])
     _drive(svc, q, [
         ("keydown", "Delete"),
@@ -177,7 +180,7 @@ def test_held_with_auto_repeat_is_one_tap_and_the_keyup_sends_nothing(monkeypatc
 
 
 def test_no_hold_is_recorded_for_the_instant_toon(monkeypatch):
-    q = queue.Queue()
+    q = HookQueue()
     svc, _sent, _ = _run_loop_svc(monkeypatch, q, instant=[False, True, False])
     q.put(("keydown", "Delete"))
     svc.start()
@@ -196,14 +199,14 @@ def test_no_hold_is_recorded_for_the_instant_toon(monkeypatch):
 
 
 def test_every_toon_instant_still_dedups_repeats_and_sends_no_keyup(monkeypatch):
-    q = queue.Queue()
+    q = HookQueue()
     svc, sent, _ = _run_loop_svc(monkeypatch, q, instant=[True, True, True])
     _drive(svc, q, [("keydown", "Delete"), ("keydown", "Delete"), ("keyup", "Delete")])
     assert sorted(sent) == [("key", "w2", "Delete"), ("key", "w3", "Delete")]
 
 
 def test_two_presses_are_two_taps(monkeypatch):
-    q = queue.Queue()
+    q = HookQueue()
     svc, sent, _ = _run_loop_svc(monkeypatch, q, instant=[False, True, False])
     q.put(("keydown", "Delete"))
     q.put(("keyup", "Delete"))
@@ -276,7 +279,7 @@ def test_under_strict_separation_the_focused_toon_taps_too(monkeypatch):
     focused toon's keys itself, so it can tap."""
     svc, sent, _ = _svc(monkeypatch, instant=[True, False, False])
     monkeypatch.setattr(svc, "_strict_ttr_active", lambda: True)
-    monkeypatch.setattr(svc, "_focused_native_key_suppressed", lambda key: True)
+    mark(svc, "Delete", True)               # the hook withheld the press
     svc._send_logical_action_km("keydown", "Delete", [True] * 3, [0] * 3)
     assert sent[0] == ("key", "w1", "Delete")
 
@@ -295,6 +298,6 @@ def test_a_key_the_grab_lets_through_is_not_tapped_on_the_focused_toon(monkeypat
     the window already has it natively."""
     svc, sent, _ = _svc(monkeypatch, instant=[True, False, False])
     monkeypatch.setattr(svc, "_strict_ttr_active", lambda: True)
-    monkeypatch.setattr(svc, "_focused_native_key_suppressed", lambda key: False)
+    mark(svc, "Delete", False)              # the window got it natively
     svc._send_logical_action_km("keydown", "Delete", [True] * 3, [0] * 3)
     assert "w1" not in [w for _a, w, _k in sent]

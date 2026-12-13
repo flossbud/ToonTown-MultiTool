@@ -246,12 +246,17 @@ class Win32Backend:
             print(f"[Win32Backend] PostMessage failed: {e}")
             return False
 
-    def send_keydown(self, win_id_str: str, keysym_str: str, state: int = 0) -> bool:
+    def send_keydown(self, win_id_str: str, keysym_str: str, state: int = 0,
+                     modifiers=None) -> bool:
+        # modifiers is not carried: a posted WM_KEYDOWN has no modifier
+        # state, and the game makes its WM_CHAR from its own thread's key
+        # state. A capital then follows the Shift the game got natively.
         vk = self._get_vk(keysym_str)
         if not vk: return False
         return self._send(win_id_str, win32con.WM_KEYDOWN, vk, keysym_str)
 
-    def send_keyup(self, win_id_str: str, keysym_str: str, state: int = 0) -> bool:
+    def send_keyup(self, win_id_str: str, keysym_str: str, state: int = 0,
+                   modifiers=None) -> bool:
         vk = self._get_vk(keysym_str)
         if not vk: return False
         return self._send(win_id_str, win32con.WM_KEYUP, vk, keysym_str)

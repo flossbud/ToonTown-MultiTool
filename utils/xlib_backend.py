@@ -256,11 +256,24 @@ class XlibBackend:
         except Exception:
             return False
 
-    def send_keydown(self, win_id_str: str, keysym_str: str, state: int = 0) -> bool:
-        return self._send(win_id_str, X.KeyPress, keysym_str, state)
+    def send_keydown(self, win_id_str: str, keysym_str: str, state: int = 0,
+                     modifiers=None) -> bool:
+        """modifiers: modifier keysyms down (Shift_L...), carried in the
+        event's state as the server would for a real press."""
+        return self._send(win_id_str, X.KeyPress, keysym_str,
+                          state | self._mask_for_keysyms(modifiers))
 
-    def send_keyup(self, win_id_str: str, keysym_str: str, state: int = 0) -> bool:
-        return self._send(win_id_str, X.KeyRelease, keysym_str, state)
+    def send_keyup(self, win_id_str: str, keysym_str: str, state: int = 0,
+                   modifiers=None) -> bool:
+        return self._send(win_id_str, X.KeyRelease, keysym_str,
+                          state | self._mask_for_keysyms(modifiers))
+
+    def _mask_for_keysyms(self, modifiers) -> int:
+        if not modifiers:
+            return 0
+        names = {"Shift": "shift", "Control": "ctrl", "Alt": "alt"}
+        return self._modifier_mask([names[m.split("_")[0]] for m in modifiers
+                                    if m.split("_")[0] in names])
 
     def send_key(self, win_id_str: str, keysym_str: str, modifiers: list = None) -> bool:
         state = self._modifier_mask(modifiers) if modifiers else 0

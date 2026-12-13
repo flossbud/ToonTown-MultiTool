@@ -382,7 +382,7 @@ class TestFeatures:
         Case W m93 ("sd<BackSpace>ad" with the game's own keys WASD) sent
         "sdad" without this."""
         svc, sent = clicky
-        svc._focused_ttr_window = lambda: "t1"     # the grab is on at the press
+        svc._focused_ttr_window_for = lambda key: "t1"   # the hook withheld it
         t = time.monotonic()
         _click(svc, t)
         _drain(svc, t + 0.01)
@@ -394,7 +394,7 @@ class TestFeatures:
 
     def test_a_backspace_in_a_soft_capture_without_the_grab_is_left_native(self, clicky):
         svc, sent = clicky
-        svc._focused_ttr_window = lambda: None     # grabs off: it went natively
+        svc._focused_ttr_window_for = lambda key: None   # it went natively
         t = time.monotonic()
         _click(svc, t)
         _drain(svc, t + 0.01)

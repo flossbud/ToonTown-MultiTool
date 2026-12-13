@@ -19,6 +19,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from services.input_service import InputService
+from tests.key_event_helpers import mark
 
 GAME_A, GAME_B, BROWSER = 1001, 1002, 5555
 
@@ -78,12 +79,14 @@ def test_a_key_the_grabber_does_not_withhold_is_never_withheld(hook):
 
 
 def test_the_router_s_own_question_is_not_changed(hook):
-    # _focused_native_key_suppressed asks the grabber, not the bridge: the
-    # foreground at routing time never undoes what the hook decided.
+    # The router reads the mark the hook put on the press (services/
+    # key_events): the foreground at routing time never undoes what the
+    # hook decided at the key.
     svc, front, _ = hook
     svc._key_grabber.needs_focused_passthrough = False
+    mark(svc, "w", svc._suppress_predicate("w"))      # the hook, game A in front
     front["hwnd"] = BROWSER
-    assert svc._focused_native_key_suppressed("w") is True
+    assert svc._press_withheld("w") is True
 
 
 def test_other_platforms_are_unchanged(hook, monkeypatch):

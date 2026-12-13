@@ -16,11 +16,14 @@ import time
 
 import pytest
 
+from tests.key_event_helpers import HookQueue, bind
+
 
 def _router(monkeypatch, q):
     monkeypatch.setattr(sys, "platform", "freebsd14")   # no platform grabber
     from tests.test_input_service_instant_action import _svc
     svc, sent, _ = _svc(monkeypatch, queue_obj=q)
+    bind(svc)
     return svc, sent
 
 
@@ -49,7 +52,7 @@ OPEN = [("keydown", "Return"), ("keyup", "Return"), 0.05]
 
 
 def test_a_held_letter_repeats_in_every_background_line(monkeypatch):
-    q = queue.Queue()
+    q = HookQueue()
     svc, sent = _router(monkeypatch, q)
     _run(svc, q, OPEN + [("keydown", "x")] + [("keyrepeat", "x")] * 16
          + [("keyup", "x")])
@@ -58,7 +61,7 @@ def test_a_held_letter_repeats_in_every_background_line(monkeypatch):
 
 
 def test_a_held_backspace_deletes_as_often_as_the_keyboard_repeats(monkeypatch):
-    q = queue.Queue()
+    q = HookQueue()
     svc, sent = _router(monkeypatch, q)
     _run(svc, q, OPEN + [("keydown", "BackSpace")] + [("keyrepeat", "BackSpace")] * 9
          + [("keyup", "BackSpace")])
@@ -70,7 +73,7 @@ def test_in_a_line_nothing_else_repeats_backspace(monkeypatch):
     """No repeat comes from the keyboard (a hold shorter than its delay, or
     a slow repeat): the background lines get the press alone, however long
     the key stays down."""
-    q = queue.Queue()
+    q = HookQueue()
     svc, sent = _router(monkeypatch, q)
     _run(svc, q, OPEN + [("keydown", "BackSpace"), 0.7, ("keyup", "BackSpace")])
     assert _taps(sent, "w2", "BackSpace") == 1
@@ -79,7 +82,7 @@ def test_in_a_line_nothing_else_repeats_backspace(monkeypatch):
 def test_outside_a_line_the_backspace_timer_still_repeats(monkeypatch):
     """Unchanged outside a line: on X11 under the grab that timer is the
     focused window's only BackSpace repeat."""
-    q = queue.Queue()
+    q = HookQueue()
     svc, sent = _router(monkeypatch, q)
     _run(svc, q, [("keydown", "BackSpace"), 0.7, ("keyup", "BackSpace")])
     assert _taps(sent, "w2", "BackSpace") > 1
@@ -88,7 +91,7 @@ def test_outside_a_line_the_backspace_timer_still_repeats(monkeypatch):
 def test_x11_repeats_come_as_a_release_and_a_press(monkeypatch):
     """The X server repeats a held key as a release and a press; the press
     that finds its release still buffered is a repeat."""
-    q = queue.Queue()
+    q = HookQueue()
     svc, sent = _router(monkeypatch, q)
     pairs = [("keyup", "x"), ("keydown", "x")] * 5
     _run(svc, q, OPEN + [("keydown", "x")] + pairs + [0.05, ("keyup", "x")])
@@ -96,7 +99,7 @@ def test_x11_repeats_come_as_a_release_and_a_press(monkeypatch):
 
 
 def test_a_capital_repeats_as_a_capital(monkeypatch):
-    q = queue.Queue()
+    q = HookQueue()
     svc, sent = _router(monkeypatch, q)
     _run(svc, q, OPEN + [("keydown", "Shift_L"), ("keydown", "x"),
                          ("keyrepeat", "x"), ("keyrepeat", "x"),
@@ -108,7 +111,7 @@ def test_a_capital_repeats_as_a_capital(monkeypatch):
 
 
 def test_outside_a_line_a_letter_does_not_repeat_in_the_background(monkeypatch):
-    q = queue.Queue()
+    q = HookQueue()
     svc, sent = _router(monkeypatch, q)
     _run(svc, q, [("keydown", "x")] + [("keyrepeat", "x")] * 5 + [("keyup", "x")])
     assert _taps(sent, "w2", "x") <= 1
@@ -117,7 +120,7 @@ def test_outside_a_line_a_letter_does_not_repeat_in_the_background(monkeypatch):
 def test_after_the_send_its_repeats_stop(monkeypatch):
     """Enter sends the line with the letter still held: its later repeats
     reach no background line (the focused line is closed too)."""
-    q = queue.Queue()
+    q = HookQueue()
     svc, sent = _router(monkeypatch, q)
     _run(svc, q, OPEN + [("keydown", "x"), ("keyrepeat", "x"),
                          ("keydown", "Return"), ("keyup", "Return"),

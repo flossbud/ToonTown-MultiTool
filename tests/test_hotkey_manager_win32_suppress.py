@@ -78,16 +78,16 @@ class TestWin32EventFilter:
         hk, q, _ = _make_hk(suppress=lambda k: True, should_capture=True)
         hk.listener = _FakeListener()
         hk._win32_event_filter(_WM_KEYDOWN, _data(VK_A))
-        assert q.get_nowait() == ("keydown", "a")
+        assert q.get_nowait() == ("keydown", "a", True)
         assert hk.listener.suppressed == 1
 
     def test_keyup_of_suppressed_keydown_enqueues_and_suppresses(self):
         hk, q, _ = _make_hk(suppress=lambda k: True)
         hk.listener = _FakeListener()
         hk._win32_event_filter(_WM_KEYDOWN, _data(VK_A))
-        assert q.get_nowait() == ("keydown", "a")
+        assert q.get_nowait() == ("keydown", "a", True)
         hk._win32_event_filter(_WM_KEYUP, _data(VK_A))
-        assert q.get_nowait() == ("keyup", "a")
+        assert q.get_nowait() == ("keyup", "a", True)
         assert hk.listener.suppressed == 2
 
     def test_keyup_without_suppressed_keydown_passes_through(self):
@@ -146,14 +146,14 @@ class TestWin32EventFilter:
         withhold = [True]
         hk, q, clock = self._clocked(lambda k: withhold[0])
         hk._win32_event_filter(_WM_KEYDOWN, _data(VK_A))
-        assert q.get_nowait() == ("keydown", "a")
+        assert q.get_nowait() == ("keydown", "a", True)
         withhold[0] = False                    # the focus moved
         for _ in range(3):
             clock[0] += 0.05
             hk._win32_event_filter(_WM_KEYDOWN, _data(VK_A))
-            assert q.get_nowait() == ("keyrepeat", "a")
+            assert q.get_nowait() == ("keyrepeat", "a", True)
         hk._win32_event_filter(_WM_KEYUP, _data(VK_A))
-        assert q.get_nowait() == ("keyup", "a")
+        assert q.get_nowait() == ("keyup", "a", True)
         assert hk.listener.suppressed == 5
         assert hk._win_held == {}
 
@@ -198,7 +198,7 @@ class TestWin32EventFilter:
         withhold[0] = False
         clock[0] += 1.0                         # the slowest delay: 1 s
         hk._win32_event_filter(_WM_KEYDOWN, _data(VK_A))
-        assert q.get_nowait() == ("keyrepeat", "a")
+        assert q.get_nowait() == ("keyrepeat", "a", True)
         assert hk.listener.suppressed == 2
 
     def test_a_repeat_while_capture_is_off_is_withheld_but_not_enqueued(self):
@@ -211,7 +211,7 @@ class TestWin32EventFilter:
         assert q.empty()
         assert hk.listener.suppressed == 2
         hk._win32_event_filter(_WM_KEYUP, _data(VK_A))
-        assert q.get_nowait() == ("keyup", "a")
+        assert q.get_nowait() == ("keyup", "a", True)
 
     def test_a_key_the_system_already_holds_went_down_natively_while_the_hook_was_off(self):
         """The listener was stopped and started on a focus change (the record
@@ -234,7 +234,7 @@ class TestWin32EventFilter:
         q.get_nowait()
         hk._async_key_down = lambda vk: True
         hk._win32_event_filter(_WM_KEYDOWN, _data(VK_A))
-        assert q.get_nowait() == ("keyrepeat", "a")
+        assert q.get_nowait() == ("keyrepeat", "a", True)
         assert hk.listener.suppressed == 2
 
     def test_a_native_repeat_is_marked_for_on_press(self):
@@ -353,7 +353,7 @@ class TestListenerOutlivesTheFocusWhileAWithheldKeyIsDown:
         key-up follows natively and nothing is left down anywhere."""
         hk, q, wm = self._hk(monkeypatch)
         hk._win32_event_filter(_WM_KEYDOWN, _data(VK_A))
-        assert q.get_nowait() == ("keydown", "a")
+        assert q.get_nowait() == ("keydown", "a", True)
         wm.should_capture_input.return_value = False
         clock = [1000.0]
         monkeypatch.setattr("services.hotkey_manager.time.monotonic", lambda: clock[0])
@@ -378,7 +378,7 @@ class TestListenerOutlivesTheFocusWhileAWithheldKeyIsDown:
         withheld too."""
         hk, q, wm = self._hk(monkeypatch)
         hk._win32_event_filter(_WM_KEYDOWN, _data(VK_A))
-        assert q.get_nowait() == ("keydown", "a")
+        assert q.get_nowait() == ("keydown", "a", True)
         listener = hk.listener
         wm.should_capture_input.return_value = False
         hk._on_active_window_changed("other-app")
@@ -387,9 +387,9 @@ class TestListenerOutlivesTheFocusWhileAWithheldKeyIsDown:
         assert hk.listener is listener and not listener.stopped
         for _ in range(3):
             hk._win32_event_filter(_WM_KEYDOWN, _data(VK_A))
-            assert q.get_nowait() == ("keyrepeat", "a")
+            assert q.get_nowait() == ("keyrepeat", "a", True)
         hk._win32_event_filter(_WM_KEYUP, _data(VK_A))
-        assert q.get_nowait() == ("keyup", "a")
+        assert q.get_nowait() == ("keyup", "a", True)
         assert listener.suppressed == 5 and hk._win_held == {}
 
     def test_the_focus_coming_back_ends_the_deferral(self, monkeypatch):
@@ -416,7 +416,7 @@ class TestDynamicVkLookup:
         )
         hk.listener = _FakeListener()
         hk._win32_event_filter(_WM_KEYDOWN, _data(self.VK_RMENU))
-        assert q.get_nowait() == ("keydown", "Alt_R")
+        assert q.get_nowait() == ("keydown", "Alt_R", True)
         assert hk.listener.suppressed == 1
 
     def test_lookup_miss_falls_back_to_static_movement_table(self):
@@ -424,7 +424,7 @@ class TestDynamicVkLookup:
                             vk_lookup=lambda vk: None)
         hk.listener = _FakeListener()
         hk._win32_event_filter(_WM_KEYDOWN, _data(VK_A))
-        assert q.get_nowait() == ("keydown", "a")
+        assert q.get_nowait() == ("keydown", "a", True)
         assert hk.listener.suppressed == 1
 
     def test_lookup_raising_falls_back_and_never_unwinds(self):
@@ -433,7 +433,7 @@ class TestDynamicVkLookup:
         hk, q, _ = _make_hk(suppress=lambda k: True, vk_lookup=boom)
         hk.listener = _FakeListener()
         hk._win32_event_filter(_WM_KEYDOWN, _data(VK_A))
-        assert q.get_nowait() == ("keydown", "a")
+        assert q.get_nowait() == ("keydown", "a", True)
         assert hk.listener.suppressed == 1
 
     def test_unbound_key_still_passes_through(self):
@@ -456,7 +456,7 @@ class TestCallbacksNeverStopListener:
         hk, q, _ = _make_hk(suppress=lambda k: True, should_capture=True)
         result = hk.on_global_key_press(_FakeKey("w"))
         assert result is None  # False would raise StopException and kill the listener
-        assert q.get_nowait() == ("keydown", "w")
+        assert q.get_nowait() == ("keydown", "w", False)
 
     def test_on_press_enqueues_a_repeat_the_hook_marked_as_a_repeat(self, monkeypatch):
         """Windows: the filter tells on_press (the same event) that this
@@ -467,7 +467,7 @@ class TestCallbacksNeverStopListener:
         hk, q, _ = _make_hk(suppress=lambda k: False, should_capture=True)
         hk._win_native_repeat = True
         hk.on_global_key_press(_FakeKey("w"))
-        assert q.get_nowait() == ("keyrepeat", "w")
+        assert q.get_nowait() == ("keyrepeat", "w", False)
 
     def test_on_release_returns_none_even_when_suppress_true(self, monkeypatch):
         import services.hotkey_manager as hm
@@ -475,7 +475,7 @@ class TestCallbacksNeverStopListener:
         hk, q, _ = _make_hk(suppress=lambda k: True, should_capture=True)
         result = hk.on_global_key_release(_FakeKey("w"))
         assert result is None
-        assert q.get_nowait() == ("keyup", "w")
+        assert q.get_nowait() == ("keyup", "w", False)
 
 
 # ── Listener construction wires the filter on Windows only ──────────────────
@@ -572,16 +572,16 @@ class TestHotkeyOnWithheldModifier:
         assert fired == ["app.refresh"]
         # The router got the withheld Ctrl (the toons jump: accepted), and
         # no K.
-        assert _drain(q) == [("keydown", "Control_L")]
+        assert _drain(q) == [("keydown", "Control_L", True)]
 
     def test_withheld_shift_k_goes_to_the_router_as_a_hotkey(self):
         hk, q, fired = _withholding_hk()
         _press(hk, VK_LSHIFT)
         _press(hk, VK_K, _letter("k", VK_K))
         items = _drain(q)
-        assert items[0] == ("keydown", "Shift_L")
-        kind, (key, first, emit) = items[1]
-        assert (kind, key, first) == ("hotkey", "k", True)
+        assert items[0] == ("keydown", "Shift_L", True)
+        kind, (key, first, emit), withheld = items[1]
+        assert (kind, key, first, withheld) == ("hotkey", "k", True, False)
         assert fired == []                          # the router decides
         emit()
         assert fired == ["keepalive.toggle_all"]
@@ -591,7 +591,7 @@ class TestHotkeyOnWithheldModifier:
         _press(hk, VK_LSHIFT)
         _press(hk, VK_K, _letter("k", VK_K))
         assert fired == ["keepalive.toggle_all"]
-        assert _drain(q) == [("keydown", "Shift_L")]
+        assert _drain(q) == [("keydown", "Shift_L", True)]
 
     def test_after_the_withheld_modifier_is_up_k_is_a_key_again(self):
         hk, q, fired = _withholding_hk()
@@ -599,15 +599,15 @@ class TestHotkeyOnWithheldModifier:
         hk._win32_event_filter(_WM_KEYUP, _data(VK_LCONTROL))
         _press(hk, VK_K, _letter("k", VK_K))
         assert fired == []
-        assert _drain(q) == [("keydown", "Control_L"), ("keyup", "Control_L"),
-                             ("keydown", "k")]
+        assert _drain(q) == [("keydown", "Control_L", True), ("keyup", "Control_L", True),
+                             ("keydown", "k", False)]
 
     def test_a_withheld_key_that_is_no_modifier_adds_none(self):
         hk, q, fired = _withholding_hk()
         _press(hk, VK_W)
         _press(hk, VK_K, _letter("k", VK_K))
         assert fired == []
-        assert _drain(q) == [("keydown", "w"), ("keydown", "k")]
+        assert _drain(q) == [("keydown", "w", True), ("keydown", "k", False)]
 
     def test_a_stopped_listener_forgets_the_withheld_modifier(self):
         hk, q, fired = _withholding_hk()

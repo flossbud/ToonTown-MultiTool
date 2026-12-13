@@ -17,6 +17,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from tests.key_event_helpers import HookQueue, bind
+
 from services.chat_fsm import chord_types
 from services.hotkey_manager import HotkeyManager
 
@@ -87,9 +89,9 @@ def test_a_typeable_chord_goes_to_the_router_and_does_not_fire_here():
     hm.on_global_key_press(_key(char="K"))
     items = _items(q)
     assert fired == []
-    assert items[0] == ("keydown", "Shift_L")
-    kind, (key, first, emit) = items[1]
-    assert (kind, key, first) == ("hotkey", "k", True)
+    assert items[0] == ("keydown", "Shift_L", False)   # no grab here: native
+    kind, (key, first, emit), withheld = items[1]
+    assert (kind, key, first, withheld) == ("hotkey", "k", True, False)
     emit()
     assert fired == ["keepalive.toggle_all"]
 
@@ -100,7 +102,7 @@ def test_its_release_reaches_the_router():
     hm.on_global_key_press(_key(char="K"))
     _items(q)
     hm.on_global_key_release(_key(char="K"))
-    assert _items(q) == [("keyup", "k")]
+    assert _items(q) == [("keyup", "k", False)]
 
 
 def test_a_repeat_goes_as_a_repeat_with_nothing_to_fire():
@@ -108,7 +110,7 @@ def test_a_repeat_goes_as_a_repeat_with_nothing_to_fire():
     hm.on_global_key_press(SHIFT)
     hm.on_global_key_press(_key(char="K"))
     hm.on_global_key_press(_key(char="K"))
-    hotkeys = [v for k, v in _items(q) if k == "hotkey"]
+    hotkeys = [v for k, v, _w in _items(q) if k == "hotkey"]
     assert [(key, first, emit is None) for key, first, emit in hotkeys] == [
         ("k", True, False), ("k", False, True)]
 
@@ -118,7 +120,7 @@ def test_a_ctrl_chord_fires_here_as_before():
     hm.on_global_key_press(_key(name="ctrl"))
     hm.on_global_key_press(_key(char="k"))
     assert fired == ["app.refresh"]
-    assert [k for k, _ in _items(q)] == ["keydown"]      # the Control key only
+    assert [k for k, *_ in _items(q)] == ["keydown"]      # the Control key only
 
 
 def test_without_a_running_router_it_fires_here():
@@ -126,7 +128,7 @@ def test_without_a_running_router_it_fires_here():
     hm.on_global_key_press(SHIFT)
     hm.on_global_key_press(_key(char="K"))
     assert fired == ["keepalive.toggle_all"]
-    assert [k for k, _ in _items(q)] == ["keydown"]
+    assert [k for k, *_ in _items(q)] == ["keydown"]
 
 
 def test_where_a_provider_fires_nothing_changes():
@@ -136,7 +138,7 @@ def test_where_a_provider_fires_nothing_changes():
     hm.on_global_key_press(SHIFT)
     hm.on_global_key_press(_key(char="K"))
     assert fired == []
-    assert [k for k, _ in _items(q)] == ["keydown"]
+    assert [k for k, *_ in _items(q)] == ["keydown"]
 
 
 # ── the router ──────────────────────────────────────────────────────────────
@@ -145,6 +147,7 @@ def _router(monkeypatch, q):
     monkeypatch.setattr(sys, "platform", "freebsd14")   # no platform grabber
     from tests.test_input_service_instant_action import _svc
     svc, sent, _ = _svc(monkeypatch, queue_obj=q)
+    bind(svc)
     return svc, sent
 
 
@@ -160,7 +163,7 @@ def _run(svc, q, events):
 
 
 def test_the_router_fires_it_when_no_line_is_open(monkeypatch):
-    q = queue.Queue()
+    q = HookQueue()
     svc, sent = _router(monkeypatch, q)
     fired = []
     _run(svc, q, [("keydown", "Shift_L"),
@@ -171,7 +174,7 @@ def test_the_router_fires_it_when_no_line_is_open(monkeypatch):
 
 
 def test_the_router_types_it_into_an_open_line(monkeypatch):
-    q = queue.Queue()
+    q = HookQueue()
     svc, sent = _router(monkeypatch, q)
     fired = []
     _run(svc, q, [("keydown", "Return"), ("keyup", "Return"),
@@ -190,7 +193,7 @@ def test_the_router_types_it_into_an_open_line(monkeypatch):
 def test_the_cleanup_drain_still_fires_it(monkeypatch):
     """The focus left the games before the router read the event: no line
     can be open there, so the hotkey fires."""
-    q = queue.Queue()
+    q = HookQueue()
     svc, _ = _router(monkeypatch, q)
     svc.window_manager.active_window = "elsewhere"
     monkeypatch.setattr(svc, "should_send_input", lambda: False)

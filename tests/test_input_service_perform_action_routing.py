@@ -16,6 +16,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from services.input_service import InputService
+from tests.key_event_helpers import HookQueue, bind
 from utils import logical_actions
 
 
@@ -110,6 +111,7 @@ def _make_svc(monkeypatch, sets, window_ids, active_window, assignments,
         lambda action, win, keysym, modifiers=None: sent.append((action, win, keysym)),
     )
     monkeypatch.setattr(svc, "_foreground_game", lambda: "ttr")
+    bind(svc)
     return svc, sent
 
 
@@ -251,7 +253,7 @@ def test_holding_perform_action_sends_one_keydown_then_keyup(monkeypatch):
              "map": "Shift_L", "action": "Delete"},
         ],
     }
-    q = queue.Queue()
+    q = HookQueue()
     svc, sent = _make_svc(
         monkeypatch, sets,
         window_ids=["w1", "w2"], active_window="w1",
@@ -293,7 +295,7 @@ def test_backslash_action_key_sends_keydown_and_keyup(monkeypatch):
              "map": "Shift_L", "action": "\\"},
         ],
     }
-    q = queue.Queue()
+    q = HookQueue()
     svc, sent = _make_svc(
         monkeypatch, sets,
         window_ids=["w1", "w2"], active_window="w1",
@@ -330,7 +332,7 @@ def test_perform_action_falls_into_movement_branch_not_action_held(monkeypatch):
              "map": "Shift_L", "action": "Delete"},
         ],
     }
-    q = queue.Queue()
+    q = HookQueue()
     svc, _sent = _make_svc(
         monkeypatch, sets,
         window_ids=["w1", "w2"], active_window="w1",

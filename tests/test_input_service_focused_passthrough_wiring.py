@@ -2,6 +2,8 @@
 (skipping movement-as-movement), releases them on keyup, and drains on focus
 loss / shutdown."""
 import queue
+
+from tests.key_event_helpers import HookQueue, mark
 import time
 from unittest.mock import MagicMock
 
@@ -24,7 +26,7 @@ def _make_svc(monkeypatch, keymap_manager=None):
     reg = MagicMock()
     reg.get_game_for_window.side_effect = lambda wid: "ttr"
     monkeypatch.setattr("utils.game_registry.GameRegistry.instance", lambda: reg)
-    q = queue.Queue()
+    q = HookQueue()
     svc = InputService(
         window_manager=_WM(),
         get_enabled_toons=lambda: [True, True],
@@ -36,6 +38,7 @@ def _make_svc(monkeypatch, keymap_manager=None):
     )
     svc._strict_ttr_active = lambda: True
     svc._send_via_backend = MagicMock()
+    q.svc = svc
     return svc, q
 
 
@@ -112,6 +115,7 @@ def test_drain_on_focus_change_releases_registry(monkeypatch):
     synchronously via _on_active_window_changed_for_grabber (no svc.start())."""
     svc, _q = _make_svc(monkeypatch)
     svc._send_via_backend = MagicMock()
+    mark(svc, "Shift_L", True)                   # the full grab withheld it
     svc._send_passthrough_to_focused("Shift_L")
     assert "Shift_L" in svc._focused_passthrough_sent
     svc._send_via_backend.reset_mock()
@@ -126,6 +130,7 @@ def test_release_all_keys_drains_focused_passthrough(monkeypatch):
     left logically down on the focused toon. Driven synchronously (no start())."""
     svc, _q = _make_svc(monkeypatch)
     svc._send_via_backend = MagicMock()
+    mark(svc, "Control_L", True)                   # the full grab withheld it
     svc._send_passthrough_to_focused("Control_L")
     assert "Control_L" in svc._focused_passthrough_sent
     svc._send_via_backend.reset_mock()

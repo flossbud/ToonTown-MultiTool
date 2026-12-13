@@ -12,6 +12,7 @@ import threading
 from PySide6.QtCore import QObject, Signal
 
 from services.chat_fsm import chord_types
+from services import key_events
 from utils import chord_capture_state
 from utils.key_registry import PYNPUT_NAME_MAP_BASE
 from utils.input_trace import trace as _itrace, ENABLED as _ITRACE
@@ -131,8 +132,22 @@ class HotkeyManager(QObject):
     def __init__(self, window_manager, key_event_queue, suppress_predicate=None,
                  hotkey_hook=None, fire_hotkeys: bool = False,
                  hotkey_repeat_ok=frozenset(), vk_keysym_lookup=None,
-                 router_running=None):
+                 router_running=None, withheld_now=None):
         super().__init__()
+        # withheld_now(keysym) -> bool (X11): whether the key grab withholds
+        # a key pressed now from the window in front, read when on_press
+        # runs (the grabber's state then; XRecord reports a press after the
+        # server routed it, so at a grab change the mark is read, not known).
+        # Every key event this listener queues carries the hook's decision
+        # for its press (services/key_events).
+        self._withheld_now = withheld_now
+        # macOS: the event on_press / on_release are handling now (pynput's
+        # _handler hands the same event object to them and then to the
+        # intercept: _wrap_darwin_messages), the decision on_press made for
+        # that event, and whether it is an autorepeat.
+        self._darwin_event = None
+        self._darwin_decision = None
+        self._darwin_repeat = False
         # router_running() -> bool: True while the router (InputService's run
         # loop) takes this queue in key order. A typeable chord (chat_fsm.
         # chord_types) this listener would fire then goes to the router as a
@@ -437,6 +452,7 @@ class HotkeyManager(QObject):
                     on_release=self.on_global_key_release,
                     darwin_intercept=self._darwin_intercept,
                 )
+                self._wrap_darwin_messages(self.listener)
             else:
                 self.listener = keyboard_module.Listener(
                     on_press=self.on_global_key_press,
@@ -504,7 +520,8 @@ class HotkeyManager(QObject):
                     # one a drain released since, presses no toon).
                     if self.window_manager.should_capture_input():
                         try:
-                            self.key_event_queue.put(("keyrepeat", keysym), timeout=0.05)
+                            key_events.put_key(self.key_event_queue, "keyrepeat", keysym,
+                                               True, timeout=0.05)
                         except queue.Full:
                             print("[HotkeyManager] queue full, dropping suppressed keydown")
                     do_suppress = True
@@ -534,7 +551,8 @@ class HotkeyManager(QObject):
                             # Suppressed: enqueue ourselves, honouring the
                             # same capture gate as on_press.
                             try:
-                                self.key_event_queue.put(("keydown", keysym), timeout=0.05)
+                                key_events.put_key(self.key_event_queue, "keydown", keysym,
+                                                   True, timeout=0.05)
                             except queue.Full:
                                 print("[HotkeyManager] queue full, dropping suppressed keydown")
                             withheld = True
@@ -557,7 +575,7 @@ class HotkeyManager(QObject):
                 # Withheld down -> withhold the up and enqueue it so a held
                 # key is never stranded down on a bg toon.
                 try:
-                    self.key_event_queue.put(("keyup", keysym), timeout=0.05)
+                    key_events.put_key(self.key_event_queue, "keyup", keysym, True, timeout=0.05)
                 except queue.Full:
                     print("[HotkeyManager] queue full, dropping suppressed keyup")
                 do_suppress = True
@@ -613,6 +631,13 @@ class HotkeyManager(QObject):
         Return None to suppress OS delivery, or the event to pass it through.
         NEVER enqueues — on_global_key_press/on_global_key_release are the single
         enqueue point and fire even for events suppressed here.
+
+        It decides nothing for a fresh press either: pynput calls on_press
+        first for the same event, on_press decides (_darwin_decide_press) and
+        queues the press with its decision, and this applies that decision
+        to that event only. So the router always knows whether the focused
+        game got the press, and a press is never withheld without being
+        queued. No decision for an event = not withheld.
 
         Pairing law (the win32 _suppressed_down analog, hardened): the INITIAL
         (non-repeat) keydown's suppress decision owns the entire hold.
@@ -670,48 +695,165 @@ class HotkeyManager(QObject):
                 is_repeat = False
             if is_repeat:
                 return None if keysym in self._suppressed_down else event
-            # Chord-capture holiday: a recording capture widget must SEE the
-            # chord, so fresh keydowns are never suppressed while it runs.
-            # Keyups above stay on the pairing law (a hold suppressed before
-            # the capture began still gets its release eaten - its down never
-            # reached the capture widget either, so the pair stays coherent).
-            if chord_capture_state.is_active():
-                self._suppressed_down.discard(keysym)
-                if _ITRACE:
-                    _itrace("hk_intercept", f"pass (chord capture) keysym={keysym}")
+            # A fresh press: on_press decided it for THIS event (the same
+            # object pynput handed it, _wrap_darwin_messages) and queued it
+            # with that decision. An event on_press made no decision for
+            # (it dropped the press, or it never saw it) is not withheld:
+            # withholding it would send it nowhere.
+            decided = self._darwin_decision
+            if decided is not None and decided[0] is event:
+                if decided[1]:
+                    if _ITRACE:
+                        _itrace("hk_intercept", f"suppress keysym={keysym}")
+                    return None
                 return event
-            sp = self.suppress_predicate
-            if sp is None or not sp(keysym):
-                # Fresh native down supersedes any stale pairing entry (a
-                # release lost while the tap was disabled would otherwise eat
-                # this hold's future release).
-                self._suppressed_down.discard(keysym)
-                return event  # not suppressed right now
-            # Target-PID gate (amendment D): only suppress when the event targets
-            # a known game PID. 0/absent target or empty known set -> fall back to
-            # the suppress decision (do not over-suppress). Snapshot the set once:
-            # it is read here on the pynput tap thread while the focus-change
-            # thread may reassign it.
-            try:
-                target_pid = Q.CGEventGetIntegerValueField(
-                    event, Q.kCGEventTargetUnixProcessID)
-            except Exception:
-                target_pid = 0
-            pids = self._darwin_game_pids
-            if pids and target_pid and int(target_pid) not in pids:
-                self._suppressed_down.discard(keysym)
-                if _ITRACE:
-                    _itrace("hk_intercept",
-                            f"pass (non-game target) keysym={keysym} pid={target_pid}")
-                return event  # targets a non-game process -> never eat it
-            self._suppressed_down.add(keysym)
+            # Fresh native down supersedes any stale pairing entry (a
+            # release lost while the tap was disabled would otherwise eat
+            # this hold's future release).
+            self._suppressed_down.discard(keysym)
             if _ITRACE:
-                _itrace("hk_intercept", f"suppress keysym={keysym} pid={target_pid}")
-            return None  # suppress OS delivery (on_press/on_release still enqueue)
+                _itrace("hk_intercept", f"pass (no decision for this event) keysym={keysym}")
+            return event
         except Exception as e:  # noqa: BLE001
             if _ITRACE:
                 _itrace("hk_intercept", f"error keysym-path err={e}")
             return event
+
+    def _wrap_darwin_messages(self, listener) -> None:
+        """pynput 1.8's darwin _handler hands one event object to
+        _handle_message (which calls on_press / on_release) and then to the
+        intercept (pynput/_util/darwin.py; tests/test_hotkey_manager_darwin
+        pins the order). The wrap names that event for on_press, which
+        decides the press once and queues it with that decision; the
+        intercept applies the decision to that same event only. A listener
+        without _handle_message (a pynput that changed) gets no wrap: then
+        no press is decided, so none is withheld (the focused game keeps its
+        own keys; nothing is lost), said once."""
+        orig = getattr(listener, "_handle_message", None)
+        if orig is None:
+            print("[HotkeyManager] macOS: this pynput has no _handle_message: "
+                  "no key is held back from the focused game")
+            return
+
+        def handle(proxy, event_type, event, refcon, injected, _orig=orig):
+            self._darwin_event = (event_type, event)
+            self._darwin_decision = None
+            self._darwin_repeat = False
+            try:
+                return _orig(proxy, event_type, event, refcon, injected)
+            finally:
+                self._darwin_event = None
+        listener._handle_message = handle
+
+    def _darwin_event_keysym(self, Q, event):
+        from utils import macos_keycodes
+        keycode = Q.CGEventGetIntegerValueField(event, Q.kCGKeyboardEventKeycode)
+        return macos_keycodes.keysym_for_cgkeycode(keycode)
+
+    def _darwin_decide_press(self) -> bool:
+        """(macOS, on_press) The decision for the key-down being handled:
+        True = withheld from the window in front. Made once per physical
+        press: an autorepeat inherits the press's; a modifier (flagsChanged)
+        is never withheld (the intercept passes those). Recorded with the
+        event for the intercept that follows."""
+        current = self._darwin_event
+        if current is None:
+            return False
+        event_type, event = current
+        try:
+            Q = self._quartz_for_intercept()
+            if event_type != Q.kCGEventKeyDown:
+                return False
+            keysym = self._darwin_event_keysym(Q, event)
+            if keysym is None:
+                return False
+            try:
+                repeat = bool(Q.CGEventGetIntegerValueField(
+                    event, Q.kCGKeyboardEventAutorepeat))
+            except Exception:
+                repeat = False
+            self._darwin_repeat = repeat
+            if repeat:
+                withheld = keysym in self._suppressed_down
+            else:
+                withheld = self._darwin_fresh_decision(Q, event, keysym)
+            self._darwin_decision = (event, withheld)
+            return withheld
+        except Exception as e:  # noqa: BLE001
+            if _ITRACE:
+                _itrace("hk_intercept", f"error deciding err={e}")
+            return False
+
+    def _darwin_fresh_decision(self, Q, event, keysym) -> bool:
+        # Chord-capture holiday: a recording capture widget must SEE the
+        # chord, so fresh keydowns are never suppressed while it runs.
+        if chord_capture_state.is_active():
+            self._suppressed_down.discard(keysym)
+            return False
+        sp = self.suppress_predicate
+        if sp is None or not sp(keysym):
+            self._suppressed_down.discard(keysym)
+            return False
+        # Target-PID gate (amendment D): only suppress when the event targets
+        # a known game PID. 0/absent target or empty known set -> fall back to
+        # the suppress decision (do not over-suppress). Snapshot the set once:
+        # it is read here on the pynput tap thread while the focus-change
+        # thread may reassign it.
+        try:
+            target_pid = Q.CGEventGetIntegerValueField(event, Q.kCGEventTargetUnixProcessID)
+        except Exception:
+            target_pid = 0
+        pids = self._darwin_game_pids
+        if pids and target_pid and int(target_pid) not in pids:
+            self._suppressed_down.discard(keysym)
+            if _ITRACE:
+                _itrace("hk_intercept", f"pass (non-game target) keysym={keysym} pid={target_pid}")
+            return False
+        self._suppressed_down.add(keysym)
+        return True
+
+    def _darwin_release_mark(self) -> bool:
+        """(macOS, on_release) Whether the key-up being handled belongs to a
+        withheld press (the intercept that follows eats it then)."""
+        current = self._darwin_event
+        if current is None:
+            return False
+        event_type, event = current
+        try:
+            Q = self._quartz_for_intercept()
+            if event_type != Q.kCGEventKeyUp:
+                return False
+            return self._darwin_event_keysym(Q, event) in self._suppressed_down
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _press_mark(self, normalized) -> bool:
+        """The hook's decision for the press on_press is handling: True when
+        the window in front did not get it (the router is its only delivery
+        there). Windows: on_press runs only for a press the filter let
+        through. macOS: decided here (_darwin_decide_press). X11: the grab's
+        state now (withheld_now)."""
+        if sys.platform == "win32":
+            return False
+        if sys.platform == "darwin":
+            return self._darwin_decide_press()
+        return self._x11_mark(normalized)
+
+    def _release_mark(self, normalized) -> bool:
+        if sys.platform == "win32":
+            return False
+        if sys.platform == "darwin":
+            return self._darwin_release_mark()
+        return self._x11_mark(normalized, press=False)
+
+    def _x11_mark(self, normalized, press=True) -> bool:
+        lookup = self._withheld_now
+        if lookup is None or not normalized:
+            return False
+        try:
+            return bool(lookup(normalized) if press else lookup(normalized, press=False))
+        except Exception:  # noqa: BLE001
+            return False
 
     def _stop_listener(self):
         if not self.is_listening or not self.listener:
@@ -834,6 +976,10 @@ class HotkeyManager(QObject):
                 self.pressed_keys.add(key.char)
 
             normalized = self.normalize_key(key)
+            # The hook's decision for this press, made once and carried by
+            # every event queued for it below (services/key_events). A press
+            # returned from above was not decided, so not withheld.
+            withheld = self._press_mark(normalized)
             # `not fam` matters: modifiers DO normalize (ctrl_l -> Control_L),
             # so without it modifier presses would enter _held_keys and
             # poison the full-set consult.
@@ -893,8 +1039,8 @@ class HotkeyManager(QObject):
                         if (first or action_id in self._hotkey_repeat_ok) and not typed_here:
                             emit = functools.partial(self.hotkey_triggered.emit, action_id)
                         try:
-                            self.key_event_queue.put(
-                                ("hotkey", (normalized, first, emit)), timeout=0.05)
+                            key_events.put_hotkey(self.key_event_queue, normalized, first,
+                                                  emit, withheld, timeout=0.05)
                         except queue.Full:
                             print("[HotkeyManager] Warning: key event queue full after "
                                   "timeout, dropping a hotkey")
@@ -917,11 +1063,14 @@ class HotkeyManager(QObject):
                 self._router_hotkey_down.discard(normalized)
                 self._router_hotkey_down.discard(hook_key)
             if normalized:
-                # Windows: the hook knows this key-down repeats a key still
-                # down; the router takes it as a press only for a key it holds.
-                kind = "keyrepeat" if self._win_native_repeat else "keydown"
+                # Windows and macOS: the hook knows this key-down repeats a
+                # key still down; the router takes it as a press only for a
+                # key it holds.
+                repeat = self._win_native_repeat or self._darwin_repeat
+                kind = "keyrepeat" if repeat else "keydown"
                 try:
-                    self.key_event_queue.put((kind, normalized), timeout=0.05)
+                    key_events.put_key(self.key_event_queue, kind, normalized, withheld,
+                                       timeout=0.05)
                     if _ITRACE and normalized in ("Return", "Escape"):
                         _itrace("hk_press", f"ENQUEUE keydown {normalized} "
                                             f"active={self.window_manager.active_window_id!r}")
@@ -976,7 +1125,8 @@ class HotkeyManager(QObject):
                     return None
             if normalized:
                 try:
-                    self.key_event_queue.put(("keyup", normalized), timeout=0.05)
+                    key_events.put_key(self.key_event_queue, "keyup", normalized,
+                                       self._release_mark(normalized), timeout=0.05)
                     if _ITRACE and normalized in ("Return", "Escape"):
                         _itrace("hk_release", f"ENQUEUE keyup {normalized} (no capture gate) "
                                               f"active={self.window_manager.active_window_id!r}")

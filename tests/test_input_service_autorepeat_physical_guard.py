@@ -15,6 +15,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from services.input_service import InputService
+from tests.key_event_helpers import HookQueue, bind
 
 
 # ── XlibBackend.key_physically_down: tri-state ──────────────────────────────
@@ -104,7 +105,7 @@ def _loop_service(monkeypatch, phys_down):
     monkeypatch.setattr("utils.game_registry.GameRegistry.instance", lambda: reg)
     monkeypatch.setattr(
         "services.input_service.InputService._start_key_grabber", lambda self: None)
-    eq = queue.Queue()
+    eq = HookQueue()
     # input_backend must resolve to "xlib" so _apply_backend_setting keeps the
     # injected backend stub (otherwise it disconnects it and self._xlib -> None).
     sm = MagicMock()
@@ -123,6 +124,7 @@ def _loop_service(monkeypatch, phys_down):
     # Inject a backend stub whose physical-state answer we control. Set BEFORE
     # start() so _apply_backend_setting (use_xlib=True) keeps it.
     s._xlib = MagicMock(); s._xlib.key_physically_down = lambda ks: phys_down
+    bind(s)
     return s, eq, sent
 
 
