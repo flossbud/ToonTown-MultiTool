@@ -291,17 +291,45 @@ try {
             # in the install folder, as the app does when started from its
             # shortcuts: Setup must not inherit that folder, or the update
             # cannot move the installed version aside.
+            #
+            # The runner runs everything as administrator, and a MultiTool
+            # that runs as administrator runs no update (utils/update_level.py).
+            # So the stand-in runs twice: at the runner's level, where an
+            # elevated copy must refuse and start nothing; then at the normal
+            # level (scripts/start_at_normal_level.py), where the update runs.
             $stand = @"
 import os, sys
 sys.path.insert(0, r'$repo')
+from utils.game_start import running_elevated
+print('LEVEL elevated=%s' % running_elevated(), flush=True)
 from utils.rollcall.handoff import start_update_window
 ok = start_update_window(r'$Setup', app_pid=os.getpid(), from_version='v0.0.1-ci')
 print('HANDOFF', ok, os.getpid(), flush=True)
 sys.exit(0 if ok else 1)
 "@
             Set-Content -Path (Join-Path $Out 'standin.py') -Value $stand
-            $code = Start-And-Wait python "`"$(Join-Path $Out 'standin.py')`"" 120 'standin' $appDir
-            Check ($code -eq 0) 'the handoff returned True once the update window was up'
+            Write-Host '  -- the stand-in at the runner''s level'
+            $code = Start-And-Wait python "`"$(Join-Path $Out 'standin.py')`"" 120 'standin-runner' $appDir
+            $said = Get-Content (Join-Path $Out 'standin-runner.out') -Raw
+            if ($said -match 'LEVEL elevated=True') {
+                Check ($code -eq 1 -and $said.Contains('HANDOFF False')) 'as administrator: the handoff refused'
+                Check ($said.Contains('starting the update window refused')) 'as administrator: the refusal line'
+                Start-Sleep -Seconds 3
+                Check (-not (Log-Since $mark).Contains('update run:')) 'as administrator: no update window started'
+            } else {
+                Write-Host '  (the runner''s own level is not administrator: no refusal to check)'
+                Check ($code -eq 0) 'the handoff returned True once the update window was up'
+            }
+            if ($said -match 'LEVEL elevated=True') {
+                Write-Host '  -- the stand-in at the normal level'
+                $helper = Join-Path $repo 'scripts\start_at_normal_level.py'
+                $code = Start-And-Wait python @("`"$helper`"", '--cwd', "`"$appDir`"", '--timeout', '110',
+                                                '--', 'python', "`"$(Join-Path $Out 'standin.py')`"") 120 'standin' $Out
+                $said = Get-Content (Join-Path $Out 'standin.out') -Raw
+                Check (-not $said.Contains('NO NORMAL LEVEL ON THIS RUNNER')) 'the runner gives a normal-level process (else this proof belongs on a test PC)'
+                Check ($said -match 'LEVEL elevated=False') 'the stand-in reads itself as not administrator'
+                Check ($code -eq 0) 'the handoff returned True once the update window was up'
+            }
             # The updater window opens the app from Done, a moment after the
             # engine finished, then closes.
             $log = Wait-Log $mark @(': started', ': did not start', 'failed at step') 240
