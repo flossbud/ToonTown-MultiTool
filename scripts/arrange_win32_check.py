@@ -490,9 +490,13 @@ def low_check(c, b, hwnd) -> None:
     c.ok("low integrity: the refusal names the administrator case",
          "administrator" in (got.get("refusal") or ""), got.get("refusal"))
     ctl = got.get("controller") or []
+    # The window's own line, once; the pass summary ("0 windows (1
+    # administrator) moved=0") counts it and is not a second report.
+    told = [ln for ln in ctl if "runs as administrator" in ln]
     c.ok("low integrity, through the controller: out of the layout, said once, never "
          "asked to move (no 'refused' line)",
-         len(ctl) == 1 and "runs as administrator" in ctl[0] and "out of the layout" in ctl[0]
+         len(told) == 1 and "out of the layout" in told[0]
+         and not any("refused" in ln or "settled" in ln for ln in ctl)
          and got.get("controller_moves") == 0, (ctl, got.get("controller_moves")))
     if after != before:                     # put it back if Windows let it through
         b.place(hwnd, before)
