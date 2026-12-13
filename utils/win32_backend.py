@@ -77,6 +77,16 @@ except ImportError:
     win32api = win32con = win32gui = win32process = None
     VK_MAP = {}
 
+# What pywin32 raises when a Win32 call fails: pywintypes.error, which is NOT
+# an OSError. PostMessage to a window that has just closed raises it (1400,
+# invalid window handle); escaping _send, it killed the input thread while
+# the keyboard hook went on withholding the keys (case N, W1).
+try:
+    from pywintypes import error as _PyWinError
+except ImportError:
+    class _PyWinError(Exception):
+        """Never raised: pywin32 is absent, so nothing raises its error."""
+
 # Real Windows keystrokes for L/R modifiers deliver the GENERIC virtual key
 # code (VK_CONTROL=0x11, VK_SHIFT=0x10, VK_MENU=0x12) as wparam — NOT the
 # L/R-specific VK_LCONTROL/VK_RCONTROL/etc. The L/R distinction lives in the
@@ -188,6 +198,18 @@ class Win32Backend:
         except Exception:
             return None
 
+    def window_owner(self, win_id_str: str) -> int | None:
+        """The process that owns the window: None when the window no longer
+        exists, 0 when it cannot be read (see InputService._window_owner)."""
+        try:
+            hwnd = int(win_id_str)
+            if not win32gui.IsWindow(hwnd):
+                return None
+            _, pid = win32process.GetWindowThreadProcessId(hwnd)
+            return int(pid) if pid else 0
+        except Exception:
+            return 0
+
     def _get_vk(self, keysym_str: str):
         if keysym_str in WIN32_MODIFIER_OVERRIDES:
             return WIN32_MODIFIER_OVERRIDES[keysym_str][0]
@@ -218,7 +240,9 @@ class Win32Backend:
                 lparam |= (1 << 31)
             win32gui.PostMessage(hwnd, msg, vk, lparam)
             return True
-        except (ValueError, OSError) as e:
+        except (_PyWinError, ValueError, OSError) as e:
+            # Not sent, whatever the reason: the caller treats a False like
+            # a window that is gone, as for _post_mouse.
             print(f"[Win32Backend] PostMessage failed: {e}")
             return False
 

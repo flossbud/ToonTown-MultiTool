@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import errno
 import logging
+import ntpath
 import os
 import sys
 import threading
@@ -187,6 +188,26 @@ class GameRegistry:
         return GameRegistry._get_pid_for_window(wid)
 
     @staticmethod
+    def owner_for_window(wid: str) -> int | None:
+        """The process that owns window ``wid``, read from ONE source per
+        platform, so a window answers the same number every time or None.
+
+        This is the window's identity in the window list (an id whose owner
+        changed is a new window), so it must never mix sources: on Linux it
+        is XRes only. pid_for_window falls back to the window's _NET_WM_PID
+        when XRes gives nothing, and for a game in a sandbox (a Flatpak
+        install) that is another number for the same window: one XRes read
+        that failed would read as a new process and drop the toon in play.
+        Windows: GetWindowThreadProcessId; macOS: the CGWindowList owner.
+        Never raises."""
+        try:
+            if sys.platform == "win32" or sys.platform == "darwin":
+                return GameRegistry._get_pid_for_window(wid)
+            return GameRegistry._get_host_pid_for_window_xres(wid)
+        except Exception:
+            return None
+
+    @staticmethod
     def _get_host_pid_for_window_xres(wid: str) -> int | None:
         """Resolve a Linux window ID to host PID via XRes when available.
 
@@ -197,23 +218,10 @@ class GameRegistry:
         Python 3.14 GC. See [[project_py314_pyside6_gc_paint_race]].
         """
         try:
-            from Xlib.ext import res as xres
             from utils import x11_discovery
-
-            d = x11_discovery._open_display()
-            if d is None:
-                return None
-            if not d.has_extension("X-Resource"):
-                return None
-            resp = d.res_query_client_ids(
-                [{"client": int(wid), "mask": xres.LocalClientPIDMask}]
-            )
-            for cid in resp.ids:
-                if cid.value:
-                    return int(cid.value[0])
+            return x11_discovery.xres_client_pid(x11_discovery._open_display(), wid)
         except Exception:
             return None
-        return None
 
     @staticmethod
     def _tag_from_process_name(pid: int) -> str | None:
@@ -290,19 +298,14 @@ class GameRegistry:
         """Return the lowercase executable basename for a PID."""
         try:
             if sys.platform == "win32":
-                import win32api
-                import win32process
-                import win32con
-                handle = win32api.OpenProcess(
-                    win32con.PROCESS_QUERY_LIMITED_INFORMATION, False, pid
-                )
-                try:
-                    exe = win32process.GetModuleFileNameEx(handle, 0)
-                except (OSError, AttributeError) as e:
-                    logger.warning("Win32 process query failed for PID %d: %s", pid, e)
+                # QueryFullProcessImageNameW: the read made for the
+                # limited handle, which is granted across integrity levels
+                # (a game that runs as administrator included).
+                from utils import win32_process
+                exe = win32_process.image_path(pid)
+                if not exe:
+                    logger.debug("Process name lookup failed for PID %s", pid)
                     return None
-                finally:
-                    win32api.CloseHandle(handle)
             else:
                 exe = os.readlink(f"/proc/{pid}/exe")
         except (OSError, FileNotFoundError) as e:
@@ -319,4 +322,14 @@ class GameRegistry:
             # keyboard hook kept withholding the game's keys.
             logger.debug("Process name lookup failed for PID %d: %s", pid, e)
             return None
-        return os.path.basename(exe).lower()
+        return ntpath.basename(exe).lower() if sys.platform == "win32" \
+            else os.path.basename(exe).lower()
+
+    @staticmethod
+    def game_of_program(pid) -> str | None:
+        """"ttr" / "cc" when the process's program was read and is a game's;
+        None when it is another program or cannot be read."""
+        if pid is None:
+            return None
+        name = GameRegistry._get_process_name(pid)
+        return _KNOWN_PROCESSES.get(name) if name else None

@@ -37,11 +37,13 @@ class FakeToonSession(QObject):
     features_changed = Signal()
     keep_alive_inhibit_status = Signal(object)
     click_sync_state_changed = Signal()
+    chat_lines_changed = Signal()
 
     def __init__(self, toons=(), *, running: bool = False,
                  keep_alive_available: bool = True,
                  click_sync_available: bool = True,
                  instant_action_available: bool = True,
+                 chat_switch_shown: bool = False,
                  parent: QObject | None = None):
         super().__init__(parent)
         self._toons: dict[str, ToonState] = {}
@@ -53,6 +55,8 @@ class FakeToonSession(QObject):
         self._keep_alive_available = bool(keep_alive_available)
         self._click_sync_available = bool(click_sync_available)
         self._instant_action_available = bool(instant_action_available)
+        self._chat_switch_shown = bool(chat_switch_shown)
+        self._chat_lines: set[str] = set()
         self._profiles: dict[int, dict[int, dict]] = {}
         self._key_event_queue: queue.Queue = queue.Queue()
         self._toon_capture_sink = None
@@ -142,6 +146,9 @@ class FakeToonSession(QObject):
     def instant_action_available(self) -> bool:
         return self._instant_action_available
 
+    def chat_switch_shown(self) -> bool:
+        return self._chat_switch_shown
+
     @property
     def active_profile(self) -> int:
         return self._active_profile
@@ -185,6 +192,13 @@ class FakeToonSession(QObject):
         if state is None or state.game != GAME_TTR:
             return
         self._set_field(window_id, "instant_action", bool(on))
+
+    def set_chat(self, window_id: str, on: bool) -> None:
+        """Nothing changes for a toon on passthru, as in the real one."""
+        state = self._toons.get(window_id)
+        if state is None or state.passthru:
+            return
+        self._set_field(window_id, "chat", bool(on))
 
     def set_keyset(self, window_id: str, keyset_id: str) -> None:
         """A keyset; a toon on passthru comes off it, as in the real one."""
@@ -266,6 +280,24 @@ class FakeToonSession(QObject):
     def ghost_cursor_controller(self):
         return None
 
+    def chat_line_open(self, window_id: str) -> bool:
+        return window_id in self._chat_lines
+
+    def chat_line_available(self) -> bool:
+        return self._running
+
+    def set_chat_line(self, window_id: str, open_: bool) -> None:
+        """The player's word, as in the real one (nothing without the
+        broadcast running)."""
+        if window_id not in self._toons or not self._running:
+            return
+        if bool(open_) != (window_id in self._chat_lines):
+            (self._chat_lines.add if open_ else self._chat_lines.discard)(window_id)
+            self.chat_lines_changed.emit()
+
+    def toggle_chat_line(self) -> None:
+        """No focus in the fake: nothing to toggle."""
+
     def set_toon_capture_sink(self, sink) -> None:
         self._toon_capture_sink = sink
 
@@ -295,7 +327,8 @@ class FakeToonSession(QObject):
 
     def set_features(self, *, keep_alive_available: bool | None = None,
                      click_sync_available: bool | None = None,
-                     instant_action_available: bool | None = None) -> None:
+                     instant_action_available: bool | None = None,
+                     chat_switch_shown: bool | None = None) -> None:
         """An app-wide flag changed. Per-toon toggles are left as they are,
         as in the app: a toon keeps its keep-alive choice while the feature
         is switched off."""
@@ -312,6 +345,10 @@ class FakeToonSession(QObject):
         if (instant_action_available is not None
                 and bool(instant_action_available) != self._instant_action_available):
             self._instant_action_available = bool(instant_action_available)
+            changed = True
+        if (chat_switch_shown is not None
+                and bool(chat_switch_shown) != self._chat_switch_shown):
+            self._chat_switch_shown = bool(chat_switch_shown)
             changed = True
         if changed:
             self.features_changed.emit()

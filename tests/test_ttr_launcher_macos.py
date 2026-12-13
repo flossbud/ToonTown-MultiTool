@@ -47,7 +47,7 @@ def test_darwin_launch_spawns_nested_bundle_binary(tmp_path, monkeypatch):
         spawned.set()
         return _Proc()
 
-    monkeypatch.setattr(ttr_launcher, "host_popen", fake_host_popen)
+    monkeypatch.setattr(ttr_launcher, "start_game", fake_host_popen)
 
     launcher = ttr_launcher.TTRLauncher()
     # A cookie no path can contain by chance: a two-letter one was found in

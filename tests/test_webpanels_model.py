@@ -55,7 +55,7 @@ def test_the_three_sites_in_strip_order():
 
 # ── the button state ───────────────────────────────────────────────────────
 
-ON = S.SiteState(connected=True, account="flossbud", load=S.READY)
+ON = S.SiteState(connected=True, account="demouser", load=S.READY)
 
 
 @pytest.mark.parametrize("state, expected", [
@@ -157,10 +157,10 @@ def test_bad_values_fall_back_one_by_one():
 
 
 def test_round_trip_and_an_account_only_while_connected():
-    st = S.SiteState(show_on_strips=False, connected=True, account=" flossbud ",
+    st = S.SiteState(show_on_strips=False, connected=True, account=" demouser ",
                      panel_size=(1000, 100))
     back = S.from_saved(S.to_saved(st))
-    assert back == S.SiteState(show_on_strips=False, connected=True, account="flossbud",
+    assert back == S.SiteState(show_on_strips=False, connected=True, account="demouser",
                                panel_size=(720, 320))
     assert S.from_saved({"connected": False, "account": "x"}).account is None
 
@@ -695,6 +695,32 @@ def test_open_in_browser_uses_the_page_address(fake, monkeypatch):
     assert panels.open_in_browser("toonhq@0")             # another toon's page
     assert opened == ["https://toonhq.org/groups/", "https://toonhq.org/invasions/",
                       "https://toonhq.org/groups/"]
+
+
+def test_open_in_browser_hands_the_shell_the_encoded_address(fake, monkeypatch):
+    """The page address is kept decoded for the address line; the link
+    handed to the desktop shell is encoded (security audit, S1 check, P3)."""
+    from utils.webpanels import panels as panels_mod
+    handed = []
+    monkeypatch.setattr(panels_mod, "through_desktop_shell", lambda t: handed.append(t) or True)
+    panels = fake(pins={"toonhq": "ready"})
+    panels.page_widget("toonhq@1").set_path('/a" --flag b')
+    assert panels.page_url("toonhq@1") == 'https://toonhq.org/a%22 --flag b'
+    assert panels.open_in_browser("toonhq@1")
+    assert handed == ["https://toonhq.org/a%22%20--flag%20b"]
+
+
+def test_open_in_browser_opens_only_a_web_address(fake, monkeypatch):
+    from utils.webpanels import panels as panels_mod
+    handed = []
+    monkeypatch.setattr(panels_mod, "through_desktop_shell", lambda t: handed.append(t) or True)
+    monkeypatch.setattr("PySide6.QtGui.QDesktopServices.openUrl",
+                        lambda u: pytest.fail(f"opened {u.toString()}"))
+    panels = fake(pins={"toonhq": "ready"})
+    panels.page_widget("toonhq@1")
+    monkeypatch.setattr(type(panels), "page_url", lambda self, key: "file:///C:/Windows/notepad.exe")
+    assert panels.open_in_browser("toonhq@1") is False
+    assert handed == []
 
 
 def test_the_fake_page_lives_from_the_first_load_until_disconnect(fake):

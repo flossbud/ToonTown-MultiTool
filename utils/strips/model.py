@@ -38,6 +38,15 @@ class StripModel:
     # empty where the focused toon taps too.
     instant_action: bool | None = None
     instant_action_note: str = ""
+    # Per-toon chat, the toon's own value: whether its chat line follows the
+    # player's. None: block omitted (every chat mode but Per-toon). On
+    # passthru the block is drawn off and disabled; the value is kept.
+    chat: bool | None = None
+    # The app believes this toon's window has a chat line open (its toon
+    # gets no routed keys until it closes): an amber dot on the chat block
+    # in Per-toon mode, else on the name plate (the home block without one).
+    # Never a block of its own: the strip keeps its size.
+    chat_line: bool = False
     keysets: tuple[int, ...] = (1, 2, 3)   # visible keyset numbers, ascending
     active: int = 1                     # the toon's keyset (kept under passthru)
     # Passthru: no keyset lit. The toon moves only on its own keys, in its
@@ -56,6 +65,16 @@ class StripModel:
         """Lit while on and working. On but in error is drawn unlit with a
         warning dot."""
         return bool(self.click_sync) and self.click_sync_state != "error"
+
+    @property
+    def chat_lit(self) -> bool:
+        """The chat block is drawn lit: on, and not on passthru."""
+        return bool(self.chat) and not self.passthru
+
+    @property
+    def chat_disabled(self) -> bool:
+        """A toon on passthru takes no chat: its block cannot be switched."""
+        return self.chat is not None and self.passthru
 
     @property
     def click_sync_failed(self) -> bool:

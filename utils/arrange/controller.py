@@ -40,14 +40,22 @@ wins. A call that failed refuses at once, with the backend's reason. A
 window that closes, or an arranger that stops, takes its pending state
 with it: the answer is only ever read by step(), on the arranger's thread.
 
-Fullscreen windows are never touched. A maximized one is unmaximized and
-placed. A minimized one is placed unchecked (on X11 at once; the Windows
-backend leaves it alone and it is placed once it is back).
+Fullscreen windows are never touched. A window that is maximized when a
+pass first takes it in is unmaximized and placed. A minimized one is placed
+unchecked (on X11 at once; the Windows backend leaves it alone and it is
+placed once it is back).
+
+A window that goes fullscreen or is maximized after it was placed, or that a
+pass finds fullscreen, is out of the layout while it is so (out_for) and
+comes back by itself when it leaves that state: one rule for all three. It
+is left alone meanwhile (a pass does not unmaximize it); a screen it went to
+that way is its home when it comes back.
 
 A window the player moves (TICK_S checks; see _check_moved) leaves the
 layout: dropped on another screen it makes that screen its home and joins
 that screen's layout; anywhere else it floats and is never moved again until
-Arrange now, which brings every floating window back on the screen it is on.
+Arrange now, which brings every floating window back on the screen it is on
+(and every window out for its state, as it is).
 """
 from __future__ import annotations
 
@@ -86,9 +94,27 @@ class _Win:
     refused: bool = False            # the window manager did not move it
     candidate: Optional[Rect] = None  # moved on the last tick, to here
     fullscreen_skipped: bool = False
+    # "fullscreen" / "maximized": out of the layout while it is in that state
+    # (fullscreen when a pass found it, or either one after it was placed);
+    # back by itself when it leaves it.
+    out_for: Optional[str] = None
     hidden: bool = False
     # A move whose call has not returned: (asked for, where it was, since).
     pending: Optional[tuple] = None
+
+
+ADMINISTRATOR = "administrator"      # out_for: its game runs above us (Windows)
+
+
+def _still_out(out_for, st) -> bool:
+    """A window out for its state stays out while it is fullscreen or
+    maximized, and while it is minimized: Windows does not say a minimized
+    window is maximized (IsZoomed), and it comes back maximized. One whose
+    game runs above us (Windows refuses every move) stays out while it
+    does."""
+    if out_for == ADMINISTRATOR:
+        return bool(getattr(st, "blocked", False))
+    return bool(st.fullscreen or st.maximized or st.hidden)
 
 
 def describe_plan(plan: dict, screens) -> str:
@@ -124,6 +150,7 @@ class ArrangeCore:
         self.main = ""
         self.order: list[str] = []
         self.wins: dict[str, _Win] = {}
+        self._told_administrator: set = set()   # windows said to run above us
         self.screens: list[Screen] = []
         self.passes = 0
         self._due: Optional[float] = None
@@ -145,7 +172,7 @@ class ArrangeCore:
         self.enabled = on
         if not on:
             for info in self.wins.values():
-                info.home, info.floating = None, False
+                info.home, info.floating, info.out_for = None, False, None
                 info.expected = info.target = info.candidate = None
                 info.refused = False
             self._due = self._due_first = None
@@ -175,6 +202,7 @@ class ArrangeCore:
         forget = getattr(self.backend, "forget", None)
         for w in gone:
             del self.wins[w]             # a pending move goes with it
+            self._told_administrator.discard(w)
             if forget is not None:
                 try:
                     forget(w)
@@ -196,9 +224,9 @@ class ArrangeCore:
             self._refresh_screens()
         screens = self.screens
         for wid, info in self.wins.items():
-            if info.floating:
+            if info.floating or info.out_for:
                 rect = self.backend.outer_rect(wid)
-                info.floating = False
+                info.floating, info.out_for = False, None
                 info.home = layout.screen_of(rect, screens) if rect else None
                 info.expected = info.candidate = None
         self._schedule("arrange now")
@@ -330,8 +358,25 @@ class ArrangeCore:
             st = self.backend.state(wid)
             states[wid] = st
             info.fullscreen_skipped = bool(st.fullscreen)
+            if info.out_for:
+                if _still_out(info.out_for, st):
+                    continue             # the player's state: out until it leaves it
+                info.out_for = None
+            if getattr(st, "blocked", False):
+                # Windows refuses every move of a game that runs above us:
+                # out of the layout while it does, said once, never a
+                # "refused" line per pass.
+                info.out_for = ADMINISTRATOR
+                if wid not in self._told_administrator:
+                    self._told_administrator.add(wid)
+                    self._log(f"[Arrange] {self.name(wid)} runs as administrator and"
+                              " MultiTool does not: out of the layout while it does")
+                continue
             if st.fullscreen:
-                continue                 # never touched
+                # Never touched; out by the same rule as one made fullscreen
+                # after it was placed: back by itself when it leaves it.
+                info.out_for = "fullscreen"
+                continue
             windows.append(layout.Window(wid, info.home))
         plan = layout.arrange(windows, screens, main=self.main or None)
         to_place: dict[str, tuple[Rect, Optional[Rect], bool]] = {}
@@ -361,9 +406,18 @@ class ArrangeCore:
             to_place[wid] = (placement.rect, cur, bool(st.hidden))
         floating = sum(1 for i in self.wins.values() if i.floating)
         skipped = sum(1 for i in self.wins.values() if i.fullscreen_skipped and not i.floating)
+        maxed = sum(1 for i in self.wins.values()
+                    if i.out_for and i.out_for != ADMINISTRATOR
+                    and not i.fullscreen_skipped and not i.floating)
+        above = sum(1 for i in self.wins.values()
+                    if i.out_for == ADMINISTRATOR and not i.floating)
         extra = []
         if floating:
             extra.append(f"{floating} floating")
+        if maxed:
+            extra.append(f"{maxed} maximized")
+        if above:
+            extra.append(f"{above} administrator")
         pending = len(self._pending())
         if pending:
             extra.append(f"{pending} pending")
@@ -528,12 +582,13 @@ class ArrangeCore:
     # ── hands ──────────────────────────────────────────────────────────
 
     def _watched(self) -> bool:
-        """Anything for the tick to look at: a placed window, a fullscreen
-        one waiting to leave fullscreen, a minimized one placed unchecked."""
+        """Anything for the tick to look at: a placed window, one out for
+        its state (fullscreen, maximized) waiting to leave it, a minimized
+        one placed unchecked."""
         for info in self.wins.values():
             if info.floating:
                 continue
-            if (info.expected is not None or info.fullscreen_skipped
+            if (info.expected is not None or info.out_for
                     or (info.hidden and info.target is not None)):
                 return True
         return False
@@ -562,12 +617,19 @@ class ArrangeCore:
             if info is None or info.floating:
                 continue
             if info.expected is None:
-                if info.fullscreen_skipped or (info.hidden and info.target is not None):
+                if info.out_for:
                     st = self.backend.state(wid)
-                    if info.fullscreen_skipped and not st.fullscreen:
+                    if not _still_out(info.out_for, st):
+                        what = ("no longer runs as administrator"
+                                if info.out_for == ADMINISTRATOR
+                                else f"is no longer {info.out_for}")
+                        self._log(f"[Arrange] {self.name(wid)} {what}: back in the layout")
+                        info.out_for = None
                         info.fullscreen_skipped = False
                         returning = True
-                    elif info.hidden and not st.hidden:
+                elif info.hidden and info.target is not None:
+                    st = self.backend.state(wid)
+                    if not st.hidden:
                         info.hidden = False
                         returning = True
                 continue
@@ -579,11 +641,22 @@ class ArrangeCore:
             if rect is None:
                 continue
             how = None
-            if st.fullscreen:
-                how = "went fullscreen"
-            elif st.maximized:
-                how = "was maximized"
-            elif layout.moved(info.expected, rect):
+            if st.fullscreen or st.maximized:
+                # The player's state, not their hand: out until it leaves it.
+                state = "fullscreen" if st.fullscreen else "maximized"
+                info.candidate = info.expected = None
+                info.out_for = state
+                info.fullscreen_skipped = bool(st.fullscreen)
+                on = layout.screen_of(rect, self.screens)
+                moved_to = ""
+                if on is not None and info.screen is not None and on != info.screen:
+                    info.home = on
+                    moved_to = f" on {on} (it lives there now)"
+                self._log(f"[Arrange] {self.name(wid)} "
+                          f"{'went fullscreen' if st.fullscreen else 'was maximized'}{moved_to}: "
+                          f"out of the layout until it is no longer {state}")
+                continue
+            if layout.moved(info.expected, rect):
                 if immediate or info.candidate == rect:
                     how = "was moved"
                 else:

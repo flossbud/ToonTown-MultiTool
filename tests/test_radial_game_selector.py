@@ -118,9 +118,9 @@ def _launch_tab(basics):
 
 
 BASICS = [
-    ("id-t1", "ttr", "flossbud"),
-    ("id-t2", "ttr", "flossbud27"),
-    ("id-c1", "cc", "flossbud27"),
+    ("id-t1", "ttr", "demouser"),
+    ("id-t2", "ttr", "demouser27"),
+    ("id-c1", "cc", "demouser27"),
 ]
 
 

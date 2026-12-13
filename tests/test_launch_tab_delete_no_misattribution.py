@@ -39,7 +39,10 @@ def test_deleting_an_account_does_not_misattribute_a_running_game(qapp, monkeypa
 
     def _delete(gi):
         accounts.pop(gi)          # mirror CredentialsManager: re-indexes the rest
-        return ("X", "")
+        from utils.credentials_manager import RemovalReport
+        report = RemovalReport()
+        report.account_id = "X"
+        return report
     cred.delete_account.side_effect = _delete
 
     sm = MagicMock()

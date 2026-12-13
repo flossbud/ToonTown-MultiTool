@@ -228,20 +228,18 @@ class NoticeStrip(tk.ToonWidget):
         p.end()
 
 
-ADMIN_TEXT = (
-    "If MultiTool is not launched with elevated privileges, unintended issues "
-    "or errors may occur."
-)
+from utils.elevation_offer import BANNER_TEXT as ADMIN_TEXT, RESTART  # noqa: E402
 
 
 class AdminNoticeStrip(NoticeStrip):
-    """Windows, MultiTool not elevated: the administrator notice, with the
-    classic AdminNoticeBanner's signals (restart_as_admin, dismissed)."""
+    """Windows, a listed game runs as administrator and MultiTool does not
+    (utils/elevation_offer.py): the notice, with the classic
+    AdminNoticeBanner's signals (restart_as_admin, dismissed)."""
 
     restart_as_admin = Signal()
 
     def __init__(self, parent: QWidget | None = None, is_dark: bool | None = None):
-        super().__init__(ADMIN_TEXT, action="Restart as administrator",
+        super().__init__(ADMIN_TEXT, action=RESTART,
                          dismissable=True, wrap=True, parent=parent, is_dark=is_dark)
         self.setObjectName("admin_notice_banner")
         self.action_clicked.connect(self.restart_as_admin.emit)
@@ -249,3 +247,7 @@ class AdminNoticeStrip(NoticeStrip):
 
     def set_restart_enabled(self, enabled: bool) -> None:
         self.set_action_enabled(enabled)
+
+    def set_restart_shown(self, shown: bool) -> None:
+        """No restart key for an account that cannot restart as itself."""
+        self.set_action(RESTART if shown else "")

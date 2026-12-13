@@ -51,6 +51,8 @@ class WindowState(NamedTuple):
     fullscreen: bool = False
     maximized: bool = False      # either direction
     hidden: bool = False         # minimized
+    # Windows: its process runs above ours (UIPI), so a move is refused.
+    blocked: bool = False
 
 
 # ── pure parts ──────────────────────────────────────────────────────────────

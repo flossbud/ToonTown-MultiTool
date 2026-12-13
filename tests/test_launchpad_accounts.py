@@ -171,17 +171,17 @@ def rows(win, game="ttr"):
 
 def test_the_accounts_button_opens_the_real_sheet_on_its_list(stage):
     from utils.widgets.launchpad.accounts_toon import ToonAccountsSheet
-    add(stage, "ttr", "flossbud")
+    add(stage, "ttr", "demouser")
     stage.header.buttons.buttons[SHEET_ACCOUNTS].click()
     sheet = stage.toon_sheet_host.current()
     assert isinstance(sheet, ToonAccountsSheet) and sheet is stage.accounts_sheet
     assert sheet.current() == "ttr" and sheet.counts["ttr"].text() == "1 account"
-    assert [r.title() for r in rows(stage)] == ["flossbud"]
+    assert [r.title() for r in rows(stage)] == ["demouser"]
     assert sheet.open_mode() is None
 
 
 def test_the_button_always_opens_the_list_even_after_an_account_editor(stage):
-    account_id = add(stage, "ttr", "flossbud")
+    account_id = add(stage, "ttr", "demouser")
     stage.open_account(account_id)
     assert stage.accounts_sheet.account_id() == account_id
     stage.open_sheet(None)
@@ -192,7 +192,7 @@ def test_the_button_always_opens_the_list_even_after_an_account_editor(stage):
 def test_keysets_over_an_open_account_takes_its_place(stage):
     """Keysets opens in the toon host, as Settings does: the account editor
     does not stay open under it."""
-    account_id = add(stage, "ttr", "flossbud")
+    account_id = add(stage, "ttr", "demouser")
     stage.open_account(account_id)
     stage.open_sheet(SHEET_KEYSETS)
     assert stage.open_sheet_name() == SHEET_KEYSETS
@@ -203,7 +203,7 @@ def test_keysets_over_an_open_account_takes_its_place(stage):
 def test_settings_over_an_open_account_closes_its_editor(stage, qapp):
     """Settings takes the sheet's place: the account editor is written and
     closed, and the Accounts button comes back at the list."""
-    account_id = add(stage, "ttr", "flossbud")
+    account_id = add(stage, "ttr", "demouser")
     stage.open_account(account_id)
     editor(stage).label.setText("Gag grind alt")
     stage.open_sheet(SHEET_SETTINGS)
@@ -219,13 +219,13 @@ def test_settings_over_an_open_account_closes_its_editor(stage, qapp):
 # ── The backend reads ──────────────────────────────────────────────────────
 
 def test_accounts_come_from_the_launcher_in_its_order(stage):
-    first = add(stage, "ttr", "flossbud", label="Main")
+    first = add(stage, "ttr", "demouser", label="Main")
     second = add(stage, "ttr", "alt", password="")
-    clash = add(stage, "cc", "clashmain")
+    clash = add(stage, "cc", "clashdemo")
     backend = stage.accounts_backend
     ttr = backend.accounts("ttr")
     assert [(a.id, a.title, a.username, a.login) for a in ttr] == [
-        (first, "Main", "flossbud", m.LOGIN_SAVED),
+        (first, "Main", "demouser", m.LOGIN_SAVED),
         (second, "alt", "alt", m.LOGIN_NONE)]
     assert [a.id for a in backend.accounts("cc")] == [clash]
     assert backend.keyring_available() is True
@@ -233,7 +233,7 @@ def test_accounts_come_from_the_launcher_in_its_order(stage):
 
 
 def test_a_rejected_sign_in_reads_failed_with_the_servers_words(stage):
-    account_id = add(stage, "ttr", "flossbud")
+    account_id = add(stage, "ttr", "demouser")
     stage.launch_tab.cred_manager.set_login_failed(account_id, True, "Wrong password.")
     account = stage.accounts_backend.account(account_id)
     assert (account.login, account.failed_reason) == (m.LOGIN_FAILED, "Wrong password.")
@@ -242,7 +242,7 @@ def test_a_rejected_sign_in_reads_failed_with_the_servers_words(stage):
 def test_running_and_toons_come_from_the_launcher(stage):
     from services.ttr_login_service import LoginState
     tab = stage.launch_tab
-    account_id = add(stage, "ttr", "flossbud")
+    account_id = add(stage, "ttr", "demouser")
     tab._recent_toons.record(account_id, "Hector", "ttr", dna="aa", laff=40, species="DOG")
     tab._recent_toons.record(account_id, "Flossbud", "ttr", dna="bb", laff=137)
     tab._recent_toons.set_primary(account_id, "Hector")
@@ -285,7 +285,7 @@ def test_the_sheet_follows_the_launcher(stage):
     stage.open_list()
     seen = []
     stage.accounts_backend.changed.connect(lambda: seen.append(1))
-    account_id = add(stage, "cc", "clashmain")
+    account_id = add(stage, "cc", "clashdemo")
     assert seen and stage.accounts_sheet.row(account_id) is not None
     count = len(seen)
     stage.launch_tab._render_current_view("cc")      # a re-render, nothing new
@@ -349,7 +349,7 @@ def test_adding_an_account_without_keeping_its_login_stores_nothing(stage):
 
 
 def test_saving_a_login_and_keeping_the_stored_one_on_a_blank_password(stage):
-    account_id = add(stage, "ttr", "flossbud", password="old")
+    account_id = add(stage, "ttr", "demouser", password="old")
     backend = stage.accounts_backend
     assert backend.save_login(account_id, "renamed", "", True) is True
     assert stored_passwords(stage) == ["old"]
@@ -359,22 +359,22 @@ def test_saving_a_login_and_keeping_the_stored_one_on_a_blank_password(stage):
 
 
 def test_saving_a_login_with_keep_off_removes_the_stored_one(stage):
-    account_id = add(stage, "ttr", "flossbud", password="old")
-    stage.accounts_backend.save_login(account_id, "flossbud", "typed", False)
+    account_id = add(stage, "ttr", "demouser", password="old")
+    stage.accounts_backend.save_login(account_id, "demouser", "typed", False)
     assert stored_passwords(stage) == []
     assert stage.accounts_backend.account(account_id).login == m.LOGIN_NONE
 
 
 def test_a_new_password_clears_a_rejected_sign_in(stage):
-    account_id = add(stage, "ttr", "flossbud", password="wrong")
+    account_id = add(stage, "ttr", "demouser", password="wrong")
     stage.launch_tab.cred_manager.set_login_failed(account_id, True, "Nope.")
-    stage.accounts_backend.save_login(account_id, "flossbud", "right", True)
+    stage.accounts_backend.save_login(account_id, "demouser", "right", True)
     assert stage.accounts_backend.account(account_id).login == m.LOGIN_SAVED
 
 
 def test_forgetting_a_login(stage):
-    account_id = add(stage, "ttr", "flossbud", password="old")
-    clash = add(stage, "cc", "clashmain", password="")
+    account_id = add(stage, "ttr", "demouser", password="old")
+    clash = add(stage, "cc", "clashdemo", password="")
     stage.launch_tab.cred_manager.set_launcher_token(clash, "token-123")
     backend = stage.accounts_backend
     # A sign-in stores its token mid-launch and the launch state then moves,
@@ -390,7 +390,7 @@ def test_forgetting_a_login(stage):
 
 
 def test_the_label_reaches_the_launcher_card(stage):
-    account_id = add(stage, "ttr", "flossbud")
+    account_id = add(stage, "ttr", "demouser")
     stage.accounts_backend.set_label(account_id, "Gag grind alt")
     assert stage.launcher_port.accounts()[0].label == "Gag grind alt"
     assert stage.launch_tab.grandstand.entry_for("ttr", account_id) is not None
@@ -401,7 +401,7 @@ def test_removing_an_account_asks_nothing_more(stage, monkeypatch):
         raise AssertionError("the sheet has already asked")
 
     monkeypatch.setattr("tabs.launch_tab.ConfirmDialog", no_dialog)
-    account_id = add(stage, "ttr", "flossbud", password="pw")
+    account_id = add(stage, "ttr", "demouser", password="pw")
     stage.accounts_backend.remove_account(account_id)
     assert stage.launch_tab.cred_manager.get_accounts_metadata("ttr") == []
     assert stored_passwords(stage) == []
@@ -410,7 +410,7 @@ def test_removing_an_account_asks_nothing_more(stage, monkeypatch):
 
 def test_the_star_sets_the_launchers_primary_toon(stage):
     tab = stage.launch_tab
-    account_id = add(stage, "ttr", "flossbud")
+    account_id = add(stage, "ttr", "demouser")
     tab._recent_toons.record(account_id, "Hector", "ttr", dna="aa")
     tab._recent_toons.record(account_id, "Flossbud", "ttr", dna="bb")
     stage.accounts_backend.set_primary(account_id, "Hector")
@@ -420,7 +420,7 @@ def test_the_star_sets_the_launchers_primary_toon(stage):
 
 def test_a_newly_discovered_toon_shows_up(stage):
     tab = stage.launch_tab
-    account_id = add(stage, "ttr", "flossbud")
+    account_id = add(stage, "ttr", "demouser")
     tab._toon_bridge.register_launch(1234, account_id, "ttr") \
         if hasattr(tab._toon_bridge, "register_launch") else None
     seen = []
@@ -434,7 +434,7 @@ def test_a_newly_discovered_toon_shows_up(stage):
 # ── Routes from the launcher ───────────────────────────────────────────────
 
 def test_the_launchers_link_reads_accounts_and_opens_the_list(stage):
-    add(stage, "ttr", "flossbud")
+    add(stage, "ttr", "demouser")
     link = stage.launch_tab.grandstand.shelf.manage_link
     assert link.text() == "Accounts"
     stage.launch_tab.grandstand.manage_requested.emit("ttr")
@@ -450,7 +450,7 @@ def test_the_link_survives_the_launcher_rebuilding_itself(stage):
 
 
 def test_a_cards_gear_opens_that_account(stage):
-    account_id = add(stage, "ttr", "flossbud")
+    account_id = add(stage, "ttr", "demouser")
     stage.launch_tab.grandstand.edit_requested.emit("ttr", account_id, "account")
     sheet = stage.accounts_sheet
     assert stage.open_sheet_name() == SHEET_ACCOUNTS
@@ -460,7 +460,7 @@ def test_a_cards_gear_opens_that_account(stage):
 
 
 def test_the_gear_on_a_rejected_login_opens_fix_login(stage):
-    account_id = add(stage, "ttr", "flossbud")
+    account_id = add(stage, "ttr", "demouser")
     stage.launch_tab.cred_manager.set_login_failed(account_id, True, "Incorrect password.")
     stage.open_account(account_id)
     assert stage.accounts_sheet.open_mode() == stage.accounts_sheet.FIX
@@ -477,7 +477,7 @@ def test_add_account_opens_the_add_form_for_the_active_game(stage):
 
 
 def test_without_a_router_the_launcher_keeps_its_own_pages(stage, monkeypatch):
-    account_id = add(stage, "ttr", "flossbud")
+    account_id = add(stage, "ttr", "demouser")
     tab = stage.launch_tab
     tab.set_accounts_router(None)
     assert tab.grandstand.shelf.manage_link.text() == "Manage"
@@ -493,15 +493,15 @@ def test_without_a_router_the_launcher_keeps_its_own_pages(stage, monkeypatch):
 # ── A password asked for at launch ─────────────────────────────────────────
 
 def test_launching_an_account_with_a_login_just_launches(stage):
-    account_id = add(stage, "ttr", "flossbud", password="pw")
+    account_id = add(stage, "ttr", "demouser", password="pw")
     stage.launch_tab.launch_account("ttr", account_id)
-    assert stage.launches == [("login", account_id, "flossbud", "pw")]
+    assert stage.launches == [("login", account_id, "demouser", "pw")]
     assert stage.open_sheet_name() is None and stage.failures == []
 
 
 def test_launching_without_a_login_asks_instead_of_failing(stage):
     from services.ttr_login_service import LoginState
-    account_id = add(stage, "ttr", "flossbud", password="")
+    account_id = add(stage, "ttr", "demouser", password="")
     stage.hide()
     stage.launch_tab.launch_account("ttr", account_id)
     assert stage.launches == [] and stage.failures == []
@@ -510,8 +510,8 @@ def test_launching_without_a_login_asks_instead_of_failing(stage):
     sheet = stage.accounts_sheet
     assert sheet.open_mode() == sheet.LAUNCH and sheet.launch_login_account() == account_id
     form = editor(stage)
-    assert form.failed == "Enter the password to launch flossbud."
-    assert form.username.text() == "flossbud" and form.username.isReadOnly()
+    assert form.failed == "Enter the password to launch demouser."
+    assert form.username.text() == "demouser" and form.username.isReadOnly()
     assert sheet.save_switch.isChecked()
     assert sheet.launch_key.isVisibleTo(sheet.panel()) and not sheet.done_key.isVisibleTo(
         sheet.panel())
@@ -519,11 +519,11 @@ def test_launching_without_a_login_asks_instead_of_failing(stage):
 
 
 def test_launch_and_keep_saves_the_login_then_launches(stage, qapp):
-    account_id = add(stage, "ttr", "flossbud", password="")
+    account_id = add(stage, "ttr", "demouser", password="")
     stage.launch_tab.launch_account("ttr", account_id)
     editor(stage).password.setText("typed")
     click(stage.accounts_sheet.launch_key)
-    assert stage.launches == [("login", account_id, "flossbud", "typed")]
+    assert stage.launches == [("login", account_id, "demouser", "typed")]
     assert stored_passwords(stage) == ["typed"]
     assert stage.accounts_backend.account(account_id).login == m.LOGIN_SAVED
     qapp.processEvents()
@@ -531,7 +531,7 @@ def test_launch_and_keep_saves_the_login_then_launches(stage, qapp):
 
 
 def test_launch_for_this_launch_only_writes_nothing(stage, qapp):
-    account_id = add(stage, "ttr", "flossbud", password="")
+    account_id = add(stage, "ttr", "demouser", password="")
     creds = stage.launch_tab.cred_manager
     before = dict(stage.keyring.store)
     stage.launch_tab.launch_account("ttr", account_id)
@@ -540,7 +540,7 @@ def test_launch_for_this_launch_only_writes_nothing(stage, qapp):
     assert stage.accounts_sheet.panel().foot_text() == \
         "The password is used for this launch and not saved."
     click(stage.accounts_sheet.launch_key)
-    assert stage.launches == [("login", account_id, "flossbud", "typed")]
+    assert stage.launches == [("login", account_id, "demouser", "typed")]
     assert stage.keyring.store == before             # nothing written to the keyring
     assert not creds.has_session_password(account_id)     # and not kept in memory
     assert creds.login_status(account_id) == "none"
@@ -550,7 +550,7 @@ def test_launch_for_this_launch_only_writes_nothing(stage, qapp):
 
 def test_cancel_leaves_the_account_idle(stage):
     from services.ttr_login_service import LoginState
-    account_id = add(stage, "ttr", "flossbud", password="")
+    account_id = add(stage, "ttr", "demouser", password="")
     stage.launch_tab.launch_account("ttr", account_id)
     editor(stage)
     click(stage.accounts_sheet.cancel_key)
@@ -561,7 +561,7 @@ def test_cancel_leaves_the_account_idle(stage):
 
 
 def test_closing_the_sheet_on_the_question_is_a_cancel(stage):
-    account_id = add(stage, "ttr", "flossbud", password="")
+    account_id = add(stage, "ttr", "demouser", password="")
     stage.launch_tab.launch_account("ttr", account_id)
     stage.toon_sheet_host.close()
     assert stage.accounts_sheet.launch_login_account() is None
@@ -597,7 +597,7 @@ def test_closing_the_sheet_on_a_party_question_asks_the_next(stage, qapp):
 
 
 def test_another_sheet_over_the_question_is_a_cancel_too(stage, qapp):
-    account_id = add(stage, "ttr", "flossbud", password="")
+    account_id = add(stage, "ttr", "demouser", password="")
     stage.launch_tab.launch_account("ttr", account_id)
     editor(stage)
     stage.open_sheet(SHEET_SETTINGS)
@@ -634,14 +634,14 @@ def test_a_party_asks_one_after_another_and_launches_the_rest_meanwhile(stage, q
 
 
 def test_launching_the_same_account_twice_asks_once(stage):
-    account_id = add(stage, "ttr", "flossbud", password="")
+    account_id = add(stage, "ttr", "demouser", password="")
     stage.launch_tab.launch_account("ttr", account_id)
     stage.launch_tab.launch_account("ttr", account_id)
     assert stage._login_requests == [account_id]
 
 
 def test_corporate_clash_without_token_or_password_asks_too(stage):
-    account_id = add(stage, "cc", "clashmain", password="")
+    account_id = add(stage, "cc", "clashdemo", password="")
     stage.launch_tab.launch_account("cc", account_id)
     assert stage.launches == [] and stage.failures == []
     sheet = stage.accounts_sheet
@@ -656,14 +656,15 @@ def test_clearing_stored_credentials_keeps_the_accounts_and_asks_at_the_next_lau
     import tabs.launch_tab as launch_tab_module
     from utils.widgets.launchpad import popups
     tab, creds = stage.launch_tab, stage.launch_tab.cred_manager
-    first = add(stage, "ttr", "flossbud27", label="Main")
-    second = add(stage, "ttr", "hirofloss")
+    first = add(stage, "ttr", "demouser27", label="Main")
+    second = add(stage, "ttr", "samplealt")
     clash = add(stage, "cc", "cc1@e.com")
     creds.set_launcher_token(clash, "tok-cc1")
     assert creds.reorder_game("ttr", [second, first])
     tab._render_current_view("ttr")
     revoked = []
-    monkeypatch.setattr(launch_tab_module, "revoke_launcher_token", revoked.append)
+    monkeypatch.setattr(launch_tab_module, "revoke_launcher_token",
+                        lambda token: revoked.append(token) or True)
     monkeypatch.setattr(popups, "confirm_clear_credentials", lambda parent: True)
     assert any(stage.keyring.store.values())
 
@@ -696,12 +697,88 @@ def test_clearing_stored_credentials_keeps_the_accounts_and_asks_at_the_next_lau
     assert sheet.open_mode() == sheet.LAUNCH and sheet.launch_login_account() == first
 
 
+def _record_removal_popups(stage, monkeypatch):
+    """The toast, the two removal popups and the window's log, recorded
+    (a popup would wait for an answer)."""
+    from utils.widgets.launchpad import popups
+    seen = {"toast": [], "not_cleared": [], "not_deleted": [], "log": []}
+    monkeypatch.setattr(popups, "confirm_clear_credentials", lambda parent: True)
+    monkeypatch.setattr(popups, "toast", lambda parent, text: seen["toast"].append(text))
+    monkeypatch.setattr(popups, "not_cleared", lambda parent, still, revoked, vault=False:
+                        seen["not_cleared"].append((still, revoked)))
+    monkeypatch.setattr(popups, "not_deleted", lambda parent, name, still, revoked, vault=False:
+                        seen["not_deleted"].append((name, still, revoked)))
+    real_log = stage.log
+    monkeypatch.setattr(stage, "log", lambda message, level=None: (
+        seen["log"].append(message), real_log(message, level)))
+    return seen
+
+
+def test_a_clear_that_removed_everything_says_so_once(stage, qapp, monkeypatch):
+    seen = _record_removal_popups(stage, monkeypatch)
+    add(stage, "ttr", "demouser27", label="Main")
+
+    stage.open_sheet(SHEET_SETTINGS)
+    stage.settings_sheet.rows._on_clear_credentials_clicked()
+    qapp.processEvents()
+
+    assert seen["toast"] == ["Stored credentials cleared."]
+    assert seen["not_cleared"] == []
+    assert any("All stored credentials have been cleared" in line for line in seen["log"])
+
+
+def test_a_clear_that_left_a_login_says_which_and_why(stage, qapp, monkeypatch):
+    """No toast and no "all cleared" line: a popup names what is left."""
+    import tabs.launch_tab as launch_tab_module
+    from utils.credentials_manager import NOT_REMOVED_STILL_THERE
+    seen = _record_removal_popups(stage, monkeypatch)
+    first = add(stage, "ttr", "demouser27", label="Main")
+    add(stage, "ttr", "samplealt")
+    clash = add(stage, "cc", "cc1@e.com", label="Clash")
+    stage.launch_tab.cred_manager.set_launcher_token(clash, "tok-cc1")
+    monkeypatch.setattr(launch_tab_module, "revoke_launcher_token", lambda token: False)
+    real_delete = stage.keyring.delete_password
+
+    def delete(service, username):                  # Main's entry will not go
+        if username != first:
+            real_delete(service, username)
+
+    monkeypatch.setattr(stage.keyring, "delete_password", delete)
+
+    stage.open_sheet(SHEET_SETTINGS)
+    stage.settings_sheet.rows._on_clear_credentials_clicked()
+    for _ in range(100):                            # the revoke answers on its own thread
+        if seen["not_cleared"]:
+            break
+        QTest.qWait(10)
+
+    assert seen["toast"] == []
+    assert seen["not_cleared"] == [([("Main", NOT_REMOVED_STILL_THERE)], ["Clash"])]
+    assert not any("All stored credentials have been cleared" in line for line in seen["log"])
+    assert any(line.startswith("[Credentials] Clear: 1 still stored") for line in seen["log"])
+    assert first[:8] in next(line for line in seen["log"] if line.startswith("[Credentials] Clear:"))
+
+
+def test_an_account_whose_login_stays_is_kept_and_the_window_says_why(stage, qapp, monkeypatch):
+    from utils.credentials_manager import NOT_REMOVED_STILL_THERE
+    seen = _record_removal_popups(stage, monkeypatch)
+    main = add(stage, "ttr", "demouser27", label="Main")
+    monkeypatch.setattr(stage.keyring, "delete_password", lambda service, username: None)
+
+    assert stage.launch_tab.delete_account_confirmed("ttr", main) is False
+    qapp.processEvents()
+
+    creds = stage.launch_tab.cred_manager
+    assert [a.id for a in creds.get_accounts_metadata("ttr")] == [main]
+    assert seen["not_deleted"] == [("Main", [("Main", NOT_REMOVED_STILL_THERE)], [])]
+
+
 def test_clearing_stored_credentials_stops_a_sign_in_but_not_a_game(stage, qapp, monkeypatch):
     from services.ttr_login_service import LoginState
     from utils.widgets.launchpad import popups
     tab = stage.launch_tab
-    playing = add(stage, "ttr", "flossbud27")
-    signing = add(stage, "ttr", "hirofloss")
+    playing = add(stage, "ttr", "demouser27")
+    signing = add(stage, "ttr", "samplealt")
     tab.launch_account("ttr", playing)
     tab.launch_account("ttr", signing)
     game = tab._slots["ttr"][playing]
@@ -722,9 +799,9 @@ def test_clearing_stored_credentials_stops_a_sign_in_but_not_a_game(stage, qapp,
 
 def test_a_clash_launch_for_this_launch_only_does_not_keep_its_token(stage):
     tab = stage.launch_tab
-    account_id = add(stage, "cc", "clashmain", password="")
+    account_id = add(stage, "cc", "clashdemo", password="")
     tab.launch_account_once("cc", account_id, "typed")
-    assert stage.launches == [("register", account_id, "clashmain", "typed")]
+    assert stage.launches == [("register", account_id, "clashdemo", "typed")]
     assert account_id in tab._one_time_logins        # a sign-in is under way
     worker = tab._slots["cc"][account_id].worker
     tab._on_token_obtained("cc", account_id, worker, "earned-token")
@@ -735,7 +812,7 @@ def test_a_clash_launch_for_this_launch_only_does_not_keep_its_token(stage):
 
 def test_a_normal_clash_sign_in_still_keeps_its_token(stage):
     tab = stage.launch_tab
-    account_id = add(stage, "cc", "clashmain", password="pw")
+    account_id = add(stage, "cc", "clashdemo", password="pw")
     tab.launch_account("cc", account_id)
     worker = tab._slots["cc"][account_id].worker
     tab._on_token_obtained("cc", account_id, worker, "earned-token")
@@ -743,7 +820,7 @@ def test_a_normal_clash_sign_in_still_keeps_its_token(stage):
 
 
 def test_without_a_router_a_missing_login_fails_as_it_always_did(stage):
-    account_id = add(stage, "ttr", "flossbud", password="")
+    account_id = add(stage, "ttr", "demouser", password="")
     stage.launch_tab.set_accounts_router(None)
     stage.launch_tab.launch_account("ttr", account_id)
     assert stage.failures == [(account_id, "Missing username or password. Click Edit.")]
@@ -754,7 +831,7 @@ def test_without_a_router_a_missing_login_fails_as_it_always_did(stage):
 
 def test_a_rows_pencil_opens_its_shown_toon_and_closing_returns_to_the_list(stage, qapp):
     tab = stage.launch_tab
-    account_id = add(stage, "ttr", "flossbud")
+    account_id = add(stage, "ttr", "demouser")
     tab._recent_toons.record(account_id, "Hector", "ttr", dna="aa")
     tab._recent_toons.record(account_id, "Flossbud", "ttr", dna="bb")
     tab._render_current_view("ttr")
@@ -774,7 +851,7 @@ def test_a_rows_pencil_opens_its_shown_toon_and_closing_returns_to_the_list(stag
 
 def test_closing_an_editor_opened_from_a_card_goes_nowhere(stage, qapp):
     tab = stage.launch_tab
-    account_id = add(stage, "ttr", "flossbud")
+    account_id = add(stage, "ttr", "demouser")
     tab._recent_toons.record(account_id, "Flossbud", "ttr", dna="bb")
     tab._render_current_view("ttr")
     tab._open_appearance_sheet("ttr", account_id)
@@ -786,7 +863,7 @@ def test_closing_an_editor_opened_from_a_card_goes_nowhere(stage, qapp):
 
 def test_another_sheet_over_a_look_from_accounts_does_not_lead_back(stage, qapp):
     tab = stage.launch_tab
-    account_id = add(stage, "ttr", "flossbud")
+    account_id = add(stage, "ttr", "demouser")
     tab._recent_toons.record(account_id, "Flossbud", "ttr", dna="bb")
     tab._render_current_view("ttr")
     stage._open_look_from_account(account_id, "ttr", "Flossbud")
@@ -799,7 +876,7 @@ def test_another_sheet_over_a_look_from_accounts_does_not_lead_back(stage, qapp)
 
 def test_a_change_in_the_appearance_sheet_is_stored_and_passed_on(stage, qapp):
     tab = stage.launch_tab
-    account_id = add(stage, "ttr", "flossbud")
+    account_id = add(stage, "ttr", "demouser")
     tab._recent_toons.record(account_id, "Flossbud", "ttr", dna="bb")
     tab._render_current_view("ttr")
     saved = []
@@ -822,7 +899,7 @@ def test_a_launch_state_change_makes_the_backend_ask_the_keyring_again(stage):
     launch state moves, the account must read as saved."""
     from services.ttr_login_service import LoginState
     tab = stage.launch_tab
-    clash = add(stage, "cc", "clashmain", password="")
+    clash = add(stage, "cc", "clashdemo", password="")
     backend = stage.accounts_backend
     assert backend.account(clash).login == m.LOGIN_NONE
     tab.cred_manager.set_launcher_token(clash, "earned")
@@ -844,7 +921,7 @@ def _reject(stage, game, account_id, reason="Incorrect password."):
 
 
 def test_a_rejected_sign_in_turns_the_card_into_a_fix_login_card(stage, qapp):
-    account_id = add(stage, "ttr", "flossbud")
+    account_id = add(stage, "ttr", "demouser")
     card = _card(stage, account_id)
     assert not card.shows_fix_login() and card.fix_pill.isHidden()
     _reject(stage, "ttr", account_id)
@@ -859,7 +936,7 @@ def test_a_rejected_sign_in_turns_the_card_into_a_fix_login_card(stage, qapp):
 
 
 def test_the_fix_login_pill_opens_the_account_on_its_login_form(stage):
-    account_id = add(stage, "ttr", "flossbud")
+    account_id = add(stage, "ttr", "demouser")
     _reject(stage, "ttr", account_id)
     click(_card(stage, account_id).fix_pill)
     sheet = stage.accounts_sheet
@@ -869,7 +946,7 @@ def test_the_fix_login_pill_opens_the_account_on_its_login_form(stage):
 
 
 def test_pressing_a_failed_card_opens_fix_login_and_does_not_stage_it(stage):
-    account_id = add(stage, "ttr", "flossbud")
+    account_id = add(stage, "ttr", "demouser")
     _reject(stage, "ttr", account_id)
     party = stage.launch_tab._party
     stage.launch_tab.grandstand._on_card_clicked(account_id)
@@ -888,9 +965,9 @@ def test_a_failed_account_is_not_left_selected_for_launch(stage):
 
 
 def test_fixing_the_login_gives_the_card_back(stage, qapp):
-    account_id = add(stage, "ttr", "flossbud", password="wrong")
+    account_id = add(stage, "ttr", "demouser", password="wrong")
     _reject(stage, "ttr", account_id)
-    stage.accounts_backend.save_login(account_id, "flossbud", "right", True)
+    stage.accounts_backend.save_login(account_id, "demouser", "right", True)
     qapp.processEvents()
     card = _card(stage, account_id)
     assert not card.shows_fix_login() and not card.fix_pill.isVisibleTo(card)
@@ -899,7 +976,7 @@ def test_fixing_the_login_gives_the_card_back(stage, qapp):
 
 
 def test_a_running_account_shows_running_not_the_pill(stage):
-    account_id = add(stage, "ttr", "flossbud")
+    account_id = add(stage, "ttr", "demouser")
     stage.launch_tab.cred_manager.set_login_failed(account_id, True)
     stage.launch_tab._slots["ttr"][account_id].launcher = type(
         "Live", (), {"is_running": lambda self: True, "kill": lambda self: None})()
@@ -909,7 +986,7 @@ def test_a_running_account_shows_running_not_the_pill(stage):
 
 
 def test_without_an_accounts_sheet_there_is_no_fix_login_card(stage):
-    account_id = add(stage, "ttr", "flossbud")
+    account_id = add(stage, "ttr", "demouser")
     stage.launch_tab.cred_manager.set_login_failed(account_id, True)
     stage.launch_tab.set_accounts_router(None)
     card = _card(stage, account_id)
@@ -918,7 +995,7 @@ def test_without_an_accounts_sheet_there_is_no_fix_login_card(stage):
 
 def test_the_failed_card_is_drawn_with_a_red_border(stage, qapp):
     from PySide6.QtGui import QColor
-    account_id = add(stage, "ttr", "flossbud")
+    account_id = add(stage, "ttr", "demouser")
     stage.resize(880, 860)
     qapp.processEvents()
 
@@ -944,7 +1021,7 @@ def test_the_failed_card_is_drawn_with_a_red_border(stage, qapp):
 
 def _two_toons(stage):
     tab = stage.launch_tab
-    account_id = add(stage, "ttr", "flossbud", label="Main")
+    account_id = add(stage, "ttr", "demouser", label="Main")
     tab._recent_toons.record(account_id, "Hector", "ttr", dna="aa")
     tab._recent_toons.record(account_id, "Flossbud", "ttr", dna="bb")
     tab._recent_toons.set_primary(account_id, "Flossbud")
@@ -1016,7 +1093,7 @@ def test_a_toonguard_code_is_asked_on_the_card(stage, qapp, monkeypatch, typed):
     monkeypatch.setattr(lt.QInputDialog, "getText", staticmethod(
         lambda *a, **k: pytest.fail("the toon window asked through QInputDialog")))
     tab = stage.launch_tab
-    account_id = add(stage, "ttr", "flossbud")
+    account_id = add(stage, "ttr", "demouser")
     tab._recent_toons.record(account_id, "Hector", "ttr", dna="aa")
     worker = _asking_worker(stage, "ttr", account_id)
     seen = []
@@ -1053,7 +1130,7 @@ def test_a_code_asked_while_another_popup_is_up_waits_for_it(stage, qapp, monkey
     from utils import toonkit as tk
     from utils.widgets.launchpad import popups
     tab = stage.launch_tab
-    account_id = add(stage, "ttr", "flossbud")
+    account_id = add(stage, "ttr", "demouser")
     worker = _asking_worker(stage, "ttr", account_id)
     asked = []
     monkeypatch.setattr(popups, "ask_toonguard",
@@ -1070,7 +1147,7 @@ def test_a_code_asked_while_another_popup_is_up_waits_for_it(stage, qapp, monkey
         qapp.processEvents()
         if asked:
             break
-    assert asked == ["flossbud"]
+    assert asked == ["demouser"]
     worker.submit_2fa.assert_called_once_with("777")
 
 
@@ -1081,7 +1158,7 @@ def test_a_code_answered_after_a_relaunch_goes_nowhere(stage, qapp, monkeypatch)
     from utils import toonkit as tk
     from utils.widgets.launchpad import popups
     tab = stage.launch_tab
-    account_id = add(stage, "ttr", "flossbud")
+    account_id = add(stage, "ttr", "demouser")
     asker = _asking_worker(stage, "ttr", account_id)
     newcomer = MagicMock(name="newcomer")
     monkeypatch.setattr(popups, "ask_toonguard", lambda *a, **k: "777")
@@ -1160,7 +1237,7 @@ def test_stop_on_a_card_closes_the_game_and_says_so(stage, qapp, monkeypatch):
     from utils import toonkit as tk
     from utils.widgets.launchpad import popups
     tab = stage.launch_tab
-    account_id = add(stage, "ttr", "flossbud", label="Gag alt")
+    account_id = add(stage, "ttr", "demouser", label="Gag alt")
     slot = tab._slots["ttr"][account_id]
     slot.launcher = FakeLauncher()
     slot.launcher.running = True

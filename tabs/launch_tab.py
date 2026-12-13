@@ -180,6 +180,54 @@ def _tinted_card_qss(object_name: str, accent_hex: str, is_dark: bool) -> str:
     )
 
 
+class _Revokes(QObject):
+    """The /revoke_self calls of one clear or delete, each on its own thread
+    (revoke_launcher_token's own timeout bounds each). ``on_done(failed)``
+    runs on the GUI thread once every one has answered, with the ids whose
+    sign-out Corporate Clash did not confirm."""
+
+    _answered = Signal(str, bool)
+
+    def __init__(self, tokens: dict, on_done, parent=None):
+        super().__init__(parent)
+        self._waiting = set(tokens)
+        self._failed: list[str] = []
+        self._on_done = on_done
+        self._answered.connect(self._on_answer)       # queued: emitted from the threads
+        for account_id, token in tokens.items():
+            threading.Thread(target=self._run, args=(account_id, token), daemon=True,
+                             name="ttmt-cc-revoke").start()
+
+    def _run(self, account_id: str, token: str) -> None:
+        try:
+            ok = revoke_launcher_token(token) is True
+        except Exception:  # noqa: BLE001
+            ok = False
+        self._answered.emit(account_id, ok)
+
+    @Slot(str, bool)
+    def _on_answer(self, account_id: str, ok: bool) -> None:
+        self._waiting.discard(account_id)
+        if not ok:
+            self._failed.append(account_id)
+        if self._waiting:
+            return
+        on_done, self._on_done = self._on_done, None
+        self.deleteLater()
+        if on_done is not None:
+            on_done(list(self._failed))
+
+
+def revoke_then(tokens: dict, on_done=None, parent=None) -> None:
+    """Revoke each token; ``on_done(failed_ids)`` when all have answered (at
+    once when there is none)."""
+    if not tokens:
+        if on_done is not None:
+            on_done([])
+        return
+    _Revokes(dict(tokens), on_done, parent)
+
+
 class KeyringProbeWorker(QObject):
     probe_complete = Signal(bool)
 
@@ -2094,11 +2142,14 @@ class LaunchTab(QWidget):
         editor.account_saved.connect(_save)
         editor.exec()
 
-    def clear_all_credentials(self):
+    def clear_all_credentials(self, on_done=None):
         """Settings' "Clear stored credentials": every saved password and
         Corporate Clash launcher token is deleted; the accounts stay where
         they are, each reads as having no password and is asked for one at
-        its next launch.
+        its next launch. Returns the CredentialsManager's RemovalReport.
+        ``on_done(report, not_revoked_ids, names)`` runs once every launcher
+        token's revoke has answered; ``names`` maps the ids to what the
+        window calls them.
 
         A sign-in still under way, and party accounts still waiting for
         their turn, are cancelled: they would go on with the login just
@@ -2127,17 +2178,42 @@ class LaunchTab(QWidget):
                 elif slot.state == LoginState.FAILED:
                     # The failure was this login's; the next try asks afresh.
                     self._update_status(game, account_id, LoginState.IDLE, "")
-        tokens = self.cred_manager.clear_passwords()
-        for token in tokens:
-            threading.Thread(
-                target=revoke_launcher_token,
-                args=(token,),
-                daemon=True,
-            ).start()
+        names = {a.id: self._account_name(a) for a in self.cred_manager.get_accounts_metadata()}
+        report = self.cred_manager.clear_passwords()
+
+        def _revoked(failed):
+            if on_done is not None:
+                on_done(report, failed + list(report.unread), names)
+
+        revoke_then(report.tokens, _revoked, self)
         for game in ("ttr", "cc"):
             self._render_current_view(game)
         self.refresh_theme()
         self.launch_states_changed.emit()
+        return report
+
+    @staticmethod
+    def _account_name(acct) -> str:
+        return (getattr(acct, "label", "") or getattr(acct, "username", "")
+                or "An account")
+
+    def removal_outcome(self, report, not_revoked, names):
+        """(still_saved, not_revoked_names, vault, log_line) for a clear or a
+        delete that did not remove everything; log_line names accounts by the
+        8-character id the keyring log uses."""
+        from utils.credentials_manager import NOT_REMOVED_VAULT
+        still = [(names.get(i, "An account"), why) for i, why in report.not_removed.items()]
+        revoked_names = [names.get(i, "An account") for i in not_revoked]
+        vault = any(why == NOT_REMOVED_VAULT for why in report.not_removed.values())
+        parts = []
+        if report.not_removed:
+            parts.append(f"{len(report.not_removed)} still stored ("
+                         + "; ".join(f"{i[:8]}: {why}" for i, why in report.not_removed.items())
+                         + ")")
+        if not_revoked:
+            parts.append(f"Corporate Clash did not confirm {len(not_revoked)} sign-out(s) ("
+                         + ", ".join(i[:8] for i in not_revoked) + ")")
+        return still, revoked_names, vault, "; ".join(parts)
 
     def _on_delete(self, game: str, account_id: str):
         global_idx = self._global_index_of(account_id)
@@ -2168,10 +2244,28 @@ class LaunchTab(QWidget):
 
     def delete_account_confirmed(self, game: str, account_id: str) -> bool:
         """Remove an account the user has already confirmed removing (this
-        tab's own dialog, or the Accounts sheet's question). False when the
-        account is not there."""
+        tab's own dialog, or the Accounts sheet's question). Its login goes
+        first: when some of it could not be removed the account stays as it
+        is (its game and sign-in included) and the window says why. True
+        when the account went; False when it was not there or stayed."""
         global_idx = self._global_index_of(account_id)
         if global_idx is None:
+            return False
+        acct = self.cred_manager.get_account_metadata(global_idx)
+        name = self._account_name(acct) if acct is not None else "An account"
+
+        report = self.cred_manager.delete_account(global_idx)
+        if report is None:
+            return False
+
+        def _revoked(failed, report=report, name=name):
+            failed = failed + list(report.unread)
+            if report.complete and not failed:
+                return
+            self._tell_removal(name, report, failed)
+
+        revoke_then(report.tokens, _revoked, self)
+        if not report.complete:
             return False
 
         # Cancel any active worker/launcher and drop a pending loading timer.
@@ -2194,15 +2288,6 @@ class LaunchTab(QWidget):
                 slot.loading_timer = None
             self._loading_remove(game, account_id)
 
-        result = self.cred_manager.delete_account(global_idx)
-        if result is not None:
-            _account_id, token = result
-            if token:
-                threading.Thread(
-                    target=revoke_launcher_token,
-                    args=(token,),
-                    daemon=True,
-                ).start()
         self._reconcile_slots()
         party = getattr(self, "_party", None)
         if party is not None:
@@ -2210,6 +2295,26 @@ class LaunchTab(QWidget):
         self._render_current_view(game)
         self.refresh_theme()
         return True
+
+    def _tell_removal(self, name: str, report, not_revoked) -> None:
+        """A delete that left something: one log line, then the popup (after
+        the caller's own flow, and after any popup that is up)."""
+        from utils.widgets.launchpad import popups
+        still, revoked_names, vault, line = self.removal_outcome(
+            report, not_revoked, {report.account_id: name})
+        self.log(f"[Credentials] Delete: {line}")
+        win = self.window()
+
+        def ask():
+            if popups.can_ask(win):
+                popups.not_deleted(win, name, still, revoked_names, vault=vault)
+                return
+            from PySide6.QtWidgets import QMessageBox
+            title = f"{name} was not deleted" if still else "Sign-out not confirmed"
+            QMessageBox.warning(win, title, "\n".join(popups.removal_lines(
+                still, revoked_names, again="delete it again", vault=vault)))
+
+        QTimer.singleShot(0, lambda: popups.when_free(win, ask))
 
     def _on_tile_quit(self, game: str, account_id: str):
         """Quit the running launcher for this slot, with optional confirm."""
@@ -2282,7 +2387,7 @@ class LaunchTab(QWidget):
         slot = self._slots[game].get(account_id)
         worker = slot.worker if slot is not None else None
         if worker is None:
-            self.log(f"[2fa] no active worker for {game}/{account_id}; nothing to prompt", level="warn")
+            self.log(f"[2fa] no active worker for {game}/{account_id[:8]}; nothing to prompt", level="warn")
             return
         banner = "Two-Factor Authentication required"
         self._prompt_2fa(game, account_id, banner)
@@ -2449,7 +2554,7 @@ class LaunchTab(QWidget):
         if self._grandstand_launch_is_blocked():
             return
         from utils.credentials_manager import _dbg
-        _dbg(f"[Credentials] _on_launch click: game={game} account={account_id} "
+        _dbg(f"[Credentials] _on_launch click: game={game} account={account_id[:8]} "
              f"probe_pending={getattr(self.cred_manager, 'keyring_probe_pending', False)} "
              f"available={getattr(self.cred_manager, 'keyring_available', True)}")
         if (game, account_id) in self._party_pending:
@@ -2458,11 +2563,11 @@ class LaunchTab(QWidget):
             return
         slot = self._slots[game].get(account_id)
         if slot is None:
-            _dbg(f"[Credentials] _on_launch: no slot for {game}/{account_id}")
+            _dbg(f"[Credentials] _on_launch: no slot for {game}/{account_id[:8]}")
             return
         global_idx = self._global_index_of(account_id)
         if global_idx is None:
-            _dbg(f"[Credentials] _on_launch: no global index for {account_id}")
+            _dbg(f"[Credentials] _on_launch: no global index for {account_id[:8]}")
             return
 
         # CC: block launch when multi-install is ambiguous (no stored pick).
@@ -2478,7 +2583,7 @@ class LaunchTab(QWidget):
             slot = self._slots[game].get(account_id)
             global_idx = self._global_index_of(account_id)
             if slot is None or global_idx is None:
-                _dbg(f"[Credentials] _on_launch: {game}/{account_id} left the "
+                _dbg(f"[Credentials] _on_launch: {game}/{account_id[:8]} left the "
                      "roster while the install gate was open")
                 return
             # Grandstand never relaunches a live account (Task 13). The
@@ -2488,7 +2593,7 @@ class LaunchTab(QWidget):
             if self._grandstand_mounted() and (
                     self.is_account_running(game, account_id)
                     or self._is_in_flight(game, account_id)):
-                _dbg(f"[Credentials] _on_launch: {game}/{account_id} started "
+                _dbg(f"[Credentials] _on_launch: {game}/{account_id[:8]} started "
                      "while the install gate was open")
                 return
 
@@ -2515,7 +2620,7 @@ class LaunchTab(QWidget):
             f"password={'present' if (acct and acct.password) else 'empty'}"
             if acct is not None else "acct_exists=False"
         )
-        _dbg(f"[Credentials] _on_launch account={account_id} {acct_desc}")
+        _dbg(f"[Credentials] _on_launch account={account_id[:8]} {acct_desc}")
         if not acct or not acct.username:
             msg = "Missing username. Click Edit."
             self._update_status(game, account_id, LoginState.FAILED, msg)
@@ -2558,7 +2663,7 @@ class LaunchTab(QWidget):
             slot.worker.login(acct.username, acct.password)
         else:
             # CC: dispatch by stored credential shape.
-            print(f"[Launch] CC dispatch account={account_id} "
+            print(f"[Launch] CC dispatch account={account_id[:8]} "
                   f"has_token={bool(acct.launcher_token)} has_password={bool(acct.password)}")
             if acct.launcher_token:
                 print("[Launch] CC dispatch: -> login_with_token (token-only path)")
@@ -2648,7 +2753,7 @@ class LaunchTab(QWidget):
         password (token-only model). Best-effort: keyring errors are logged
         but don't block the launch.
         """
-        print(f"[Launch] _persist_launcher_token: aid={account_id[:8]} token_len={len(token) if token else 0}")
+        print(f"[Launch] _persist_launcher_token: aid={account_id[:8]} has_token={bool(token)}")
         try:
             self.cred_manager.set_launcher_token(account_id, token)
             print(f"[Launch] _persist_launcher_token: set_launcher_token ok")
@@ -2668,8 +2773,8 @@ class LaunchTab(QWidget):
             return  # stale signal from a superseded/cancelled attempt
         self._record_login_rejected(account_id, False)
         game_label = "TTR" if game == "ttr" else "CC"
-        print(f"[Launch] _on_login_success: game={game} account={account_id} "
-              f"gameserver='{gameserver}' token_len={len(token) if token else 0}")
+        print(f"[Launch] _on_login_success: game={game} account={account_id[:8]} "
+              f"gameserver='{gameserver}'")
         self.log(f"[Launch] {game_label} account {self._position_of(game, account_id)} "
                  f"authenticated. Launching game…")
         launcher = slot.launcher
@@ -2811,7 +2916,7 @@ class LaunchTab(QWidget):
         if slot is None or slot.worker is not worker:
             return  # stale signal from a superseded/cancelled attempt
         game_label = "TTR" if game == "ttr" else "CC"
-        print(f"[Launch] _on_login_failed: game={game} account={account_id} msg={msg!r}")
+        print(f"[Launch] _on_login_failed: game={game} account={account_id[:8]} msg={msg!r}")
         self.log(f"[Launch] {game_label} account {self._position_of(game, account_id)} login failed: {msg}")
         if getattr(worker, "credentials_rejected", False) is True:
             reason = getattr(worker, "rejection_reason", None)
@@ -2987,10 +3092,13 @@ class LaunchTab(QWidget):
             slot.loading_timer = None
             self._loading_remove(game, account_id)
         game_label = "TTR" if game == "ttr" else "CC"
+        # Ended by our own kill (the card's Quit, a relaunch): a stop, not a
+        # crash, whatever the code (Windows ends a killed process with 1).
+        stopped = bool(getattr(launcher, "stopped_by_request", lambda: False)())
         self.log(f"[Launch] {game_label} account {self._position_of(game, account_id)} "
-                 f"game exited (code {retcode})")
-        # game crash / kill: status band carries the exit code; no login-failure dialog (post-launch is out of scope)
-        if retcode not in (0, -9, -15, None):
+                 f"game exited (code {retcode}{', stopped' if stopped else ''})")
+        # game crash: status band carries the exit code; no login-failure dialog (post-launch is out of scope)
+        if retcode not in (0, -9, -15, None) and not stopped:
             # Pass raw_log as BOTH the band message and the modal raw:
             # the band's summarize_error() heuristics ("not installed" →
             # "Runtime missing", "network" → "Network error", etc.)
@@ -3092,6 +3200,30 @@ class LaunchTab(QWidget):
         self._log_keyring_backend_state("post-probe")
 
     # ── Status updates ─────────────────────────────────────────────────────
+
+    def set_elevated_windows(self, window_ids) -> None:
+        """Windows: these game windows run as administrator and this app does
+        not (utils/elevation_offer.py). The card of the account each was
+        launched for says so while it runs; a game not launched from here has
+        no card. Joined window -> its process -> the account it was launched
+        as."""
+        from utils.elevation_offer import CARD_LINE
+        from utils.game_registry import GameRegistry
+        now = set()
+        for wid in window_ids:
+            pid = GameRegistry.pid_for_window(str(wid))
+            ga = self._toon_bridge.account_for_pid(pid) if pid else None
+            if ga is not None:
+                now.add(ga)
+        before = getattr(self, "_elevated_accounts", set())
+        self._elevated_accounts = now
+        gs = getattr(self, "grandstand", None)
+        if gs is None:
+            return
+        for game, aid in before - now:
+            gs.set_account_notice(game, aid, "")
+        for game, aid in now:
+            gs.set_account_notice(game, aid, CARD_LINE)
 
     def _update_status(self, game, account_id, state, message, raw=None):
         slot = self._slots[game].get(account_id)

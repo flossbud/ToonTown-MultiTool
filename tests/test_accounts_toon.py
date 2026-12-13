@@ -169,7 +169,7 @@ def test_an_emptied_username_is_not_written(stage):
     assert not sheet.close_editor()                           # Done keeps it open
     assert editor.username_error == m.USERNAME_REQUIRED and editor.username.is_bad()
     assert sheet.close_editor(force=True)                     # a close drops the edit
-    assert stage.backend.account("t1").username == "flossbud"
+    assert stage.backend.account("t1").username == "demouser"
 
 
 def test_the_password_is_saved_on_done_not_per_keystroke(stage):
@@ -181,7 +181,7 @@ def test_the_password_is_saved_on_done_not_per_keystroke(stage):
     QTest.qWait(at.TYPE_DELAY_MS + 150)
     assert stage.calls("save_login") == []
     QTest.mouseClick(sheet.done_key, Qt.LeftButton)
-    assert stage.calls("save_login") == [("save_login", "t1", "flossbud", "pw", True)]
+    assert stage.calls("save_login") == [("save_login", "t1", "demouser", "pw", True)]
     assert sheet.open_mode() is None
 
 
@@ -191,7 +191,7 @@ def test_enter_is_done(stage):
     editor = stage.editor()
     QTest.keyClicks(editor.password, "pw")
     QTest.keyClick(editor.password, Qt.Key_Return)
-    assert stage.calls("save_login") == [("save_login", "t1", "flossbud", "pw", True)]
+    assert stage.calls("save_login") == [("save_login", "t1", "demouser", "pw", True)]
     assert sheet.open_mode() is None
 
 
@@ -203,7 +203,7 @@ def test_save_password_off_forgets_the_stored_one_on_done(stage):
     sheet.save_switch.setChecked(False)
     assert sheet.panel().foot_text() == at.FOOT_ONCE
     QTest.mouseClick(sheet.done_key, Qt.LeftButton)
-    assert stage.calls("save_login") == [("save_login", "t1", "flossbud", "", False)]
+    assert stage.calls("save_login") == [("save_login", "t1", "demouser", "", False)]
 
 
 def test_without_a_keyring_the_switch_is_off_and_says_why(qapp, still):
@@ -472,7 +472,7 @@ def test_the_launch_question_asks_for_the_password_alone(stage):
     assert sheet.open_launch_login("t4")
     editor = stage.editor()
     assert sheet.launch_login_account() == "t4" and sheet.open_mode() == sheet.LAUNCH
-    assert editor.failed == "Enter the password to launch crimsondeku."
+    assert editor.failed == "Enter the password to launch examplename."
     assert editor.username.isReadOnly() and editor.label.isReadOnly()
     assert editor.password.hasFocus() and not editor.shows_toons()
     panel = sheet.panel()

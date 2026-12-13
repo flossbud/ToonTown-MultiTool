@@ -464,3 +464,164 @@ def test_watch_teardown_ignores_a_window_without_a_native_handle():
     backend = MacOSOverlayBackend()
     backend._watch_teardown(object())         # no windowHandle(): no error
     assert backend._teardown_filter is None
+
+
+# -- every swap is watched; the filter outlives a backend; the dealloc backstop --------
+
+def _swapping_backend(monkeypatch):
+    backend = MacOSOverlayBackend()
+    monkeypatch.setattr(backend, "is_available", lambda: True)
+    native = type("Native", (), {
+        "setLevel_": lambda self, level: None,
+        "setCollectionBehavior_": lambda self, bits: None,
+        "setHasShadow_": lambda self, on: None})()
+    monkeypatch.setattr(backend, "_nswindow", lambda w: native)
+    monkeypatch.setattr(backend, "_apply_nonactivating", lambda win: True)
+    monkeypatch.setattr(backend, "_exempt_frame_constrain", lambda win: True)
+    return backend
+
+
+def test_set_above_watches_the_panel_it_swaps(qapp, monkeypatch):
+    """set_above swaps a re-created native window onto the runtime class; it
+    must install the teardown watch too (it did not: the macOS 27 crash)."""
+    backend = _swapping_backend(monkeypatch)
+    watched = []
+    monkeypatch.setattr(backend, "_watch_teardown", watched.append)
+    surface = QWidget()
+    backend.set_above(surface)
+    assert watched == [surface]
+
+
+def test_a_recreated_native_window_is_restored_when_freed(qapp, monkeypatch):
+    """Qt can replace a widget's QWindow after the first map (it does when a
+    web page is put into a shown panel). The new one has no filter until the
+    next set_above, which is the call that swaps it."""
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from utils.overlay import macos_backend as mb
+
+    seen = []
+    monkeypatch.setattr(mb, "_restore_panel_class", lambda qwindow: seen.append(qwindow))
+    backend = _swapping_backend(monkeypatch)
+    surface = QWidget()
+    surface.setWindowFlags(Qt.Tool | Qt.FramelessWindowHint)
+    surface.winId()
+    backend.set_initial_state(surface)
+    first = surface.windowHandle()
+    first.setProperty("first", True)
+
+    surface.destroy()                          # as QWidget::setParent does for a web page
+    surface.create()
+    second = surface.windowHandle()
+    assert second.property("first") is None    # a new QWindow object, no filter yet
+    seen.clear()
+    backend.set_above(surface)                 # the per-show call: swap + watch
+
+    surface.hide()
+    surface.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+    qapp.processEvents()
+    assert len(seen) == 1
+
+
+def test_the_teardown_filter_is_one_object_that_outlives_a_backend(qapp, monkeypatch):
+    import gc
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from utils.overlay import macos_backend as mb
+
+    seen = []
+    monkeypatch.setattr(mb, "_restore_panel_class", lambda qwindow: seen.append("restored"))
+    surface = QWidget()
+    surface.setWindowFlags(Qt.Tool | Qt.FramelessWindowHint)
+    surface.winId()
+    throwaway = MacOSOverlayBackend()
+    throwaway._watch_teardown(surface)
+    assert throwaway._teardown_filter is mb._teardown_filter()
+    assert MacOSOverlayBackend()._teardown_filter is None      # lazy, per backend
+    del throwaway
+    gc.collect()
+
+    surface.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+    qapp.processEvents()
+    assert seen == ["restored"]
+
+
+class _DeallocLib:
+    """libobjc reduced to what _add_dealloc_backstop uses. Objects are ints;
+    their class name is kept here."""
+
+    def __init__(self):
+        import ctypes
+        self.names = {}
+        self.base_calls = []
+        self.added = None
+        self._proto = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p)
+        self._base_cb = self._proto(lambda obj, sel: self.base_calls.append((obj, self.names.get(obj))))
+        self._base_ptr = ctypes.cast(self._base_cb, ctypes.c_void_p).value
+
+        def class_getMethodImplementation(cls, sel):
+            return self._base_ptr
+        self.class_getMethodImplementation = class_getMethodImplementation
+
+    def objc_getClass(self, name):
+        return {b"QNSPanel": 11}.get(name, 0)
+
+    def sel_registerName(self, name):
+        return 22
+
+    def object_getClassName(self, obj):
+        return self.names.get(obj, b"?")
+
+    def object_setClass(self, obj, cls):
+        self.names[obj] = {11: b"QNSPanel"}[cls]
+
+    def class_addMethod(self, cls, sel, imp, types):
+        self.added = (cls, sel, imp.value, types)
+        return True
+
+
+def test_the_runtime_class_puts_itself_back_in_dealloc(monkeypatch, capsys):
+    """A panel freed while still on the runtime class reaches the class's own
+    dealloc first: it steps down to QNSPanel, then QNSPanel's dealloc runs.
+    AppKit's dealloc never sees an object of the runtime class."""
+    from utils.overlay import macos_backend as mb
+
+    monkeypatch.setattr(mb, "_FREE_PANEL_DEALLOC_OK", False)
+    monkeypatch.setattr(mb, "_FREE_PANEL_DEALLOC_CB", None)
+    lib = _DeallocLib()
+    mb._add_dealloc_backstop(lib, 33)
+    assert mb._FREE_PANEL_DEALLOC_OK is True
+    cls, sel, imp, types = lib.added
+    assert (cls, sel, types) == (33, 22, b"v@:")
+    dealloc = lib._proto(imp)
+
+    lib.names[501] = mb._FREE_PANEL_CLASS_NAME.encode()
+    mb._KEY_SESSION_WINDOWS.add(501)
+    dealloc(501, 22)
+    assert lib.base_calls == [(501, b"QNSPanel")]      # QNSPanel's dealloc, on a QNSPanel
+    assert 501 not in mb._KEY_SESSION_WINDOWS
+    assert "freed without its teardown filter" in capsys.readouterr().out
+
+    # A class someone else put on top is left alone; the base dealloc still runs once.
+    lib.names[502] = b"NSKVONotifying_" + mb._FREE_PANEL_CLASS_NAME.encode()
+    dealloc(502, 22)
+    assert lib.base_calls[-1] == (502, b"NSKVONotifying_" + mb._FREE_PANEL_CLASS_NAME.encode())
+    assert len(lib.base_calls) == 2
+
+
+def test_every_swap_in_the_backend_goes_through_the_one_door():
+    """No method but _free_panel may call the swap: a swap without the watch
+    is the crash."""
+    import ast
+    import inspect
+    from utils.overlay import macos_backend as mb
+
+    tree = ast.parse(inspect.getsource(mb.MacOSOverlayBackend).lstrip())
+    callers = set()
+    for fn in ast.walk(tree):
+        if isinstance(fn, ast.FunctionDef):
+            for node in ast.walk(fn):
+                if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                        and node.func.attr == "_exempt_frame_constrain"):
+                    callers.add(fn.name)
+    assert callers == {"_free_panel"}

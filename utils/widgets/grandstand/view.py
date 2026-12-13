@@ -225,6 +225,8 @@ class GrandstandView(QWidget):
         # carries the state at render time, and the sheet's preview must open
         # showing what the card shows now.
         self._live_states: dict[tuple[str, str], tuple] = {}
+        # (game, account) -> a fact for the running card's footer.
+        self._notices: dict[tuple[str, str], str] = {}
         self._staged: set[str] = set()
         # The in-flight page collapse: (group, proxy label) or None.
         self._transition = None
@@ -418,6 +420,7 @@ class GrandstandView(QWidget):
         self.selector.set_counts(len(self._entries["ttr"]), len(self._entries["cc"]))
         if game == self._party.active_game():
             self.shelf.set_entries(self._entries[game])
+            self._apply_notices(game)
             self.refresh(game)
             self._reconcile_focus(game)
 
@@ -450,6 +453,21 @@ class GrandstandView(QWidget):
             self.shelf.set_state(account_id, state, message, raw)
             if self.account_sheet.account_id() == account_id:
                 self.account_sheet.set_account_state(state, message, raw)
+
+    def set_account_notice(self, game: str, account_id: str, text: str) -> None:
+        """A fact about an account's running game for its card's footer
+        ("Runs as administrator"); "" clears it. Kept across rebuilds."""
+        if text:
+            self._notices[(game, account_id)] = text
+        else:
+            self._notices.pop((game, account_id), None)
+        if game == self._party.active_game():
+            self.shelf.set_notice(account_id, text or "")
+
+    def _apply_notices(self, game: str) -> None:
+        for (g, aid), text in self._notices.items():
+            if g == game:
+                self.shelf.set_notice(aid, text)
 
     def set_credential_state(self, kind: str, reason: str = "",
                              action_text: str = "", on_action=None) -> None:
@@ -528,6 +546,7 @@ class GrandstandView(QWidget):
         self.selector.set_active(game)
         self.hero.set_game(game)
         self.shelf.set_entries(self._entries[game])
+        self._apply_notices(game)
         self.refresh(game)
         self.game_changed.emit(game)
 

@@ -19,6 +19,7 @@ def _bare():
     s._xlib_unavailable_logged = False
     s.settings_manager = None
     s.logging_enabled = False
+    s._ledger = None            # no chat gate (TTMT_CHAT_FSM=0): no ledger
     return s
 
 
@@ -176,11 +177,11 @@ def test_send_via_backend_darwin_connected_backend_routes_correctly(monkeypatch)
     assert calls == [("keydown", "11", "w")], f"Expected backend call, got: {calls}"
 
 
-# ── should_send_input: self-focus consult off Linux ──────────────────────────
-# The multitool_window_id compare is a dead path on darwin (get_active_window
-# only ever returns game ids - None while TTMT is frontmost) and win32 (the
-# setting is never captured off Linux). should_send_input must consult the
-# window manager's frontmost-PID fact so broadcast-while-self-focused works.
+# ── should_send_input: MultiTool in front routes nothing ─────────────────────
+# get_active_window only ever returns game ids on darwin (None while TTMT is
+# frontmost). Keys pressed in MultiTool's own window move no toon (the
+# player's choice): only a listed game window in front routes, whatever the
+# frontmost-PID fact says (tests/test_own_window_routes_nothing.py).
 
 class _SsiWindowManager:
     def __init__(self, active=None, window_ids=(), self_active=False):
@@ -206,9 +207,9 @@ def _ssi_service(wm):
     return svc
 
 
-def test_should_send_input_true_when_self_focused_and_active_none():
+def test_should_send_input_false_when_self_focused_and_active_none():
     wm = _SsiWindowManager(active=None, self_active=True)
-    assert _ssi_service(wm).should_send_input() is True
+    assert _ssi_service(wm).should_send_input() is False
 
 
 def test_should_send_input_false_when_nothing_focused():

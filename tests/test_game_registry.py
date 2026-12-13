@@ -285,3 +285,27 @@ class TestWin32ProcessLookupNeverRaises:
             87, "OpenProcess", "The parameter is incorrect."))
         assert GameRegistry._get_pid_for_window("198280") is None
         assert GameRegistry.instance().get_game_for_window("198280") is None
+
+
+# ── Windows: the program's name from the limited handle (E3 check, 3) ──────
+
+def test_windows_reads_the_program_through_query_full_process_image_name(monkeypatch):
+    from utils import game_registry as gr, win32_process
+    monkeypatch.setattr(gr.sys, "platform", "win32")
+    paths = {10: r"C:\Program Files (x86)\Toontown Rewritten\TTREngine64.exe",
+             11: r"C:\Windows\System32\notepad.exe"}
+    monkeypatch.setattr(win32_process, "image_path", lambda pid: paths.get(pid))
+    assert gr.GameRegistry._get_process_name(10) == "ttrengine64.exe"
+    assert gr.GameRegistry._get_process_name(11) == "notepad.exe"
+    assert gr.GameRegistry._get_process_name(12) is None
+    assert gr.GameRegistry.game_of_program(10) == "ttr"
+    assert gr.GameRegistry.game_of_program(11) is None
+    assert gr.GameRegistry.game_of_program(12) is None
+    assert gr.GameRegistry.game_of_program(None) is None
+
+
+def test_windows_never_uses_the_module_file_name_read():
+    """One read for the program's path on Windows (utils/win32_process.py)."""
+    import inspect
+    from utils import game_registry as gr
+    assert "GetModuleFileNameEx(" not in inspect.getsource(gr.GameRegistry._get_process_name)

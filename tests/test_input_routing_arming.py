@@ -110,18 +110,25 @@ class Registry:
 
 @pytest.fixture(params=["linux", "darwin", "win32"])
 def rig(request, monkeypatch, tmp_path, qapp):
-    platform = request.param
+    rig = _build_rig(request.param, monkeypatch, tmp_path, FakeGrabber())
+    yield rig
+    rig.hm._stop_listener()
+
+
+def _build_rig(platform, monkeypatch, tmp_path, grabber):
     monkeypatch.setenv("TTMT_CONFIG_DIR", str(tmp_path))
     games: dict[str, str] = {}
     shown: list[str] = []                    # what the platform's discovery finds
     monkeypatch.setattr("utils.game_registry.GameRegistry.instance",
                         lambda: Registry(games))
 
-    grabber = FakeGrabber()
-    monkeypatch.setattr("utils.x11_movement_grabber.MovementKeyGrabber", lambda: grabber)
     monkeypatch.setattr("utils.x11_movement_grabber.xlib_available", lambda: True)
-    monkeypatch.setattr("utils.macos_movement_grabber.MacOSMovementKeyGrabber", lambda: grabber)
-    monkeypatch.setattr("utils.win32_movement_grabber.Win32MovementKeyGrabber", lambda: grabber)
+    if grabber is not None:     # None: the platform's real grabber
+        monkeypatch.setattr("utils.x11_movement_grabber.MovementKeyGrabber", lambda: grabber)
+        monkeypatch.setattr("utils.macos_movement_grabber.MacOSMovementKeyGrabber",
+                            lambda: grabber)
+        monkeypatch.setattr("utils.win32_movement_grabber.Win32MovementKeyGrabber",
+                            lambda: grabber)
 
     # Each platform's window discovery, behind the real WindowManager scan.
     monkeypatch.setattr("utils.x11_discovery.find_game_windows",
@@ -149,13 +156,14 @@ def rig(request, monkeypatch, tmp_path, qapp):
     wm._detection_enabled = True
     q: queue.Queue = queue.Queue()
     n = lambda: max(1, len(wm.get_window_ids()))      # noqa: E731
+    on_set: dict[int, int] = {}              # toon index -> its set (else set 0)
     svc = InputService(
         window_manager=wm,
         get_enabled_toons=lambda: [True] * n(),
         get_movement_modes=lambda: ["both"] * n(),
         get_event_queue_func=lambda: q,
         settings_manager=Settings(),
-        get_keymap_assignments=lambda: [0] * n(),
+        get_keymap_assignments=lambda: [on_set.get(i, 0) for i in range(n())],
         keymap_manager=KeymapManager(),
         capability_provider=lambda _w: Capability.OK,
     )
@@ -178,10 +186,9 @@ def rig(request, monkeypatch, tmp_path, qapp):
     def hide(wid):
         shown.remove(wid)
 
-    rig = types.SimpleNamespace(platform=platform, wm=wm, svc=svc, hm=hm,
-                                grabber=grabber, focus=focus, show=show, hide=hide)
-    yield rig
-    hm._stop_listener()
+    return types.SimpleNamespace(platform=platform, wm=wm, svc=svc, hm=hm,
+                                 grabber=grabber, focus=focus, show=show, hide=hide,
+                                 on_set=on_set)
 
 
 def _armed(rig) -> bool:
@@ -291,10 +298,11 @@ def test_a_keyset_edit_while_a_game_has_the_focus_changes_the_keys_it_withholds(
     rig.focus(GAME)
     assert _armed(rig)
     before = rig.grabber.route_keys
-    assert before == km.get_keys_for_game("ttr")
+    assert before == km.get_keys_for_game("ttr", rig.svc._sets_in_use("ttr"))
     km.update_set_key("ttr", 0, action, key)         # the game keeps the focus
     assert _armed(rig)
-    assert rig.grabber.route_keys == km.get_keys_for_game("ttr"), (
+    assert rig.grabber.route_keys == km.get_keys_for_game(
+        "ttr", rig.svc._sets_in_use("ttr")), (
         "the grabber still withholds the keys of the keysets as they were")
     assert now_in <= rig.grabber.route_keys
     assert not (now_out & rig.grabber.route_keys)
@@ -311,16 +319,21 @@ def test_a_keyset_edit_that_changes_nothing_withheld_touches_nothing(rig):
 
 
 
-# ── hidden sets ────────────────────────────────────────────────────────────
+# ── sets no toon is on ─────────────────────────────────────────────────────
 #
-# No toon sits on a hidden set, so a key only a hidden set binds is neither
-# withheld nor routed: it goes on like a key no set binds. Set 0 is the
-# exception: its keys are the game client's own bindings, so they stay
-# withheld (and routed) when it is hidden. The keys withheld and the keys the
-# router classifies as movement stay one set throughout.
+# Only set 0 and the sets toons are on are routed. A key of any other set,
+# hidden or not, is neither withheld nor routed: it goes to the focused game
+# like normal typing. Set 0 is the exception: its keys are the game client's
+# own bindings, so they stay withheld (and routed) with no toon on it and
+# when it is hidden. The keys withheld and the keys the router classifies as
+# movement stay one set throughout, and every change of which sets toons are
+# on decides the grabs again at once (the session asks: recheck_focused).
 
 _IJKL = {"forward": "i", "reverse": "k", "left": "j", "right": "l", "jump": "u",
          "book": "o", "gags": "p", "tasks": "y", "map": "h", "action": "n"}
+# A WASD set; its other actions keep the game's defaults (shared with set 0).
+_WASD = {"forward": "w", "reverse": "s", "left": "a", "right": "d"}
+WASD_KEYS = set(_WASD.values())
 
 
 def _focused_game(rig):
@@ -330,30 +343,107 @@ def _focused_game(rig):
     assert _armed(rig)
 
 
-def test_hiding_a_set_frees_its_keys_and_the_classifier_follows(rig):
+def _two_games_first_focused(rig):
+    rig.show(GAME)
+    rig.show(SECOND)
+    rig.wm.assign_windows()
+    rig.focus(GAME)
+    assert _armed(rig)
+    assert [str(w) for w in rig.wm.get_window_ids()] == [GAME, SECOND]
+
+
+def _one_set(rig):
+    assert rig.svc._movement_keys() == rig.grabber.route_keys
+
+
+def test_a_set_no_toon_is_on_is_free_and_the_classifier_follows(rig):
+    km = rig.svc.keymap_manager
+    km.add_set("ttr", keys=_IJKL)
+    _focused_game(rig)
+    assert not (set(_IJKL.values()) & rig.grabber.route_keys)
+    _one_set(rig)
+
+
+def test_a_toon_moving_onto_the_wasd_set_has_its_keys_withheld_at_once(rig):
+    km = rig.svc.keymap_manager
+    km.add_set("ttr", keys=_WASD)
+    _two_games_first_focused(rig)
+    assert not (WASD_KEYS & rig.grabber.route_keys)
+    rig.on_set[1] = 1                       # the other toon goes onto WASD
+    rig.svc.recheck_focused()               # the session asks on every change
+    assert _armed(rig)
+    assert WASD_KEYS <= rig.grabber.route_keys
+    _one_set(rig)
+
+
+def test_a_toon_moving_off_the_wasd_set_frees_its_keys_at_once(rig):
+    km = rig.svc.keymap_manager
+    km.add_set("ttr", keys=_WASD)
+    rig.on_set[1] = 1
+    _two_games_first_focused(rig)
+    assert WASD_KEYS <= rig.grabber.route_keys
+    del rig.on_set[1]                        # back to set 0
+    rig.svc.recheck_focused()
+    assert _armed(rig)
+    assert not (WASD_KEYS & rig.grabber.route_keys)
+    _one_set(rig)
+
+
+def test_the_game_of_the_toon_on_the_wasd_set_closing_frees_its_keys(rig):
+    """The downside the user accepted: its keys now reach the focused game."""
+    km = rig.svc.keymap_manager
+    km.add_set("ttr", keys=_WASD)
+    rig.on_set[1] = 1
+    _two_games_first_focused(rig)
+    assert WASD_KEYS <= rig.grabber.route_keys
+    rig.hide(SECOND)
+    rig.wm.assign_windows()                  # the list changes: decided again
+    assert [str(w) for w in rig.wm.get_window_ids()] == [GAME]
+    assert _armed(rig)
+    assert not (WASD_KEYS & rig.grabber.route_keys)
+    _one_set(rig)
+
+
+def test_a_key_shared_with_a_set_still_in_use_stays_withheld(rig):
+    km = rig.svc.keymap_manager
+    km.add_set("ttr", keys={**_WASD, "jump": "space", "tasks": "y"})  # space: set 0's jump too
+    rig.on_set[1] = 1
+    _two_games_first_focused(rig)
+    assert {"space", "y"} <= rig.grabber.route_keys
+    del rig.on_set[1]
+    rig.svc.recheck_focused()
+    assert "space" in rig.grabber.route_keys          # set 0 binds it
+    assert "y" not in rig.grabber.route_keys          # only the free set did
+    _one_set(rig)
+
+
+def test_the_focused_toon_on_the_wasd_set_keeps_it_withheld(rig):
+    km = rig.svc.keymap_manager
+    km.add_set("ttr", keys=_WASD)
+    rig.on_set[0] = 1
+    _focused_game(rig)
+    assert WASD_KEYS <= rig.grabber.route_keys
+    _one_set(rig)
+
+
+def test_a_hidden_set_is_free(rig):
     km = rig.svc.keymap_manager
     sid = km.add_set("ttr", keys=_IJKL)
     _focused_game(rig)
-    ijkl = set(_IJKL.values())
-    assert ijkl <= rig.grabber.route_keys            # visible, though no toon is on it
-    assert rig.svc._movement_keys() == rig.grabber.route_keys
     assert km.set_hidden("ttr", sid, True)            # the game keeps the focus
     assert _armed(rig)
-    assert not (ijkl & rig.grabber.route_keys)
-    assert not (ijkl & rig.svc._movement_keys())
-    assert rig.svc._movement_keys() == rig.grabber.route_keys
-    assert km.set_hidden("ttr", sid, False)
-    assert ijkl <= rig.grabber.route_keys
-    assert rig.svc._movement_keys() == rig.grabber.route_keys
+    assert not (set(_IJKL.values()) & rig.grabber.route_keys)
+    _one_set(rig)
 
 
-def test_a_key_in_a_hidden_set_and_a_visible_one_stays_withheld(rig):
+def test_a_key_in_a_free_set_and_one_in_use_stays_withheld(rig):
     km = rig.svc.keymap_manager
-    hidden = km.add_set("ttr", keys=_IJKL)
-    km.add_set("ttr", keys={**_IJKL, "forward": "x", "left": "i"})
-    _focused_game(rig)
-    assert km.set_hidden("ttr", hidden, True)
+    km.add_set("ttr", keys=_IJKL)                                     # free
+    km.add_set("ttr", keys={**_IJKL, **_WASD, "jump": "i"})           # i is jump here
+    rig.on_set[1] = 2
+    _two_games_first_focused(rig)
     assert "i" in rig.grabber.route_keys and "i" in rig.svc._movement_keys()
+    assert "k" not in rig.grabber.route_keys          # only the free set binds k
 
 
 def test_hiding_set_0_leaves_its_keys_withheld_and_touches_nothing(rig):
@@ -366,3 +456,126 @@ def test_hiding_set_0_leaves_its_keys_withheld_and_touches_nothing(rig):
     assert km.get_default_keys("ttr") <= rig.grabber.route_keys
     assert rig.grabber.route_keys == before
     assert rig.grabber.calls == calls                 # nothing withheld changed
+
+
+# ── a keyboard grab the X server refuses (X11) ─────────────────────────────
+#
+# On X11 strict routing is one XGrabKeyboard, taken while a game window has
+# the focus. The server refuses it while another client holds the keyboard
+# (a menu, a launcher, a screen tool). The decision then still wants the
+# grab, but it was tried once only: the decision is applied again only when
+# it changes, so strict routing stayed off until the focus or a keyset
+# moved. Here the real X11 grabber runs on a fake X connection whose
+# keyboard is held by someone else until the test lets it go.
+
+class _HeldKeyboard:
+    """The X server's answer to XGrabKeyboard: AlreadyGrabbed while another
+    client holds the keyboard."""
+
+    def __init__(self):
+        self.held_by_other = True
+        self.tries = 0
+
+    def grab(self, *_a):
+        from Xlib import X
+        self.tries += 1
+        return X.AlreadyGrabbed if self.held_by_other else X.GrabSuccess
+
+
+@pytest.fixture
+def x11_rig(monkeypatch, tmp_path, qapp):
+    pytest.importorskip("Xlib")
+    from unittest.mock import MagicMock
+    from utils import x11_movement_grabber as grabber_mod
+
+    keyboard = _HeldKeyboard()
+    d = MagicMock()
+    d.screen.return_value.root.grab_keyboard.side_effect = keyboard.grab
+    d.keysym_to_keycode.side_effect = lambda ks: 100 + (ks % 50)
+    d.pending_events.return_value = 0
+    monkeypatch.setattr(grabber_mod._xlib_display, "Display", lambda: d)
+    rig = _build_rig("linux", monkeypatch, tmp_path, None)
+    rig.keyboard = keyboard
+    rig.display = d
+    yield rig
+    rig.hm._stop_listener()
+    rig.svc._key_grabber.stop()
+
+
+def _until(cond, limit=2.0) -> bool:
+    import time
+    end = time.monotonic() + limit
+    while time.monotonic() < end:
+        if cond():
+            return True
+        time.sleep(0.01)
+    return cond()
+
+
+GRAB_RETRY_BOUND = 0.5      # a retry every 0.25 s, plus the run loop's tick
+
+
+def _grab_lines(out: str) -> list:
+    return [ln for ln in out.splitlines() if "grab_keyboard" in ln]
+
+
+def test_a_refused_keyboard_grab_is_taken_once_the_other_client_lets_go(x11_rig, capsys):
+    import time
+    rig = x11_rig
+    grabber = rig.svc._key_grabber
+    rig.show(GAME)
+    rig.wm.assign_windows()
+    rig.focus(GAME)
+    assert _until(lambda: rig.keyboard.tries >= 1)
+    assert _until(lambda: rig.keyboard.tries >= 3, 1.5), "the refused grab is not tried again"
+    assert not rig.svc._ttr_grabs_active             # strict waits for the grant
+    assert not rig.svc._strict_ttr_active()
+    rig.keyboard.held_by_other = False               # the other client lets go
+    t = time.monotonic()
+    assert _until(lambda: rig.svc._ttr_grabs_active, 1.0), (
+        "strict routing stays off after the keyboard is free, with no focus change")
+    assert time.monotonic() - t < GRAB_RETRY_BOUND
+    assert rig.svc._strict_ttr_active()
+    assert grabber._grab_ok and grabber._current_canonical == "arrows"
+    tries = rig.keyboard.tries
+    time.sleep(0.6)
+    assert rig.keyboard.tries == tries               # granted: no more tries
+    lines = _grab_lines(capsys.readouterr().out)
+    assert len(lines) == 2, lines                    # one refusal, one grant
+    assert "not granted" in lines[0] and "granted after" in lines[1]
+
+
+
+def test_a_refused_grab_is_not_tried_again_once_routing_no_longer_wants_it(x11_rig):
+    import time
+    rig = x11_rig
+    rig.show(GAME)
+    rig.wm.assign_windows()
+    rig.focus(GAME)
+    assert _until(lambda: rig.keyboard.tries >= 2)
+    rig.focus("")                                    # the focus leaves for no game
+    assert _until(lambda: rig.svc._key_grabber._route_all is False)
+    tries = rig.keyboard.tries
+    rig.keyboard.held_by_other = False
+    time.sleep(0.6)
+    assert rig.keyboard.tries == tries
+    assert not rig.svc._ttr_grabs_active
+    assert not rig.svc._key_grabber._keyboard_grabbed
+
+
+def test_a_refusal_across_a_keyset_change_is_one_refusal_and_grants_the_new_keyset(
+        x11_rig, capsys):
+    rig = x11_rig
+    rig.show(GAME)
+    rig.wm.assign_windows()
+    rig.focus(GAME)
+    assert _until(lambda: rig.keyboard.tries >= 2)
+    rig.svc._key_grabber.install_grabs("wasd", [], route_all=True)  # still refused
+    tries = rig.keyboard.tries
+    assert _until(lambda: rig.keyboard.tries > tries)
+    rig.keyboard.held_by_other = False
+    assert _until(lambda: rig.svc._key_grabber._grab_ok, 1.0)
+    assert rig.svc._key_grabber._current_canonical == "wasd"
+    lines = _grab_lines(capsys.readouterr().out)
+    assert [("not granted" in ln, "granted after" in ln) for ln in lines] == [
+        (True, False), (False, True)], lines

@@ -15,6 +15,7 @@ from dataclasses import replace
 
 from services.cc_launcher import resolve_effective_proton
 from services.wine_runtimes import discover_cc_installs, build_launch_command
+from utils.game_start import GameStartRefused, start_game
 
 
 _DESKTOP_PATHS = [
@@ -26,6 +27,8 @@ _DESKTOP_PATHS = [
 
 
 def _flatpak_installed(app_id: str) -> bool:
+    if not sys.platform.startswith("linux"):       # a bare name elsewhere
+        return False
     try:
         rc = subprocess.run(
             ["flatpak", "info", app_id],
@@ -37,6 +40,8 @@ def _flatpak_installed(app_id: str) -> bool:
 
 
 def _xdg_open_desktop_file() -> bool:
+    if not sys.platform.startswith("linux"):       # a bare name elsewhere
+        return False
     for path in _DESKTOP_PATHS:
         if os.path.isfile(path):
             try:
@@ -48,7 +53,16 @@ def _xdg_open_desktop_file() -> bool:
 
 
 def run_official_ttr_launcher() -> bool:
-    """Open the official TTR launcher. Returns True if a process was spawned."""
+    """Open the official TTR launcher (Linux: its Flatpak, or its desktop
+    file). Returns True if a process was spawned.
+
+    Linux only. Elsewhere "flatpak" and "xdg-open" are bare names Windows
+    looks up in the app's folder, the working folder and PATH, places a
+    program without administrator rights can write to: from an elevated
+    MultiTool that program would run as administrator."""
+    if not sys.platform.startswith("linux"):
+        print(f"[Launch] the official TTR launcher button does nothing on {sys.platform}")
+        return False
     if _flatpak_installed("com.toontownrewritten.Launcher"):
         try:
             subprocess.Popen(["flatpak", "run", "com.toontownrewritten.Launcher"])
@@ -150,6 +164,12 @@ def run_official_cc_launcher(settings_manager=None) -> bool:
         return False
     try:
         merged_env = {**os.environ, **env_overrides}
+        if sys.platform == "win32":
+            # Clash's own launcher starts the game in its turn: it never gets
+            # this program's administrator rights (utils/game_start.py).
+            start_game(argv, cwd=os.path.dirname(launcher_path), env=merged_env)
+            print(f"[CCLauncherBtn] spawned cmd[0]={argv[0]!r}")
+            return True
         # cwd MUST be the launcher's own directory. The launcher (PyInstaller
         # windowed Python build) loads resources and writes its bootstrap log
         # relative to cwd; with a foreign cwd it dies inside Wine and only
@@ -159,6 +179,9 @@ def run_official_cc_launcher(settings_manager=None) -> bool:
         subprocess.Popen(argv, env=merged_env, cwd=os.path.dirname(launcher_path))
         print(f"[CCLauncherBtn] spawned cmd[0]={argv[0]!r}")
         return True
+    except GameStartRefused as e:
+        print(f"[CCLauncherBtn] not started: {e.reason}")
+        return False
     except (FileNotFoundError, OSError) as e:
         print(f"[CCLauncherBtn] subprocess.Popen raised {type(e).__name__}: {e}")
         return False

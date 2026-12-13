@@ -13,12 +13,14 @@ for _ttmt_stream in ("stdout", "stderr"):
         setattr(sys, _ttmt_stream, open(os.devnull, "w", encoding="utf-8"))
 del _ttmt_stream
 
-# Windows: when this is the copy relaunched as administrator, restore the
-# TTMT_* variables the unelevated copy forwarded (an elevated process starts
-# with a fresh environment). First, because the lines below already read them.
-from utils.win32_elevation import restore_forwarded_env as _restore_forwarded_env
-_restore_forwarded_env()
-del _restore_forwarded_env
+# Windows: when this is the copy relaunched as administrator, check that the
+# copy before it started it (which also tells that copy it may quit), then
+# restore the variables it forwarded (an elevated process starts with a fresh
+# environment). First, because the lines below already read them.
+from utils.win32_elevation import (
+    restart_checked as _restart_checked, restore_forwarded_env as _restore_forwarded_env)
+_restore_forwarded_env(checked=_restart_checked()[0])
+del _restart_checked, _restore_forwarded_env
 
 # Crash diagnostics: faulthandler dumps a Python traceback for all threads
 # on SIGSEGV/SIGBUS/SIGABRT. Python 3.14 + PySide6 6.10 has a known class
@@ -102,8 +104,9 @@ _qt_plat = qt_platform_for(
 if _qt_plat is not None:
     # Default the Linux Qt platform to xcb (XWayland on Wayland sessions).
     # This app's input/window plumbing — services.window_manager (xdotool),
-    # services.hotkey_manager (pynput), and the broadcast-while-self-focused
-    # capture in MultiToonTool._capture_multitool_window_id — is X11-only.
+    # services.hotkey_manager (pynput), and the window id capture for
+    # hotkeys while MultiTool is in front
+    # (MultiToonTool._capture_multitool_window_id) — is X11-only.
     # Until those subsystems gain native Wayland equivalents (libei,
     # xdg-foreign, etc.), running under XWayland is the correct platform.
     # A side effect of this default is dodging a GNOME 50 native-Wayland
@@ -596,6 +599,7 @@ class MultiToonTool(QMainWindow):
             fire_hotkeys=not sys.platform.startswith("linux"),
             hotkey_repeat_ok=repeat_ok_ids,
             vk_keysym_lookup=self.multitoon_tab.input_service.grabber_keysym_for_vk,
+            router_running=self.multitoon_tab.input_service.routes_hotkeys,
         )
         # Signal bridge: hotkey_triggered is emitted on the pynput listener
         # thread; the queued connection hops to the GUI thread before any
@@ -739,6 +743,13 @@ class MultiToonTool(QMainWindow):
         self.log(f"[Debug] {app_name()} launched.")
         # The Multitoon tab uses a single fluid pinwheel layout now; there is
         # no separate full layout to warm.
+        # Connect, then read: the banner follows the games above us
+        # (utils/elevation_offer.py) and misses no change in between.
+        try:
+            self.multitoon_tab.input_service.elevated_games_changed.connect(
+                self._maybe_show_admin_notice)
+        except Exception as e:  # noqa: BLE001
+            print(f"[Elevation] banner wiring failed: {e}")
         self._maybe_show_admin_notice()
 
     def _maybe_enter_float_mode_at_startup(self) -> bool:
@@ -814,7 +825,7 @@ class MultiToonTool(QMainWindow):
         # session type. With the default QT_QPA_PLATFORM=xcb on Linux,
         # Wayland-session users actually run under XWayland, which xdotool
         # can drive. Skipping when XDG_SESSION_TYPE=wayland would silently
-        # break those users' broadcast-while-self-focused capture.
+        # break those users' hotkeys while MultiTool is in front.
         if sys.platform != "linux":
             return
         if os.environ.get("QT_QPA_PLATFORM", "").lower() == "wayland":
@@ -904,7 +915,9 @@ class MultiToonTool(QMainWindow):
             return
         from utils.widgets.update_dialog import UpdateDialog
         from utils import build_info
-        dlg = UpdateDialog(info, local_version_string=build_info.version_string(), parent=self)
+        from utils import update_level
+        dlg = UpdateDialog(info, local_version_string=build_info.version_string(), parent=self,
+                           elevated=update_level.elevated())
         dlg.update_now.connect(lambda: self.update_runner.run_update(info))
         dlg.skip_version.connect(lambda: self.settings_manager.set("update_skipped_version", info["tag_name"]))
         dlg.skip_version.connect(self.update_banner.hide)
@@ -914,21 +927,24 @@ class MultiToonTool(QMainWindow):
         # Session-only dismiss; nothing to persist.
         pass
 
-    def _maybe_show_admin_notice(self) -> None:
-        """Show the Windows 'run as administrator' banner when not running
-        elevated: always after a declined administrator prompt, otherwise until
-        dismissed. No-op off Windows."""
+    def _maybe_show_admin_notice(self, games_above=None) -> None:
+        """Windows: the banner shows while a listed game runs as administrator
+        and this app does not (utils/elevation_offer.py); never on a plain
+        start. ``games_above``: the window ids from the input service."""
         import sys
-        from utils.win32_integrity import is_running_elevated, should_show_admin_notice
+        from utils import elevation_offer
+        from utils.win32_integrity import is_running_elevated
         from utils.settings_keys import WINDOWS_ADMIN_NOTICE_DISMISSED
-        from utils.win32_elevation import startup_prompt_declined
+        if games_above is None:
+            service = getattr(getattr(self, "multitoon_tab", None), "input_service", None)
+            games_above = service.elevated_games() if service is not None else []
         sm = self.settings_manager
         dismissed = bool(sm.get(WINDOWS_ADMIN_NOTICE_DISMISSED, False)) if sm is not None else False
-        # A launch that just declined the administrator prompt always gets the
-        # warning, even if the banner was dismissed on some earlier launch.
-        dismissed = dismissed and not startup_prompt_declined()
-        if should_show_admin_notice(sys.platform == "win32", is_running_elevated(), dismissed):
-            self.admin_notice_banner.show()
+        show = elevation_offer.banner_shows(sys.platform == "win32", is_running_elevated(),
+                                            dismissed, games_above)
+        if show:
+            self.admin_notice_banner.set_restart_shown(elevation_offer.can_restart())
+        self.admin_notice_banner.setVisible(show)
 
     def _on_admin_notice_restart(self) -> None:
         """Relaunch MultiTool elevated. On UAC cancel (relaunch returns False),
@@ -1844,8 +1860,27 @@ class MultiToonTool(QMainWindow):
             self.nav_select(1)  # back to Multitoon (home)
 
     def on_clear_credentials_requested(self):
-        self.launch_tab.clear_all_credentials()
-        self.log("[Credentials] All stored credentials have been cleared from Keyring and session memory.")
+        self.launch_tab.clear_all_credentials(on_done=self._on_credentials_cleared)
+
+    def _on_credentials_cleared(self, report, not_revoked, names):
+        """The log line (and the toast, where the window has them) only when
+        everything went; otherwise what is left and why."""
+        from utils.widgets.launchpad import popups
+        if report.complete and not not_revoked:
+            if popups.can_ask(self):
+                popups.toast(self, popups.CLEARED_TOAST)
+            self.log("[Credentials] All stored credentials have been cleared from Keyring and session memory.")
+            return
+        still, revoked_names, vault, line = self.launch_tab.removal_outcome(
+            report, not_revoked, names)
+        self.log(f"[Credentials] Clear: {line}")
+        if popups.can_ask(self):
+            popups.when_free(self, lambda: popups.not_cleared(
+                self, still, revoked_names, vault=vault))
+            return
+        from PySide6.QtWidgets import QMessageBox
+        QMessageBox.warning(self, popups.NOT_CLEARED_TITLE, "\n".join(popups.removal_lines(
+            still, revoked_names, again="clear again", vault=vault)))
 
     @Slot()
     def _on_features_settings_requested(self):
@@ -2572,15 +2607,15 @@ def _install_pending_update() -> bool:
 if __name__ == "__main__":
     # One copy per user and config directory: a start that finds one running
     # asks it to show its window and exits (utils/instance_guard.py). Then,
-    # on Windows, ask for administrator access before anything else starts.
-    # If it is granted the elevated copy takes over (and the lock) and this
-    # process is done; if it is declined we carry on, holding the lock, and
-    # show the warning banner. Helper and one-shot modes skip both.
+    # on Windows, this process's level is read for the stamp; nothing asks
+    # for administrator access at start (a game that runs as administrator
+    # gets the offer: utils/elevation_offer.py). Helper and one-shot modes
+    # skip the lock.
     _leave_install_folder()
     from utils import instance_guard as _instance_guard
     from utils import win32_elevation as _win32_elevation
     _startup = _instance_guard.run_startup(
-        sys.argv[1:], _win32_elevation.elevate_at_startup)
+        sys.argv[1:], _win32_elevation.startup_elevation)
     if _startup.exit_code is not None:
         sys.exit(_startup.exit_code)
     _elevation, _guard = _startup.elevation, _startup.guard
@@ -2669,6 +2704,9 @@ if __name__ == "__main__":
     print(_ui_scale.stamp())
     if sys.platform == "win32":
         print(_elevation.stamp())
+    from utils import input_trace as _input_trace
+    if _input_trace.IGNORED:
+        print(_input_trace.IGNORED_LINE)
     app.setWindowIcon(_resolve_app_icon())
     # No focus rectangles, and the hover-hints switch (utils/app_style.py).
     from utils.app_style import AppStyle
@@ -2703,6 +2741,8 @@ if __name__ == "__main__":
     window.log(_ui_scale.stamp())
     if sys.platform == "win32":
         window.log(_elevation.stamp())
+    if _input_trace.IGNORED:
+        window.log(_input_trace.IGNORED_LINE)
     _wire_app_lifecycle(app, window)
     from PySide6.QtCore import QLibraryInfo as _QLI
     # Render cache, part 1: import the legacy flat cache once, BEFORE the

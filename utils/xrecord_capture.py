@@ -22,11 +22,13 @@ _EVENT_FIELD = rq.EventField(None)  # hoisted: allocated once, not per event
 
 class XRecordCapture:
     """on_event(kind, root_x, root_y, state, time) with kind in
-    'press' | 'release' | 'motion' (button 1 / pointer only)."""
+    'press' | 'release' | 'motion' (button 1 / pointer only). motion=False
+    records the buttons alone: the server sends no motion at all."""
 
-    def __init__(self, on_event, on_died=None):
+    def __init__(self, on_event, on_died=None, motion=True):
         self._on_event = on_event
         self._on_died = on_died  # called once if the capture thread dies unexpectedly
+        self._motion = motion
         self._lifecycle = threading.RLock()  # serializes start()/stop()
         self._ctl = None
         self._data = None
@@ -58,7 +60,8 @@ class XRecordCapture:
                         "ext_requests": (0, 0, 0, 0), "ext_replies": (0, 0, 0, 0),
                         "delivered_events": (0, 0),
                         # 4..6 = ButtonPress, ButtonRelease, MotionNotify
-                        "device_events": (X.ButtonPress, X.MotionNotify),
+                        "device_events": (X.ButtonPress, X.MotionNotify
+                                          if self._motion else X.ButtonRelease),
                         "errors": (0, 0),
                         "client_started": False, "client_died": False,
                     }])

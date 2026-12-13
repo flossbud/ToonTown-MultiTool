@@ -27,7 +27,7 @@ POSE = "portrait"       # what a card draws for a toon with no saved pose
 def _entry(aid="a", *, toon="Flossbud", species="cat", game="ttr",
            footer="Primary", mode="render", state="idle"):
     return RosterEntry(
-        account_id=aid, game=game, label="Gag alt", username="flossbud",
+        account_id=aid, game=game, label="Gag alt", username="demouser",
         toon_name=toon, species=species, dna="7400" if toon else "",
         accent="#4a8fe7", footer=footer, portrait_mode=mode,
         state=state, message="", raw_error="")
@@ -76,7 +76,7 @@ def test_a_new_card_is_the_smallest_card(card):
 
 def test_shows_the_toon_name_and_username(card):
     assert card.name_text() == "Flossbud"
-    assert card.user_text() == "flossbud"
+    assert card.user_text() == "demouser"
 
 
 def test_falls_back_to_the_label_when_there_is_no_toon(qapp):
@@ -581,7 +581,7 @@ def test_a_card_with_no_toon_name_never_reads_the_facade(render_cache, qapp, mon
     monkeypatch.setattr(facade, "pixmap_for", lambda *a: asked.append(a))
     c = RosterCard()
     c.set_entry(RosterEntry(
-        account_id="a", game="ttr", label="Gag alt", username="flossbud",
+        account_id="a", game="ttr", label="Gag alt", username="demouser",
         toon_name="", species="cat", dna="7400", accent="#4a8fe7",
         footer="Primary", portrait_mode="render", state="idle",
         message="", raw_error=""))

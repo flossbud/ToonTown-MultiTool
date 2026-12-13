@@ -126,26 +126,26 @@ class FakeAccountsBackend(AccountsBackend):
             toon("Whiskers McGee", "ttr", "cat", 34, "#d4548a", 150),
         )
         accounts = [
-            AccountInfo("t1", "ttr", "flossbud", login=LOGIN_SAVED, toons=(
+            AccountInfo("t1", "ttr", "demouser", login=LOGIN_SAVED, toons=(
                 toon("Flossbud", "ttr", "dog", 137, "#4a8fe7", 0),
                 toon("Sir Hopper", "ttr", "rabbit", 60, "#56c856", 9),
                 toon("Blue Cat", "ttr", "cat", 25, "#4a8fe7", 40)),
                 primary_name="Flossbud"),
-            AccountInfo("t2", "ttr", "flossbud27", login=LOGIN_SAVED, toons=six,
+            AccountInfo("t2", "ttr", "demouser27", login=LOGIN_SAVED, toons=six,
                         primary_name="Hector Pepperoni"),
-            AccountInfo("t3", "ttr", "hirofloss", login=LOGIN_SAVED, toons=(
+            AccountInfo("t3", "ttr", "samplealt", login=LOGIN_SAVED, toons=(
                 toon("Hiro", "ttr", "dog", 88, "#9b6be0", 2),
                 toon("Mini Hiro", "ttr", "mouse", 15, "#e05252", 20)),
                 primary_name="Hiro"),
-            AccountInfo("t4", "ttr", "crimsondeku", login=LOGIN_SAVED),
-            AccountInfo("t5", "ttr", "flossbud3", login=LOGIN_FAILED,
+            AccountInfo("t4", "ttr", "examplename", login=LOGIN_SAVED),
+            AccountInfo("t5", "ttr", "demouser3", login=LOGIN_FAILED,
                         failed_reason="Incorrect username or password.",
                         toons=(toon("Katsuro", "ttr", "cat", 74, "#4a8fe7", 3),),
                         primary_name="Katsuro"),
-            AccountInfo("c1", "cc", "flossbud", login=LOGIN_SAVED, toons=(
+            AccountInfo("c1", "cc", "demouser", login=LOGIN_SAVED, toons=(
                 toon("Cogsworth", "cc", "bear", None, "#e7894a", 5),
                 toon("Gearloose", "cc", "cat", None, "#9b6be0", 12))),
-            AccountInfo("c2", "cc", "clashmain", login=LOGIN_SAVED, running=True, toons=(
+            AccountInfo("c2", "cc", "clashdemo", login=LOGIN_SAVED, running=True, toons=(
                 toon("Bean Counter", "cc", "cat", None, "#9b6be0", 0),
                 toon("Ledger", "cc", "duck", None, "#3fc7c0", 33))),
             AccountInfo("c3", "cc", "fizz@example", login=LOGIN_SAVED, toons=(

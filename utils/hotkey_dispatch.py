@@ -17,10 +17,17 @@ def build_dispatch(*, mode_controller, launch_tab, settings_manager,
         toggle_service = session.toggle_running
         toggle_keep_alive_all = session.toggle_keep_alive_all
         refresh = session.refresh
+        line_owner = session
     else:
         toggle_service = multitoon_tab.toggle_service
         toggle_keep_alive_all = multitoon_tab.toggle_keep_alive_all
         refresh = multitoon_tab._on_refresh_requested
+        line_owner = getattr(multitoon_tab, "input_service", None)
+
+    def _toggle_chat_line():
+        fn = getattr(line_owner, "toggle_chat_line", None)
+        if callable(fn):
+            fn()
 
     def _overlay(method, *args, **kwargs):
         if not getattr(mode_controller, "is_active", False):
@@ -64,6 +71,7 @@ def build_dispatch(*, mode_controller, launch_tab, settings_manager,
         "service.toggle": toggle_service,
         "keepalive.toggle_all": toggle_keep_alive_all,
         "clicksync.toggle": _flip_click_sync,
+        "chat.line_toggle": _toggle_chat_line,
         "app.refresh": refresh,
     }
     for n in (1, 2, 3, 4):

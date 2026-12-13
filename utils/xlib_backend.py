@@ -24,12 +24,21 @@ MODIFIER_MASKS = {
 }
 
 
+# The modifier rows Num Lock may sit in: Mod1 to Mod5 (Shift, Lock and
+# Control are never a lock key's row; Mod2 on most setups).
+_MOD_ROWS = range(3, 8)
+
+
 class XlibBackend:
     def __init__(self):
         self._display = None
+        # The modifier bit Num Lock sets, read from the server's modifier
+        # mapping at the first send and again when it changes; None: unread.
+        self._num_lock_mask = None
 
     def connect(self):
         self._display = xdisplay.Display()
+        self._num_lock_mask = None
 
     def disconnect(self):
         if self._display:
@@ -65,19 +74,29 @@ class XlibBackend:
         if not self._display:
             return None
         try:
-            if not self._display.has_extension("X-Resource"):
-                return None
-            from Xlib.ext import res as xres
-            wid = int(win_id_str)
-            resp = self._display.res_query_client_ids(
-                [{"client": wid, "mask": xres.LocalClientPIDMask}]
-            )
-            for cid in resp.ids:
-                if cid.value:
-                    return cid.value[0]
+            from utils.x11_discovery import xres_client_pid
+            return xres_client_pid(self._display, win_id_str)
         except Exception as e:
             print(f"[XlibBackend] XRes PID query failed for window {win_id_str}: {e}")
         return None
+
+    def window_owner(self, win_id_str: str) -> int | None:
+        """The process that owns the window: None when the window no longer
+        exists, 0 when it is there but its owner cannot be read (see
+        InputService._window_owner). XRes names the client that holds the
+        id, so a freed id that a new client has taken reads as the new one."""
+        if not self._display:
+            return 0
+        from Xlib import error as xerror
+        try:
+            win = self._display.create_resource_object("window", int(win_id_str))
+            win.get_geometry()
+        except (xerror.BadWindow, xerror.BadDrawable):
+            return None
+        except Exception:
+            return 0
+        pid = self.get_window_pid(win_id_str)
+        return int(pid) if pid else 0
 
     def _keycode_for(self, keysym_str: str):
         """Convert an xdotool-style keysym string to an X keycode."""
@@ -137,6 +156,72 @@ class XlibBackend:
             mask |= MODIFIER_MASKS.get(m.lower(), 0)
         return mask
 
+    # ── Lock keys ──────────────────────────────────────────────────────
+    # A key press from the keyboard carries the server's lock state: Caps
+    # Lock (the Lock modifier) and Num Lock (the modifier it is mapped to).
+    # The window reads the key with it: a letter types a capital with Caps
+    # Lock on, a numpad key is a digit with Num Lock on (Panda3D reads
+    # KP_End with Num Lock as "1", without it as "end"). A sent key carries
+    # the same bits, read from the server at the send, so a background
+    # window reads it as the focused window reads the player's own press.
+    # Only the lock bits are copied: the modifiers that are held (Shift,
+    # Control, Alt) are the router's to send, as before.
+
+    def _read_num_lock_mask(self) -> int:
+        try:
+            codes = set()
+            for item in self._display.keysym_to_keycodes(XK.XK_Num_Lock):
+                codes.add(item[0] if isinstance(item, (tuple, list)) else item)
+            if not codes:
+                return 0
+            rows = self._display.get_modifier_mapping()
+            for row in _MOD_ROWS:
+                if codes & set(rows[row]):
+                    return 1 << row
+        except Exception:
+            pass
+        return 0
+
+    def _mapping_changed(self) -> bool:
+        """Take this connection's events (it selects none, but the server
+        sends every client MappingNotify) and say whether a mapping changed.
+        A keyboard mapping change also refreshes python-xlib's keycode table,
+        so a keysym is looked up in the layout in use."""
+        changed = False
+        try:
+            # The events queued now, no more: the drain cannot wait.
+            for _ in range(min(int(self._display.pending_events()), 256)):
+                ev = self._display.next_event()
+                if ev.type != X.MappingNotify:
+                    continue
+                if ev.request == X.MappingKeyboard:
+                    self._display.refresh_keyboard_mapping(ev)
+                    changed = True
+                elif ev.request == X.MappingModifier:
+                    changed = True
+        except Exception:
+            pass
+        return changed
+
+    def lock_stamp(self) -> str:
+        """The startup line: sent keys carry the lock keys, and the modifier
+        Num Lock is on. Call on the thread that sends."""
+        if self._display and self._num_lock_mask is None:
+            self._num_lock_mask = self._read_num_lock_mask()
+        row = {1 << r: f"Mod{r - 2}" for r in _MOD_ROWS}.get(self._num_lock_mask or 0, "none")
+        return f"[Input] sent keys carry Caps Lock and Num Lock (Num Lock is {row})"
+
+    def _lock_state(self) -> int:
+        """The lock bits the keyboard has now (0 when they cannot be read:
+        a key is then sent as before)."""
+        if self._mapping_changed() or self._num_lock_mask is None:
+            self._num_lock_mask = self._read_num_lock_mask()
+        try:
+            mask = int(self._display.screen().root.query_pointer().mask)
+        except Exception:
+            return 0
+        return mask & (X.LockMask | self._num_lock_mask)
+
     def _make_event(self, win, event_type, keycode, state=0):
         cls = xevent.KeyPress if event_type == X.KeyPress else xevent.KeyRelease
         return cls(
@@ -155,11 +240,14 @@ class XlibBackend:
         if not self._display:
             return False
         try:
+            # Read first: it takes a mapping change, so the keycode below is
+            # the layout's in use.
+            locks = self._lock_state()
             kc = self._keycode_for(keysym_str)
             if not kc:
                 return False
             win = self._display.create_resource_object("window", int(win_id_str))
-            ev = self._make_event(win, event_type, kc, state)
+            ev = self._make_event(win, event_type, kc, state | locks)
             win.send_event(ev, propagate=True)
             self._display.flush()
             return True

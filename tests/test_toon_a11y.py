@@ -304,8 +304,8 @@ def audit(win, where: str) -> list[str]:
 
 def test_every_control_on_every_toon_surface_has_a_name_and_a_tab_stop(stage, qapp):
     win, tab = stage, stage.launch_tab
-    first = add(win, "ttr", "flossbud27")
-    second = add(win, "ttr", "hirofloss")
+    first = add(win, "ttr", "demouser27")
+    second = add(win, "ttr", "samplealt")
     tab._recent_toons.record(first, "Hector Pepperoni", "ttr", dna="bb")
     tab._render_current_view("ttr")
     problems = audit(win, "launcher")
@@ -356,8 +356,8 @@ def test_every_control_on_every_toon_surface_has_a_name_and_a_tab_stop(stage, qa
 def test_names_follow_a_renumbered_row_and_a_rebound_key(stage, qapp):
     """A name that carries a number or a binding changes with it."""
     win = stage
-    first = add(win, "ttr", "flossbud27")
-    second = add(win, "ttr", "hirofloss")
+    first = add(win, "ttr", "demouser27")
+    second = add(win, "ttr", "samplealt")
     win.open_sheet("accounts")
     sheet = win.accounts_sheet
     row = sheet.row(second)

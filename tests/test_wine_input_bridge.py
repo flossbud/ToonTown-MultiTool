@@ -208,6 +208,7 @@ def test_input_service_falls_through_to_xlib_for_ttr(monkeypatch):
     from services.input_service import InputService
     svc = InputService.__new__(InputService)
     svc._xlib = StubXlib()
+    svc._ledger = None          # no chat gate: no ledger
     svc.window_manager = type("WM", (), {"get_window_ids": staticmethod(lambda: ["win_a"])})()
     svc.logging_enabled = False
     svc.input_log = type("Sig", (), {"emit": staticmethod(lambda *_a, **_k: None)})()

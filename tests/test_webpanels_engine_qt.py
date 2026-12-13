@@ -107,6 +107,19 @@ def test_external_window(monkeypatch, url, gesture, opened):
     assert urls == ([QUrl(url)] if opened else [])
 
 
+def test_a_link_goes_to_the_desktop_shell_encoded(monkeypatch):
+    """Elevated, a new window's link goes to the desktop shell as text. The
+    decoded form would turn %20 into a space, which a browser registered
+    with a bare %1 reads as more arguments (security audit, S1 check, P3)."""
+    handed = []
+    monkeypatch.setattr(engine, "through_desktop_shell", lambda t: handed.append(t) or True)
+    monkeypatch.setattr(engine.QDesktopServices, "openUrl",
+                        lambda u: pytest.fail("opened with MultiTool's own rights"))
+    raw = "https://example.org/a%22%20--flag%20b"
+    engine._new_window(SimpleNamespace(requestedUrl=lambda: QUrl(raw), isUserInitiated=lambda: True))
+    assert handed == [raw]
+
+
 class Settings(dict):
     set = dict.__setitem__
 
@@ -351,9 +364,9 @@ def test_a_sites_copies_are_tabs_of_one_browser(real_engine, local_site, tmp_pat
     assert ctl.page_widget(TOONHQ) is ctl.page_widget(one)
 
     # Signed in on one, signed in on the other...
-    js(first, "localStorage.setItem('player', 'flossbud')")
+    js(first, "localStorage.setItem('player', 'demouser')")
     js(first, "document.cookie='session=abc; max-age=3600'")
-    assert js(second, "localStorage.getItem('player')") == 'flossbud'
+    assert js(second, "localStorage.getItem('player')") == 'demouser'
     assert js(second, "document.cookie") == 'session=abc'
     # ...while each looks at its own thing.
     js(first, "window.mine = 'groups'; sessionStorage.setItem('toon', 'one')")
@@ -364,10 +377,10 @@ def test_a_sites_copies_are_tabs_of_one_browser(real_engine, local_site, tmp_pat
     # Its game closed: only that page goes; the sign-in is still the site's.
     ctl._unload(two)
     assert ctl.page_widget(two) is None and ctl.page_widget(one) is not None
-    assert js(first, "localStorage.getItem('player')") == 'flossbud'
+    assert js(first, "localStorage.getItem('player')") == 'demouser'
     ctl._load(two)
     wait_for(lambda: ctl.page_widget(two) is not None
-             and js(ctl.page_widget(two).page(), "localStorage.getItem('player') || ''") == 'flossbud')
+             and js(ctl.page_widget(two).page(), "localStorage.getItem('player') || ''") == 'demouser')
 
     # Disconnect: every toon's copy, and the sign-in.
     ctl._clear_session(TOONHQ)

@@ -107,7 +107,7 @@ def test_cc_launcher_exe_path_finds_new_launcher_in_program_files(tmp_path):
     pf_dir.mkdir(parents=True)
     launcher = pf_dir / "new_launcher.exe"
     launcher.write_bytes(b"")
-    game_dir = prefix / "drive_c" / "users" / "jaret" / "AppData" / "Local" / "Corporate Clash"
+    game_dir = prefix / "drive_c" / "users" / "toony" / "AppData" / "Local" / "Corporate Clash"
     game_dir.mkdir(parents=True)
     game_exe = game_dir / "CorporateClash.exe"
     game_exe.write_bytes(b"")
@@ -124,7 +124,7 @@ def test_cc_launcher_exe_path_finds_legacy_ttcclauncher(tmp_path):
     pf_dir.mkdir(parents=True)
     launcher = pf_dir / "TTCCLauncher.exe"
     launcher.write_bytes(b"")
-    game_dir = prefix / "drive_c" / "users" / "jaret" / "AppData" / "Local" / "Corporate Clash"
+    game_dir = prefix / "drive_c" / "users" / "toony" / "AppData" / "Local" / "Corporate Clash"
     game_dir.mkdir(parents=True)
     game_exe = game_dir / "CorporateClash.exe"
     game_exe.write_bytes(b"")
@@ -142,7 +142,7 @@ def test_cc_launcher_exe_path_prefers_new_launcher_over_legacy(tmp_path):
     (pf_dir / "TTCCLauncher.exe").write_bytes(b"")
     new_launcher = pf_dir / "new_launcher.exe"
     new_launcher.write_bytes(b"")
-    game_dir = prefix / "drive_c" / "users" / "jaret" / "AppData" / "Local" / "Corporate Clash"
+    game_dir = prefix / "drive_c" / "users" / "toony" / "AppData" / "Local" / "Corporate Clash"
     game_dir.mkdir(parents=True)
     game_exe = game_dir / "CorporateClash.exe"
     game_exe.write_bytes(b"")
@@ -154,7 +154,7 @@ def test_cc_launcher_exe_path_prefers_new_launcher_over_legacy(tmp_path):
 def test_cc_launcher_exe_path_finds_colocated_with_game(tmp_path):
     """Fallback path: some installs do co-locate launcher next to game."""
     prefix = tmp_path / "prefix"
-    game_dir = prefix / "drive_c" / "users" / "jaret" / "AppData" / "Local" / "Corporate Clash"
+    game_dir = prefix / "drive_c" / "users" / "toony" / "AppData" / "Local" / "Corporate Clash"
     game_dir.mkdir(parents=True)
     game_exe = game_dir / "CorporateClash.exe"
     game_exe.write_bytes(b"")
@@ -168,7 +168,7 @@ def test_cc_launcher_exe_path_finds_colocated_with_game(tmp_path):
 def test_cc_launcher_exe_path_returns_none_when_no_binary(tmp_path):
     """Nothing matches anywhere -> None so the caller can fail cleanly."""
     prefix = tmp_path / "prefix"
-    game_dir = prefix / "drive_c" / "users" / "jaret" / "AppData" / "Local" / "Corporate Clash"
+    game_dir = prefix / "drive_c" / "users" / "toony" / "AppData" / "Local" / "Corporate Clash"
     game_dir.mkdir(parents=True)
     game_exe = game_dir / "CorporateClash.exe"
     game_exe.write_bytes(b"")
@@ -287,3 +287,39 @@ def test_cc_steam_proton_returns_false_when_resolver_empty():
     assert ok is False
     build.assert_not_called()
     popen.assert_not_called()
+
+
+# ── Windows: the Clash launcher goes through utils/game_start.py ────────────
+
+def _windows_cc_button(monkeypatch, start):
+    import sys
+    install = _make_install(r"C:\Games\Corporate Clash\CorporateClash.exe")
+    launcher_path = r"C:\Games\Corporate Clash\new_launcher.exe"
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(launcher_runners, "start_game", start)
+    with patch("services.launcher_runners.discover_cc_installs", return_value=[install]), \
+         patch("services.launcher_runners._cc_launcher_exe_path", return_value=launcher_path), \
+         patch("services.launcher_runners.build_launch_command",
+               return_value=([launcher_path], {"A": "1"})), \
+         patch.object(launcher_runners.subprocess, "Popen",
+                      side_effect=AssertionError("Popen with MultiTool's own token")):
+        return launcher_path, launcher_runners.run_official_cc_launcher()
+
+
+def test_windows_the_cc_launcher_starts_through_start_game(monkeypatch):
+    seen = []
+    path, ok = _windows_cc_button(monkeypatch, lambda argv, **kw: seen.append((argv, kw)))
+    assert ok is True
+    assert seen[0][0] == [path] and seen[0][1]["env"]["A"] == "1"
+    assert seen[0][1]["cwd"] == os.path.dirname(path)
+
+
+def test_windows_a_refused_cc_launcher_start_returns_false(monkeypatch, capsys):
+    from utils.game_start import NO_SHELL, GameStartRefused
+
+    def refused(argv, **kw):
+        raise GameStartRefused(NO_SHELL)
+
+    _path, ok = _windows_cc_button(monkeypatch, refused)
+    assert ok is False
+    assert f"[CCLauncherBtn] not started: {NO_SHELL}" in capsys.readouterr().out

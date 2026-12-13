@@ -1,5 +1,6 @@
-"""Non-blocking banner shown on Windows when MultiTool is not running as
-administrator, offering a one-click elevated restart. Modeled on UpdateBanner.
+"""Non-blocking banner shown on Windows while a listed game runs as
+administrator and MultiTool does not (utils/elevation_offer.py), offering
+a one-click elevated restart. Modeled on UpdateBanner.
 The banner only emits signals; persistence of the dismissal is handled by the
 MultiToonTool wiring. No em-dashes in user-facing text."""
 from __future__ import annotations
@@ -10,13 +11,8 @@ from PySide6.QtCore import Qt, Signal, QSize
 from PySide6.QtGui import QColor, QFontMetrics
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton
 
+from utils.elevation_offer import BANNER_TEXT, RESTART
 from utils.icon_factory import make_x_icon
-
-
-BANNER_TEXT = (
-    "If MultiTool is not launched with elevated privileges, unintended issues "
-    "or errors may occur."
-)
 
 _GRADIENT = (
     "qlineargradient(x1:0, y1:0, x2:1, y2:0, "
@@ -43,7 +39,7 @@ class AdminNoticeBanner(QFrame):
         self._label.setToolTip(BANNER_TEXT)
         layout.addWidget(self._label, 1)
 
-        self._restart_btn = QPushButton("Restart as administrator")
+        self._restart_btn = QPushButton(RESTART)
         self._restart_btn.setObjectName("admin_notice_banner_restart")
         self._restart_btn.setCursor(Qt.PointingHandCursor)
         self._restart_btn.clicked.connect(self.restart_as_admin.emit)
@@ -68,6 +64,10 @@ class AdminNoticeBanner(QFrame):
         """Enable/disable the Restart button (disabled while a relaunch is in
         flight, re-enabled if the user cancels the UAC prompt)."""
         self._restart_btn.setEnabled(enabled)
+
+    def set_restart_shown(self, shown: bool) -> None:
+        """No restart key for an account that cannot restart as itself."""
+        self._restart_btn.setVisible(bool(shown))
 
     def _refresh_label(self) -> None:
         # Always elide so the long text can never overflow a narrow window. At a

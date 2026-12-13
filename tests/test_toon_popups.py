@@ -158,10 +158,10 @@ def test_clear_credentials_says_what_clearing_does_here(qapp, win):
 
 
 def test_login_failed_names_the_game_the_account_and_the_reason(qapp):
-    card = popups.login_failed_card("ttr", 1, "No password is saved for flossbud27.")
+    card = popups.login_failed_card("ttr", 1, "No password is saved for demouser27.")
     assert card.title() == "Toontown Rewritten login failed"
     assert card.blocks() == [("text", "Account 1 couldn’t sign in."),
-                             ("message", "No password is saved for flossbud27.")]
+                             ("message", "No password is saved for demouser27.")]
     assert _keys(card) == [("Edit sign-in", "plain"), ("OK", "primary")]
     assert card.default_key().text() == "OK"
     card = popups.login_failed_card("cc", 3, "x", more=2)
@@ -416,17 +416,25 @@ def test_launch_error_copies_without_closing(qapp, win, monkeypatch):
 def test_uipi_elevation_answers(qapp, win):
     seen = []
     _answering(win, "restart", seen)
-    assert popups.uipi_elevation(win, ["Toon 2", "Toon 3"]) == "restart"
+    assert popups.uipi_elevation(win) == "restart"
     card = seen[0]
-    assert card.title() == "Background toons can’t move"
-    assert ("message", "Affected: Toon 2, Toon 3") in card.blocks()
+    assert card.title() == "This game is running as administrator"
+    assert ("text", "MultiTool can't send it keys or move its window.") in card.blocks()
     assert [k.text() for k in card.keys()] == [
-        "Don’t ask again", "Not now", "Restart as administrator"]
+        "Not now", "Restart MultiTool as administrator"]
     assert card.default_key().text() == "Not now"
-    _answering(win, "never")
-    assert popups.uipi_elevation(win) == "never"
     _answering(win, None)
     assert popups.uipi_elevation(win) == ""
+
+
+def test_uipi_elevation_for_an_account_that_cannot_restart_is_ok_only(qapp, win):
+    seen = []
+    _answering(win, None, seen)
+    assert popups.uipi_elevation(win, can_restart=False) == ""
+    card = seen[0]
+    assert card.title() == "This game is running as administrator"
+    assert [k.text() for k in card.keys()] == ["OK"]
+    assert len(card.blocks()) == 1               # no advice line
 
 
 def test_update_questions(qapp, win, monkeypatch):

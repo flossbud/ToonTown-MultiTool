@@ -34,7 +34,7 @@ import threading
 import time
 from dataclasses import dataclass, replace
 
-from PySide6.QtCore import QObject, QTimer, Signal, Slot
+from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 
 from services.chat_handling import compute_effective_chat_enabled
 from services.click_sync_wiring import click_sync_supports_game
@@ -53,6 +53,8 @@ from utils.settings_keys import (
     KEEP_ALIVE_CONSENT_ACKNOWLEDGED,
     KEEP_ALIVE_ENABLED,
     STRICT_TTR_SEPARATION,
+    CHAT_HANDLING_MODE,
+    CHAT_HANDLING_PER_TOON,
 )
 from utils.ttr_api import (
     clear_stale_names,
@@ -139,6 +141,10 @@ class ToonState:
     # Passthru: no keyset. The toon takes nothing pressed in another window
     # and moves only on its own keys while its window has the focus.
     passthru: bool = False
+    # Per-toon chat (the Per-toon chat mode's switch on the strip): the toon's
+    # chat line follows the player's. Kept as the toon's own choice; a toon on
+    # passthru takes no chat whatever it says.
+    chat: bool = True
 
     @property
     def identity(self) -> str | None:
@@ -219,8 +225,8 @@ class _Toon:
         "window_id", "slot", "game", "name", "named_as", "species", "dna", "color",
         "keep_alive", "rapid_fire", "click_sync",
         "instant_action", "keyset_id", "passthru", "keyset_chosen", "counters_locked",
-        "counters_chosen",
-        "beans", "bank", "tokens", "laff", "max_laff", "state",
+        "counters_chosen", "chat", "chat_chosen",
+        "beans", "bank", "tokens", "laff", "max_laff", "state", "name_wait_until",
     )
 
     def __init__(self, window_id: str, slot: int, game: str, keyset_id: str):
@@ -241,12 +247,15 @@ class _Toon:
         self.keyset_chosen = False   # set by the user in this window's life
         self.counters_locked = False
         self.counters_chosen = False
+        self.chat = True             # per-toon chat; a new toon is on
+        self.chat_chosen = False     # set by the user in this window's life
         self.beans = None
         self.bank = None
         self.tokens = None
         self.laff = None
         self.max_laff = None
         self.state = None            # last published ToonState
+        self.name_wait_until = None  # the name wait's end (monotonic), see NAME_WAIT_S
 
     def clear_game_data(self) -> None:
         self.name = self.species = self.dna = self.color = None
@@ -272,6 +281,8 @@ class ToonSession(QObject):
     keep_alive_inhibit_status = Signal(object)
     # click_sync_state() of some toon, or click_sync_error(), changed.
     click_sync_state_changed = Signal()
+    # chat_line_open() of some toon changed (the input service's ledger).
+    chat_lines_changed = Signal()
 
     # Worker threads and plain callbacks hand their results to the GUI thread
     # through these.
@@ -286,6 +297,19 @@ class ToonSession(QObject):
     REFRESH_COOLDOWN_S = 1.5
     FETCH_DELAY_MS = 1200
     POLL_INTERVAL_MS = 5000
+    # The longest a toon waits for its name at a start (see "The name wait
+    # at a start"); it ends sooner when its name lands or the first name
+    # scan has answered for its game. Measured from the toon being listed,
+    # each name delivered when its own port answers: a name lands about
+    # 1.3 s after on X11, and on Windows when the game listens on ::1 as
+    # well as 127.0.0.1 (as the game does); 3.3 s on Windows when it
+    # listens on 127.0.0.1 only (the ::1 connect is refused after 2.04 s
+    # there). The Windows scan ends about 5.3 s after (FETCH_DELAY_MS, then
+    # each closed port refused twice). So the bound is reached only by a
+    # scan that has not ended, e.g. a game slow to answer a new token's
+    # first request (3-10 s seen): such a toon is routed as before after
+    # it, and its seat, held keys too, is decided again when its name lands.
+    NAME_WAIT_S = 6.0
 
     def __init__(self, window_manager, *, settings_manager=None,
                  keymap_manager=None, profile_manager=None, logger=None,
@@ -343,6 +367,13 @@ class ToonSession(QObject):
         self._slot_rapid_fire = [False] * MAX_TOONS
         self._slot_instant_action = [False] * MAX_TOONS
         self._slot_passthru = [False] * MAX_TOONS
+        # Toons waiting for their names at a start: routed nothing from
+        # another window (_get_enabled_toons), see "The name wait at a start".
+        self._slot_waiting = [False] * MAX_TOONS
+        # {game: frozenset of set positions past 0} an enabled toon is on:
+        # with set 0, which is always routed (the reader adds it), what
+        # InputService routes; the keys of every other set are free.
+        self._slot_in_use: dict = {}
 
         self._key_event_queue: queue.Queue = queue.Queue(maxsize=200)
 
@@ -360,6 +391,12 @@ class ToonSession(QObject):
         self._fetch_timer.timeout.connect(self._fetch_toon_data)
         self._ttr_data_ready.connect(self._apply_ttr_data)
         self._cc_data_ready.connect(self._apply_cc_data)
+        # The name wait at a start.
+        self._name_wait_timer = QTimer(self)
+        self._name_wait_timer.setSingleShot(True)
+        self._name_wait_timer.timeout.connect(self._end_name_waits)
+        self._first_scan_done: set = set()    # games whose first name scan has answered
+        self._redecide_pending: set = set()   # toons whose held keys the router decides again
 
         # Keep-alive engine.
         self._keep_alive_running = False
@@ -392,9 +429,19 @@ class ToonSession(QObject):
         # without it (the classic window's) never taps.
         self._input_service.get_instant_action = self._get_instant_action
         self._input_service.get_passthru = self._get_passthru
+        self._input_service.get_sets_in_use = self._get_sets_in_use
         input_log = getattr(self._input_service, "input_log", None)
         if input_log is not None:
             input_log.connect(self._on_input_log)
+        router_failed = getattr(self._input_service, "router_failed", None)
+        if router_failed is not None:
+            router_failed.connect(self._on_router_failed)
+        # Emitted under the service's gate lock, on the router's thread or
+        # (the player's word) on ours: always queued, so the strips refresh
+        # after the lock is released.
+        lines_changed = getattr(self._input_service, "chat_lines_changed", None)
+        if lines_changed is not None:
+            lines_changed.connect(self._on_chat_lines_changed, Qt.QueuedConnection)
 
         # Click sync and ghost cursors.
         self._click_sync = (click_sync_builder or _default_click_sync)(self)
@@ -431,6 +478,7 @@ class ToonSession(QObject):
         self._keep_alive_was_available = self.keep_alive_available()
         self._click_sync_was_available = self.click_sync_available()
         self._instant_action_was_available = self.instant_action_available()
+        self._chat_switch_was_shown = self.chat_switch_shown()
         self._apply_click_sync_master()
 
         if hasattr(window_manager, "get_window_ids"):
@@ -444,6 +492,11 @@ class ToonSession(QObject):
             return
         self._activated = True
         print("[ToonSession] core active")
+        now = time.monotonic()
+        for toon in self._toons.values():
+            if toon.name_wait_until is not None:
+                toon.name_wait_until = now + self.NAME_WAIT_S   # from when keys can flow
+        self._arm_name_wait_timer()
         self._window_manager.enable_detection()
         self._input_service.start()
         self._log("[Service] Multitoon service started.", level="ok")
@@ -526,6 +579,57 @@ class ToonSession(QObject):
         self._publish()
         # Saved per seat with the profile, like keep-alive.
         self._autosave_active_profile()
+
+    def set_chat(self, window_id: str, on: bool) -> None:
+        """Per-toon chat: in the Per-toon chat mode, whether this toon's chat
+        line follows the player's. Remembered by toon name, like the keyset;
+        a profile does not decide it. Nothing changes for a toon on passthru
+        (it takes no chat, and its block is disabled): its value is kept for
+        when passthru ends."""
+        toon = self._toons.get(window_id)
+        on = bool(on)
+        if toon is None or toon.passthru or toon.chat == on:
+            return
+        toon.chat = on
+        toon.chat_chosen = True
+        self._prefs.update(toon_identity(toon.game, toon.name), chat=on)
+        self._stamp(f"[Input] {self._label(toon)}: chat {'on' if on else 'off'}")
+        self._publish()
+
+    def chat_line_open(self, window_id: str) -> bool:
+        """The app believes this toon's window has a chat line open (its
+        toon gets no routed keys until it closes): the strip's amber dot."""
+        read = getattr(self._input_service, "chat_line_windows", None)
+        return callable(read) and str(window_id) in read()
+
+    def chat_line_available(self) -> bool:
+        """Whether the player can say a line is open or closed (the gate
+        is on and the broadcast runs)."""
+        read = getattr(self._input_service, "chat_line_available", None)
+        return bool(read()) if callable(read) else False
+
+    def set_chat_line(self, window_id: str, open_: bool) -> None:
+        """The player's word (the strip's menu): this toon's window has a
+        chat line open, or not. Nothing is sent to it; the service writes
+        the journal line."""
+        setter = getattr(self._input_service, "set_chat_line", None)
+        if window_id in self._toons and callable(setter):
+            setter(window_id, bool(open_))
+
+    def toggle_chat_line(self) -> None:
+        """The hotkey: the focused toon's chat line, open or closed."""
+        toggle = getattr(self._input_service, "toggle_chat_line", None)
+        if callable(toggle):
+            toggle()
+
+    @Slot()
+    def _on_chat_lines_changed(self) -> None:
+        self.chat_lines_changed.emit()
+
+    def chat_switch_shown(self) -> bool:
+        """The per-toon chat switch is on the strips: the chat mode is
+        Per-toon, the one mode where a toon's own flag decides."""
+        return self._get_chat_handling_mode() == CHAT_HANDLING_PER_TOON
 
     def set_click_sync(self, window_id: str, on: bool) -> None:
         toon = self._toons.get(window_id)
@@ -787,7 +891,21 @@ class ToonSession(QObject):
     # ── What InputService reads (any thread) ───────────────────────────────
 
     def _get_enabled_toons(self):
-        return self._slot_enabled
+        """The toons the router sends to. A toon waiting for its name is left
+        out unless its window has the focus: nothing is routed to it from
+        another window, and its own window keeps its own keys (its grabs
+        follow its seat as before, so none is installed or removed while a
+        key is held in it)."""
+        enabled, waiting = self._slot_enabled, self._slot_waiting
+        if not any(waiting):
+            return enabled
+        try:
+            active = str(self._window_manager.get_active_window() or "")
+        except Exception:  # noqa: BLE001
+            active = ""
+        order = self._order
+        return [on and not (waiting[i] and not (i < len(order) and order[i] == active))
+                for i, on in enumerate(enabled)]
 
     def _get_movement_modes(self):
         return self._slot_modes
@@ -803,6 +921,9 @@ class ToonSession(QObject):
 
     def _get_passthru(self):
         return self._slot_passthru
+
+    def _get_sets_in_use(self):
+        return self._slot_in_use
 
     def _get_chat_handling_mode(self) -> str:
         from utils.settings_keys import (
@@ -820,7 +941,7 @@ class ToonSession(QObject):
         return compute_effective_chat_enabled(
             mode=self._get_chat_handling_mode(),
             raw_chat=self._slot_chat,
-            enabled_toons=self._slot_enabled,
+            enabled_toons=self._get_enabled_toons(),
             assignments=self._slot_assignments,
         )
 
@@ -840,6 +961,7 @@ class ToonSession(QObject):
             instant_action=toon.instant_action and toon.game == GAME_TTR,
             instant_action_note=self._instant_action_note(toon),
             passthru=toon.passthru,
+            chat=toon.chat,
         )
 
     def _instant_action_note(self, toon: _Toon) -> str:
@@ -875,6 +997,11 @@ class ToonSession(QObject):
     def _passthru_stamp(self) -> str:
         seats = [i + 1 for i, on in enumerate(self._slot_passthru) if on]
         return f"[Input] passthru: seats={seats} (no keyset: moves only in its own window)"
+
+    def _name_wait_stamp(self) -> str:
+        seats = [i + 1 for i, on in enumerate(self._slot_waiting) if on]
+        return (f"[Input] name wait: seats={seats} (routed nothing from another window "
+                f"until its name or the scan's answer, at most {self.NAME_WAIT_S:g} s)")
 
     def _instant_action_stamp(self) -> str:
         from services.input_service import INSTANT_ACTION_TAP_GAP_S
@@ -936,27 +1063,38 @@ class ToonSession(QObject):
         rapid_fire = [False] * MAX_TOONS
         instant = [False] * MAX_TOONS
         passthru = [False] * MAX_TOONS
+        waiting = [False] * MAX_TOONS
         instant_on = self.instant_action_available()
+        in_use: dict = {}
+        now = time.monotonic()
+        no_profile = self._active_profile_data() is None
         for wid in self._order:
             toon = self._toons[wid]
             slot = toon.slot
+            waiting[slot] = self._running and self._waits_for_name(toon, now, no_profile)
             # A toon on passthru takes nothing routed: it reads as not
             # enabled to the router (keys and chat), and its own window
             # gets its keys natively (InputService, _routing_decision).
             enabled[slot] = self._running and not toon.passthru
             passthru[slot] = toon.passthru
-            chat[slot] = not toon.passthru         # the per_toon mode's raw flag
+            chat[slot] = toon.chat and not toon.passthru   # the per_toon mode's raw flag
             assignments[slot] = self._keysets.index(toon.game, toon.keyset_id)
+            if enabled[slot] and assignments[slot] != 0:
+                in_use.setdefault(toon.game, set()).add(assignments[slot])
             modes[slot] = self._keysets.name(toon.game, toon.keyset_id)
             keep_alive[slot] = toon.keep_alive
             rapid_fire[slot] = toon.rapid_fire and toon.keep_alive
             instant[slot] = instant_on and toon.instant_action and toon.game == GAME_TTR
+        in_use = {game: frozenset(sets) for game, sets in in_use.items()}
         # What the router reads of the toons to decide the focused window's
-        # grabs (InputService._routing_decision): passthru, and the keyset of
-        # the toon in each slot.
-        routing_inputs = (tuple(passthru), tuple(assignments))
+        # grabs (InputService._routing_decision): passthru, the keyset of the
+        # toon in each slot, and the sets any toon is on (the keys of a set
+        # no toon is on are not withheld: _sets_in_use).
+        routing_inputs = (tuple(passthru), tuple(assignments), in_use)
         routing_changed = routing_inputs != (tuple(self._slot_passthru),
-                                             tuple(self._slot_assignments))
+                                             tuple(self._slot_assignments),
+                                             self._slot_in_use)
+        self._slot_in_use = in_use
         self._slot_enabled = enabled
         self._slot_chat = chat
         self._slot_assignments = assignments
@@ -979,6 +1117,18 @@ class ToonSession(QObject):
             self._slot_instant_action = instant
             if self._activated:
                 self._stamp(self._instant_action_stamp())
+        if waiting != self._slot_waiting:
+            self._slot_waiting = waiting
+            if self._activated:
+                self._stamp(self._name_wait_stamp())
+        if self._redecide_pending:
+            # After the lists above: the router reads the new seats.
+            pending, self._redecide_pending = self._redecide_pending, set()
+            redecide = getattr(self._input_service, "redecide_holds", None)
+            if redecide is not None and self._running:
+                for wid in pending:
+                    if wid in self._toons:
+                        redecide(wid)
 
     def _label(self, toon: _Toon) -> str:
         name = toon.name or f"Toon {toon.slot + 1}"
@@ -1073,6 +1223,7 @@ class ToonSession(QObject):
                 toon.keyset_chosen = True
             toon.counters_locked = counters_locked
             toon.counters_chosen = True
+        self._start_name_wait(toon)
         return toon
 
     @Slot()
@@ -1098,6 +1249,87 @@ class ToonSession(QObject):
             self._settle_keyset(self._toons[wid])
         self._publish()
 
+    # ── The name wait at a start ───────────────────────────────────────────
+    # A toon is on the lowest keyset, off passthru, until its name brings back
+    # the seat remembered for it (_adopt_identity). At a start a key held or
+    # pressed meanwhile drove it on that seat: a toon saved on WASD walked on
+    # the arrows, one saved on passthru walked at all (case Q, R1). So a toon
+    # seen before its game's first name scan has answered is routed nothing
+    # from another window until its name is in, or that scan has answered
+    # for it without one, or the player picks its seat, or NAME_WAIT_S has
+    # passed -- and only while toon_session.json holds a seat that differs
+    # from the default and no profile is in force: otherwise no name can
+    # change a seat. When it stops waiting because of its name, the scan or
+    # the bound (not the player), and when its name restores a seat, the
+    # router decides each key still held again for it (redecide_holds), as
+    # if the key were pressed now: a key its seat takes goes down in it, a
+    # key its seat does not take comes up. The reason: a hold is decided at
+    # its key-down, so without this a key held across the change kept the
+    # route it had (a toon whose name restored WASD walked on until forward
+    # was let go, case Q). A seat the player changes while a key is held
+    # keeps the hold as it was decided at the key-down, as before.
+
+    def _saved_seat_differs(self) -> bool:
+        entries = getattr(self._prefs, "entries", None)
+        if entries is None:
+            return False
+        try:
+            saved = entries()
+        except Exception:  # noqa: BLE001
+            return False
+        for identity, fields in saved.items():
+            game = str(identity).split("::", 1)[0]
+            if fields.get("passthru") is True:
+                return True
+            keyset_id = fields.get("keyset_id")
+            if (isinstance(keyset_id, str) and self._keysets.usable(game, keyset_id)
+                    and keyset_id != self._keysets.lowest_visible(game)):
+                return True
+        return False
+
+    def _names_on(self, game: str) -> bool:
+        settings = self._settings
+        key = "enable_cc_companion_app" if game == GAME_CC else "enable_companion_app"
+        return bool(settings and settings.get(key, True))
+
+    def _start_name_wait(self, toon: _Toon) -> None:
+        if (toon.keyset_chosen or toon.game in self._first_scan_done
+                or toon.game not in (GAME_TTR, GAME_CC) or not self._names_on(toon.game)
+                or self._active_profile_data() is not None
+                or not self._saved_seat_differs()):
+            return
+        toon.name_wait_until = time.monotonic() + self.NAME_WAIT_S
+        self._arm_name_wait_timer()
+
+    def _waits_for_name(self, toon: _Toon, now: float, no_profile: bool = True) -> bool:
+        return (toon.name_wait_until is not None and now < toon.name_wait_until
+                and toon.name is None and not toon.keyset_chosen and no_profile)
+
+    def _arm_name_wait_timer(self) -> None:
+        ends = [t.name_wait_until for t in self._toons.values() if t.name_wait_until is not None]
+        if not ends:
+            self._name_wait_timer.stop()
+            return
+        left_ms = max(0, int((min(ends) - time.monotonic()) * 1000) + 1)
+        self._name_wait_timer.start(left_ms)
+
+    @Slot()
+    def _end_name_waits(self) -> None:
+        """The bound: a toon still waiting after NAME_WAIT_S is routed as before."""
+        if self._shut_down:
+            return
+        now = time.monotonic()
+        ended = False
+        for toon in self._toons.values():
+            if toon.name_wait_until is not None and now >= toon.name_wait_until:
+                if toon.name is None and not toon.keyset_chosen:
+                    self._redecide_pending.add(toon.window_id)
+                toon.name_wait_until = None
+                ended = True
+        self._arm_name_wait_timer()
+        if ended:
+            self._publish()
+
     def _adopt_identity(self, toon: _Toon) -> None:
         """The toon just got a (new) name: bring in what was remembered for
         it, or remember what the user already chose on this window."""
@@ -1118,6 +1350,23 @@ class ToonSession(QObject):
             self._prefs.update(identity, counters_locked=toon.counters_locked)
         elif "counters_locked" in stored:
             toon.counters_locked = bool(stored["counters_locked"])
+        if toon.chat_chosen:
+            self._prefs.update(identity, chat=toon.chat)
+        elif "chat" in stored:
+            toon.chat = bool(stored["chat"])
+
+    def _name_lands(self, toon: _Toon, name: str | None, final: bool, now: float) -> None:
+        """A scan's answer for the toon: its name (or none). A seat the name
+        restores, or the end of the toon's name wait, has the router decide
+        the keys still held again for it."""
+        seat = (toon.keyset_id, toon.passthru)
+        waited = self._waits_for_name(toon, now)
+        self._set_name(toon, name)
+        if final:
+            toon.name_wait_until = None       # the scan has answered for it
+        if (toon.keyset_id, toon.passthru) != seat or (
+                waited and not self._waits_for_name(toon, now)):
+            self._redecide_pending.add(toon.window_id)
 
     def _set_name(self, toon: _Toon, name: str | None) -> None:
         if name == toon.name:
@@ -1133,6 +1382,8 @@ class ToonSession(QObject):
             toon.keyset_chosen = False
             toon.counters_chosen = False
             toon.counters_locked = False
+            toon.chat_chosen = False
+            toon.chat = True
             toon.keyset_id = self._keysets.lowest_visible(toon.game)
             toon.passthru = False
             profile = self._active_profile_data()
@@ -1151,6 +1402,12 @@ class ToonSession(QObject):
     def _set_running(self, running: bool) -> None:
         if running == self._running or self._shut_down:
             return
+        if running:
+            recover = getattr(self._input_service, "recover_router", None)
+            if recover is not None and not recover():
+                self._log("[Service] The key router is still stuck: the broadcast "
+                          "stays stopped. Restart MultiTool to start it.", level="warn")
+                return
         if not running:
             # Before the toons read as not enabled: the router releases the
             # keys it is holding down for the toons that were.
@@ -1166,6 +1423,14 @@ class ToonSession(QObject):
         else:
             self._log("[Service] Broadcast stopped: toons keep their own keys.")
         self.running_changed.emit(running)
+
+    def _on_router_failed(self, reason: str) -> None:
+        """The key router is down (InputService._router_failed): the broadcast
+        stops, as by its switch, so the held keys get their key-ups, the
+        strips show it stopped, and every game keeps its own keys."""
+        self._log(f"[Service] {reason[:1].upper()}{reason[1:]}: the broadcast is "
+                  "stopped. Start all toons to try again.", level="warn")
+        self._set_running(False)
 
     def _apply_routing_suspended(self, suspended: bool) -> None:
         # While stopped the router must not grab keys: it re-delivers a
@@ -1195,6 +1460,14 @@ class ToonSession(QObject):
             return
         if key == STRICT_TTR_SEPARATION:
             self._publish()             # Instant action's tooltip caveat
+            return
+        if key == CHAT_HANDLING_MODE:
+            # The per-toon chat switch is on the strips in one mode only.
+            shown = self.chat_switch_shown()
+            self._publish()
+            if shown != self._chat_switch_was_shown:
+                self._chat_switch_was_shown = shown
+                self.features_changed.emit()
             return
         if key == CLICK_SYNC_ENABLED:
             self._apply_click_sync_master()
@@ -1316,8 +1589,15 @@ class ToonSession(QObject):
             ttr_answer = None
             try:
                 if ttr_wids and ttr_on:
+                    # Each name as its own port answers (on Windows a
+                    # closed port takes about 2 s to refuse); the whole
+                    # answer follows.
                     ttr_answer = (gen, list(ttr_wids),
-                                  get_toon_names_by_slot(len(ttr_wids), ttr_wids))
+                                  get_toon_names_by_slot(
+                                      len(ttr_wids), ttr_wids,
+                                      on_partial=lambda res: self._ttr_data_ready.emit(
+                                          (gen, list(ttr_wids), res, False))),
+                                  True)
                 if cc_wids and cc_on:
                     cc_api.get_toon_data_threaded(
                         len(cc_wids), cc_wids,
@@ -1338,10 +1618,16 @@ class ToonSession(QObject):
 
     @Slot(object)
     def _apply_ttr_data(self, payload) -> None:
-        gen, wids, result = payload
+        """A name scan's answer: partial (a port answered, others not yet) or
+        whole (final: the scan has answered for every toon it covered)."""
+        gen, wids, result = payload[:3]
+        final = payload[3] if len(payload) > 3 else True
         if gen != self._refresh_gen or self._shut_down:
             return
         names, styles, colors, laffs, max_laffs, beans, bank, tokens = result
+        if final:
+            self._first_scan_done.add(GAME_TTR)
+        now = time.monotonic()
 
         def at(values, i):
             return values[i] if values is not None and i < len(values) else None
@@ -1353,7 +1639,7 @@ class ToonSession(QObject):
                 continue
             name, dna = at(names, i), at(styles, i)
             species, _ = parse_dna(dna or "")
-            self._set_name(toon, name)
+            self._name_lands(toon, name, final, now)
             toon.dna = dna
             toon.species = species.lower() if species else None
             toon.color = at(colors, i)
@@ -1368,6 +1654,8 @@ class ToonSession(QObject):
         gen, wids, infos = payload
         if gen != self._refresh_gen or self._shut_down:
             return
+        self._first_scan_done.add(GAME_CC)
+        now = time.monotonic()
         from utils.color_math import rgb_floats_to_hex
         for i, wid in enumerate(wids):
             toon = self._toons.get(wid)
@@ -1375,10 +1663,10 @@ class ToonSession(QObject):
                 continue
             info = infos[i] if i < len(infos) else None
             if info is None or info.name is None:
-                self._set_name(toon, None)
+                self._name_lands(toon, None, True, now)
                 toon.clear_game_data()
                 continue
-            self._set_name(toon, info.name)
+            self._name_lands(toon, info.name, True, now)
             toon.species = info.species_name.lower() if info.species_name else None
             toon.color = rgb_floats_to_hex(info.dna_colors[0]) if info.dna_colors else None
             # The Corporate Clash log exposes no DNA string and no counters.

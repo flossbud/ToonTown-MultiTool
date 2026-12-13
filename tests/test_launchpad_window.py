@@ -550,33 +550,77 @@ def test_chat_state_is_passed_on_once_per_change(window):
     assert window.chat_active() is False
 
 
-def test_the_elevation_prompt_opens_for_blocked_input(window, monkeypatch):
+def _asked(monkeypatch, window=None, answers=("",)):
     shown = []
+    answers = list(answers)
 
-    answers = [""]                                  # "not now"
-
-    def ask(parent, toons):
-        shown.append(toons)
-        assert parent is window
-        return answers[-1]
+    def ask(parent, can_restart):
+        shown.append(can_restart)
+        assert window is None or parent is window
+        return answers[min(len(shown), len(answers)) - 1]
 
     monkeypatch.setattr("utils.widgets.launchpad.popups.uipi_elevation", ask)
+    monkeypatch.setattr("utils.widgets.launchpad.popups.when_free", lambda _w, fn: fn())
+    return shown
+
+
+def test_an_elevated_game_gets_the_popup_once_per_window_and_process(window, monkeypatch):
+    """utils/elevation_offer.py: the service says which games run above us;
+    the popup asks once per game window and process, and Restart restarts.
+    A stored "don't ask again" from an earlier version still means none."""
+    shown = _asked(monkeypatch, window, answers=("", "restart"))
+    monkeypatch.setattr("utils.elevation_offer.can_restart", lambda: False)
     restarts = []
     monkeypatch.setattr(window, "_restart_elevated_from_prompt", lambda: restarts.append(1))
-    details = {"targets": [{"toon_index": 1}, {"toon_index": 2}]}
-    window.session.input_service.uipi_blocked_movement_detected.emit(details)
-    assert shown == [["Toon 2", "Toon 3"]] and restarts == []
+    service = window.session.input_service
+    game = {"window_id": "2", "pid": 4242}
+    service.elevated_games_changed.emit([game])
+    assert shown == [False] and restarts == []
+    service.elevated_games_changed.emit([game])
+    assert len(shown) == 1                           # once per window and process
+    service.elevated_games_changed.emit([{"window_id": "2", "pid": 5151}])
+    assert len(shown) == 2 and restarts == [1]
     from utils.settings_keys import UIPI_ELEVATION_PROMPT_DISMISSED
-    assert not window.settings_manager.get(UIPI_ELEVATION_PROMPT_DISMISSED, False)
-    answers.append("restart")
-    window.session.input_service.uipi_blocked_movement_detected.emit(details)
-    assert restarts == [1] and len(shown) == 2
-    answers.append("never")
-    window.session.input_service.uipi_blocked_movement_detected.emit(details)
-    assert window.settings_manager.get(UIPI_ELEVATION_PROMPT_DISMISSED) is True
-    shown[:] = shown[:1]
-    window.session.input_service.uipi_blocked_movement_detected.emit(details)
-    assert len(shown) == 1                          # dismissed for good
+    window.settings_manager.set(UIPI_ELEVATION_PROMPT_DISMISSED, True)
+    service.elevated_games_changed.emit([{"window_id": "3", "pid": 6262}])
+    assert len(shown) == 2
+
+
+def test_a_game_above_us_before_the_window_is_built_is_offered(isolated, monkeypatch, qapp):
+    """The session starts the input service before the window connects to
+    it, so a game already running as administrator was said to nobody (the
+    VM check: the strip showed, the popup never came). The window reads the
+    list once at the end of its build."""
+    from services.input_service import InputService
+    game = {"window_id": "77", "pid": 4242}
+    monkeypatch.setattr(InputService, "elevated_game_details", lambda self: [dict(game)])
+    shown = _asked(monkeypatch)
+    from utils.launchpad_window import LaunchpadWindow
+    w = LaunchpadWindow()
+    try:
+        assert len(shown) == 1
+        w.session.input_service.elevated_games_changed.emit([dict(game)])
+        assert len(shown) == 1                       # the same game: not again
+    finally:
+        _dispose(w, qapp)
+
+
+def test_the_strip_and_the_card_line_follow_the_games_above_us(window, monkeypatch):
+    from utils import elevation_offer
+    real = elevation_offer.banner_shows
+    monkeypatch.setattr("utils.elevation_offer.banner_shows",
+                        lambda _win, _el, dismissed, games: real(True, False, dismissed, games))
+    monkeypatch.setattr("utils.elevation_offer.can_restart", lambda: True)
+    _asked(monkeypatch)
+    lines = []
+    monkeypatch.setattr(window.launch_tab, "set_elevated_windows", lines.append)
+    window._maybe_show_admin_notice()
+    assert window.admin_notice_banner.isHidden()            # a plain start: nothing
+    service = window.session.input_service
+    service.elevated_games_changed.emit([{"window_id": "2", "pid": 4242}])
+    assert not window.admin_notice_banner.isHidden() and lines == [["2"]]
+    service.elevated_games_changed.emit([])
+    assert window.admin_notice_banner.isHidden() and lines == [["2"], []]
 
 
 def test_a_theme_change_restyles_header_and_sheets(window, qapp):
@@ -701,19 +745,19 @@ def test_the_port_lists_the_launchers_accounts_and_follows_them(window):
     assert port.accounts() == []
     seen = []
     port.changed.connect(lambda: seen.append(1))
-    ttr = _add_account(window, "ttr", "flossbud", label="Main")
-    cc = _add_account(window, "cc", "clashmain")
+    ttr = _add_account(window, "ttr", "demouser", label="Main")
+    cc = _add_account(window, "cc", "clashdemo")
     assert seen == [1, 1]
     assert port.accounts() == [
         PortAccount(ttr, "ttr", "Main", "idle", ""),
-        PortAccount(cc, "cc", "clashmain", "idle", ""),
+        PortAccount(cc, "cc", "clashdemo", "idle", ""),
     ]
 
 
 def test_the_port_reports_a_launch_in_progress(window):
     from services.ttr_login_service import LoginState
     port = window.launcher_port
-    account_id = _add_account(window, "ttr", "flossbud")
+    account_id = _add_account(window, "ttr", "demouser")
     seen = []
     port.changed.connect(lambda: seen.append(1))
     window.launch_tab._slots["ttr"][account_id].state = LoginState.LOGGING_IN
@@ -726,7 +770,7 @@ def test_the_port_launches_through_the_launcher(window, monkeypatch):
     launched = []
     monkeypatch.setattr(window.launch_tab, "_on_launch",
                         lambda game, account_id: launched.append((game, account_id)))
-    account_id = _add_account(window, "cc", "clashmain")
+    account_id = _add_account(window, "cc", "clashdemo")
     assert window.launcher_port.launch(account_id) is True
     assert launched == [("cc", account_id)]
     assert window.launcher_port.launch("nope") is False
@@ -820,7 +864,7 @@ def test_input_backend_change_restarts_the_router(window, monkeypatch):
 def test_clear_credentials_goes_to_the_launcher(window, monkeypatch):
     cleared = []
     monkeypatch.setattr(window.launch_tab, "clear_all_credentials",
-                        lambda: cleared.append(1))
+                        lambda on_done=None: cleared.append(1))
     window.settings_sheet.rows.clear_credentials_requested.emit()
     assert cleared == [1]
 

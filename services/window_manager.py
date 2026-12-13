@@ -21,6 +21,14 @@ def _geometry_backend():
         return macos_discovery
     return x11_discovery
 
+def _order_geometry_reader():
+    """What the window list's order reads for each window: where it is when
+    shown. On Windows a minimized window's client area is empty, so the
+    restored one is read; elsewhere a hidden window keeps its geometry."""
+    backend = _geometry_backend()
+    return getattr(backend, "get_restored_window_geometry", backend.get_window_geometry)
+
+
 # Windows: a NULL foreground (no window has it) is reported only once it has
 # lasted this long; until then the last active window stays reported. A
 # click from one game window to another passes through such a moment:
@@ -62,6 +70,9 @@ class WindowManager(QObject):
         self.slot_cells: list[int] = [0, 1, 2, 3]
         self.window_games: dict[str, str] = {}  # window_id -> "ttr" | "cc"
         self.window_geometry: dict[str, tuple[int, int, int, int]] = {}
+        # The tracked windows that are minimized, read with the geometry
+        # (an iconified X11 window keeps its geometry, so it says nothing).
+        self.window_minimized: set[str] = set()
         self._active_id = None
         # The poll's last report (active_window_changed) and, on Windows,
         # since when the foreground has been NULL (None: it is not).
@@ -80,6 +91,9 @@ class WindowManager(QObject):
         # windows, and a list that followed them would renumber every toon.
         self._launch_mode = False
         self._launch_order: list[str] = []
+        # The process that owns each listed window, as last read: part of the
+        # window's identity (assign_windows).
+        self._window_owners: dict[str, int] = {}
 
         self._lock = threading.Lock()
         self._running = False
@@ -114,6 +128,7 @@ class WindowManager(QObject):
             self.ttr_window_ids = []
             self.window_games = {}
             self.window_geometry = {}
+            self.window_minimized = set()
             snapshot = list(self.ttr_window_ids)
         if had_ids:
             self.window_ids_updated.emit(snapshot)
@@ -159,6 +174,7 @@ class WindowManager(QObject):
             self.ttr_window_ids = []
             self.window_games = {}
             self.window_geometry = {}
+            self.window_minimized = set()
             snapshot = list(self.ttr_window_ids)
         self.window_ids_updated.emit(snapshot)
 
@@ -168,11 +184,15 @@ class WindowManager(QObject):
         with self._lock:
             wids = list(self.ttr_window_ids)
         backend = _geometry_backend()
+        minimized_reader = getattr(backend, "is_window_minimized", None)
         fresh = {}
+        minimized = set()
         for wid in wids:
             g = backend.get_window_geometry(wid)
             if g is not None:
                 fresh[wid] = g
+            if minimized_reader is not None and minimized_reader(wid):
+                minimized.add(wid)
         with self._lock:
             # Commit-time guard: detection may have been disabled or the
             # window list changed during the off-lock X queries. Keep only
@@ -180,12 +200,15 @@ class WindowManager(QObject):
             # (otherwise this swap would resurrect stale entries).
             fresh = {w: g for w, g in fresh.items()
                      if w in self.ttr_window_ids}
-            changed = fresh != self.window_geometry
+            minimized = {w for w in minimized if w in self.ttr_window_ids}
+            changed = (fresh != self.window_geometry
+                       or minimized != self.window_minimized)
             self.window_geometry = fresh
+            self.window_minimized = minimized
         if changed:
             # Resizes do not change the window LIST, so click sync needs its
             # own signal to re-check aspect compatibility (live mismatch
-            # pause/recovery; see spec).
+            # pause/recovery; see spec), and to skip a minimized member.
             self.window_geometry_updated.emit()
 
     def get_window_geometry(self, wid: str) -> tuple[int, int, int, int] | None:
@@ -206,6 +229,11 @@ class WindowManager(QObject):
                 if wid in self.ttr_window_ids:
                     self.window_geometry[wid] = g
         return g
+
+    def is_window_minimized(self, wid: str) -> bool:
+        """Cached: the window was minimized at the last geometry refresh."""
+        with self._lock:
+            return wid in self.window_minimized
 
     @property
     def active_window_id(self):
@@ -340,7 +368,14 @@ class WindowManager(QObject):
                         w = max(0, r - l)
                         h = max(0, b - t)
                         if w < 300 or h < 200:
-                            return False
+                            # A minimized window's client area is empty:
+                            # read the size it has when restored. Dropped
+                            # here, a minimized game lost its seat, strip
+                            # state and arrange entry (case N, W2).
+                            from utils import win32_discovery
+                            g = win32_discovery.get_restored_window_geometry(str(hwnd))
+                            if g is None or g[2] < 300 or g[3] < 200:
+                                return False
                     except Exception:
                         return False
                     return True
@@ -379,6 +414,39 @@ class WindowManager(QObject):
             except Exception:
                 wids = []
 
+        # The window's process is part of its identity (case N, F1). X11 hands
+        # a freed id out again, and a new game's window that got a closed
+        # one's id between two scans was taken for the old toon: its seat, its
+        # place in launch order, its arrange entry. An id whose process
+        # changed is reported gone, then added (last in launch order), so
+        # everything that keys on the id starts it fresh. A process that
+        # cannot be read changes nothing: the id alone decides, as before.
+        # The owner comes from one source (owner_for_window: XRes only on
+        # X11), never a fallback that names another number for the same
+        # window, so a read that fails once cannot look like a new process.
+        owners = {}
+        for wid in wids:
+            try:
+                owners[wid] = GameRegistry.owner_for_window(wid)
+            except Exception:  # noqa: BLE001
+                owners[wid] = None
+        gone_snapshot = None
+        with self._lock:
+            replaced = [w for w in self.ttr_window_ids
+                        if owners.get(w) and self._window_owners.get(w)
+                        and owners[w] != self._window_owners[w]]
+            if replaced:
+                self.ttr_window_ids = [w for w in self.ttr_window_ids if w not in replaced]
+                self._launch_order = [w for w in self._launch_order if w not in replaced]
+                for w in replaced:
+                    self.window_games.pop(w, None)
+                    self._window_owners.pop(w, None)
+                gone_snapshot = list(self.ttr_window_ids)
+        if gone_snapshot is not None:
+            print(f"[Windows] a new process has the id of {replaced}: gone, then added",
+                  flush=True)
+            self.window_ids_updated.emit(gone_snapshot)
+
         ordered, slot_cells = self._assign_cells_to_wids(wids)
         if self.launch_order():
             ordered, slot_cells = self._launch_ordered(ordered)
@@ -393,6 +461,10 @@ class WindowManager(QObject):
                 self.slot_cells = list(slot_cells)
             self.window_games = {
                 wid: game_by_wid[wid] for wid in new_ids if wid in game_by_wid
+            }
+            self._window_owners = {
+                wid: owners.get(wid) or self._window_owners.get(wid)
+                for wid in new_ids if owners.get(wid) or self._window_owners.get(wid)
             }
             snapshot = list(self.ttr_window_ids)
             cells_snapshot = list(self.slot_cells)
@@ -424,11 +496,11 @@ class WindowManager(QObject):
                 seen.append(w)
         if not seen:
             return [], [0, 1, 2, 3]
-        backend = _geometry_backend()
+        read = _order_geometry_reader()
         centers = []
         for w in seen:
             try:
-                g = backend.get_window_geometry(w)
+                g = read(w)
             except Exception:
                 g = None
             if g is None:
@@ -471,12 +543,12 @@ class WindowManager(QObject):
         windows in ``ordered``, matched from their on-screen centres; slots
         with no window, or no geometry, take the free cells in order. With
         ``ordered`` sorted by cell this is what _assign_cells_to_wids gives."""
-        backend = _geometry_backend()
+        read = _order_geometry_reader()
         slots: list = [None, None, None, None]
         known, centers = [], []
         for i, w in enumerate(ordered[:4]):
             try:
-                g = backend.get_window_geometry(w)
+                g = read(w)
             except Exception:
                 g = None
             if g is not None:
@@ -497,8 +569,9 @@ class WindowManager(QObject):
     def is_multitool_active(self) -> bool:
         # darwin/win32: the id-compare below is a dead path there (see
         # _self_frontmost); the poll loop's frontmost-PID fact is the truth.
-        # Un-deadens hotkey capture and broadcast-while-self-focused, matching
-        # the Linux multitool_window_id behavior.
+        # Hotkey capture while MultiTool is in front, matching the Linux
+        # multitool_window_id behavior. Keys are not routed then
+        # (InputService.should_send_input needs a game window in front).
         if sys.platform in ("darwin", "win32"):
             with self._lock:
                 return self._self_frontmost

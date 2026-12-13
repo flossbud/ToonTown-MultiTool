@@ -489,12 +489,40 @@ class TestLifecycle:
         assert fsm.force_route(10.0) == ()
         assert fsm.force_route(10.01) == ()
 
-    def test_focus_switch_mid_capture_goes_grace(self):
+    def test_focus_moving_off_a_listed_window_keeps_its_line(self):
+        """The chat ledger: the line stays open in the window the focus
+        left, so the gate leaves the capture with no close (ROUTE)."""
         fsm, c = ChatFsm(), ctx()
         fsm.on_keydown("Return", 10.0, c)
         tr = fsm.on_focus_change_managed(10.5)
+        assert tr[0].cause == "focus_away"
+        assert fsm.state is ChatState.ROUTE
+
+    def test_focus_moving_off_an_unlisted_window_goes_grace(self):
+        fsm, c = ChatFsm(), ctx()
+        fsm.on_keydown("Return", 10.0, c)
+        tr = fsm.on_focus_change_managed(10.5, keep=False)
         assert tr[0].cause == "focus_switch"
         assert fsm.state is ChatState.GRACE
+
+    def test_focus_back_resumes_the_capture_as_it_was(self):
+        fsm, c = ChatFsm(), ctx()
+        fsm.on_keydown("Return", 10.0, c)
+        fsm.on_focus_change_managed(10.5)
+        tr = fsm.resume_capture(11.0)
+        assert (tr[0].new, tr[0].cause) == (ChatState.CAPTURE, "focus_back")
+        assert fsm.resume_capture(11.1) == ()             # already in it
+        fsm.on_focus_change_managed(11.5)
+        assert fsm.resume_capture(12.0, soft=True)[0].new is ChatState.CAPTURE_SOFT
+
+    def test_a_resumed_line_s_enter_is_a_send_and_its_escape_an_escape(self):
+        fsm, c = ChatFsm(), ctx()
+        fsm.on_keydown("Return", 10.0, c)
+        fsm.on_keyup("Return", 10.05, c)
+        fsm.on_focus_change_managed(10.5)
+        fsm.resume_capture(11.0)
+        dec = fsm.on_keydown("Return", 11.2, c)
+        assert dec.kind is KeyClass.CHORD_CLOSE and dec.transitions[0].cause == "send"
 
     def test_focus_switch_in_route_is_noop(self):
         fsm = ChatFsm()

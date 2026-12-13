@@ -13,14 +13,13 @@ Key differences from TTRLauncher:
 from __future__ import annotations
 
 import os
-import subprocess
 import sys
 import tempfile
 import threading
 from dataclasses import replace
 from pathlib import Path
 from PySide6.QtCore import QObject, Signal
-from services.cc_login_service import CC_DEFAULT_REALM, CC_ENGINE_SEARCH_PATHS
+from services.cc_login_service import CC_DEFAULT_REALM, CC_ENGINE_SEARCH_PATHS, cc_debug
 from services.launcher_env import build_launcher_env
 from services.wine_runtimes import (
     register_active_proton_compatdata,
@@ -30,7 +29,8 @@ from services.steam_compat_mapping import steam_compat_choice
 from services.steam_proton_tools import enumerate_proton_tools
 from services.wine_runtimes import WineInstall
 from utils.game_registry import GameRegistry
-from utils.host_spawn import host_popen, host_visible_cache_dir, in_flatpak
+from utils.game_start import GameStartRefused, card_text, start_game
+from utils.host_spawn import host_visible_cache_dir, in_flatpak
 
 # ── PID → stdout-path registry ────────────────────────────────────────
 # Populated by `_run` when a CC process is spawned, popped in its
@@ -219,6 +219,24 @@ def resolve_effective_proton(install: WineInstall, settings_manager) -> str | No
     return None
 
 
+def _print_child_output(label: str, content: str, path: str, retcode) -> None:
+    """One line about a stream the game wrote; its text (up to 4000
+    characters) only with TTMT_CC_DEBUG=1, as it can carry the player's
+    toon names, chat and paths."""
+    if not content:
+        print(f"[CCLauncher] _run: {label} from child (rc={retcode}): <empty>")
+        return
+    if not cc_debug():
+        print(f"[CCLauncher] _run: {label} from child (rc={retcode}): "
+              f"{len(content.splitlines())} lines in {path}")
+        return
+    snippet = content
+    if len(snippet) > 4000:
+        snippet = snippet[:4000] + f"\n…(+{len(content)-4000} more bytes; full at {path})"
+    print(f"[CCLauncher] _run: {label} from child (rc={retcode}):\n{snippet}\n"
+          f"[CCLauncher] _run: --- end {label} ---")
+
+
 class CCLauncher(QObject):
     game_launched = Signal(int)     # (pid)
     game_exited = Signal(int, str)  # (return_code, raw_log_tail)
@@ -227,6 +245,7 @@ class CCLauncher(QObject):
     def __init__(self, parent=None, settings_manager=None):
         super().__init__(parent)
         self._game_process = None
+        self._stop_requested = False
         self.settings_manager = settings_manager
 
     def launch(self, gameserver: str, game_token: str, install,
@@ -257,23 +276,14 @@ class CCLauncher(QObject):
         realm_slug : str
             Realm slug for REALM env var. Defaults to "production".
         """
+        self._stop_requested = False
         from services.wine_runtimes import (
             build_launch_command, ensure_bottle_env_allowlist, is_launcher_available,
         )
 
-        # TODO(ttmt-beta → main): gate the [CCLauncher] / [CC] / [wine_runtimes]
-        # print() diagnostics behind a single env var (e.g. TTMT_LAUNCH_DEBUG)
-        # before the next stable release. The verbose output is invaluable for
-        # debugging the new-launcher-protocol path on real user machines, but
-        # it spams journalctl --user with token-shaped strings (even masked)
-        # in production. Refactor: define _log = print if os.environ.get(...)
-        # else lambda *a, **kw: None at module top, replace print() calls.
-        # Touches: services/cc_login_service.py, services/cc_launcher.py,
-        # services/wine_runtimes.py, tabs/launch_tab.py.
-
-        print(f"[CCLauncher] launch: gameserver='{gameserver}' "
-              f"token_len={len(game_token) if game_token else 0} "
-              f"user_len={len(username) if username else 0} realm='{realm_slug}' "
+        # Nothing of the play cookie is printed. The game's own output is
+        # printed only with TTMT_CC_DEBUG=1 (services/cc_login_service.cc_debug).
+        print(f"[CCLauncher] launch: gameserver='{gameserver}' realm='{realm_slug}' "
               f"install.launcher={install.launcher!r} "
               f"install.exe_path={install.exe_path!r} "
               f"install.prefix_path={install.prefix_path!r}")
@@ -377,7 +387,6 @@ class CCLauncher(QObject):
               f"masked={masked_keys}")
 
         def _run():
-            import sys
             stdout_fd = None
             stderr_fd = None
             stdout_path = None
@@ -402,16 +411,11 @@ class CCLauncher(QObject):
                 stderr_fd, stderr_path = _mk_capture_file("ttmt-cc-stderr-")
                 stderr_fh = os.fdopen(stderr_fd, "w+b")
                 stderr_fd = None
-                kwargs = {}
-                if sys.platform == "win32" and install.launcher == "native":
-                    kwargs["creationflags"] = (
-                        subprocess.DETACHED_PROCESS
-                        | subprocess.CREATE_NEW_PROCESS_GROUP
-                        | subprocess.CREATE_BREAKAWAY_FROM_JOB
-                    )
-
                 def _spawn():
-                    return host_popen(
+                    # Windows: out of our Job, no console, and never with
+                    # this program's administrator rights
+                    # (utils/game_start.py).
+                    return start_game(
                         cmd,
                         cwd=cwd,
                         env=spawn_env,
@@ -424,7 +428,6 @@ class CCLauncher(QObject):
                         forward_xauthority=True,
                         stdout=stdout_fh,
                         stderr=stderr_fh,
-                        **kwargs,
                     )
 
                 # Pre-launch sweep: a TTMTWineInputBridge.exe left over
@@ -441,13 +444,7 @@ class CCLauncher(QObject):
                         print(f"[CCLauncher] _run: bridge pre-launch sweep error: {e}")
 
                 print(f"[CCLauncher] _run: spawning… (stdout {stdout_path}, stderr {stderr_path})")
-                try:
-                    self._game_process = _spawn()
-                except OSError as e:
-                    if sys.platform != "win32" or getattr(e, "winerror", None) != 5:
-                        raise
-                    kwargs["creationflags"] &= ~subprocess.CREATE_BREAKAWAY_FROM_JOB
-                    self._game_process = _spawn()
+                self._game_process = _spawn()
                 pid = self._game_process.pid
                 print(f"[CCLauncher] _run: spawned pid={pid}")
                 _register_stdout_path(pid, Path(stdout_path))
@@ -472,21 +469,12 @@ class CCLauncher(QObject):
                     except Exception as e:
                         return f"<failed to read capture: {e}>"
 
-                def _dump(label, content, path):
-                    if not content:
-                        print(f"[CCLauncher] _run: {label} from child (rc={retcode}): <empty>")
-                        return
-                    snippet = content
-                    if len(snippet) > 4000:
-                        snippet = snippet[:4000] + f"\n…(+{len(content)-4000} more bytes; full at {path})"
-                    print(f"[CCLauncher] _run: {label} from child (rc={retcode}):\n{snippet}\n[CCLauncher] _run: --- end {label} ---")
-
                 # Read both streams regardless of exit code so we can
                 # diagnose silent exits where rc=0 but nothing happens.
                 stdout_content = _read_capture(stdout_fh)
                 stderr_content = _read_capture(stderr_fh)
-                _dump("stdout", stdout_content, stdout_path)
-                _dump("stderr", stderr_content, stderr_path)
+                _print_child_output("stdout", stdout_content, stdout_path, retcode)
+                _print_child_output("stderr", stderr_content, stderr_path, retcode)
 
                 # Build a tail-of-streams payload for game_exited(raw_text).
                 # The Launch tab pipes this into the expanded error modal so
@@ -500,6 +488,8 @@ class CCLauncher(QObject):
                 self._game_process = None
                 self.game_exited.emit(retcode, raw_log)
 
+            except GameStartRefused as e:
+                self.launch_failed.emit(card_text(e.reason))
             except Exception as e:
                 print(f"[CCLauncher] _run: error {type(e).__name__}: {e}")
                 self.launch_failed.emit(f"Launch error: {e}")
@@ -590,12 +580,18 @@ class CCLauncher(QObject):
         )
 
     def kill(self):
-        """Terminate the game process if running."""
+        """Terminate the game process if running. Its exit is then a stop,
+        whatever its code (Windows ends it with code 1)."""
         if self._game_process and self._game_process.poll() is None:
+            self._stop_requested = True
             try:
                 self._game_process.kill()
             except Exception:
                 pass
+
+    def stopped_by_request(self) -> bool:
+        """The game was ended by kill() since this launch."""
+        return self._stop_requested
 
     def is_running(self) -> bool:
         return self._game_process is not None and self._game_process.poll() is None

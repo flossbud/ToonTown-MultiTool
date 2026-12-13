@@ -28,6 +28,16 @@ def _isolate_real_config(tmp_path, monkeypatch):
     home = tmp_path / "_isolated_home"
     home.mkdir(exist_ok=True)
     monkeypatch.setenv("HOME", str(home))
+    # A developer's own XDG_CONFIG_HOME wins over HOME in config_dir().
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    # keyring-debug.log's path is fixed when utils.credentials_manager is
+    # imported. A test file that imports it at the top does so at collection,
+    # before HOME is redirected, and every test after it then appended to the
+    # real log. (Imported later, during a test, it lands in that test's HOME.)
+    credentials = sys.modules.get("utils.credentials_manager")
+    if credentials is not None:
+        monkeypatch.setattr(credentials, "_DEBUG_LOG_PATH",
+                            str(tmp_path / "keyring-debug.log"))
 
 
 @pytest.fixture(scope="session")
@@ -172,6 +182,29 @@ def _previous_launcher_unless_asked(monkeypatch):
     shipped = view.GRANDSTAND_DEFAULT
     monkeypatch.setattr(view, "GRANDSTAND_DEFAULT", False)
     return shipped
+
+
+@pytest.fixture(autouse=True)
+def _pointer_put_back():
+    """The pointer where it was before the test. QTest.mouseMove moves the
+    test application's one global pointer (offscreen too), and nothing puts
+    it back: a strip a later test shows under that point gets an enter
+    event and shows its grip, as it should with a pointer on it, and the
+    grip tests that expect no pointer there fail depending on the order
+    the files ran in (test_strips_chat's passthru click before
+    test_strips_grip_reach: 9 failures)."""
+    from PySide6.QtGui import QGuiApplication
+    if not isinstance(QGuiApplication.instance(), QGuiApplication):
+        yield
+        return
+    from PySide6.QtGui import QCursor
+    # Read through the function as it is now: a test may monkeypatch
+    # QCursor.pos, and monkeypatch is undone only after this teardown.
+    pos, set_pos = QCursor.pos, QCursor.setPos
+    before = pos()
+    yield
+    if pos() != before:
+        set_pos(before)
 
 
 @pytest.fixture(autouse=True)

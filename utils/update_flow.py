@@ -24,7 +24,7 @@ from typing import Callable, Optional
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from utils import release_highlights, update_download
+from utils import release_highlights, update_download, update_level
 from utils.install_method import InstallMethod
 from utils.settings_keys import (
     UPDATE_OFFER_SHOWN_VERSION, UPDATE_PENDING_INSTALL, UPDATE_SKIPPED_VERSION,
@@ -74,7 +74,7 @@ class SheetView:
     """One state of the update sheet, ready to draw. Actions are the names
     of ``UpdateFlow`` methods."""
 
-    key: str                              # offer | dl | fail | ready | ingame
+    key: str                              # offer | admin | dl | fail | ready | ingame
     micro: str
     headline: str
     body: str = ""
@@ -118,6 +118,15 @@ def whats_new_to_show(settings_manager, notes, local_tag: str,
 # ── "Next launch" ──────────────────────────────────────────────────────────
 
 
+ELEVATED_START_LINE = ("[update] MultiTool runs as administrator: the waiting update "
+                       "installs at the next normal start")
+
+# The record says which version waits, and nothing else: settings.json is a
+# file any program of the user can write, so what is run is found again from
+# the release (update_checker.fetch_release) and checked against the digest
+# GitHub gives for it. A "path" in an older record is never read.
+
+
 def read_pending(settings_manager) -> Optional[dict]:
     raw = settings_manager.get(UPDATE_PENDING_INSTALL)
     if not raw:
@@ -126,20 +135,14 @@ def read_pending(settings_manager) -> Optional[dict]:
         data = json.loads(raw) if isinstance(raw, str) else dict(raw)
     except (TypeError, ValueError):
         return None
-    if not isinstance(data, dict) or not data.get("tag") or not data.get("path"):
+    if not isinstance(data, dict) or not isinstance(data.get("tag"), str) or not data["tag"]:
         return None
-    return data
+    return {"tag": data["tag"]}
 
 
-def clear_pending(settings_manager, delete_file: bool = False) -> None:
-    pending = read_pending(settings_manager)
+def clear_pending(settings_manager) -> None:
     if settings_manager.get(UPDATE_PENDING_INSTALL):
         settings_manager.set(UPDATE_PENDING_INSTALL, "")
-    if delete_file and pending:
-        try:
-            os.unlink(pending["path"])
-        except OSError:
-            pass
 
 
 def _is_newer_tag(local_tag: str, remote_tag: str) -> bool:
@@ -152,31 +155,67 @@ def _is_newer_tag(local_tag: str, remote_tag: str) -> bool:
 
 def install_pending_at_startup(settings_manager, *, local_tag: str,
                                start_update_window: Callable[..., bool],
-                               app_pid: Optional[int] = None) -> bool:
+                               app_pid: Optional[int] = None,
+                               fetch_release: Optional[Callable] = None,
+                               running_elevated: Optional[Callable[[], bool]] = None) -> bool:
     """Called before the main window exists. If a downloaded build is waiting
     for "Next launch", hand over to the update window and return True: the
-    caller exits. Anything stale (already installed, file gone or wrong size)
-    is cleared and startup carries on."""
+    caller exits.
+
+    The waiting version's release is read again from GitHub (at most about
+    3 s: update_checker.START_FETCH_TIMEOUT) and the downloaded installer is
+    run only when it matches the SHA-256 that release gives. Otherwise the
+    app opens as usual: offline, the update check offers the update again
+    later (the file kept makes it ready at once); a file that does not match
+    is deleted. Anything stale is cleared.
+
+    A process that runs as administrator leaves the waiting update for a
+    normal start: the downloaded file sits in a folder a normal program can
+    write, so a check and then a run as administrator leave a gap."""
     pending = read_pending(settings_manager)
     if pending is None:
         if settings_manager.get(UPDATE_PENDING_INSTALL):
             clear_pending(settings_manager)
         return False
-    path, tag = str(pending["path"]), str(pending["tag"])
-    if not _is_newer_tag(local_tag, tag):
-        clear_pending(settings_manager, delete_file=True)     # it is installed
+    if running_elevated is None:
+        from utils.game_start import running_elevated
+    if running_elevated():
+        print(ELEVATED_START_LINE)
         return False
-    size = int(pending.get("size") or 0)
-    try:
-        actual = os.path.getsize(path)
-    except OSError:
-        actual = -1
-    if actual <= 0 or (size > 0 and actual != size):
-        clear_pending(settings_manager)
+    tag = pending["tag"]
+    if not _is_newer_tag(local_tag, tag):
+        clear_pending(settings_manager)                       # it is installed
+        discard_downloads()
         return False
     # One attempt per waiting build: a window that will not start must not
     # keep the app from opening on every launch.
     clear_pending(settings_manager)
+    if fetch_release is None:
+        from utils.update_checker import fetch_release
+    release = fetch_release(tag)
+    if release is None:
+        print(f"[update] waiting update {tag} not installed: its release could not be "
+              f"read from GitHub (the update check offers it again)")
+        return False
+    from utils.update_runner import pick_asset
+    asset = pick_asset(update_download.release_assets(release), suffix=".exe")
+    if asset is None or not update_download.expected_sha256(asset):
+        print(f"[update] waiting update {tag} not installed: its release has no "
+              f"installer with a checksum")
+        return False
+    try:
+        path, _partial = update_download.asset_paths(asset)
+    except update_download.FolderUnusable:
+        print(f"[update] waiting update {tag} not installed: the download folder is not used")
+        return False
+    if not os.path.isfile(path):
+        print(f"[update] waiting update {tag} not installed: the download is gone")
+        return False
+    if not update_download.file_matches(path, asset):
+        update_download.discard(asset)
+        print(f"[update] waiting update {tag} not installed: the downloaded file did not "
+              f"match the release, and was deleted")
+        return False
     try:
         return bool(start_update_window(
             path, app_pid=app_pid or os.getpid(), from_version=local_tag))
@@ -187,7 +226,12 @@ def install_pending_at_startup(settings_manager, *, local_tag: str,
 
 def discard_downloads() -> None:
     """Remove every downloaded installer: nothing is waiting for them."""
-    directory = update_download.download_dir()
+    if update_level.refused("removing the downloads"):
+        return
+    try:
+        directory = update_download.download_dir()
+    except update_download.FolderUnusable:
+        return
     try:
         names = os.listdir(directory)
     except OSError:
@@ -212,8 +256,12 @@ class UpdateFlow(QObject):
     def __init__(self, settings_manager, *, install_method: InstallMethod,
                  local_tag: str, downloader=None, run_native_update=None,
                  start_update_window: Optional[Callable[..., bool]] = None,
-                 toons_running: Callable[[], bool] = lambda: False, parent=None):
+                 toons_running: Callable[[], bool] = lambda: False,
+                 running_elevated: Optional[Callable[[], bool]] = None, parent=None):
         super().__init__(parent)
+        # An elevated copy runs no update (utils/update_level): asked at
+        # each door, never remembered, so an unreadable level is elevated.
+        self._running_elevated = running_elevated
         self._sm = settings_manager
         self._method = install_method
         self.local_tag = local_tag
@@ -241,6 +289,22 @@ class UpdateFlow(QObject):
             downloader.failed.connect(self._on_download_failed)
 
     # ── Facts ──────────────────────────────────────────────────────────────
+
+    def elevated(self) -> bool:
+        """This copy runs as administrator (or its level cannot be read):
+        it shows the new version and runs no update."""
+        if self._running_elevated is not None:
+            try:
+                return bool(self._running_elevated())
+            except Exception:  # noqa: BLE001
+                return True
+        return update_level.elevated()
+
+    def _refused(self, what: str) -> bool:
+        if not self.elevated():
+            return False
+        print(f"{update_level.LOG_LINE}: {what} refused")
+        return True
 
     def managed(self) -> bool:
         """True when this install downloads and installs the update itself."""
@@ -289,12 +353,23 @@ class UpdateFlow(QObject):
         self.asset = None
         self.received = self.total = 0
         self.installer_path = ""
+        if self.elevated():
+            # Shown, never fetched: no file of the download folder is read,
+            # kept or removed for it.
+            self.state = OFFER
+            self.changed.emit()
+            if manual:
+                self.sheet_requested.emit(True)
+            return
         if self._method == InstallMethod.WINDOWS_INSTALLER:
             from utils.update_runner import pick_asset
             self.asset = pick_asset(info.get("assets", []), suffix=".exe")
         self.state = OFFER
-        if self.managed():
-            final, _partial = update_download.asset_paths(self.asset)
+        try:
+            final = update_download.asset_paths(self.asset)[0] if self.managed() else ""
+        except update_download.FolderUnusable:
+            final = ""
+        if final:
             if update_download.file_matches(final, self.asset):
                 # Downloaded on an earlier run.
                 self.installer_path = final
@@ -314,7 +389,7 @@ class UpdateFlow(QObject):
 
     def on_no_update(self) -> None:
         manual, self._manual_check = self._manual_check, False
-        if self.state == NONE:
+        if self.state == NONE and not self.elevated():
             discard_downloads()
         if manual:
             self._show_transient(Chip(CHIP_UP_TO_DATE, "Up to date", clickable=False),
@@ -375,6 +450,17 @@ class UpdateFlow(QObject):
         tag = self.tag()
         size = int((self.asset or {}).get("size") or 0)
         size_mb = megabytes(size) if size else ""
+        if self.state == OFFER and self.elevated():
+            highlights = tuple(h.title for h in self.notes.highlights) if self.notes else ()
+            return SheetView(
+                key="admin",
+                micro=f"Update · {self.local_tag} → {tag}",
+                headline="A new build is ready.",
+                body=update_level.SHEET_LINE,
+                highlights=highlights,
+                secondary=("Later", "later"),
+                link=("Skip this version", "skip"),
+                fraction=0.0)
         if self.state == OFFER:
             highlights = tuple(h.title for h in self.notes.highlights) if self.notes else ()
             return SheetView(
@@ -409,6 +495,9 @@ class UpdateFlow(QObject):
             if self.fail_reason.startswith(update_download.REASON_NETWORK):
                 headline = "Lost the connection."
                 body = "What’s downloaded is kept, so it picks up where it stopped."
+            elif self.fail_reason.startswith(update_download.REASON_FOLDER):
+                headline = "The download folder can’t be used."
+                body = "Nothing was downloaded."
             elif self.fail_reason.startswith(update_download.REASON_DISK):
                 headline = "Couldn’t save the download."
                 body = "Check that there is free space on this drive, then try again."
@@ -455,6 +544,8 @@ class UpdateFlow(QObject):
     # ── Actions ────────────────────────────────────────────────────────────
 
     def update_now(self) -> None:
+        if self._refused("Update now"):
+            return
         if self.state != OFFER or self.info is None:
             return
         if not self.managed():
@@ -466,10 +557,14 @@ class UpdateFlow(QObject):
         self._begin_download()
 
     def try_again(self) -> None:
+        if self._refused("Try again"):
+            return
         if self.state == FAILED and self.asset is not None:
             self._begin_download()
 
     def _begin_download(self) -> None:
+        if self._refused("the download"):
+            return
         self.fail_reason = ""
         self.state = DOWNLOADING
         self.received = update_download.partial_size(self.asset)
@@ -486,7 +581,7 @@ class UpdateFlow(QObject):
         if self.info is None:
             return
         self._sm.set(UPDATE_SKIPPED_VERSION, self.tag())
-        if self.asset is not None:
+        if self.asset is not None and not self.elevated():
             update_download.discard(self.asset)
         self.state = NONE
         self.info = None
@@ -497,6 +592,8 @@ class UpdateFlow(QObject):
     def restart_now(self) -> None:
         """Restart & update, Restart anyway: hand over to the update window
         and quit. No further confirmation."""
+        if self._refused("Restart & update"):
+            return
         if self.state not in (READY, FAILED) or not self.installer_path:
             return
         started = False
@@ -518,11 +615,11 @@ class UpdateFlow(QObject):
 
     def next_launch(self) -> None:
         """Install the downloaded build the next time the app starts."""
+        if self._refused("Next launch"):
+            return
         if self.state != READY or not self.installer_path:
             return
-        self._sm.set(UPDATE_PENDING_INSTALL, json.dumps({
-            "tag": self.tag(), "path": self.installer_path,
-            "size": int((self.asset or {}).get("size") or 0)}))
+        self._sm.set(UPDATE_PENDING_INSTALL, json.dumps({"tag": self.tag()}))
         self.sheet_requested.emit(False)
 
     # ── From the downloader ────────────────────────────────────────────────

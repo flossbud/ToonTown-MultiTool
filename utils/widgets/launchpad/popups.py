@@ -118,6 +118,47 @@ def confirm_clear_credentials(parent: QWidget | None) -> bool:
                   art_index=ART_ADVANCED) == "ok"
 
 
+# What a clear or a delete could not do (CredentialsManager.RemovalReport).
+NOT_CLEARED_TITLE = "Not everything was cleared"
+UNLOCK_KEYRING = "Unlock your keyring and {again}."
+UNLOCK_VAULT = "Unlock MultiTool and {again}."
+
+
+def removal_lines(still_saved, not_revoked, *, again: str, vault: bool) -> list:
+    """`still_saved`: (name, why) per account whose login is still stored;
+    `not_revoked`: names whose Corporate Clash sign-out was not confirmed.
+    The last line is what to do, when there is anything to do."""
+    lines = [f"{name}: still saved, {why}." for name, why in still_saved]
+    if not_revoked:
+        lines.append("Corporate Clash did not confirm the sign-out of "
+                     + ", ".join(not_revoked) + ".")
+    if still_saved:
+        lines.append((UNLOCK_VAULT if vault else UNLOCK_KEYRING).format(again=again))
+    return lines
+
+
+def removal_body(still_saved, not_revoked, *, again: str, vault: bool) -> list:
+    lines = removal_lines(still_saved, not_revoked, again=again, vault=vault)
+    if still_saved:
+        return [P.text(line) for line in lines[:-1]] + [P.fine(lines[-1])]
+    return [P.text(line) for line in lines]
+
+
+def not_cleared(parent: QWidget | None, still_saved, not_revoked, *, vault: bool = False) -> None:
+    notice(parent, NOT_CLEARED_TITLE,
+           removal_body(still_saved, not_revoked, again="clear again", vault=vault),
+           art_index=ART_ADVANCED)
+
+
+def not_deleted(parent: QWidget | None, name: str, still_saved, not_revoked,
+                *, vault: bool = False) -> None:
+    """The account stayed: its login could not be removed. Or it went and
+    Corporate Clash did not confirm its sign-out (`still_saved` empty)."""
+    title = f"{name} was not deleted" if still_saved else "Sign-out not confirmed"
+    notice(parent, title,
+           removal_body(still_saved, not_revoked, again="delete it again", vault=vault))
+
+
 def confirm_hotkey_move(parent: QWidget | None, chord: str, holder: str) -> bool:
     """`chord` is already another action's: move it here?"""
     return tk.ask(parent, "Hotkey in use",
@@ -310,19 +351,17 @@ def confirm_quit_game(parent: QWidget | None) -> tuple[bool, bool]:
 
 
 # ── The window's own ────────────────────────────────────────────────────
-def uipi_elevation(parent: QWidget | None, affected_toons=()) -> str:
-    """Windows blocks input to a game that runs as administrator. Returns
-    "restart" (restart MultiTool as administrator), "never" (don't ask
-    again) or "" (not now)."""
-    from utils.widgets import uipi_elevation_dialog as old
-    body = [P.text(old._BODY)]
-    if affected_toons:
-        body.append(P.message("Affected: " + ", ".join(affected_toons)))
-    body.append(P.fine(old._REMEDIATION))
-    return tk.ask(parent, "Background toons can’t move", body,
-                  [tk.PopupKey("Don’t ask again", "never"),
-                   tk.PopupKey("Not now", "", default=True),
-                   tk.PopupKey("Restart as administrator", "restart", "primary")])
+def uipi_elevation(parent: QWidget | None, can_restart: bool = True) -> str:
+    """A game runs as administrator (utils/elevation_offer.py). Returns
+    "restart" (restart MultiTool as administrator) or "" (not now / OK).
+    An account that cannot restart as itself gets OK only."""
+    from utils import elevation_offer as offer
+    if can_restart:
+        keys = [tk.PopupKey(offer.NOT_NOW, "", default=True),
+                tk.PopupKey(offer.RESTART, "restart", "primary")]
+    else:
+        keys = [tk.PopupKey(offer.OK, "", default=True)]
+    return tk.ask(parent, offer.TITLE, [P.text(offer.LINE)], keys)
 
 
 def confirm_install_update(parent: QWidget | None, tag: str) -> bool:

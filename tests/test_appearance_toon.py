@@ -58,7 +58,7 @@ class FakeLooks(at.AppearanceBackend):
 
 def _draft(entry=None, *, game="ttr", toon="Flossbud", dna="7401", species="dog"):
     return AppearanceDraft.from_entry(
-        account_id="a1", account_name="flossbud", game=game, toon_name=toon,
+        account_id="a1", account_name="demouser", game=game, toon_name=toon,
         species=species, dna=dna, accent_fallback="#4a8fe7",
         entry=copy.deepcopy(entry if entry is not None else FLOSSBUD))
 

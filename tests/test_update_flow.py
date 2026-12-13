@@ -27,7 +27,7 @@ def _info(tag="v0.8.0-alpha.2", body="Notes.\n\n" + BLOCK):
     return {
         "tag_name": tag, "body": body, "html_url": "https://example.invalid/r",
         "assets": [{"name": f"ToonTownMultiTool-Setup-{tag}.exe", "size": SIZE,
-                    "browser_download_url": "https://example.invalid/s.exe"},
+                    "browser_download_url": "https://github.com/flossbud/ToonTown-MultiTool/releases/download/v9/s.exe"},
                    {"name": "ToonTownMultiTool.AppImage", "size": 1}],
     }
 
@@ -355,62 +355,172 @@ def _ready(qapp, downloads, path):
     return flow
 
 
-def test_next_launch_remembers_the_downloaded_build(qapp, downloads):
+def test_next_launch_remembers_the_version_only(qapp, downloads):
+    """settings.json is a file any program of the user can write: the record
+    names a version, never a file (security audit, area 2, finding 1)."""
     flow = _ready(qapp, downloads, "C:\\Temp\\setup.exe")
     flow.next_launch()
     pending = json.loads(flow.settings.get(UPDATE_PENDING_INSTALL))
-    assert pending == {"tag": "v0.8.0-alpha.2", "path": "C:\\Temp\\setup.exe", "size": SIZE}
+    assert pending == {"tag": "v0.8.0-alpha.2"}
     assert flow.sheet[-1] is False and flow.chip().kind == update_flow.CHIP_RESTART
 
 
-def _pending(settings, tmp_path, tag="v0.8.0-alpha.2", data=b"installer"):
-    path = tmp_path / "setup.exe"
+DATA = b"the real installer"
+TAG = "v0.8.0-alpha.2"
+URL = f"https://github.com/flossbud/ToonTown-MultiTool/releases/download/{TAG}/" \
+      f"ToonTownMultiTool-Setup-{TAG}.exe"
+
+
+def _release(data=DATA, digest=True, url=URL, tag=TAG):
+    asset = {"name": f"ToonTownMultiTool-Setup-{tag}.exe", "size": len(data),
+             "browser_download_url": url}
+    if digest:
+        import hashlib
+        asset["digest"] = "sha256:" + hashlib.sha256(data).hexdigest()
+    return {"tag_name": tag, "assets": [asset]}
+
+
+def _pending(settings, downloads, record=None, data=DATA, tag=TAG):
+    """A downloaded build in the download folder, and the record."""
+    path = downloads / f"ToonTownMultiTool-Setup-{tag}.exe"
     path.write_bytes(data)
-    settings.set(UPDATE_PENDING_INSTALL, json.dumps(
-        {"tag": tag, "path": str(path), "size": len(data)}))
+    settings.set(UPDATE_PENDING_INSTALL, json.dumps(record or {"tag": tag}))
     return path
 
 
-def test_a_waiting_build_installs_before_the_window_opens(tmp_path):
-    settings = Settings()
-    path = _pending(settings, tmp_path)
-    calls = []
-
+def _start(calls, result=True):
     def start(p, *, app_pid, from_version):
         calls.append((p, app_pid, from_version))
-        return True
+        return result
+    return start
 
+
+def test_a_waiting_build_installs_before_the_window_opens(downloads):
+    settings, calls, asked = Settings(), [], []
+    path = _pending(settings, downloads)
     assert update_flow.install_pending_at_startup(
-        settings, local_tag="v0.8.0-alpha.1", start_update_window=start, app_pid=77) is True
+        settings, local_tag="v0.8.0-alpha.1", start_update_window=_start(calls), app_pid=77,
+        fetch_release=lambda tag: asked.append(tag) or _release(),
+        running_elevated=lambda: False) is True
+    assert asked == [TAG]
     assert calls == [(str(path), 77, "v0.8.0-alpha.1")]
     assert not settings.get(UPDATE_PENDING_INSTALL)       # one attempt per build
 
 
-def test_an_already_installed_waiting_build_is_cleaned_up(tmp_path):
+def test_a_path_in_the_record_is_never_run(downloads, tmp_path):
+    """The auditor's proof A: a planted record naming another program."""
+    settings, calls = Settings(), []
+    planted = tmp_path / "planted.exe"
+    planted.write_bytes(b"not an installer")
+    _pending(settings, downloads, record={"tag": TAG, "path": str(planted),
+                                          "size": planted.stat().st_size})
+    update_flow.install_pending_at_startup(
+        settings, local_tag="v0.8.0-alpha.1", start_update_window=_start(calls),
+        fetch_release=lambda tag: _release())
+    assert [c[0] for c in calls] != [str(planted)]
+    assert planted.exists()                               # and never deleted either
+
+
+def test_offline_the_app_opens_and_the_check_offers_it_again(downloads, capsys):
+    settings, calls = Settings(), []
+    path = _pending(settings, downloads)
+    assert update_flow.install_pending_at_startup(
+        settings, local_tag="v0.8.0-alpha.1", start_update_window=_start(calls),
+        fetch_release=lambda tag: None) is False
+    assert calls == [] and not settings.get(UPDATE_PENDING_INSTALL)
+    assert path.exists()                                  # ready at once when offered again
+    assert "could not be read from GitHub" in capsys.readouterr().out
+
+
+def test_a_file_that_does_not_match_the_release_is_deleted(downloads, capsys):
+    settings, calls = Settings(), []
+    path = _pending(settings, downloads, data=b"swapped in after the download")
+    assert update_flow.install_pending_at_startup(
+        settings, local_tag="v0.8.0-alpha.1", start_update_window=_start(calls),
+        fetch_release=lambda tag: _release()) is False
+    assert calls == [] and not path.exists()
+    assert "did not match the release, and was deleted" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("release", [
+    _release(digest=False),                                   # nothing to check against
+    _release(url="https://example.invalid/s.exe"),            # not this project's file
+    {"tag_name": TAG, "assets": []},
+])
+def test_without_a_checkable_installer_nothing_runs(downloads, release):
+    settings, calls = Settings(), []
+    _pending(settings, downloads)
+    assert update_flow.install_pending_at_startup(
+        settings, local_tag="v0.8.0-alpha.1", start_update_window=_start(calls),
+        fetch_release=lambda tag: release) is False
+    assert calls == []
+
+
+def test_an_already_installed_waiting_build_is_cleaned_up(downloads):
     settings = Settings()
-    path = _pending(settings, tmp_path, tag="v0.8.0-alpha.1")
+    path = _pending(settings, downloads, tag="v0.8.0-alpha.1")
     assert update_flow.install_pending_at_startup(
         settings, local_tag="v0.8.0-alpha.1",
-        start_update_window=lambda *a, **k: pytest.fail("must not start")) is False
+        start_update_window=lambda *a, **k: pytest.fail("must not start"),
+        fetch_release=lambda tag: pytest.fail("no need to ask")) is False
     assert not settings.get(UPDATE_PENDING_INSTALL) and not path.exists()
 
 
-def test_a_missing_or_truncated_waiting_build_is_forgotten(tmp_path):
+def test_a_missing_waiting_build_is_forgotten(downloads):
     settings = Settings()
-    path = _pending(settings, tmp_path)
-    path.write_bytes(b"cut")
+    path = _pending(settings, downloads)
+    path.unlink()
     assert update_flow.install_pending_at_startup(
         settings, local_tag="v0.8.0-alpha.1",
-        start_update_window=lambda *a, **k: pytest.fail("must not start")) is False
+        start_update_window=lambda *a, **k: pytest.fail("must not start"),
+        fetch_release=lambda tag: _release()) is False
     assert not settings.get(UPDATE_PENDING_INSTALL)
 
 
-def test_an_update_window_that_fails_to_start_does_not_block_startup(tmp_path):
+@pytest.mark.parametrize("unreadable", [False, True])
+def test_as_administrator_the_waiting_update_waits_for_a_normal_start(downloads, capsys,
+                                                                     unreadable):
+    """A copy restarted as administrator for a game does not install; the
+    record stays for the next normal start (security audit, E3 check, 4)."""
+    from utils import game_start
     settings = Settings()
-    _pending(settings, tmp_path)
+    _pending(settings, downloads)
+    elevated = (lambda: game_start.running_elevated(_api=_Unreadable())) if unreadable \
+        else (lambda: True)
     assert update_flow.install_pending_at_startup(
         settings, local_tag="v0.8.0-alpha.1",
-        start_update_window=lambda *a, **k: False) is False
+        start_update_window=lambda *a, **k: pytest.fail("must not start"),
+        fetch_release=lambda tag: pytest.fail("must not ask"),
+        running_elevated=elevated) is False
+    assert json.loads(settings.get(UPDATE_PENDING_INSTALL)) == {"tag": TAG}
+    assert capsys.readouterr().out.strip() == (
+        "[update] MultiTool runs as administrator: the waiting update installs at the "
+        "next normal start")
+
+
+class _Unreadable:
+    def own_facts(self):
+        raise OSError("no token")
+
+
+def test_the_start_asks_whether_it_runs_as_administrator(downloads, monkeypatch):
+    from utils import game_start
+    monkeypatch.setattr(game_start, "running_elevated", lambda _api=None: True)
+    settings = Settings()
+    _pending(settings, downloads)
+    assert update_flow.install_pending_at_startup(
+        settings, local_tag="v0.8.0-alpha.1",
+        start_update_window=lambda *a, **k: pytest.fail("must not start"),
+        fetch_release=lambda tag: pytest.fail("must not ask")) is False
+    assert settings.get(UPDATE_PENDING_INSTALL)
+
+
+def test_an_update_window_that_fails_to_start_does_not_block_startup(downloads):
+    settings = Settings()
+    _pending(settings, downloads)
+    assert update_flow.install_pending_at_startup(
+        settings, local_tag="v0.8.0-alpha.1", start_update_window=lambda *a, **k: False,
+        fetch_release=lambda tag: _release()) is False
     assert not settings.get(UPDATE_PENDING_INSTALL)
 
 

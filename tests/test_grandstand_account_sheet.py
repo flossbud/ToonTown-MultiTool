@@ -33,7 +33,7 @@ from utils.widgets.grandstand.roster_card import (
 
 def _draft(mode=MODE_EDIT, **kw):
     base = dict(id="a" if mode == MODE_EDIT else "", game="ttr", mode=mode,
-                label="Gag alt", username="flossbud", password="pw",
+                label="Gag alt", username="demouser", password="pw",
                 keyring_has_password=True, keyring_readable=True)
     base.update(kw)
     return AccountDraft(**base)
@@ -45,7 +45,7 @@ def _rec(name="Flossbud", dna="7400", game="ttr", species="cat", laff=137):
 
 def _entry(aid="a", state="idle", accent="#4a8fe7"):
     return RosterEntry(account_id=aid, game="ttr", label="Gag alt",
-                       username="flossbud", toon_name="Flossbud", species="cat",
+                       username="demouser", toon_name="Flossbud", species="cat",
                        dna="7400", accent=accent, footer="Primary",
                        portrait_mode="render", state=state, message="",
                        raw_error="")
@@ -71,7 +71,7 @@ def _open(sheet, draft=None, toons=None, primary="Flossbud", base=None):
 def test_fields_are_seeded_from_the_draft(sheet):
     _open(sheet)
     assert sheet.label_input.text() == "Gag alt"
-    assert sheet.username_input.text() == "flossbud"
+    assert sheet.username_input.text() == "demouser"
     assert sheet.password_input.text() == "pw"
     assert sheet.label_input.placeholderText() == LABEL_PLACEHOLDER
     assert sheet.is_open() is True
@@ -83,10 +83,10 @@ def test_edits_flow_into_the_draft(sheet):
     changes = []
     sheet.changed.connect(lambda: changes.append(1))
     sheet.label_input.setText("Main")
-    sheet.username_input.setText("floss")
+    sheet.username_input.setText("demo1")
     sheet.password_input.setText("new")
     d = sheet.draft()
-    assert (d.label, d.username, d.password) == ("Main", "floss", "new")
+    assert (d.label, d.username, d.password) == ("Main", "demo1", "new")
     assert d.id == "a" and d.mode == MODE_EDIT
     assert len(changes) == 3
 
@@ -117,11 +117,11 @@ def test_preview_shows_the_primary_toon_with_the_drafts_text(sheet):
     _open(sheet)
     e = sheet.preview_entry()
     assert e.display_name == "Flossbud"
-    assert e.username == "flossbud"
+    assert e.username == "demouser"
     assert e.label == "Gag alt"
     assert e.footer == "Primary"
     assert sheet.preview.name_text() == "Flossbud"
-    assert sheet.preview.user_text() == "flossbud"
+    assert sheet.preview.user_text() == "demouser"
 
 
 def test_preview_reads_the_toons_saved_pose_from_the_cache(sheet, render_cache):
@@ -238,7 +238,7 @@ def test_remove_button_names_the_account(sheet):
     _open(sheet)
     assert sheet.remove_button.text() == "Remove Gag alt from the launcher"
     _open(sheet, draft=_draft(label=""))
-    assert sheet.remove_button.text() == "Remove flossbud from the launcher"
+    assert sheet.remove_button.text() == "Remove demouser from the launcher"
 
 
 # ── pure copy ───────────────────────────────────────────────────────────────
@@ -246,7 +246,7 @@ def test_remove_button_names_the_account(sheet):
 def test_copy_helpers_are_the_handoff_strings():
     d = _draft()
     assert title_for(d) == "Account · Gag alt"
-    assert title_for(_draft(label="")) == "Account · flossbud"
+    assert title_for(_draft(label="")) == "Account · demouser"
     assert subtitle_for(d) == "Toontown Rewritten · changes apply to this account only"
     assert subtitle_for(_draft(game="cc")) == "Corporate Clash · changes apply to this account only"
     assert note_for(0) == "No toons discovered yet"
@@ -272,10 +272,10 @@ def test_preview_follows_the_label_and_username_as_typed(sheet):
     sheet.label_input.setText("Main")
     assert sheet.preview.name_text() == "Main"
     assert sheet.preview_entry().label == "Main"
-    sheet.username_input.setText("floss")
-    assert sheet.preview.user_text() == "floss"
+    sheet.username_input.setText("demo1")
+    assert sheet.preview.user_text() == "demo1"
     sheet.label_input.setText("")
-    assert sheet.preview.name_text() == "floss"      # display_name falls back
+    assert sheet.preview.name_text() == "demo1"      # display_name falls back
 
 
 def test_preview_keeps_the_toon_name_while_the_label_changes(sheet):
@@ -303,8 +303,8 @@ def test_typing_never_rebuilds_the_whole_preview_card(sheet, monkeypatch):
     for n in range(1, 6):
         sheet.label_input.setText("Alpha"[:n])
         assert sheet.preview.name_text() == "Alpha"[:n]
-    sheet.username_input.setText("floss")
-    assert sheet.preview.user_text() == "floss"
+    sheet.username_input.setText("demo1")
+    assert sheet.preview.user_text() == "demo1"
     assert len(rebuilds) == 1                # six keystrokes, no rebuild
     assert sheet.preview_entry().label == "Alpha"
 
@@ -363,7 +363,7 @@ def test_show_errors_paints_the_message_and_the_red_border(sheet):
 def test_editing_a_field_clears_only_its_error(sheet):
     _open(sheet)
     sheet.show_errors({"username": USERNAME_REQUIRED, "password": PASSWORD_REQUIRED})
-    sheet.username_input.setText("floss")
+    sheet.username_input.setText("demo1")
     assert sheet.username_error.isVisibleTo(sheet) is False
     assert sheet.password_error.isVisibleTo(sheet) is True
     assert sheet.errors() == {"password": PASSWORD_REQUIRED}

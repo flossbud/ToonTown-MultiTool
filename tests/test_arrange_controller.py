@@ -472,14 +472,97 @@ def test_our_own_moves_are_not_hand_moves(rig):
     assert not core.wins["1"].floating
 
 
-def test_maximizing_or_fullscreen_by_hand_floats_it(rig):
+def test_maximizing_or_fullscreen_by_hand_takes_it_out_until_it_leaves_that_state(rig):
+    """Case N, Q3: one rule for a window maximized or made fullscreen after
+    it was placed and one a pass found fullscreen: back by itself."""
     core, wm, clock, lines = two_up(rig)
     wm.states["1"] = wm.states["1"]._replace(maximized=True)
     wm.states["2"] = wm.states["2"]._replace(fullscreen=True)
+    full = (0, 0, 2560, 1400)
+    wm.rects["1"] = wm.rects["2"] = full
     run(core, clock, C.TICK_S + 0.01)
-    assert core.wins["1"].floating and core.wins["2"].floating
-    assert any("toon 1 (0x1) was maximized" in l for l in lines)
-    assert any("toon 2 (0x2) went fullscreen" in l for l in lines)
+    assert core.wins["1"].out_for == "maximized" and core.wins["2"].out_for == "fullscreen"
+    assert not core.wins["1"].floating and not core.wins["2"].floating
+    assert any("toon 1 (0x1) was maximized: out of the layout until it is no longer "
+               "maximized" in l for l in lines)
+    assert any("toon 2 (0x2) went fullscreen: out of the layout until it is no longer "
+               "fullscreen" in l for l in lines)
+    placed = len(wm.placed)
+    run(core, clock, 3)
+    assert len(wm.placed) == placed and wm.states["1"].maximized   # left alone
+    wm.states["1"] = wm.states["1"]._replace(maximized=False)
+    wm.states["2"] = wm.states["2"]._replace(fullscreen=False)
+    run(core, clock, 2)
+    assert core.wins["1"].out_for is None and core.wins["2"].out_for is None
+    assert at_plan(wm, ["1", "2"])                     # no Arrange now
+    assert any("toon 1 (0x1) is no longer maximized: back in the layout" in l for l in lines)
+    assert any("toon 2 (0x2) is no longer fullscreen: back in the layout" in l for l in lines)
+
+
+def test_a_pass_leaves_a_window_maximized_by_hand_alone(rig):
+    core, wm, clock, lines = two_up(rig)
+    wm.states["1"] = wm.states["1"]._replace(maximized=True)
+    wm.rects["1"] = (0, 0, 2560, 1400)
+    run(core, clock, C.TICK_S + 0.01)
+    wm.add("3")
+    core.set_windows(["1", "2", "3"])
+    run(core, clock, 2)
+    assert wm.states["1"].maximized and all(w != "1" for w, _r in wm.placed[-3:])
+    assert at_plan(wm, ["2", "3"])
+    assert "(1 maximized)" in [l for l in lines if " windows" in l][-1]
+
+
+def test_maximized_then_minimized_stays_out_until_it_is_back_and_unmaximized(rig):
+    """Windows does not say a minimized window is maximized (IsZoomed): it
+    stays out while minimized, and comes back maximized."""
+    core, wm, clock, lines = two_up(rig)
+    wm.states["1"] = wm.states["1"]._replace(maximized=True)
+    wm.rects["1"] = (0, 0, 2560, 1400)
+    run(core, clock, C.TICK_S + 0.01)
+    wm.states["1"] = wm.states["1"]._replace(maximized=False, hidden=True)
+    run(core, clock, 2)
+    assert core.wins["1"].out_for == "maximized"
+    wm.states["1"] = wm.states["1"]._replace(maximized=True, hidden=False)
+    run(core, clock, 2)
+    assert core.wins["1"].out_for == "maximized" and wm.states["1"].maximized
+    wm.states["1"] = wm.states["1"]._replace(maximized=False)
+    run(core, clock, 2)
+    assert core.wins["1"].out_for is None and at_plan(wm, ["1", "2"])
+
+
+def test_maximized_on_another_screen_lives_there_when_it_comes_back(rig):
+    core, wm, clock, lines = rig
+    wm._screens = [WIDE, SIDE]
+    start(core, wm, ["1", "2"])
+    run(core, clock, C.GRACE_S + 1)
+    wm.rects["2"] = SIDE.area                          # maximized onto B
+    wm.states["2"] = wm.states["2"]._replace(maximized=True)
+    run(core, clock, C.TICK_S + 0.01)
+    assert core.wins["2"].out_for == "maximized" and core.wins["2"].home == "B"
+    assert any("toon 2 (0x2) was maximized on B (it lives there now)" in l for l in lines)
+    wm.states["2"] = wm.states["2"]._replace(maximized=False)
+    wm.rects["2"] = (2700, 100, 800, 600)
+    run(core, clock, 2)
+    assert wm.rects["2"] == SIDE.area and core.wins["2"].out_for is None
+
+
+def test_arrange_now_brings_back_a_maximized_window(rig):
+    core, wm, clock, lines = two_up(rig)
+    wm.states["1"] = wm.states["1"]._replace(maximized=True)
+    wm.rects["1"] = (0, 0, 2560, 1400)
+    run(core, clock, C.TICK_S + 0.01)
+    core.arrange_now()
+    run(core, clock, 2)
+    assert not wm.states["1"].maximized and at_plan(wm, ["1", "2"])
+    assert core.wins["1"].out_for is None
+
+
+def test_switching_off_forgets_a_window_out_for_its_state(rig):
+    core, wm, clock, lines = two_up(rig)
+    wm.states["1"] = wm.states["1"]._replace(maximized=True)
+    run(core, clock, C.TICK_S + 0.01)
+    core.set_enabled(False)
+    assert core.wins["1"].out_for is None
 
 
 def test_a_window_dropped_on_another_screen_lives_there(rig):
@@ -532,9 +615,11 @@ def test_a_fullscreen_window_joins_when_it_leaves_fullscreen(rig):
     start(core, wm, ["1", "2"])
     run(core, clock, 2)
     assert wm.rects["1"] == (0, 0, 2560, 1400)
+    assert core.wins["2"].out_for == "fullscreen"
     wm.states["2"] = wm.states["2"]._replace(fullscreen=False)
     run(core, clock, 2)
     assert at_plan(wm, ["1", "2"])
+    assert any("toon 2 (0x2) is no longer fullscreen: back in the layout" in l for l in lines)
 
 
 def test_a_minimized_window_is_checked_once_it_is_back(rig):
@@ -572,3 +657,42 @@ def test_pass_lines_name_the_windows_they_move(rig):
     run(core, clock, 1)
     assert lines[-1] == ("[Arrange] 2 windows: A 2 moved=2 [1:0x400007, 2:0x600007]"
                          " on switch on")
+
+
+# ── a game that runs above us (Windows) ─────────────────────────────────
+
+def test_a_game_running_above_us_is_out_of_the_layout_said_once_never_refused(rig):
+    """E3: Windows refuses every move of a game that runs as administrator
+    from a MultiTool that does not. It is out of the layout while it reads
+    so, said once, never a refused line or a move per pass; the others are
+    placed as if it were not there."""
+    core, wm, clock, lines = rig
+    wm.add("1")
+    wm.add("2", blocked=True)
+    start(core, wm, ["1", "2"])
+    run(core, clock, C.GRACE_S + 1)
+    for _ in range(3):
+        core.arrange_now()
+        run(core, clock, 2)
+    assert core.wins["2"].out_for == C.ADMINISTRATOR
+    assert all(w != "2" for w, _rect in wm.placed)     # never asked to move
+    assert at_plan(wm, ["1"])                          # 1 has the screen to itself
+    said = [l for l in lines if "runs as administrator" in l]
+    assert said == ["[Arrange] toon 2 (0x2) runs as administrator and MultiTool does not:"
+                    " out of the layout while it does"]
+    assert not any("refused" in l for l in lines)
+    assert any("(1 administrator)" in l for l in lines)
+
+
+def test_back_in_the_layout_when_it_no_longer_reads_above_us(rig):
+    core, wm, clock, lines = rig
+    wm.add("1")
+    wm.add("2", blocked=True)
+    start(core, wm, ["1", "2"])
+    run(core, clock, C.GRACE_S + 1)
+    wm.states["2"] = wm.states["2"]._replace(blocked=False)
+    run(core, clock, 2)
+    assert core.wins["2"].out_for is None
+    assert any("toon 2 (0x2) no longer runs as administrator: back in the layout" in l
+               for l in lines)
+    assert at_plan(wm, ["1", "2"])

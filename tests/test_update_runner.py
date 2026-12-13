@@ -237,3 +237,34 @@ def test_restart_app_flatpak_relaunches_via_flatpak_run_not_execv(monkeypatch):
                         f"--handover-from={_os.getpid()}"]]
     assert execv_called == []
     assert quit_called == [True]
+
+
+# The release answer's html_url is opened as a link only when it is one: a
+# file path or another scheme handed to webbrowser.open on Windows, or to the
+# desktop shell's "open", is run (security audit, S1 check, note 4).
+
+NOT_LINKS = ["C:\\Users\\Public\\x.exe", "file:///C:/Windows/notepad.exe",
+             "\\\\host\\share\\x.exe", "ms-settings:", "https:///no-host", "https://a b/"]
+
+
+@pytest.mark.parametrize("url", NOT_LINKS)
+def test_the_release_page_is_opened_only_when_it_is_a_web_link(monkeypatch, url):
+    runner = UpdateRunner(MagicMock())
+    monkeypatch.setattr("utils.install_method.detect", lambda: InstallMethod.APPIMAGE)
+    monkeypatch.setattr("webbrowser.open", lambda u: pytest.fail(f"opened {u!r}"))
+    monkeypatch.setattr("utils.update_runner.through_desktop_shell",
+                        lambda u: pytest.fail(f"handed {u!r}"))
+    failed = []
+    runner.failed.connect(failed.append)
+    runner.run_update({"tag_name": "v2.4.0-a", "html_url": url, "assets": []})
+    assert failed == ["Release URL missing"]
+
+
+@pytest.mark.parametrize("url", NOT_LINKS)
+def test_the_fallback_release_page_is_opened_only_when_it_is_a_web_link(monkeypatch, url):
+    runner = UpdateRunner(MagicMock())
+    monkeypatch.setattr("utils.install_method.detect", lambda: InstallMethod.FLATPAK)
+    monkeypatch.setattr("webbrowser.open", lambda u: pytest.fail(f"opened {u!r}"))
+    monkeypatch.setattr("utils.update_runner.through_desktop_shell",
+                        lambda u: pytest.fail(f"handed {u!r}"))
+    runner.run_update({"html_url": url, "assets": [{"name": "irrelevant.zip"}]})

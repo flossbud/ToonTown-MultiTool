@@ -17,8 +17,9 @@ What it shows:
   routing on" line), and the start-up stamp names the timing that runs;
 - a held key, played the way Windows delivers one (keydown x N, then one
   keyup: SendInput does not auto-repeat, so the repeats are sent too),
-  reaches the app's key queue as keydown x N + keyup and nothing else, and
-  the stand-in gets exactly one release;
+  reaches the app's key queue as one keydown, the N - 1 repeats as
+  keyrepeat (the hook's word for a key-down of a key already down) and one
+  keyup, and nothing else, and the stand-in gets exactly one release;
 - the time from SendInput to the stand-in, press and release, for the
   timing that runs (release_hold=0ms) and the legacy one
   (TTMT_INPUT_LEGACY_TIMING=1, the 15 ms hold).
@@ -457,12 +458,12 @@ def held_key(c: Check, mode: str, keys: Keys, app: Proc, standin: Proc,
     c.ok(f"[{mode}] SendInput took every key of the hold", all(sent), f"{sum(sent)} of {len(sent)}")
     seq = [a for _t, a, k in tap if k == keysym]
     others = sorted({k for _t, _a, k in tap if k != keysym})
-    want = ["keydown"] * repeats + ["keyup"]
+    want = ["keydown"] + ["keyrepeat"] * (repeats - 1) + ["keyup"]
     c.ok(f"[{mode}] a held key ({keysym}: keydown x {repeats}, then one keyup) reaches the "
-         f"app's key queue as keydown x {repeats} + keyup",
+         f"app's key queue as one keydown, keyrepeat x {repeats - 1}, one keyup",
          seq == want and not others,
-         f"queue: {seq.count('keydown')} keydowns, {seq.count('keyup')} keyups, "
-         f"keyup last: {bool(seq) and seq[-1] == 'keyup'}, other keys: {others}")
+         f"queue: {seq.count('keydown')} keydowns, {seq.count('keyrepeat')} keyrepeats, "
+         f"{seq.count('keyup')} keyups, in order: {seq == want}, other keys: {others}")
     downs = [e for e in events if e[1] == "down" and e[2] == vk]
     ups = [e for e in events if e[1] == "up" and e[2] == vk]
     native = [e for e in events if e[3]]

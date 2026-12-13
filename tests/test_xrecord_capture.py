@@ -268,3 +268,34 @@ def test_stop_from_on_died_is_safe_and_cleans_up():
     assert "ctl" in closed and "data" in closed
     assert cap.is_running() is False
     assert cap._thread is None
+
+
+def _ranges(monkeypatch, **kw):
+    """The device_events range start() asks the server to record."""
+    asked = []
+
+    class _Display:
+        def has_extension(self, name):
+            return True
+
+        def record_create_context(self, *a):
+            asked.append(a[2][0]["device_events"])
+            raise RuntimeError("stop here")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("utils.xrecord_capture.xdisplay.Display", _Display)
+    cap = XRecordCapture(lambda *a: None, **kw)
+    assert cap.start() is False
+    return asked[0]
+
+
+def test_records_buttons_and_motion_by_default(monkeypatch):
+    assert _ranges(monkeypatch) == (X.ButtonPress, X.MotionNotify)
+
+
+def test_motion_false_records_the_buttons_alone(monkeypatch):
+    # The chat gate's clicks (services/chat_click_source.py): the server
+    # sends no motion at all, not motion the callback throws away.
+    assert _ranges(monkeypatch, motion=False) == (X.ButtonPress, X.ButtonRelease)

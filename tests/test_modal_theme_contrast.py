@@ -36,8 +36,8 @@ def _error(mod):
 
 
 def _uipi(mod):
-    d = mod.UipiElevationDialog(["Louie"])
-    return d, [d._title, d._body, d._affected, d._remediation]
+    d = mod.UipiElevationDialog()
+    return d, [d._title, d._body]
 
 
 CASES = [

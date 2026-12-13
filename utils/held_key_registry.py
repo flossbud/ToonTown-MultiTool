@@ -39,6 +39,13 @@ class HeldKey:
     # The window that had the focus at the keydown. It may have taken the
     # key natively (no recorded send), and its engine holds it all the same.
     focus: Optional[str] = None
+    # Who owned each window of `sends` when its keydown went out: (window_id,
+    # owner) pairs, the owner as the input backend's window_owner reads it
+    # (a process id; 0 when it cannot tell; None when the window was already
+    # gone). A keyup goes only to a window with the same owner: a window that
+    # has closed, or whose id a new game's window has taken since (X11 hands
+    # a freed id out again), never had this keydown.
+    owners: tuple[tuple[str, Optional[int]], ...] = ()
 
 
 class HeldKeyRegistry:
@@ -51,28 +58,53 @@ class HeldKeyRegistry:
         self._entries[key] = HeldKey(key=key, kind=kind, pressed_at=pressed_at)
         return True
 
-    def record_sends(self, key: str, sends, focus: Optional[str] = None) -> None:
+    def record_sends(self, key: str, sends, focus: Optional[str] = None,
+                     owners=None) -> None:
         """Attach the delivered (window_id, keysym) pairs to an existing
-        entry, and the window focused at the keydown. No-op when the key is
-        not held (a dispatch raced a drain) — the drain already released
+        entry, the window focused at the keydown, and each window's owner
+        ({window_id: owner}, see HeldKey.owners). No-op when the key is not
+        held (a dispatch raced a drain) — the drain already released
         everything the keydown sent."""
         entry = self._entries.get(key)
         if entry is None:
             return
         self._entries[key] = replace(entry, sends=tuple(sends),
-                                     focus=None if focus is None else str(focus))
+                                     focus=None if focus is None else str(focus),
+                                     owners=tuple((owners or {}).items()))
 
-    def add_send(self, key: str, pair) -> bool:
+    def add_send(self, key: str, pair, owner: Optional[int] = 0) -> bool:
         """Record one more delivered (window_id, keysym) pair on a held key
-        (a key pressed again in a window), so its keyup goes there too.
-        False when the key is not held or the pair is already recorded."""
+        (a key pressed again in a window), so its keyup goes there too, and
+        the window's owner then. False when the key is not held or the pair
+        is already recorded."""
         entry = self._entries.get(key)
         if entry is None:
             return False
         sends = tuple(entry.sends or ())
         if tuple(pair) in sends:
             return False
-        self._entries[key] = replace(entry, sends=sends + (tuple(pair),))
+        owners = dict(entry.owners)
+        owners[str(pair[0])] = owner
+        self._entries[key] = replace(entry, sends=sends + (tuple(pair),),
+                                     owners=tuple(owners.items()))
+        return True
+
+    def remove_send(self, key: str, pair) -> bool:
+        """Forget one delivered (window_id, keysym) pair of a held key (its
+        key-up was sent on its own), and the window's owner once the window
+        has no pair left. False when the key is not held or has no such pair."""
+        entry = self._entries.get(key)
+        if entry is None or entry.sends is None:
+            return False
+        pair = tuple(pair)
+        sends = tuple(p for p in entry.sends if tuple(p) != pair)
+        if len(sends) == len(entry.sends):
+            return False
+        win = str(pair[0])
+        owners = entry.owners
+        if not any(str(w) == win for w, _ in sends):
+            owners = tuple((w, o) for w, o in entry.owners if str(w) != win)
+        self._entries[key] = replace(entry, sends=sends, owners=owners)
         return True
 
     def get(self, key: str) -> Optional[HeldKey]:
