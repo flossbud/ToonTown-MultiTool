@@ -66,8 +66,19 @@ class DockedSurface(PopoverSurface):
                  focus: FocusPolicy | None = None) -> None:
         super().__init__(strategy, backend, content)
         focus = focus or FocusPolicy()
+        self._focus_policy = focus
         self.setWindowFlags(focus.window_flags(self.windowFlags()))
         self.setWindowTitle("TTMT web panel")
+
+    def _native_window_replaced(self) -> None:
+        # The player was typing in it: the key session goes on in the new
+        # window once it is attached (queued behind the attach).
+        if self._focus_policy.held(self):
+            QTimer.singleShot(0, self, self._carry_keys)
+
+    def _carry_keys(self) -> None:
+        if not self._gone:
+            self._focus_policy.carry(self)
 
     def closeEvent(self, event) -> None:
         if event.spontaneous():
@@ -192,6 +203,9 @@ class WebPanelsPresenter(QObject):
         st = self._panels.state(key)
         mine = [d for d in self._docked.values() if d.key == key]
         if st.presentation == S.DOCKED and st.strip:
+            # Its popped-out window lets the page go first, for the docked
+            # window to have it before it is shown (_open_docked).
+            self._close_popped(key)
             here = self._docked.get(st.strip)
             if here is not None and here.key != key:
                 self._close_docked(st.strip, give_back=True)    # the other site's
@@ -325,6 +339,11 @@ class WebPanelsPresenter(QObject):
             signal.connect(slot)
             d.connections.append((signal, slot))
         self._ensure_companion(getattr(host, "follower", None))
+        # The page goes in before the window is first made: a page that draws
+        # on the GPU put into a window already shown makes Qt replace that
+        # window (PopoverSurface, "a native window made again"), a second map
+        # and a flicker on every docked open of a loaded site.
+        self._refresh(key)
         self._place_docked(strip, fresh_screen=True)
         self._sync_watch()
 

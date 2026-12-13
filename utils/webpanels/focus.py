@@ -59,6 +59,15 @@ class FocusPolicy:
         """The window is about to close. `give_back`: hand the keyboard to
         the game window (only when the window still holds it)."""
 
+    def held(self, window) -> bool:
+        """True while a key session is open for the window, whichever native
+        window it is on now."""
+        return False
+
+    def carry(self, window) -> None:
+        """Qt gave the window a new native window while it had a key
+        session: the session goes on in the new one."""
+
 
 class X11Focus(FocusPolicy):
     name = "focusable, click-to-focus"
@@ -112,6 +121,18 @@ class KeySessionFocus(FocusPolicy):
         restore = bool(give_back and self.holds(window))
         self._held.discard(id(window))
         key_session.end(window, restore=restore)
+
+    def held(self, window) -> bool:
+        return id(window) in self._held
+
+    def carry(self, window) -> None:
+        if id(window) not in self._held:
+            return
+        if not key_session.carry(window):
+            # The new window did not get the keyboard: no session, and the
+            # window is non-activating again (the player clicks to type).
+            self._held.discard(id(window))
+            key_session.end(window, restore=False)
 
 
 def pick_focus_policy(strategy) -> FocusPolicy:
