@@ -394,6 +394,8 @@ class ToonSession(QObject):
         # The name wait at a start.
         self._name_wait_timer = QTimer(self)
         self._name_wait_timer.setSingleShot(True)
+        # Precise: a coarse timer may end the wait up to 5 % (300 ms) late.
+        self._name_wait_timer.setTimerType(Qt.PreciseTimer)
         self._name_wait_timer.timeout.connect(self._end_name_waits)
         self._first_scan_done: set = set()    # games whose first name scan has answered
         self._redecide_pending: set = set()   # toons whose held keys the router decides again
@@ -1066,12 +1068,11 @@ class ToonSession(QObject):
         waiting = [False] * MAX_TOONS
         instant_on = self.instant_action_available()
         in_use: dict = {}
-        now = time.monotonic()
         no_profile = self._active_profile_data() is None
         for wid in self._order:
             toon = self._toons[wid]
             slot = toon.slot
-            waiting[slot] = self._running and self._waits_for_name(toon, now, no_profile)
+            waiting[slot] = self._running and self._waits_for_name(toon, no_profile)
             # A toon on passthru takes nothing routed: it reads as not
             # enabled to the router (keys and chat), and its own window
             # gets its keys natively (InputService, _routing_decision).
@@ -1301,8 +1302,14 @@ class ToonSession(QObject):
         toon.name_wait_until = time.monotonic() + self.NAME_WAIT_S
         self._arm_name_wait_timer()
 
-    def _waits_for_name(self, toon: _Toon, now: float, no_profile: bool = True) -> bool:
-        return (toon.name_wait_until is not None and now < toon.name_wait_until
+    def _waits_for_name(self, toon: _Toon, no_profile: bool = True) -> bool:
+        """Read from the state alone, never the clock: a wait ends only when
+        its deadline is cleared, by the bound's pass (_end_name_waits, the
+        one place that reads the clock) or by the scan's answer
+        (_name_lands), and both have the toon's held keys decided again. A
+        clock read here too let an answer landing between the deadline and a
+        late bound's pass end the wait with neither (case Q3, 1 run in 5)."""
+        return (toon.name_wait_until is not None
                 and toon.name is None and not toon.keyset_chosen and no_profile)
 
     def _arm_name_wait_timer(self) -> None:
@@ -1355,17 +1362,17 @@ class ToonSession(QObject):
         elif "chat" in stored:
             toon.chat = bool(stored["chat"])
 
-    def _name_lands(self, toon: _Toon, name: str | None, final: bool, now: float) -> None:
+    def _name_lands(self, toon: _Toon, name: str | None, final: bool) -> None:
         """A scan's answer for the toon: its name (or none). A seat the name
         restores, or the end of the toon's name wait, has the router decide
         the keys still held again for it."""
         seat = (toon.keyset_id, toon.passthru)
-        waited = self._waits_for_name(toon, now)
+        waited = self._waits_for_name(toon)
         self._set_name(toon, name)
         if final:
             toon.name_wait_until = None       # the scan has answered for it
         if (toon.keyset_id, toon.passthru) != seat or (
-                waited and not self._waits_for_name(toon, now)):
+                waited and not self._waits_for_name(toon)):
             self._redecide_pending.add(toon.window_id)
 
     def _set_name(self, toon: _Toon, name: str | None) -> None:
@@ -1627,7 +1634,6 @@ class ToonSession(QObject):
         names, styles, colors, laffs, max_laffs, beans, bank, tokens = result
         if final:
             self._first_scan_done.add(GAME_TTR)
-        now = time.monotonic()
 
         def at(values, i):
             return values[i] if values is not None and i < len(values) else None
@@ -1639,7 +1645,7 @@ class ToonSession(QObject):
                 continue
             name, dna = at(names, i), at(styles, i)
             species, _ = parse_dna(dna or "")
-            self._name_lands(toon, name, final, now)
+            self._name_lands(toon, name, final)
             toon.dna = dna
             toon.species = species.lower() if species else None
             toon.color = at(colors, i)
@@ -1655,7 +1661,6 @@ class ToonSession(QObject):
         if gen != self._refresh_gen or self._shut_down:
             return
         self._first_scan_done.add(GAME_CC)
-        now = time.monotonic()
         from utils.color_math import rgb_floats_to_hex
         for i, wid in enumerate(wids):
             toon = self._toons.get(wid)
@@ -1663,10 +1668,10 @@ class ToonSession(QObject):
                 continue
             info = infos[i] if i < len(infos) else None
             if info is None or info.name is None:
-                self._name_lands(toon, None, True, now)
+                self._name_lands(toon, None, True)
                 toon.clear_game_data()
                 continue
-            self._name_lands(toon, info.name, True, now)
+            self._name_lands(toon, info.name, True)
             toon.species = info.species_name.lower() if info.species_name else None
             toon.color = rgb_floats_to_hex(info.dna_colors[0]) if info.dna_colors else None
             # The Corporate Clash log exposes no DNA string and no counters.

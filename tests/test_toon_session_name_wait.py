@@ -148,6 +148,45 @@ def test_the_bound_ends_the_wait(make, qapp, monkeypatch):
     assert _routed(rig) == [1, 2]
 
 
+def test_an_answer_after_the_deadline_before_the_bound_fires_still_ends_the_wait(make):
+    """The bound's pass can run after the deadline (a timer fires late). The
+    scan's whole answer landing in between still ends the wait: the router
+    decides the held keys again for that toon, then the bound's pass does
+    for the toon still waiting. Each once (case Q3, 1 run in 5)."""
+    rig = _rig(make, BRAVO_ON_ARROWS)
+    rig.wm.set_windows(["a", "b"])
+    s = rig.session
+    passed = time.monotonic() - 0.05
+    for wid in ("a", "b"):
+        s._toons[wid].name_wait_until = passed          # the deadline is behind us
+    rig.ttr("b", None)                                  # the request timed out: no name
+    assert rig.redecided == ["b"]
+    s._end_name_waits()                                 # the bound's pass, late
+    assert rig.redecided == ["b", "a"]
+    assert _waiting(rig) == [] and _routed(rig) == [1, 2]
+
+
+def test_the_wait_lasts_until_its_bound_ends_it_not_by_the_clock_alone(make):
+    """A toon whose deadline has passed is still waiting until the bound's
+    pass ends it: the one place that reads the clock is the one that has
+    its keys decided again."""
+    rig = _rig(make, BRAVO_ON_ARROWS)
+    rig.wm.set_windows(["a", "b"])
+    s = rig.session
+    for wid in ("a", "b"):
+        s._toons[wid].name_wait_until = time.monotonic() - 0.05
+    s._publish()                                        # anything else publishing
+    assert _waiting(rig) == [1, 2] and rig.redecided == []
+    s._end_name_waits()
+    assert _waiting(rig) == [] and sorted(rig.redecided) == ["a", "b"]
+
+
+def test_the_bound_is_a_precise_timer(make):
+    from PySide6.QtCore import Qt
+    rig = _rig(make, BRAVO_ON_ARROWS)
+    assert rig.session._name_wait_timer.timerType() == Qt.PreciseTimer
+
+
 def test_a_seat_the_player_picks_ends_the_wait_without_a_new_decision(make):
     rig = _rig(make, BRAVO_ON_ARROWS)
     rig.wm.set_windows(["a", "b"])
