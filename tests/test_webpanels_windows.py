@@ -441,6 +441,12 @@ def world(qapp, monkeypatch):
         pres = WebPanelsPresenter(web, sm, strategy=_Strategy(), focus=Recorder(),
                                   show_popped=lambda w: (w.show(), shown.append(w)),
                                   popped_mode="plain")
+        # The click-away watch reads the buttons from the test's probe, never
+        # Qt's: a tick between a QTest press and its release saw the button
+        # down with the cursor outside (QTest does not move it) and closed
+        # the window, on a loaded machine. The click-away tests set the
+        # buttons themselves.
+        pres._watch._probe = Probe()
         w = SimpleNamespace(web=web, session=session, controller=controller, follower=follower,
                             rects=rects, pres=pres, focus=pres.focus_policy(), shown=shown,
                             screen=screen, settings=sm)
