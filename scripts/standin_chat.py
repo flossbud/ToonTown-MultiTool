@@ -31,9 +31,13 @@ Parts (--chat-parts takes the letters):
   g  the same line at 15 and 60 frames a second, and a key held there
   h  global hotkeys whose modifier the focused toon's keyset binds, with no
      line open
+  i  Instant action outside a line, the focused toon included: Perform
+     Action on Delete (the stock key) and on BackSpace (a player's own
+     binding), held 1 s with the keyboard's repeats, Instant action on and
+     off; then BackSpace held in an open line with it on
 A failing check is a finding: the case does not fix it. Each platform's
 module names the parts with no finding open there (its SETTLED), which the
-check's default list runs; --chat-parts abcdefgh runs every part.
+check's default list runs; --chat-parts abcdefghi runs every part.
 
 The platform side (plat) gives: kb (key, tap, text, hold_keys, hold_char:
 the keyboard), inp (click, hold, key, os_down), focus_title(wid),
@@ -725,6 +729,79 @@ class ChatCases:
         self.ask('SETTING hotkey_bindings {}', "DONE SETTING")
         self.settled("h", "hotkeys on a bound modifier")
 
+    # ── i: Instant action on the focused toon ────────────────────────────
+    def part_i(self):
+        """Every toon on the Default set, chat on the focused toon only (a
+        player's usual setup). Perform Action's key held 1 s, the keyboard
+        repeating it: with Instant action on, each toon gets one tap at the
+        press (one key-down and one key-up, the app's) and nothing more;
+        with it off, each gets the key down at the press and up at the
+        release, once each, from one path (the app's, or for the focused
+        toon its own keyboard: never both). Then BackSpace bound so and
+        held in an open line still deletes with its repeats."""
+        c = self.c
+        self.mode("focused_only")
+        self.ask("SETTING instant_action_enabled true", "DONE SETTING")
+
+        def instant(on):
+            for sd in self.sds:
+                self.ask(f"INSTANT {sd.hwnd} {1 if on else 0}", "DONE INSTANT")
+            time.sleep(0.4)
+
+        def held(key, label, want_tap):
+            self.run.focus(self.a)
+            time.sleep(0.3)
+            t0 = now()
+            n = self.kb.hold_char(f"<{key}>", 1000)
+            time.sleep(0.6)
+            t1 = now()
+            for sd in self.sds:
+                ev = self.plat.key_events(sd, t0, t1, key)
+                app = [e for e in ev if e.endswith("*")]
+                own = [e for e in ev if not e.endswith("*")]
+                if want_tap:
+                    ok = app == ["down*", "up*"] and own == []
+                    what = "one tap from the app, nothing else"
+                else:
+                    ok = (app == ["down*", "up*"] and own == []) or (
+                        sd is self.a and app == [] and own[:1] == ["down"]
+                        and own[-1:] == ["up"] and own.count("up") == 1)
+                    what = "the key down at the press and up at the release, from one path"
+                c.ok(f"[Ui] {label}: stand-in {sd.n}{' (focused)' if sd is self.a else ''} "
+                     f"gets {what}", ok, f"{ev} (the keyboard sent {n} key-downs); "
+                     f"chat gate {self.gate(t0, t1)}; verdicts {self.verdicts(t0, t1)}")
+
+        try:
+            for key in ("Delete", "BackSpace"):
+                self.ask(f"BINDKEY Default action {key}", "DONE BINDKEY")
+                instant(True)
+                held(key, f"Perform Action on {key}, Instant action on, held 1 s", True)
+                instant(False)
+                held(key, f"Perform Action on {key}, Instant action off, held 1 s", False)
+            # BackSpace bound to Perform Action, in a line: it edits the line.
+            instant(True)
+            self.run.focus(self.a)
+            t0 = now()
+            self.kb.tap("Return")
+            time.sleep(0.25)
+            self.kb.text("abcd")
+            n = self.kb.hold_char("<BackSpace>", 900)
+            time.sleep(0.1)
+            self.kb.text("xy")
+            self.kb.tap("Return")
+            time.sleep(0.8)
+            t1 = now()
+            c.info("[Ui] BackSpace held in the line: the keyboard sent", f"{n} key-downs")
+            self.judge("i", "Perform Action on BackSpace, Instant action on: Enter, abcd, "
+                       "BackSpace held 0.9 s (its repeats delete them all), xy, Enter",
+                       self.a, t0, t1, "xy")
+            for sd in (self.b, self.cc):
+                self.judge("i", "the same line, Focused-only chat", sd, t0, t1, None)
+        finally:
+            instant(False)
+            self.ask("BINDKEY Default action Delete", "DONE BINDKEY")
+        self.settled("i", "Instant action on the focused toon")
+
     # ── f: focus ─────────────────────────────────────────────────────────
     def part_f(self):
         c = self.c
@@ -907,7 +984,7 @@ class ChatCases:
     def run_parts(self, parts: str):
         self.mode("all_toons")
         self.by_typing(False)
-        for p in "abcdefgh":
+        for p in "abcdefghi":
             if p not in parts:
                 continue
             self.c.log(f"-- U{p}")
@@ -1067,6 +1144,13 @@ def role_chat(svc, wm, session, settings, keymaps, ids: dict, stock: dict):
             wid, on = rest.split()
             session.set_instant_action(wid, on == "1")
             print("DONE INSTANT", flush=True)
+        elif cmd == "BINDKEY":
+            # One key of a keyset, as the keyset editor sets it.
+            name, action, key = rest.split()
+            sid = ids.get(name) or next((e["id"] for e in keymaps.get_sets("ttr")
+                                         if e["name"] == name), None)
+            keymaps.update_set_key_by_id("ttr", sid, action, key)
+            print("DONE BINDKEY", flush=True)
         elif cmd == "CHATBYTYPING":
             write_ttr_settings(rest.strip() == "1")
             print(f"DONE CHATBYTYPING {'a' in svc.get_chat_block_list()}", flush=True)

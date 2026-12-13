@@ -18,7 +18,7 @@ from standin_common import now
 # d (findings open on both platforms), e (the Shift+K hotkey's grab takes K
 # from a line), f (findings open on both platforms, and the grab's FocusOut
 # drops a key sent to the focused toon before it).
-SETTLED = "bcgh"
+SETTLED = "bcghi"
 
 
 class XTypist:
@@ -240,6 +240,16 @@ class XChat:
               if r["k"] == "xev" and r.get("e") == "KeyPress" and r.get("ks") in keys]
         ts += [s[0] for s in self._sends(sd, t0, t1) if s[2] == "down" and s[3] in keys]
         return min(ts) if ts else None
+
+    def key_events(self, sd, t0, t1, key) -> list:
+        """sd's presses and releases of key in order, "down"/"up": the
+        server's (native) bare, the app's sends marked with *."""
+        rows = [(r["t"], "down" if r["e"] == "KeyPress" else "up")
+                for r in sd.records(t0, t1) if r["k"] == "xev"
+                and r.get("e") in ("KeyPress", "KeyRelease") and r.get("ks") == key]
+        rows += [(s[0], f"{s[2]}*") for s in self._sends(sd, t0, t1)
+                 if s[3] == key and s[2] in ("down", "up")]
+        return [e for _t, e in sorted(rows)]
 
     @staticmethod
     def focused_downs(sd, t0, t1, key) -> tuple:

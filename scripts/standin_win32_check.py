@@ -49,7 +49,7 @@ Cases (--only takes the letters):
      together, the focus mid-line, the chat gate's healers, the frame rate
      (scripts/standin_chat.py, its Windows side scripts/standin_win32_chat.py;
      --chat-parts takes its letters). By default only its parts with no
-     finding open (the Windows side's SETTLED); --chat-parts abcdefgh runs
+     finding open (the Windows side's SETTLED); --chat-parts abcdefghi runs
      every part, about four minutes
   W  whispers, with a third stand-in (--only W; not in the default list: a
      campaign of findings, about 35 minutes): a reply typed into a line a

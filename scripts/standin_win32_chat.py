@@ -28,7 +28,7 @@ VK_NAMES = {0x0D: "Enter", 0x1B: "Esc", 0x08: "BS", 0x14: "Caps", 0x24: "Home", 
             0x12: "Alt", 0x20: "Space", 0x61: "KP1", 0x62: "KP2", 0x63: "KP3",
             0xBA: ";", 0xBC: ",", 0xBD: "-", 0xBE: ".", 0xBF: "/", 0xDE: "'"}
 # The parts with no finding open on Windows: --chat-parts' default.
-SETTLED = "bcegh"
+SETTLED = "bceghi"
 
 
 def vk_name(vk: int) -> str:
@@ -217,6 +217,16 @@ class WinChat:
         kd = [r["t"] for r in sd.records(t0, t1) if r["k"] == "msg"
               and r["m"] == "WM_KEYDOWN" and r["vk"] in vks]
         return kd[0] if kd else None
+
+    def key_events(self, sd, t0, t1, key) -> list:
+        """sd's key-downs and key-ups of key in order, "down"/"up"; the
+        app's (posted) marked with *."""
+        vk = VK[key][0] if key in VK else self.kb.keys_for(key)[0]
+        return [("up" if r["m"] in ("WM_KEYUP", "WM_SYSKEYUP") else "down")
+                + ("*" if r.get("src") == "none" else "")
+                for r in sd.records(t0, t1)
+                if r["k"] == "msg" and r.get("via") == "queued" and r.get("vk") == vk
+                and r.get("m") in ("WM_KEYDOWN", "WM_SYSKEYDOWN", "WM_KEYUP", "WM_SYSKEYUP")]
 
     def focused_downs(self, sd, t0, t1, key) -> tuple:
         """sd's key-down messages for key, and their repeat counts: Windows
