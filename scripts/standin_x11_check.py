@@ -4,7 +4,7 @@ a key is held. The X11 counterpart of scripts/standin_win32_check.py; the
 case letters mean the same there.
 
     python scripts/standin_x11_check.py --xvfb [--out FILE] [--only FBKCGUL]
-        [--chat-parts abcdefgh] [--order-moves 10] [--fps 60] [--trace]
+        [--chat-parts abcdefghi] [--order-moves 10] [--fps 60] [--trace]
 
 It starts its own Xvfb (on a free display from :141 up, never :0 or the
 display it was started from) with openbox, two stand-ins (three for case U)
@@ -72,7 +72,7 @@ G  the app's own keyboard grab (X11 only; while a game window has the focus
 U  chat, with a third stand-in: the Windows check's case U, the same parts
    (scripts/standin_chat.py, its X11 side scripts/standin_x11_chat.py;
    --chat-parts takes its letters). By default the parts with no finding
-   open on X11 (that side's SETTLED); --chat-parts abcdefgh runs every
+   open on X11 (that side's SETTLED); --chat-parts abcdefghi runs every
    part.
 W  whispers, with a third stand-in (--only W; not in the default list:
    a campaign of findings, about 35 minutes): the Windows check's case
