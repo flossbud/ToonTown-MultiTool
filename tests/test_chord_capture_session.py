@@ -341,10 +341,10 @@ def test_darwin_intercept_passes_fresh_downs_during_capture(qapp):
                      game_pids=frozenset({101}))
     ev = td._event(keycode=td.KC_W, target_pid=101)
     chord_capture_state.set_active(True)
-    assert hk._darwin_intercept(q.kCGEventKeyDown, ev) is ev   # NOT suppressed
+    assert td._tap(hk, q.kCGEventKeyDown, ev) is ev   # NOT suppressed
     assert "w" not in hk._suppressed_down
     chord_capture_state.set_active(False)
-    assert hk._darwin_intercept(q.kCGEventKeyDown, ev) is None  # suppression back
+    assert td._tap(hk, q.kCGEventKeyDown, ev) is None  # suppression back
 
 
 def test_darwin_intercept_keeps_pairing_law_across_capture_begin(qapp):
@@ -355,9 +355,9 @@ def test_darwin_intercept_keeps_pairing_law_across_capture_begin(qapp):
     hk = td._make_hk(q, suppress_predicate=lambda ks: True,
                      game_pids=frozenset({101}))
     ev = td._event(keycode=td.KC_W, target_pid=101)
-    assert hk._darwin_intercept(q.kCGEventKeyDown, ev) is None  # suppressed hold
+    assert td._tap(hk, q.kCGEventKeyDown, ev) is None  # suppressed hold
     chord_capture_state.set_active(True)
-    assert hk._darwin_intercept(q.kCGEventKeyUp, ev) is None    # paired eat
+    assert td._tap(hk, q.kCGEventKeyUp, ev) is None    # paired eat
     assert "w" not in hk._suppressed_down                       # pair closed
 
 

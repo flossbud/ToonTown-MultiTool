@@ -17,6 +17,7 @@ import pytest
 from unittest.mock import MagicMock
 
 from services.input_service import InputService
+from tests.key_event_helpers import HookQueue, bind
 
 
 @pytest.fixture(autouse=True)
@@ -161,7 +162,7 @@ def _make_drive_service(chat):
     settings.get.side_effect = lambda key, default=None: (
         "1001" if key == "multitool_window_id" else default
     )
-    q = queue.Queue()
+    q = HookQueue()
     svc = InputService(
         window_manager=wm,
         get_enabled_toons=lambda: [True, True],
@@ -170,6 +171,7 @@ def _make_drive_service(chat):
         settings_manager=settings,
         get_chat_enabled=lambda: list(chat),
     )
+    bind(svc)
     svc._xlib = MagicMock()
     svc._xlib.send_keydown.return_value = True
     svc._xlib.send_keyup.return_value = True

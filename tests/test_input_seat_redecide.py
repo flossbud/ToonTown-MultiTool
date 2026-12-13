@@ -15,6 +15,7 @@ from __future__ import annotations
 from unittest.mock import MagicMock
 
 from services.input_service import InputService
+from tests.key_event_helpers import mark
 from utils import logical_actions
 from utils.held_key_registry import HeldKeyRegistry, HoldKind
 
@@ -170,7 +171,7 @@ def test_the_focused_window_under_strict_is_decided_like_its_key_down(monkeypatc
     key-down, and lifts it when its name restores WASD."""
     rig = _Rig(monkeypatch, active=A)
     rig.svc._strict_ttr_active = lambda: True
-    rig.svc._focused_native_key_suppressed = lambda key: True
+    mark(rig.svc, "Up", True)                # the hook withheld the press
     rig.press("Up", [(A, "Up"), (B, "Up")])
     rig.assignments[0] = 1
     rig.seat_from_name(A)

@@ -16,6 +16,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from services.chat_fsm import ChatState
+from tests.key_event_helpers import HookQueue, bind
 from tests.test_chat_ledger import FakeX, _args, _key, rig  # noqa: F401  (rig: the fixture)
 
 OURS = "555"            # the app's own window, never listed
@@ -85,7 +86,7 @@ def loop(monkeypatch, tmp_path):
         sm = SimpleNamespace(get=lambda k, d=None: store.get(k, d),
                              set=lambda k, v: store.__setitem__(k, v),
                              on_change=lambda cb: None)
-        q = queue.Queue()
+        q = HookQueue()
         svc = InputService(
             window_manager=wm,
             get_enabled_toons=lambda: [True] * 3,
@@ -100,6 +101,7 @@ def loop(monkeypatch, tmp_path):
         svc._xlib = FakeX(sent, {})
         svc._resolve_keysym = lambda k: k
         svc._text_focus = SimpleNamespace(active=False, app_active=self_active)
+        bind(svc)
         made.append(svc)
         return SimpleNamespace(svc=svc, q=q, sent=sent, state=state)
 

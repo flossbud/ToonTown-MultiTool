@@ -600,6 +600,7 @@ class MultiToonTool(QMainWindow):
             hotkey_repeat_ok=repeat_ok_ids,
             vk_keysym_lookup=self.multitoon_tab.input_service.grabber_keysym_for_vk,
             router_running=self.multitoon_tab.input_service.routes_hotkeys,
+            withheld_now=self.multitoon_tab.input_service.grabber_withholds_now,
         )
         # Signal bridge: hotkey_triggered is emitted on the pynput listener
         # thread; the queued connection hops to the GUI thread before any

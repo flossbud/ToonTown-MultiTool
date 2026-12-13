@@ -165,4 +165,6 @@ def test_win32_release_while_ctrl_held_pairs_with_its_press(monkeypatch):
     events = []
     while not q.empty():
         events.append(q.get_nowait())
-    assert events == [("keydown", "w"), ("keydown", "Control_L"), ("keyup", "w")]
+    # on_press queues only what the hook let through: native (False)
+    assert events == [("keydown", "w", False), ("keydown", "Control_L", False),
+                      ("keyup", "w", False)]

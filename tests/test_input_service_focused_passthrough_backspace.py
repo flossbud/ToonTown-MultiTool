@@ -5,6 +5,7 @@ import time
 from unittest.mock import MagicMock
 
 from services.input_service import InputService
+from tests.key_event_helpers import HookQueue
 
 
 class _WM:
@@ -23,7 +24,7 @@ def _make_svc(monkeypatch):
     reg = MagicMock()
     reg.get_game_for_window.side_effect = lambda wid: "ttr"
     monkeypatch.setattr("utils.game_registry.GameRegistry.instance", lambda: reg)
-    q = queue.Queue()
+    q = HookQueue()
     svc = InputService(
         window_manager=_WM(),
         get_enabled_toons=lambda: [True, True],
@@ -35,6 +36,7 @@ def _make_svc(monkeypatch):
     )
     svc._strict_ttr_active = lambda: True
     svc._send_via_backend = MagicMock()
+    q.svc = svc
     return svc, q
 
 

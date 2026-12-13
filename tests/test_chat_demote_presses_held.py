@@ -15,11 +15,14 @@ import queue
 import sys
 import time
 
+from tests.key_event_helpers import HookQueue, bind
+
 
 def _router(monkeypatch, q, **kwargs):
     monkeypatch.setattr(sys, "platform", "freebsd14")   # no platform grabber
     from tests.test_input_service_instant_action import _svc
     svc, sent, _ = _svc(monkeypatch, queue_obj=q, **kwargs)
+    bind(svc)
     return svc, sent
 
 
@@ -47,7 +50,7 @@ def _to(sent, win):
 
 
 def test_two_arrows_held_together_walk_the_background_toons(monkeypatch):
-    q = queue.Queue()
+    q = HookQueue()
     svc, sent = _router(monkeypatch, q)
     _run(svc, q, OPEN + [("keydown", "Up"), ("keydown", "Left"), 0.7,
                          ("keyup", "Up"), ("keyup", "Left")])
@@ -61,7 +64,7 @@ def test_two_arrows_held_together_walk_the_background_toons(monkeypatch):
 
 
 def test_w_held_on_wasd_walks_every_toon(monkeypatch):
-    q = queue.Queue()
+    q = HookQueue()
     svc, sent = _router(monkeypatch, q, assignments=[1, 1, 1])
     _run(svc, q, OPEN + [("keydown", "w"), 1.0, ("keyup", "w")])
     # forward, sent as the game's own (Default set) key for it, the focused
@@ -72,7 +75,7 @@ def test_w_held_on_wasd_walks_every_toon(monkeypatch):
 
 def test_a_key_held_across_a_send_is_not_pressed(monkeypatch):
     """Enter closes the line: the player's close, not a demote."""
-    q = queue.Queue()
+    q = HookQueue()
     svc, sent = _router(monkeypatch, q)
     _run(svc, q, OPEN + [("keydown", "Up"), 0.1, ("keydown", "Return"),
                          ("keyup", "Return"), 0.3, ("keyup", "Up")])

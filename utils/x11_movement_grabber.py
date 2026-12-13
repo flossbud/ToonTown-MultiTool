@@ -90,8 +90,9 @@ class MovementKeyGrabber:
     signal slot)."""
 
     # The X11 active grab redirects ALL keyboard events to the grabbing client,
-    # so the focused window's non-movement keys must be re-delivered. See
-    # InputService._focused_ttr_window. Contrast Win32 (non-exclusive hook).
+    # so the focused window's non-movement keys must be re-delivered (the
+    # router delivers every press the hook marked withheld: withholds_now,
+    # services/key_events). Contrast Win32 (non-exclusive hook).
     needs_focused_passthrough = True
 
     def __init__(self):
@@ -109,6 +110,9 @@ class MovementKeyGrabber:
         self._on_grabs_changed: Optional[Callable[[Optional[str]], None]] = None
         self._route_all: bool = False
         self._grab_ok: bool = False
+        # When the grab last changed (monotonic): a press read within
+        # MARK_UNSURE_S of it is traced (withholds_now).
+        self._grab_changed_at: float = 0.0
         self._keyboard_grabbed: bool = False  # holding a persistent XGrabKeyboard
         self._hotkey_lookup: Optional[
             Callable[[int, int, Callable[[int], bool]], Optional[str]]] = None
@@ -121,6 +125,54 @@ class MovementKeyGrabber:
         self._grab_refused_since: Optional[float] = None
         self._grab_retry_at: float = 0.0
         self._wanted_canonical: Optional[str] = None
+
+    # ── the mark on a press (I1) ──────────────────────────────────────
+    # The router must know whether the window in front got a press natively
+    # (services/key_events). Here the X server decides that per event, by
+    # the grab at the moment it routes the event; XRecord reports the press
+    # to on_press after that, and pynput gives no event time. So on_press
+    # reads the grab's state when it runs: a grab taken or dropped between
+    # the server's routing and that read is misread for that one press (a
+    # known limit, ruled 2026-12-13; the trace counts them).
+    MARK_UNSURE_S = 0.05
+
+    @property
+    def _keyboard_grabbed(self) -> bool:
+        return self._kb_grabbed
+
+    @_keyboard_grabbed.setter
+    def _keyboard_grabbed(self, value) -> None:
+        value = bool(value)
+        if value != getattr(self, "_kb_grabbed", False):
+            self._grab_changed_at = time.monotonic()
+        self._kb_grabbed = value
+
+    def withholds_now(self, keysym, press=True) -> bool:
+        """Whether a key pressed now goes to us and not to the window in
+        front: the route_all keyboard grab is held, or (the Corporate Clash
+        passive grab) the key is grabbed and the consume rule takes it.
+        ``press`` False: a key-up's reading, which the router does not use
+        (a key-up follows its press's mark), so it is not traced."""
+        if self._keyboard_grabbed:
+            withheld = True
+        elif self._route_all or not self._grabbed:
+            withheld = False
+        else:
+            consume = self._should_consume
+            try:
+                # Read from the XRecord thread while the grabber's may
+                # replace the table: a copy, and any failure is "native".
+                names = {name for kind, name in list(self._keycode_to_name.values())
+                         if kind == "grabbed"}
+                withheld = keysym in names and consume is not None and bool(consume(keysym))
+            except Exception:  # noqa: BLE001
+                withheld = False
+        if _ITRACE and press:
+            since = time.monotonic() - self._grab_changed_at
+            if since < self.MARK_UNSURE_S:
+                _itrace("grab", f"grab changed {since * 1000:.0f} ms before this press: "
+                                f"its mark is read, not known (key={keysym} withheld={withheld})")
+        return withheld
 
     def set_hotkey_lookup(self, lookup, dispatch_cb,
                           repeat_ok_ids: frozenset = frozenset()) -> None:
@@ -324,6 +376,7 @@ class MovementKeyGrabber:
                     self._root.grab_key(keycode, mod, True,
                                         X.GrabModeAsync, X.GrabModeSync)
                     self._grabbed.append((keycode, mod))
+                    self._grab_changed_at = time.monotonic()
                 except BadAccess:
                     pass
         for keysym_name in passthrough_keysyms:
@@ -354,6 +407,8 @@ class MovementKeyGrabber:
                 self._root.ungrab_key(keycode, mod)
             except Exception:
                 pass
+        if self._grabbed:
+            self._grab_changed_at = time.monotonic()
         try:
             self._display.sync()
         except Exception:

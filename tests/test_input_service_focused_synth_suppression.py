@@ -12,7 +12,9 @@ and t double, wasd do not" on macOS.
 Fix: gate the focused-toon synth on whether the key was ACTUALLY suppressed.
 A full-grab grabber (X11, needs_focused_passthrough=True) withholds every key,
 so synth-all stays correct there; a non-exclusive grabber only withholds keys
-should_suppress() returns True for.
+should_suppress() returns True for. The router reads that from the hook's
+mark on the press (services/key_events); here each fake grabber's verdict is
+the mark.
 """
 import queue
 from unittest.mock import MagicMock
@@ -77,6 +79,8 @@ def _make_svc(monkeypatch, grabber, active="100", ids=("100", "200")):
         keymap_manager=km,
     )
     svc._key_grabber = grabber
+    svc._press_withheld = lambda key: (grabber.needs_focused_passthrough
+                                       or grabber.should_suppress(key))
     svc._strict_ttr_active = lambda: True
     svc._strict_drain_active = False
     svc._resolve_keysym = lambda k: k

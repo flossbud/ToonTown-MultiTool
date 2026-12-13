@@ -18,6 +18,7 @@ import pytest
 
 from services.chat_fsm import ChatCtx, ChatFsm, ChatFsmConfig, ChatState, KeyClass
 from tests import test_input_service_instant_action as T
+from tests.key_event_helpers import mark
 
 CFG = ChatFsmConfig()
 BOUND = frozenset({"w", "a", "s", "d", "space", "g", "t", "BackSpace"})
@@ -123,7 +124,9 @@ def mac(monkeypatch):
 
 
 def _press(svc, key="BackSpace", repeats=0, t=None):
+    """A press the hook withheld (it is bound, strict separation is on)."""
     t = time.monotonic() if t is None else t
+    mark(svc, key, svc._suppress_predicate(key))
     args = ([True] * 3, [0] * 3, svc._movement_keys(), ["w1", "w2", "w3"])
     dec = svc._fsm_handle_keydown(key, t, *args)
     for i in range(repeats):            # the keyboard's auto-repeat

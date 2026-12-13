@@ -137,7 +137,7 @@ def test_a_key_pressed_again_in_a_window_records_its_owner():
 
 def test_the_focused_passthrough_key_up_skips_a_closed_window(monkeypatch):
     svc = _service({"1001": 101})
-    monkeypatch.setattr(svc, "_focused_ttr_window", lambda: "1001")
+    monkeypatch.setattr(svc, "_focused_ttr_window_for", lambda key: "1001")
     svc._send_passthrough_to_focused("g")
     assert ("down", "1001", "g") in svc._xlib.sent
     del svc._xlib.owners["1001"]            # the focused game closed

@@ -38,7 +38,7 @@ def _make_svc(monkeypatch, active="100", game="ttr"):
 
 def test_send_passthrough_gated_off_when_strict_inactive(monkeypatch):
     svc = _make_svc(monkeypatch)
-    svc._strict_ttr_active = lambda: False
+    svc._press_withheld = lambda key: False   # the window got it natively
     svc._send_passthrough_to_focused("Return")
     svc._send_via_backend.assert_not_called()
     assert "Return" not in svc._focused_passthrough_sent
@@ -46,7 +46,7 @@ def test_send_passthrough_gated_off_when_strict_inactive(monkeypatch):
 
 def test_send_passthrough_gated_off_when_active_not_ttr(monkeypatch):
     svc = _make_svc(monkeypatch, game="cc")
-    svc._strict_ttr_active = lambda: True
+    svc._press_withheld = lambda key: True    # the hook withheld the press
     svc._send_passthrough_to_focused("Return")
     svc._send_via_backend.assert_not_called()
     assert "Return" not in svc._focused_passthrough_sent
@@ -54,7 +54,7 @@ def test_send_passthrough_gated_off_when_active_not_ttr(monkeypatch):
 
 def test_send_passthrough_delivers_and_records(monkeypatch):
     svc = _make_svc(monkeypatch, active="100", game="ttr")
-    svc._strict_ttr_active = lambda: True
+    svc._press_withheld = lambda key: True    # the hook withheld the press
     svc._send_passthrough_to_focused("Return")
     svc._send_via_backend.assert_called_once_with("keydown", "100", "Return")
     assert svc._focused_passthrough_sent["Return"] == ("100", "Return")
@@ -62,10 +62,10 @@ def test_send_passthrough_delivers_and_records(monkeypatch):
 
 def test_release_sends_to_recorded_target_even_after_state_change(monkeypatch):
     svc = _make_svc(monkeypatch, active="100", game="ttr")
-    svc._strict_ttr_active = lambda: True
+    svc._press_withheld = lambda key: True    # the hook withheld the press
     svc._send_passthrough_to_focused("Shift_L")
     svc._send_via_backend.reset_mock()
-    svc._strict_ttr_active = lambda: False
+    svc._press_withheld = lambda key: False   # the window got it natively
     svc.window_manager._active = "999"
     svc._release_focused_passthrough("Shift_L")
     svc._send_via_backend.assert_called_once_with("keyup", "100", "Shift_L")
@@ -80,7 +80,7 @@ def test_release_noop_when_not_sent(monkeypatch):
 
 def test_drain_releases_all_recorded(monkeypatch):
     svc = _make_svc(monkeypatch, active="100", game="ttr")
-    svc._strict_ttr_active = lambda: True
+    svc._press_withheld = lambda key: True    # the hook withheld the press
     svc._send_passthrough_to_focused("Shift_L")
     svc._send_passthrough_to_focused("Control_L")
     svc._send_via_backend.reset_mock()
@@ -94,7 +94,7 @@ def test_drain_releases_all_recorded(monkeypatch):
 
 def test_backspace_to_focused_uses_key_tap(monkeypatch):
     svc = _make_svc(monkeypatch, active="100", game="ttr")
-    svc._strict_ttr_active = lambda: True
+    svc._press_withheld = lambda key: True    # the hook withheld the press
     svc._send_backspace_to_focused()
     svc._send_via_backend.assert_called_once_with("key", "100", "BackSpace")
     assert "BackSpace" not in svc._focused_passthrough_sent
@@ -102,14 +102,14 @@ def test_backspace_to_focused_uses_key_tap(monkeypatch):
 
 def test_backspace_to_focused_gated_off(monkeypatch):
     svc = _make_svc(monkeypatch, active="100", game="ttr")
-    svc._strict_ttr_active = lambda: False
+    svc._press_withheld = lambda key: False   # the window got it natively
     svc._send_backspace_to_focused()
     svc._send_via_backend.assert_not_called()
 
 
 def test_duplicate_keydown_releases_prior_first(monkeypatch):
     svc = _make_svc(monkeypatch, active="100", game="ttr")
-    svc._strict_ttr_active = lambda: True
+    svc._press_withheld = lambda key: True    # the hook withheld the press
     svc._send_passthrough_to_focused("Shift_L")          # records ("100","Shift_L")
     svc.window_manager._active = "200"                     # focus moved, no release seen
     svc._send_via_backend.reset_mock()
@@ -122,7 +122,7 @@ def test_duplicate_keydown_releases_prior_first(monkeypatch):
 
 def test_send_passthrough_resolves_keysym(monkeypatch):
     svc = _make_svc(monkeypatch, active="100", game="ttr")
-    svc._strict_ttr_active = lambda: True
+    svc._press_withheld = lambda key: True    # the hook withheld the press
     svc._send_passthrough_to_focused("/")          # resolves to "slash"
     svc._send_via_backend.assert_called_once_with("keydown", "100", "slash")
     assert svc._focused_passthrough_sent["/"] == ("100", "slash")

@@ -18,6 +18,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from services.input_service import InputService
+from tests.key_event_helpers import HookQueue, bind
 
 
 class _FakeKeymap:
@@ -80,7 +81,7 @@ def svc(monkeypatch):
     )
 
     wm = _FakeWindowManager(focused="100", ids=["100", "200"])
-    eq: queue.Queue = queue.Queue()
+    eq: queue.Queue = HookQueue()
 
     km = _FakeKeymap()
 
@@ -99,6 +100,7 @@ def svc(monkeypatch):
     )
     # Passthrough keysym resolution
     s._resolve_keysym = lambda k: k
+    bind(s)
 
     return s, eq, sent
 

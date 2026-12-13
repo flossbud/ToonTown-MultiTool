@@ -3,6 +3,7 @@ import time
 from unittest.mock import MagicMock
 
 from services.input_service import InputService
+from tests.key_event_helpers import HookQueue, bind
 
 
 class _FakeWindowManager:
@@ -28,7 +29,7 @@ def _make_service(active_window="1001", window_ids=None):
     settings.get.side_effect = lambda key, default=None: (
         "1001" if key == "multitool_window_id" else default
     )
-    q = queue.Queue()
+    q = HookQueue()
     svc = InputService(
         window_manager=wm,
         get_enabled_toons=lambda: [True, True],
@@ -40,6 +41,7 @@ def _make_service(active_window="1001", window_ids=None):
     svc._xlib.send_keydown.return_value = True
     svc._xlib.send_keyup.return_value = True
     svc._xlib.send_key.return_value = True
+    bind(svc)
     return svc, q
 
 

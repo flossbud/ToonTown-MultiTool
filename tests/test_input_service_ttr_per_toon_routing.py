@@ -16,6 +16,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from services.input_service import InputService
+from tests.key_event_helpers import mark
 from utils import logical_actions
 
 
@@ -233,6 +234,7 @@ def test_focused_ttr_toon_synthesizes_even_when_key_equals_outbound(monkeypatch)
     svc.window_manager.get_active_window = lambda: svc.window_manager.get_window_ids()[0]
     enabled = svc.get_enabled_toons()
     assignments = svc._get_assignments(enabled)
+    mark(svc, "w", True)                    # route_all withheld the press
     svc._send_logical_action_km("keydown", "w", enabled, assignments)
     focused = str(svc.window_manager.get_window_ids()[0])
     assert any(win == focused and keysym == "w" for _, win, keysym in sent)
@@ -477,6 +479,7 @@ class TestNonMovementRebind:
             assignments=[0, 1],
         )
         svc._strict_ttr_active = lambda: True
+        mark(svc, "Control_R", True)        # strict withheld the press
         svc._send_logical_action_km("keydown", "Control_R", [True, True], [0, 1])
         assert ("keydown", "200", "space") in sent
 
@@ -593,8 +596,8 @@ class TestMovementKeyupReleasesRecordedSends:
         # Focused-toon synth requires strict grabs active AND the physical key
         # actually withheld (the non-exclusive-grab double-delivery guard).
         monkeypatch.setattr(svc, "_strict_ttr_active", lambda: True)
-        monkeypatch.setattr(
-            svc, "_focused_native_key_suppressed", lambda key: True)
+        # The press's mark: the hook withheld it (services/key_events).
+        monkeypatch.setattr(svc, "_press_withheld", lambda key: True)
         return svc, sent
 
     def _press(self, svc, key, enabled, assignments):

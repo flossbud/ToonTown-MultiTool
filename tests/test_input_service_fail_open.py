@@ -23,6 +23,7 @@ import pytest
 from PySide6.QtCore import QCoreApplication, Signal
 
 from services.input_service import InputService
+from tests.key_event_helpers import HookQueue, bind
 import tests.toon_session_harness as harness
 
 # Some cases end the router thread on purpose (SystemExit, which no pass
@@ -67,7 +68,7 @@ def _service(window_ids=("1001", "1002", "1003"), active="1001"):
     settings = MagicMock()
     settings.get.side_effect = lambda key, default=None: (
         "1001" if key == "multitool_window_id" else default)
-    q = queue.Queue(maxsize=200)
+    q = HookQueue(maxsize=200)
     svc = InputService(
         window_manager=wm,
         get_enabled_toons=lambda: [True] * len(window_ids),
@@ -79,6 +80,7 @@ def _service(window_ids=("1001", "1002", "1003"), active="1001"):
     svc._xlib.send_keydown.return_value = True
     svc._xlib.send_keyup.return_value = True
     svc._xlib.send_key.return_value = True
+    bind(svc)
     return svc, q
 
 

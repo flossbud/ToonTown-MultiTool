@@ -298,7 +298,7 @@ def _key(char=None, name=None):
 def _hotkeys(q):
     out = []
     while not q.empty():
-        kind, item = q.get_nowait()
+        kind, item, _withheld = q.get_nowait()
         if kind == "hotkey":
             out.append(item)
     return out

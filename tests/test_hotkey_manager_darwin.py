@@ -79,7 +79,25 @@ def _make_hk(quartz, *, suppress_predicate=None, game_pids=frozenset(), listener
     hk.listener = listener
     hk._quartz_for_intercept = lambda: quartz
     hk._suppressed_down = set()
+    hk._darwin_event = None
+    hk._darwin_decision = None
+    hk._darwin_repeat = False
     return hk
+
+
+def _tap(hk, event_type, ev):
+    """One event the way pynput 1.8's darwin _handler hands it over:
+    _handle_message (on_press, which decides a key-down) and then the
+    intercept, with the same event object (HotkeyManager._wrap_darwin_messages)."""
+    hk._darwin_event = (event_type, ev)
+    hk._darwin_decision = None
+    hk._darwin_repeat = False
+    try:
+        if event_type == hk._quartz_for_intercept().kCGEventKeyDown:
+            hk._darwin_decide_press()
+    finally:
+        hk._darwin_event = None
+    return hk._darwin_intercept(event_type, ev)
 
 
 # ── _darwin_intercept: suppress-only + target-PID gate ───────────────────────
@@ -89,28 +107,28 @@ class TestDarwinIntercept:
         q = FakeQuartz()
         hk = _make_hk(q, suppress_predicate=lambda ks: True, game_pids=frozenset({101}))
         ev = _event(keycode=KC_W, target_pid=101)
-        assert hk._darwin_intercept(q.kCGEventKeyDown, ev) is None  # suppress
+        assert _tap(hk, q.kCGEventKeyDown, ev) is None  # suppress
         assert hk.key_event_queue.empty()  # amendment C: never enqueues
 
     def test_non_grabbed_key_passes_through(self):
         q = FakeQuartz()
         hk = _make_hk(q, suppress_predicate=lambda ks: False, game_pids=frozenset({101}))
         ev = _event(keycode=KC_W, target_pid=101)
-        assert hk._darwin_intercept(q.kCGEventKeyDown, ev) is ev  # pass through
+        assert _tap(hk, q.kCGEventKeyDown, ev) is ev  # pass through
         assert hk.key_event_queue.empty()
 
     def test_target_pid_gate_blocks_suppression_for_non_game_pid(self):
         q = FakeQuartz()
         hk = _make_hk(q, suppress_predicate=lambda ks: True, game_pids=frozenset({101}))
         ev = _event(keycode=KC_W, target_pid=999)  # non-game target
-        assert hk._darwin_intercept(q.kCGEventKeyDown, ev) is ev  # NOT suppressed
+        assert _tap(hk, q.kCGEventKeyDown, ev) is ev  # NOT suppressed
         assert hk.key_event_queue.empty()
 
     def test_target_pid_zero_falls_back_to_suppress(self):
         q = FakeQuartz()
         hk = _make_hk(q, suppress_predicate=lambda ks: True, game_pids=frozenset({101}))
         ev = _event(keycode=KC_W, target_pid=0)
-        assert hk._darwin_intercept(q.kCGEventKeyDown, ev) is None  # suppress
+        assert _tap(hk, q.kCGEventKeyDown, ev) is None  # suppress
         assert hk.key_event_queue.empty()
 
     def test_absent_target_pid_field_falls_back_to_suppress(self):
@@ -121,28 +139,28 @@ class TestDarwinIntercept:
         q = FakeQuartz()
         hk = _make_hk(q, suppress_predicate=lambda ks: True, game_pids=frozenset({101}))
         ev = _event(keycode=KC_W)  # no target_pid field at all
-        assert hk._darwin_intercept(q.kCGEventKeyDown, ev) is None  # suppress
+        assert _tap(hk, q.kCGEventKeyDown, ev) is None  # suppress
         assert hk.key_event_queue.empty()
 
     def test_empty_game_pid_set_falls_back_to_suppress(self):
         q = FakeQuartz()
         hk = _make_hk(q, suppress_predicate=lambda ks: True, game_pids=frozenset())
         ev = _event(keycode=KC_W, target_pid=12345)  # any target
-        assert hk._darwin_intercept(q.kCGEventKeyDown, ev) is None  # suppress
+        assert _tap(hk, q.kCGEventKeyDown, ev) is None  # suppress
         assert hk.key_event_queue.empty()
 
     def test_unmapped_keycode_passes_through(self):
         q = FakeQuartz()
         hk = _make_hk(q, suppress_predicate=lambda ks: True, game_pids=frozenset({101}))
         ev = _event(keycode=KC_UNMAPPED, target_pid=101)
-        assert hk._darwin_intercept(q.kCGEventKeyDown, ev) is ev  # pass through
+        assert _tap(hk, q.kCGEventKeyDown, ev) is ev  # pass through
         assert hk.key_event_queue.empty()
 
     def test_no_suppress_predicate_passes_through(self):
         q = FakeQuartz()
         hk = _make_hk(q, suppress_predicate=None, game_pids=frozenset({101}))
         ev = _event(keycode=KC_W, target_pid=101)
-        assert hk._darwin_intercept(q.kCGEventKeyDown, ev) is ev  # pass through
+        assert _tap(hk, q.kCGEventKeyDown, ev) is ev  # pass through
         assert hk.key_event_queue.empty()
 
     def test_keyup_without_suppressed_keydown_passes_through(self):
@@ -154,7 +172,7 @@ class TestDarwinIntercept:
         q = FakeQuartz()
         hk = _make_hk(q, suppress_predicate=lambda ks: True, game_pids=frozenset({101}))
         ev = _event(keycode=KC_W, target_pid=101)
-        assert hk._darwin_intercept(q.kCGEventKeyUp, ev) is ev  # pass through
+        assert _tap(hk, q.kCGEventKeyUp, ev) is ev  # pass through
         assert hk.key_event_queue.empty()  # still never enqueues
 
     def test_raising_suppress_predicate_fails_open(self):
@@ -167,7 +185,7 @@ class TestDarwinIntercept:
         q = FakeQuartz()
         hk = _make_hk(q, suppress_predicate=_boom, game_pids=frozenset({101}))
         ev = _event(keycode=KC_W, target_pid=101)
-        assert hk._darwin_intercept(q.kCGEventKeyDown, ev) is ev  # passed through
+        assert _tap(hk, q.kCGEventKeyDown, ev) is ev  # passed through
         assert hk.key_event_queue.empty()
 
 
@@ -181,8 +199,8 @@ class TestDarwinKeyupPairing:
     def _down_up(self, hk, q, *, target_pid=101):
         down = _event(keycode=KC_W, target_pid=target_pid)
         up = _event(keycode=KC_W, target_pid=target_pid)
-        return (hk._darwin_intercept(q.kCGEventKeyDown, down),
-                hk._darwin_intercept(q.kCGEventKeyUp, up))
+        return (_tap(hk, q.kCGEventKeyDown, down),
+                _tap(hk, q.kCGEventKeyUp, up))
 
     def test_suppressed_down_pairs_suppressed_up(self):
         q = FakeQuartz()
@@ -202,10 +220,10 @@ class TestDarwinKeyupPairing:
         hk = _make_hk(q, suppress_predicate=lambda ks: state["suppress"],
                       game_pids=frozenset({101}))
         down = _event(keycode=KC_W, target_pid=101)
-        assert hk._darwin_intercept(q.kCGEventKeyDown, down) is down
+        assert _tap(hk, q.kCGEventKeyDown, down) is down
         state["suppress"] = True  # mid-hold flip
         up = _event(keycode=KC_W, target_pid=101)
-        assert hk._darwin_intercept(q.kCGEventKeyUp, up) is up  # delivered
+        assert _tap(hk, q.kCGEventKeyUp, up) is up  # delivered
         assert hk.key_event_queue.empty()
 
     def test_suppressed_down_pairs_suppressed_up_after_state_flip(self):
@@ -216,10 +234,10 @@ class TestDarwinKeyupPairing:
         hk = _make_hk(q, suppress_predicate=lambda ks: state["suppress"],
                       game_pids=frozenset({101}))
         down = _event(keycode=KC_W, target_pid=101)
-        assert hk._darwin_intercept(q.kCGEventKeyDown, down) is None
+        assert _tap(hk, q.kCGEventKeyDown, down) is None
         state["suppress"] = False  # mid-hold flip
         up = _event(keycode=KC_W, target_pid=101)
-        assert hk._darwin_intercept(q.kCGEventKeyUp, up) is None  # withheld
+        assert _tap(hk, q.kCGEventKeyUp, up) is None  # withheld
         assert hk.key_event_queue.empty()
 
     def test_autorepeat_inherits_native_hold_and_never_pollutes_pairing(self):
@@ -232,13 +250,13 @@ class TestDarwinKeyupPairing:
         hk = _make_hk(q, suppress_predicate=lambda ks: state["suppress"],
                       game_pids=frozenset({101}))
         down = _event(keycode=KC_W, target_pid=101)
-        assert hk._darwin_intercept(q.kCGEventKeyDown, down) is down  # native
+        assert _tap(hk, q.kCGEventKeyDown, down) is down  # native
         state["suppress"] = True  # mid-hold flip
         rep = _event(keycode=KC_W, target_pid=101, autorepeat=1)
-        assert hk._darwin_intercept(q.kCGEventKeyDown, rep) is rep  # inherited
+        assert _tap(hk, q.kCGEventKeyDown, rep) is rep  # inherited
         assert hk._suppressed_down == set()
         up = _event(keycode=KC_W, target_pid=101)
-        assert hk._darwin_intercept(q.kCGEventKeyUp, up) is up  # delivered
+        assert _tap(hk, q.kCGEventKeyUp, up) is up  # delivered
         assert hk.key_event_queue.empty()
 
     def test_autorepeat_inherits_suppressed_hold(self):
@@ -247,12 +265,12 @@ class TestDarwinKeyupPairing:
         hk = _make_hk(q, suppress_predicate=lambda ks: state["suppress"],
                       game_pids=frozenset({101}))
         down = _event(keycode=KC_W, target_pid=101)
-        assert hk._darwin_intercept(q.kCGEventKeyDown, down) is None
+        assert _tap(hk, q.kCGEventKeyDown, down) is None
         state["suppress"] = False  # mid-hold flip
         rep = _event(keycode=KC_W, target_pid=101, autorepeat=1)
-        assert hk._darwin_intercept(q.kCGEventKeyDown, rep) is None  # inherited
+        assert _tap(hk, q.kCGEventKeyDown, rep) is None  # inherited
         up = _event(keycode=KC_W, target_pid=101)
-        assert hk._darwin_intercept(q.kCGEventKeyUp, up) is None  # paired
+        assert _tap(hk, q.kCGEventKeyUp, up) is None  # paired
         assert hk.key_event_queue.empty()
 
     def test_fresh_native_down_clears_stale_pairing_entry(self):
@@ -264,7 +282,7 @@ class TestDarwinKeyupPairing:
                       game_pids=frozenset({101}))
         hk._suppressed_down.add("w")  # stale
         down = _event(keycode=KC_W, target_pid=101)
-        assert hk._darwin_intercept(q.kCGEventKeyDown, down) is down
+        assert _tap(hk, q.kCGEventKeyDown, down) is down
         assert "w" not in hk._suppressed_down
         assert hk.key_event_queue.empty()
 
@@ -272,10 +290,10 @@ class TestDarwinKeyupPairing:
         q = FakeQuartz()
         hk = _make_hk(q, suppress_predicate=lambda ks: True, game_pids=frozenset({101}))
         down = _event(keycode=KC_W, target_pid=999)  # non-game target
-        assert hk._darwin_intercept(q.kCGEventKeyDown, down) is down
+        assert _tap(hk, q.kCGEventKeyDown, down) is down
         assert hk._suppressed_down == set()
         up = _event(keycode=KC_W, target_pid=999)
-        assert hk._darwin_intercept(q.kCGEventKeyUp, up) is up
+        assert _tap(hk, q.kCGEventKeyUp, up) is up
         assert hk.key_event_queue.empty()
 
 
@@ -285,6 +303,59 @@ class TestDarwinKeyupPairing:
 # logic for key-down/up; everything else passes through and is never re-enabled
 # or suppressed (pynput 1.8 does not expose the tap to re-enable, and recovery
 # happens when the listener restarts on a focus change).
+
+class TestOnPressDecidesTheIntercept:
+    """B: on_press decides a fresh key-down and the intercept applies that
+    decision to that event only. An event it made no decision for is not
+    withheld: withholding it would send it nowhere (the router never got it)."""
+
+    def test_an_event_with_no_decision_passes(self):
+        q = FakeQuartz()
+        hk = _make_hk(q, suppress_predicate=lambda ks: True)
+        ev = _event(keycode=KC_W, target_pid=101)
+        assert hk._darwin_intercept(q.kCGEventKeyDown, ev) is ev
+        assert hk._suppressed_down == set()
+
+    def test_a_decision_for_another_event_does_not_apply(self):
+        q = FakeQuartz()
+        hk = _make_hk(q, suppress_predicate=lambda ks: True)
+        first = _event(keycode=KC_W, target_pid=101)
+        hk._darwin_event = (q.kCGEventKeyDown, first)
+        assert hk._darwin_decide_press() is True
+        other = _event(keycode=KC_W, target_pid=101)          # same key, not that event
+        hk._suppressed_down.clear()
+        assert hk._darwin_intercept(q.kCGEventKeyDown, other) is other
+        assert hk._darwin_intercept(q.kCGEventKeyDown, first) is None
+
+    def test_a_modifier_is_never_marked_withheld(self):
+        q = FakeQuartz()
+        hk = _make_hk(q, suppress_predicate=lambda ks: True)
+        hk._darwin_event = (q.kCGEventFlagsChanged, _event(keycode=0x38, target_pid=101))
+        assert hk._darwin_decide_press() is False
+
+    def test_the_mark_on_the_press_is_the_intercepts_decision(self):
+        q = FakeQuartz()
+        state = {"suppress": True}
+        hk = _make_hk(q, suppress_predicate=lambda ks: state["suppress"])
+        for want in (True, False):
+            state["suppress"] = want
+            ev = _event(keycode=KC_W, target_pid=101)
+            hk._darwin_event = (q.kCGEventKeyDown, ev)
+            mark = hk._darwin_decide_press()
+            assert mark is want
+            assert (hk._darwin_intercept(q.kCGEventKeyDown, ev) is None) is want
+            _tap(hk, q.kCGEventKeyUp, _event(keycode=KC_W, target_pid=101))
+
+    def test_a_repeat_carries_its_presss_mark(self):
+        q = FakeQuartz()
+        state = {"suppress": True}
+        hk = _make_hk(q, suppress_predicate=lambda ks: state["suppress"])
+        assert _tap(hk, q.kCGEventKeyDown, _event(keycode=KC_W, target_pid=101)) is None
+        state["suppress"] = False
+        rep = _event(keycode=KC_W, target_pid=101, autorepeat=1)
+        hk._darwin_event = (q.kCGEventKeyDown, rep)
+        assert hk._darwin_decide_press() is True and hk._darwin_repeat is True
+
 
 class TestNonKeyEventsPassThrough:
     def test_flags_changed_event_passes_through(self):

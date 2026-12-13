@@ -17,6 +17,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from services.input_service import InputService
+from tests.key_event_helpers import HookQueue, bind
 from utils import logical_actions
 
 
@@ -108,6 +109,7 @@ def _make_svc(monkeypatch, sets, window_ids, active_window, assignments,
 
     monkeypatch.setattr(svc, "_send_via_backend", _record)
     monkeypatch.setattr(svc, "_foreground_game", lambda: "ttr")
+    bind(svc)
     return svc, sent
 
 
@@ -145,7 +147,7 @@ def _measure_hold(sent, keysym, win):
 def test_holding_perform_action_mirrors_duration_on_bg_toon(monkeypatch):
     """Hold Delete (action) for HOLD_SECONDS; bg toon receives one
     keydown at T1 and one keyup at T2 with (T2 - T1) >= HOLD_SECONDS - TOLERANCE."""
-    q = queue.Queue()
+    q = HookQueue()
     svc, sent = _make_svc(
         monkeypatch, _ttr_sets_with_action_delete(),
         window_ids=["w1", "w2"], active_window="w1",
@@ -166,7 +168,7 @@ def test_holding_perform_action_mirrors_duration_on_bg_toon(monkeypatch):
 
 def test_holding_space_jump_mirrors_duration_on_bg_toon(monkeypatch):
     """Same as above but for Space (logical 'jump')."""
-    q = queue.Queue()
+    q = HookQueue()
     svc, sent = _make_svc(
         monkeypatch, _ttr_sets_with_action_delete(),
         window_ids=["w1", "w2"], active_window="w1",
@@ -184,7 +186,7 @@ def test_holding_space_jump_mirrors_duration_on_bg_toon(monkeypatch):
 
 def test_holding_movement_w_mirrors_duration_on_bg_toon(monkeypatch):
     """Movement key (forward = w) hold-duration mirroring."""
-    q = queue.Queue()
+    q = HookQueue()
     svc, sent = _make_svc(
         monkeypatch, _ttr_sets_with_action_delete(),
         window_ids=["w1", "w2"], active_window="w1",
@@ -202,7 +204,7 @@ def test_holding_movement_w_mirrors_duration_on_bg_toon(monkeypatch):
 
 def test_holding_f_key_mirrors_duration_on_bg_toon(monkeypatch):
     """F-key (catch-all ACTION path, not keymap-bound) hold mirroring."""
-    q = queue.Queue()
+    q = HookQueue()
     svc, sent = _make_svc(
         monkeypatch, _ttr_sets_with_action_delete(),
         window_ids=["w1", "w2"], active_window="w1",
@@ -220,7 +222,7 @@ def test_holding_f_key_mirrors_duration_on_bg_toon(monkeypatch):
 
 def test_holding_modifier_ctrl_mirrors_duration_on_bg_toon(monkeypatch):
     """Modifier (Control_L) hold mirroring via _send_modifier_to_bg."""
-    q = queue.Queue()
+    q = HookQueue()
     svc, sent = _make_svc(
         monkeypatch, _ttr_sets_with_action_delete(),
         window_ids=["w1", "w2"], active_window="w1",
@@ -239,7 +241,7 @@ def test_holding_modifier_ctrl_mirrors_duration_on_bg_toon(monkeypatch):
 def test_hold_mirrors_on_all_bg_toons_with_four_toon_config(monkeypatch):
     """Four TTR toons; foreground = toon 1, bg = toons 2/3/4. All three
     bg toons receive a matched keydown/keyup pair."""
-    q = queue.Queue()
+    q = HookQueue()
     svc, sent = _make_svc(
         monkeypatch, _ttr_sets_with_action_delete(),
         window_ids=["w1", "w2", "w3", "w4"], active_window="w1",
@@ -260,7 +262,7 @@ def test_hold_mirrors_on_all_bg_toons_with_four_toon_config(monkeypatch):
 def test_hold_drains_immediately_on_focus_loss(monkeypatch):
     """Hold Delete, then simulate active-window change. Drain emits
     keyup BEFORE the user's keyup arrives."""
-    q = queue.Queue()
+    q = HookQueue()
     svc, sent = _make_svc(
         monkeypatch, _ttr_sets_with_action_delete(),
         window_ids=["w1", "w2"], active_window="w1",
@@ -291,7 +293,7 @@ def test_hold_drains_immediately_on_focus_loss(monkeypatch):
 def test_hold_keyup_emitted_after_phantom_chat_activation(monkeypatch):
     """User holds Delete, then triggers phantom chat. On release, Delete
     keyup must still be emitted to bg toons."""
-    q = queue.Queue()
+    q = HookQueue()
     svc, sent = _make_svc(
         monkeypatch, _ttr_sets_with_action_delete(),
         window_ids=["w1", "w2"], active_window="w1",
