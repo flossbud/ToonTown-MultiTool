@@ -20,8 +20,10 @@ Core rules (each one exists to break a specific legacy failure):
   composition context: typing evidence present -> SEND (never opens);
   absent -> OPEN. Inside a capture the chord always closes. A whisper
   reply's send-Enter therefore cannot latch the block on.
-- Typing evidence comes ONLY from unbound keys (plus BackSpace, and
-  chat-edit keys inside a capture). A sub-TAP_MAX tap of a bound key is
+- Typing evidence comes ONLY from unbound keys (plus an unbound BackSpace,
+  and chat-edit keys inside a capture). A BackSpace a keyset binds (a
+  player's Perform Action) is that action outside a capture, like any bound
+  key: no edit, no evidence. A sub-TAP_MAX tap of a bound key is
   byte-identical whether the user is typing or tap-steering, so bound keys
   carry zero class information and must not create false captures in play.
 - Wrong captures are demolished by gameplay evidence that is physically
@@ -484,7 +486,7 @@ class ChatFsm:
             self._lapsed_at = None
             return KeyDecision(KeyClass.ESCAPE_CLEAR)
 
-        if key == "BackSpace":
+        if key == "BackSpace" and not is_bound:
             trs = self._note_typing_evidence(now)
             if armed and cfg.click_burst and not self.in_capture:
                 trs = trs + self._go(ChatState.CAPTURE_SOFT, "click_burst", now)
@@ -713,7 +715,8 @@ class ChatFsm:
             if key not in ctx.bound_keys:
                 continue
             held = now - t0
-            if key not in CHAT_EDIT_KEYS and held >= cfg.t_demote:
+            # BackSpace held in a line repeats its deletion, bound or not.
+            if key not in CHAT_EDIT_KEYS and key != "BackSpace" and held >= cfg.t_demote:
                 return "demote_hold"
             if caret and held >= cfg.t_demote:
                 return "demote_caret"

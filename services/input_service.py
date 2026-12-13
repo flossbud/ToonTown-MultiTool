@@ -62,6 +62,9 @@ OWN_WINDOW = "multitool"
 # Keys are routed only while a listed game window has the focus.
 OWN_WINDOW_STAMP = ("[Input] keys in a window of MultiTool's move no toon: "
                     "only a game window in front routes")
+# A BackSpace that a keyset binds (Perform Action) is that action outside a
+# chat line, never a chat edit there (services/chat_fsm.py).
+BOUND_BACKSPACE_STAMP = "[Input] a bound BackSpace is its action outside a chat line"
 
 WASD_KEYS     = frozenset({'w', 'a', 's', 'd'})
 MOVEMENT_KEYS = WASD_KEYS | frozenset({'Up', 'Down', 'Left', 'Right', 'space'})
@@ -3088,6 +3091,10 @@ class InputService(QObject):
             # BackSpace. In a line its repeats are the keyboard's
             # (_fsm_repeat); outside one the run loop's timer repeats it.
             if self.holds.acquire(key, HoldKind.MOVEMENT, now):
+                # Its sends are taps, which need no key-up: an empty record,
+                # so the release sends none (re-translated, a BackSpace bound
+                # to Perform Action sent every toon a key-up with no key-down).
+                self._record_sends(key, [], self.window_manager.get_active_window())
                 self._log_key(key, "pressed")
                 self._send_backspace_to_background(enabled, assignments)
                 self._send_backspace_to_focused()
@@ -3431,6 +3438,9 @@ class InputService(QObject):
         self.input_log.emit(stamp)
         print(OWN_WINDOW_STAMP, flush=True)
         self.input_log.emit(OWN_WINDOW_STAMP)
+        if self._fsm_enabled:
+            print(BOUND_BACKSPACE_STAMP, flush=True)
+            self.input_log.emit(BOUND_BACKSPACE_STAMP)
 
         try:
             while self.running and (gen is None or gen == self._router_gen):
