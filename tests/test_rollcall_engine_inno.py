@@ -68,6 +68,22 @@ class FakeMachine(E.Machine):
     def read_install(self, app_id, app_name):
         return self.record
 
+    # U11: the update window reads the running app's program file from its
+    # pid. By default the app runs from the record's folder; a test sets
+    # ``image`` (a path, or "" for unreadable) or ``records`` (both roots).
+    image = None
+    records = None
+
+    def read_installs(self, app_id, app_name):
+        if self.records is not None:
+            return list(self.records)
+        return [self.record] if self.record is not None else []
+
+    def image_of(self, pid):
+        if self.image is not None:
+            return self.image
+        return (self.record.directory + "\\ToonTownMultiTool.exe") if self.record else ""
+
     def read_settings(self, config_dir):
         return dict(self.settings)
 

@@ -88,6 +88,17 @@ class Machine:
     def read_install(self, app_id: str, app_name: str) -> InstallRecord | None:
         raise NotImplementedError
 
+    def read_installs(self, app_id: str, app_name: str) -> list:
+        """Every install record Windows lists for the app (all-users and
+        per-user)."""
+        record = self.read_install(app_id, app_name)
+        return [record] if record is not None else []
+
+    def image_of(self, pid: int) -> str:
+        """The program file process ``pid`` runs, or "" when it cannot be
+        read."""
+        return ""
+
     def delete_empty_app_key(self, app_name: str, all_users: bool) -> None:
         """Software\\flossbud\\<app name>, once the uninstaller emptied it."""
 
@@ -247,6 +258,26 @@ _CAUSES = {
 _CODE_RE = re.compile(r"code (\d+)\.\s*$", re.IGNORECASE)
 
 
+def same_folder(a: str, b: str) -> bool:
+    """Two Windows paths name the same folder (case, separators and a
+    trailing backslash aside)."""
+    def norm(path: str) -> str:
+        return ntpath.normcase(ntpath.normpath(path.rstrip("\\/"))) if path else ""
+    return bool(a) and norm(a) == norm(b)
+
+
+def record_for_folder(records, folder: str):
+    """The install record that names ``folder``: the all-users one first
+    (only administrators write HKLM), then a per-user one. None when none
+    does, or when ``folder`` is not known."""
+    if not folder:
+        return None
+    for record in sorted(records, key=lambda r: not r.all_users):
+        if same_folder(record.directory, folder):
+            return record
+    return None
+
+
 def hresult(code: int) -> str:
     return f"0x{(0x80070000 | (code & 0xFFFF)):08X}"
 
@@ -393,6 +424,16 @@ class InnoEngine(Engine):
         self._glow = _GlowRun()
         self.log(f"engine inno {mode}: {flavor.app_name} {flavor.version} build {flavor.build}"
                  f" ({flavor.channel}) setup={setup_path or '-'}")
+        # Update mode: the install updated is the one the running app runs
+        # from, read from its process while it waits for this window, never
+        # whichever record the registry lists first: a per-user record any
+        # program can write must not choose the folder (U11).
+        self._running_dir = ""
+        if mode == "update":
+            image = self._m.image_of(app_pid) if app_pid else ""
+            self._running_dir = ntpath.dirname(image) if image else ""
+            self.log(f"update: the app (pid {app_pid}) runs from "
+                     f"{self._running_dir or 'a folder that cannot be read'}")
         if mode != "update":
             # The window shows before the event loop runs: by the first turn
             # of the loop it is on screen. Setup reads this to tell a window
@@ -437,7 +478,12 @@ class InnoEngine(Engine):
 
     def _install_record(self, refresh: bool = False) -> InstallRecord | None:
         if refresh or not self._record_read:
-            self._record = self._m.read_install(self._flavor.app_id, self._flavor.app_name)
+            if self._mode == "update":
+                self._record = record_for_folder(
+                    self._m.read_installs(self._flavor.app_id, self._flavor.app_name),
+                    self._running_dir)
+            else:
+                self._record = self._m.read_install(self._flavor.app_id, self._flavor.app_name)
             self._record_read = True
         return self._record
 
@@ -859,6 +905,18 @@ class InnoEngine(Engine):
     def update(self) -> None:
         self._cancel_asked = False
         record = self._install_record(refresh=True)
+        if record is None:
+            # No install record names the folder the app runs from: nothing
+            # is updated, and the app is told there is no window (it stays).
+            self._write_ready(P.READY_NO_WINDOW)
+            self.log(f"update: no install record names {self._running_dir or 'the app'}"
+                     f"'s folder: nothing started")
+            self._fail(Failure(
+                step=0, headline="The update didn’t start.",
+                body=f"Couldn't find where {self._flavor.short_name} is installed, "
+                     f"so nothing was changed.",
+                log_path=self._log_path, previous_intact=True))
+            return
         self._upgrade = True
         self._started = time.monotonic()
         self._write_ready(P.READY_UP)       # the app quits once it reads this
@@ -903,13 +961,18 @@ class InnoEngine(Engine):
 
     def _start_update_setup(self) -> None:
         record = self._install_record(refresh=True)
+        if record is None:
+            self.log("update: the install record is gone: nothing started")
+            self._fail(Failure(
+                step=1, headline="The update didn’t finish.",
+                body=f"Couldn't find where {self._flavor.short_name} is installed, "
+                     f"so nothing was changed.",
+                log_path=self._log_path, previous_intact=True))
+            return
         self._new_run_dir("update")
-        args = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]
-        if record is not None:
-            args += ["/ALLUSERS" if record.all_users else "/CURRENTUSER",
-                     f"/DIR={record.directory}"]
-        else:
-            args.append("/CURRENTUSER")
+        args = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART",
+                "/ALLUSERS" if record.all_users else "/CURRENTUSER",
+                f"/DIR={record.directory}"]
         args += [f"/LOG={self._setup_log}", f"/RCPROGRESS={self._progress}"]
         if self._test_fail_at >= 0:
             args.append(f"/RCTESTFAIL={self._test_fail_at}")

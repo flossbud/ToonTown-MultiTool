@@ -86,14 +86,23 @@ class WindowsMachine(Machine):
     # ── Registry ───────────────────────────────────────────────────────────
 
     def read_install(self, app_id: str, app_name: str) -> InstallRecord | None:
+        # A per-user install wins when both exist: that is what Setup does
+        # for a run that did not choose a mode (installer.iss). The update
+        # window does not use this order: it takes the record that names
+        # the running app's folder (read_installs, engine_inno U11).
+        records = {r.all_users: r for r in self.read_installs(app_id, app_name)}
+        return records.get(False) or records.get(True)
+
+    def read_installs(self, app_id: str, app_name: str) -> list:
+        """The all-users record (HKLM), then the per-user one (HKCU), as
+        far as they exist."""
         import winreg
         if not app_id:
-            return None
+            return []
         subkey = f"{UNINSTALL_KEY}\\{app_id}_is1"
-        # A per-user install wins when both exist: that is what Setup does
-        # for a run that did not choose a mode (installer.iss).
-        for root, all_users in ((winreg.HKEY_CURRENT_USER, False),
-                                (winreg.HKEY_LOCAL_MACHINE, True)):
+        found = []
+        for root, all_users in ((winreg.HKEY_LOCAL_MACHINE, True),
+                                (winreg.HKEY_CURRENT_USER, False)):
             access = winreg.KEY_READ | (winreg.KEY_WOW64_64KEY if all_users else 0)
             try:
                 with winreg.OpenKey(root, subkey, 0, access) as key:
@@ -120,12 +129,15 @@ class WindowsMachine(Machine):
             def tasks(text: str) -> tuple:
                 return tuple(t.strip().lower() for t in text.split(",") if t.strip())
 
-            return InstallRecord(
+            found.append(InstallRecord(
                 version=values["DisplayVersion"], build=build, directory=directory,
                 all_users=all_users, uninstaller=uninstaller,
                 selected_tasks=tasks(values["Inno Setup: Selected Tasks"]),
-                deselected_tasks=tasks(values["Inno Setup: Deselected Tasks"]))
-        return None
+                deselected_tasks=tasks(values["Inno Setup: Deselected Tasks"])))
+        return found
+
+    def image_of(self, pid: int) -> str:
+        return self._image(int(pid)) if pid else ""
 
     def delete_empty_app_key(self, app_name: str, all_users: bool) -> None:
         import winreg
