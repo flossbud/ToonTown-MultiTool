@@ -78,7 +78,9 @@ def test_setup_hands_it_to_the_update_window_only_when_it_is_a_checksum():
     assert "if RcIsSha256(RcParam('RCSHA256')) then" in window
     assert "' --sha256 ' + RcParam('RCSHA256')" in window
     check = re.search(r"\nfunction RcIsSha256\b.*?\nend;", iss, re.S).group(0)
-    assert "Length(Value) <> 64" in check and "'0123456789abcdef'" in check
+    assert "RcIsHex(Value, 64)" in check
+    hexed = re.search(r"\nfunction RcIsHex\b.*?\nend;", iss, re.S).group(0)
+    assert "Length(Value) <> Len" in hexed and "'0123456789abcdef'" in hexed
 
 
 def test_the_window_reads_it_from_its_flags(qapp, tmp_path):

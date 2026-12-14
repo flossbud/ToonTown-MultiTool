@@ -60,14 +60,26 @@ def window_for(mode: str, engine) -> tuple[str, bool]:
     return mode, False
 
 
+def _elevated() -> bool:
+    try:
+        from utils.game_start import running_elevated
+        return running_elevated()
+    except Exception:  # noqa: BLE001 (unreadable counts as elevated)
+        return True
+
+
 def log(message: str) -> None:
     """Print, and append to ttmt-rollcall.log in the temp directory: the
-    frozen build has no console."""
+    frozen build has no console. Not when this process runs as
+    administrator: the player's %TEMP% is theirs to point anywhere (the
+    engine keeps its own admin-only log then)."""
     line = f"[RollCall] {message}"
     try:
         print(line, flush=True)
     except Exception:  # noqa: BLE001
         pass
+    if _elevated():
+        return
     try:
         path = os.path.join(tempfile.gettempdir(), "ttmt-rollcall.log")
         with open(path, "a", encoding="utf-8") as fh:

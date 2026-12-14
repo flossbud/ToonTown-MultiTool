@@ -10,6 +10,15 @@
 ;            /DOutputBaseFilename=ToonTownMultiTool-Setup-vDEV \
 ;            packaging\windows\installer.iss
 ;
+; ── The rule for elevated runs ────────────────────────────────────────────
+; An elevated process of ours writes only in an admin-only folder it made
+; itself. Setup and the uninstaller as administrator, the uninstall window
+; they start and its temp-copy cleaner: none of them opens, writes or deletes
+; a path the player's programs chose (%TEMP%, /LOG, /RCPROGRESS, /RCLOG,
+; /RCREADY). Their folders are {win}\Temp\ttmt-rollcall-run-* (progress),
+; -log-* (the window log) and -uninstall-* (the window's copy), made with
+; RcMakeAdminOnlyDir; RcTempDir refuses to run as administrator.
+;
 ; ── How a run goes ─────────────────────────────────────────────────────────
 ; Setup is the only installer and the only thing that changes the PC. The
 ; windows the player sees (install, update, uninstall) are a small program of
@@ -108,6 +117,11 @@ DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=no
 PrivilegesRequired=lowest
+; Inno 6.7's default, written out so that an older compiler fails here
+; instead of building without it: an elevated Setup or uninstaller does not
+; follow a junction or symbolic link a program without administrator rights
+; made (Windows 11, and Windows 10 22H2 with its updates).
+RedirectionGuard=yes
 ; No "Select Setup Install Mode" dialog: the install window decides (per user
 ; by default, the existing install's mode on an upgrade, all users only when
 ; the chosen folder needs it) and passes /CURRENTUSER or /ALLUSERS. Without
@@ -217,6 +231,10 @@ const
   // its own wizard (install) or tells the app (update). Keep in step with
   // utils/rollcall/engine_inno.py EXIT_NO_WINDOW.
   RC_EXIT_NO_WINDOW = 3;
+  // Setup ran as administrator and could not make its own run folder (the
+  // name was taken): it wrote and started nothing. utils/rollcall/protocol.py
+  // SETUP_NO_RUN_DIR.
+  RC_EXIT_NO_RUN_DIR = 70;
   RC_BACKUP_SUFFIX = '.previous-version';
   RC_TRASH_SUFFIX = '.removing';
 
@@ -232,8 +250,14 @@ var
   BtnConsentDecline:           TButton;
   BtnConsentAccept:            TButton;
 
-  // Window-driven silent run (/RCPROGRESS=<file>); '' on every other run.
+  // Window-driven silent run: where its progress lines go ('' on every
+  // other run), and the window's file whose .pause and .cancel are its
+  // requests (/RCPROGRESS=<file>). The same file at the player's level; as
+  // administrator the lines go to a folder Setup made itself (RcAdminRunFile).
   RcProgressFile:      String;
+  RcRequestFile:       String;
+  RcAdminLog:          String;
+  RcAdminLogTried:     Boolean;
   RcStep:              Integer;
   RcCopying:           Boolean;
   RcHookDone:          Boolean;
@@ -271,6 +295,27 @@ function RcLocalFree(Mem: Cardinal): Cardinal;
   external 'LocalFree@kernel32.dll stdcall';
 function RcTickCount: Cardinal;
   external 'GetTickCount@kernel32.dll stdcall';
+
+// For the old-folder sweep (RcSweepOldAdminDirs): a folder's owner, read
+// through a handle that does not follow a link.
+type
+  TRcFileTime = record
+    Low: Cardinal;
+    High: Cardinal;
+  end;
+
+function RcCreateFile(Name: String; Access, Share, Security, Disposition, Flags,
+  Template: Cardinal): Cardinal;
+  external 'CreateFileW@kernel32.dll stdcall';
+function RcCloseHandle(Handle: Cardinal): Boolean;
+  external 'CloseHandle@kernel32.dll stdcall';
+function RcGetSecurityInfo(Handle, ObjectType, SecurityInfo: Cardinal; var Owner: Cardinal;
+  Group, Dacl, Sacl: Cardinal; var Descriptor: Cardinal): Cardinal;
+  external 'GetSecurityInfo@advapi32.dll stdcall';
+function RcIsWellKnownSid(Sid, SidType: Cardinal): Boolean;
+  external 'IsWellKnownSid@advapi32.dll stdcall';
+procedure RcGetSystemTimeAsFileTime(var Time: TRcFileTime);
+  external 'GetSystemTimeAsFileTime@kernel32.dll stdcall';
 
 // Forward declarations: InitializeWizard references @OnConsentDeclineClick
 // and @OnConsentAcceptClick to wire the consent-page buttons, but the
@@ -319,6 +364,167 @@ begin
   end;
 end;
 
+// A folder that only SYSTEM and administrators can change (other users may
+// read and run), made in one step with those rights: there is no moment
+// when it has the rights of its parent. Its owner is named too (O:BA): an
+// owner can always change the rights, and an elevated token may make the
+// user the owner by default. False if it cannot be made or the name is
+// taken: an existing folder is never used.
+function RcMakeAdminOnlyDir(const Path: String): Boolean;
+var
+  Attributes: TRcSecurityAttributes;
+  Descriptor: Cardinal;
+begin
+  Result := False;
+  Descriptor := 0;
+  if not RcSddlToDescriptor('O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)',
+                            1, Descriptor, 0) then
+    Exit;
+  try
+    Attributes.nLength := 12;
+    Attributes.lpSecurityDescriptor := Descriptor;
+    Attributes.bInheritHandle := 0;
+    Result := RcCreateDirectory(Path, Attributes);
+  finally
+    RcLocalFree(Descriptor);
+  end;
+end;
+
+// A new admin-only folder under {win}\Temp named Prefix + a unique part,
+// where other users may add files but cannot rename or delete what is not
+// theirs. Not %TEMP%: the user has full rights there, so a program of theirs
+// could move the folder away and put its own in its place. '' when none
+// could be made.
+function RcNewAdminOnlyDir(const Prefix: String): String;
+var
+  Base, Dest: String;
+  I: Integer;
+begin
+  Result := '';
+  Base := ExpandConstant('{win}') + '\Temp\' + Prefix +
+    IntToStr(RcGetCurrentProcessId) + '-' + IntToStr(RcTickCount);
+  for I := 1 to 20 do
+  begin
+    Dest := Base + '-' + IntToStr(I);
+    if RcMakeAdminOnlyDir(Dest) then
+    begin
+      Result := Dest;
+      Exit;
+    end;
+  end;
+end;
+
+// Where an all-users uninstall copies the window it runs as administrator:
+// a program of the user's could otherwise put a DLL into the copy before
+// the window starts.
+function RcAdminCopyDir: String;
+begin
+  Result := RcNewAdminOnlyDir('ttmt-rollcall-uninstall-');
+end;
+
+// True for Len lower-case hex digits.
+function RcIsHex(const Value: String; const Len: Integer): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  if Length(Value) <> Len then Exit;
+  for I := 1 to Len do
+    if Pos(Value[I], '0123456789abcdef') = 0 then Exit;
+  Result := True;
+end;
+
+// Setup as administrator writes its progress lines only in a folder it
+// makes itself: {win}\Temp\ttmt-rollcall-run-<id>, admin-only. The window
+// names the id (/RCRUN=, 32 hex digits) and reads the folder once it sees
+// that Administrators own it. '' when the id is not one or the folder cannot
+// be made (the name is taken): Setup then writes nothing and exits with
+// RC_EXIT_NO_RUN_DIR.
+function RcAdminRunFile: String;
+var
+  Id, Dir: String;
+begin
+  Result := '';
+  Id := RcParam('RCRUN');
+  if not RcIsHex(Id, 32) then Exit;
+  Dir := ExpandConstant('{win}') + '\Temp\ttmt-rollcall-run-' + Id;
+  if RcMakeAdminOnlyDir(Dir) then
+    Result := Dir + '\progress.txt';
+end;
+
+// The folder's owner is Administrators or SYSTEM, read through a handle that
+// does not follow a link: only an elevated process made it, and a program
+// without administrator rights can neither rename it nor put a junction in
+// its place in {win}\Temp.
+function RcAdminOwned(const Path: String): Boolean;
+var
+  Handle, Owner, Descriptor: Cardinal;
+begin
+  Result := False;
+  // READ_CONTROL; any sharing; OPEN_EXISTING; BACKUP_SEMANTICS + OPEN_REPARSE_POINT.
+  Handle := RcCreateFile(Path, $20000, 7, 0, 3, $02200000, 0);
+  if Handle = $FFFFFFFF then Exit;
+  try
+    Owner := 0;
+    Descriptor := 0;
+    // SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION.
+    if RcGetSecurityInfo(Handle, 1, 1, Owner, 0, 0, 0, Descriptor) = 0 then
+    begin
+      // WinBuiltinAdministratorsSid, WinLocalSystemSid.
+      Result := RcIsWellKnownSid(Owner, 26) or RcIsWellKnownSid(Owner, 22);
+      RcLocalFree(Descriptor);
+    end;
+  finally
+    RcCloseHandle(Handle);
+  end;
+end;
+
+// Our admin-only folders outlive the run that made them (the window reads
+// Setup's last lines after Setup has exited). A run as administrator removes
+// those over a day old: only folders an administrator owns, only the files
+// our runs put there, then the folder if it is empty.
+procedure RcSweepOldAdminDirs(const Prefix: String);
+var
+  FindRec: TFindRec;
+  Base, Dir: String;
+  NowTime: TRcFileTime;
+begin
+  RcGetSystemTimeAsFileTime(NowTime);
+  Base := ExpandConstant('{win}') + '\Temp\';
+  if not FindFirst(Base + Prefix + '*', FindRec) then Exit;
+  try
+    repeat
+      // A day is 864e9 units of 100 ns: about 201 of the high word.
+      if ((FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0) and
+         ((FindRec.Attributes and $400) = 0) and
+         (NowTime.High > FindRec.LastWriteTime.dwHighDateTime) and
+         (NowTime.High - FindRec.LastWriteTime.dwHighDateTime > 202) then
+      begin
+        Dir := Base + FindRec.Name;
+        if RcAdminOwned(Dir) then
+        begin
+          DeleteFile(Dir + '\progress.txt');
+          DeleteFile(Dir + '\progress.txt.pause');
+          DeleteFile(Dir + '\progress.txt.cancel');
+          DeleteFile(Dir + '\setup.log');
+          DeleteFile(Dir + '\rollcall.log');
+          if RemoveDir(Dir) then
+            Log('[RollCall] removed an old folder: ' + Dir);
+        end;
+      end;
+    until not FindNext(FindRec);
+  finally
+    FindClose(FindRec);
+  end;
+end;
+
+procedure RcSweepOldAdminFolders;
+begin
+  if not IsAdmin then Exit;
+  RcSweepOldAdminDirs('ttmt-rollcall-run-');
+  RcSweepOldAdminDirs('ttmt-rollcall-log-');
+end;
+
 function RcBool(const B: Boolean): String;
 begin
   if B then Result := 'yes' else Result := 'no';
@@ -356,7 +562,7 @@ end;
 
 function RcCancelRequested: Boolean;
 begin
-  Result := (RcProgressFile <> '') and FileExists(RcProgressFile + '.cancel');
+  Result := (RcRequestFile <> '') and FileExists(RcRequestFile + '.cancel');
 end;
 
 procedure RcHoldWhilePaused;
@@ -366,7 +572,7 @@ begin
   // The window shows "Stop installing?": hold here until it answers.
   if RcProgressFile = '' then Exit;
   Announced := False;
-  while FileExists(RcProgressFile + '.pause') and (not RcCancelRequested) do
+  while FileExists(RcRequestFile + '.pause') and (not RcCancelRequested) do
   begin
     if not Announced then
     begin
@@ -681,6 +887,10 @@ end;
 
 function RcTempDir: String;
 begin
+  // The player's %TEMP%, which their programs can point anywhere: never for
+  // a run as administrator (see the rule at the top).
+  if IsAdmin then
+    RaiseException('RcTempDir: not for a run as administrator');
   Result := RemoveBackslashUnlessRoot(GetEnv('TEMP'));
   if Result = '' then
     Result := RemoveBackslashUnlessRoot(ExpandConstant('{tmp}'));
@@ -699,7 +909,23 @@ begin
 end;
 
 function RcWindowLog: String;
+var
+  Dir: String;
 begin
+  if IsAdmin then
+  begin
+    // Never %TEMP% or /RCLOG: an admin-only folder of our own, made once.
+    // The elevated uninstall window and its cleaner append to it too.
+    if not RcAdminLogTried then
+    begin
+      RcAdminLogTried := True;
+      Dir := RcNewAdminOnlyDir('ttmt-rollcall-log-');
+      if Dir <> '' then
+        RcAdminLog := Dir + '\rollcall.log';
+    end;
+    Result := RcAdminLog;
+    Exit;
+  end;
   Result := RcParam('RCLOG');
   if Result = '' then
     Result := RcTempDir + '\ttmt-rollcall.log';
@@ -712,7 +938,8 @@ begin
   Log('[RollCall] ' + S);
   SetArrayLength(A, 1);
   A[0] := '[RollCall] ' + S;
-  SaveStringsToUTF8FileWithoutBOM(RcWindowLog, A, True);
+  if RcWindowLog <> '' then
+    SaveStringsToUTF8FileWithoutBOM(RcWindowLog, A, True);
 end;
 
 procedure RcCleanTempAndExit(const Code: Integer);
@@ -727,14 +954,8 @@ end;
 // True for 64 lower-case hex digits: the installer's SHA-256 as the app
 // passes it (/RCSHA256=). Anything else is not handed on to the window.
 function RcIsSha256(const Value: String): Boolean;
-var
-  I: Integer;
 begin
-  Result := False;
-  if Length(Value) <> 64 then Exit;
-  for I := 1 to 64 do
-    if Pos(Value[I], '0123456789abcdef') = 0 then Exit;
-  Result := True;
+  Result := RcIsHex(Value, 64);
 end;
 
 function RcRunWindow(const Mode, ReadyFile: String; var Code: Integer): Boolean;
@@ -761,10 +982,14 @@ begin
     Exit;
   end;
   Params := '--mode ' + Mode +
-    ' --setup ' + AddQuotes(ExpandConstant('{srcexe}')) +
-    ' --log ' + AddQuotes(RcWindowLog) +
-    ' --ready-file ' + AddQuotes(ReadyFile) +
-    RcFlavorArgs;
+    ' --setup ' + AddQuotes(ExpandConstant('{srcexe}')) + RcFlavorArgs;
+  // The window runs as the player: started as administrator, Setup gives it
+  // no log of its own (it keeps one at its level) and, with none from the
+  // app, no ready file.
+  if not IsAdmin then
+    Params := Params + ' --log ' + AddQuotes(RcWindowLog);
+  if ReadyFile <> '' then
+    Params := Params + ' --ready-file ' + AddQuotes(ReadyFile);
   if Mode = 'update' then
   begin
     Params := Params + ' --app-pid ' + RcParam('RCPID') +
@@ -816,9 +1041,10 @@ begin
   for I := 1 to ParamCount do
   begin
     P := ParamStr(I);
-    // The first run keeps its log file open: the second gets its own.
-    if Pos('/LOG=', Uppercase(P)) = 1 then
-      P := P + '.allusers.log';
+    // The all-users run is elevated: Inno would open a /LOG path before any
+    // of our code runs, so it gets none (see the rule at the top).
+    if (P = '/LOG') or (Pos('/LOG=', Uppercase(P)) = 1) then
+      Continue;
     Params := Params + AddQuotes(P) + ' ';
   end;
   Params := Params + '/ALLUSERS';
@@ -927,13 +1153,25 @@ var
   Mode, ReadyFile: String;
   A: TArrayOfString;
 begin
-  RcProgressFile := RcParam('RCPROGRESS');
+  RcRequestFile := RcParam('RCPROGRESS');
+  RcProgressFile := RcRequestFile;
   RcStep := -1;
   RcLastPermille := -1000;
   RcTestFailAt := StrToIntDef(RcParam('RCTESTFAIL'), -1);
   Log('[RollCall] {#BuildKind} {#MyAppVersion} build {#MyBuildNumber} flavor={#MyAppFlavor} rollcall={#RollcallState}' +
     ' silent=' + RcBool(WizardSilent) + ' admin-mode=' + RcBool(IsAdminInstallMode) +
-    ' window-run=' + RcBool(RcProgressFile <> ''));
+    ' window-run=' + RcBool(RcProgressFile <> '') + ' elevated=' + RcBool(IsAdmin));
+  RcSweepOldAdminFolders;
+  if (RcRequestFile <> '') and IsAdmin then
+  begin
+    RcProgressFile := RcAdminRunFile;
+    if RcProgressFile = '' then
+    begin
+      Log('[RollCall] runs as administrator and could not make its run folder: nothing started');
+      RcCleanTempAndExit(RC_EXIT_NO_RUN_DIR);
+    end;
+    Log('[RollCall] progress in ' + RcProgressFile);
+  end;
 
   if WizardSilent then
   begin
@@ -984,25 +1222,31 @@ begin
 #ifdef UpdaterBuild
     Mode := 'glowup';
 #endif
+    // As administrator Setup neither writes nor deletes a ready file (it is
+    // in the player's %TEMP%): it only looks for the window's "up".
     ReadyFile := RcParam('RCREADY');
-    if ReadyFile = '' then
+    if (ReadyFile = '') and (not IsAdmin) then
       ReadyFile := RcTempDir + '\ttmt-rollcall-ready-' + IntToStr(RcGetCurrentProcessId) + '.txt';
     if RcRunWindow(Mode, ReadyFile, Code) then
     begin
-      if Mode <> 'update' then
+      if (Mode <> 'update') and (not IsAdmin) then
         DeleteFile(ReadyFile);
       RcCleanTempAndExit(Code);
     end;
-    if Mode <> 'update' then
+    if (Mode <> 'update') and (not IsAdmin) then
       DeleteFile(ReadyFile);
     if Mode = 'update' then
     begin
       // The app is waiting for the window. Tell it there is none (it keeps
       // running and falls back to its old silent update); never show the
-      // wizard over a running app.
-      SetArrayLength(A, 1);
-      A[0] := 'no-window';
-      SaveStringsToUTF8FileWithoutBOM(ReadyFile, A, False);
+      // wizard over a running app. As administrator it is not told: it
+      // sees Setup exit without a window.
+      if not IsAdmin then
+      begin
+        SetArrayLength(A, 1);
+        A[0] := 'no-window';
+        SaveStringsToUTF8FileWithoutBOM(ReadyFile, A, False);
+      end;
       RcCleanTempAndExit(RC_EXIT_NO_WINDOW);
     end;
     RcStampWindowLog('setup: no window, showing the wizard');
@@ -1288,57 +1532,6 @@ begin
   end;
 end;
 
-// A folder that only SYSTEM and administrators can change (other users may
-// read and run), made in one step with those rights: there is no moment
-// when it has the rights of its parent. Its owner is named too (O:BA): an
-// owner can always change the rights, and an elevated token may make the
-// user the owner by default. False if it cannot be made or the name is
-// taken: an existing folder is never used.
-function RcMakeAdminOnlyDir(const Path: String): Boolean;
-var
-  Attributes: TRcSecurityAttributes;
-  Descriptor: Cardinal;
-begin
-  Result := False;
-  Descriptor := 0;
-  if not RcSddlToDescriptor('O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)',
-                            1, Descriptor, 0) then
-    Exit;
-  try
-    Attributes.nLength := 12;
-    Attributes.lpSecurityDescriptor := Descriptor;
-    Attributes.bInheritHandle := 0;
-    Result := RcCreateDirectory(Path, Attributes);
-  finally
-    RcLocalFree(Descriptor);
-  end;
-end;
-
-// Where an all-users uninstall copies the window it runs as administrator:
-// a new admin-only folder under {win}\Temp, where other users may add
-// files but cannot rename or delete what is not theirs. Not %TEMP%: the
-// user has full rights there, so a program of theirs could put a DLL into
-// the copy, or move the folder away and put its own in its place, before
-// the window starts. '' when no folder could be made.
-function RcAdminCopyDir: String;
-var
-  Base, Dest: String;
-  I: Integer;
-begin
-  Result := '';
-  Base := ExpandConstant('{win}') + '\Temp\ttmt-rollcall-uninstall-' +
-    IntToStr(RcGetCurrentProcessId) + '-' + IntToStr(RcTickCount);
-  for I := 1 to 20 do
-  begin
-    Dest := Base + '-' + IntToStr(I);
-    if RcMakeAdminOnlyDir(Dest) then
-    begin
-      Result := Dest;
-      Exit;
-    end;
-  end;
-end;
-
 function RcHandOverUninstall: Boolean;
 var
   Src, Dest, Params: String;
@@ -1354,7 +1547,7 @@ begin
     Log('[RollCall] no uninstall window in ' + Src);
     Exit;
   end;
-  if IsAdminInstallMode then
+  if IsAdminInstallMode or IsAdmin then
   begin
     Dest := RcAdminCopyDir;
     if Dest = '' then
@@ -1378,9 +1571,10 @@ begin
   Params := '--mode uninstall' +
     ' --uninstaller ' + AddQuotes(ExpandConstant('{uninstallexe}')) +
     ' --app-dir ' + AddQuotes(RemoveBackslashUnlessRoot(ExpandConstant('{app}'))) +
-    ' --log ' + AddQuotes(RcWindowLog) +
     ' --self-dir ' + AddQuotes(Dest) +
     RcFlavorArgs;
+  if RcWindowLog <> '' then
+    Params := Params + ' --log ' + AddQuotes(RcWindowLog);
   if RcParam('RCARGS') <> '' then
     Params := Params + ' ' + RcParam('RCARGS');
   RcStampWindowLog('uninstaller {#MyAppVersion} build {#MyBuildNumber}: starting the uninstall window');
@@ -1398,7 +1592,17 @@ var
   Msg: String;
 begin
   ShouldPurgeUserData := False;
-  RcProgressFile := RcParam('RCPROGRESS');
+  RcRequestFile := RcParam('RCPROGRESS');
+  RcProgressFile := RcRequestFile;
+  RcSweepOldAdminFolders;
+  // As administrator the progress lines go only into a folder an elevated
+  // process of ours made (the elevated uninstall window's own run folder).
+  if (RcRequestFile <> '') and IsAdmin and
+     (not RcAdminOwned(ExtractFileDir(RcRequestFile))) then
+  begin
+    Log('[RollCall] the progress file is not in an admin-only folder: no progress lines');
+    RcProgressFile := '';
+  end;
   Log('[RollCall] uninstaller {#MyAppVersion} build {#MyBuildNumber} flavor={#MyAppFlavor}' +
     ' silent=' + RcBool(UninstallSilent) + ' window-run=' + RcBool(RcProgressFile <> ''));
   // /SILENT and /VERYSILENT suppress MsgBox (it returns 0, which falls
@@ -1417,6 +1621,17 @@ begin
   if (not RcFlag('RCWIZARD')) and RcHandOverUninstall then
   begin
     Result := False;
+    Exit;
+  end;
+  if IsAdmin then
+  begin
+    // As administrator the settings stay: the folder belongs to the player
+    // (over the shoulder, {userprofile} is the administrator's own).
+    Msg :=
+      '{#MyAppName} will be removed from your computer.' + #13#10 + #13#10 +
+      'Your accounts and settings will not be removed. They are in ' +
+      '%USERPROFILE%\.config\{#ConfigDirName}; you can delete that folder yourself.';
+    Result := MsgBox(Msg, mbConfirmation, MB_OKCANCEL) = IDOK;
     Exit;
   end;
   Msg :=
@@ -1447,7 +1662,7 @@ begin
   else if CurUninstallStep = usPostUninstall then
   begin
     RcLine('removed');
-    if ShouldPurgeUserData then
+    if ShouldPurgeUserData and (not IsAdmin) then
     begin
       ConfigDir := ExpandConstant('{userprofile}\.config\{#ConfigDirName}');
       if DirExists(ConfigDir) then

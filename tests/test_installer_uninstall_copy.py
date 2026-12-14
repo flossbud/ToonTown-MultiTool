@@ -34,15 +34,18 @@ def _routine(name):
 
 def test_an_all_users_uninstall_copies_the_window_into_an_admin_only_folder():
     body = _routine("RcHandOverUninstall")
-    admin, per_user = body.split("if IsAdminInstallMode then", 1)[1].split("else", 1)
+    # S12.3: an elevated uninstaller (IsAdmin: UAC off, a per-user install
+    # too) copies into an admin-only folder as well.
+    admin, per_user = body.split("if IsAdminInstallMode or IsAdmin then", 1)[1].split("else", 1)
     assert "RcAdminCopyDir" in admin and "RcTempDir" not in admin
     assert "DelTree" not in admin                  # an existing folder is never reused
     assert "RcTempDir" in per_user
 
 
 def test_the_folder_is_new_and_under_the_windows_temp_folder():
-    body = _routine("RcAdminCopyDir")
-    assert "ExpandConstant('{win}') + '\\Temp\\" in body
+    assert "RcNewAdminOnlyDir('ttmt-rollcall-uninstall-')" in _routine("RcAdminCopyDir")
+    body = _routine("RcNewAdminOnlyDir")
+    assert "ExpandConstant('{win}') + '\\Temp\\' + Prefix" in body
     assert "RcMakeAdminOnlyDir(Dest)" in body
     assert "ForceDirectories" not in body and "CreateDir(" not in body
 

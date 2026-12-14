@@ -38,12 +38,26 @@ def _flag(name: str, argv) -> str:
     return ""
 
 
+def _elevated() -> bool:
+    try:
+        from utils.game_start import running_elevated
+        return running_elevated()
+    except Exception:  # noqa: BLE001 (unreadable counts as elevated)
+        return True
+
+
 def _log(what: str, argv) -> None:
     try:
         import tempfile
         import time
         import traceback
-        path = _flag("--log", argv) or os.path.join(tempfile.gettempdir(), "ttmt-rollcall.log")
+        path = _flag("--log", argv)
+        if not path:
+            # Running as administrator, the player's %TEMP% is not ours to
+            # write: the elevated uninstaller passes an admin-only --log.
+            if _elevated():
+                return
+            path = os.path.join(tempfile.gettempdir(), "ttmt-rollcall.log")
         with open(path, "a", encoding="utf-8") as fh:
             fh.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} [RollCall] {what}\n"
                      f"{traceback.format_exc()}\n")

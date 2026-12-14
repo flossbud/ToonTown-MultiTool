@@ -25,6 +25,7 @@ import argparse
 import ntpath
 import os
 import re
+import secrets
 import sys
 import tempfile
 import threading
@@ -160,6 +161,26 @@ class Machine:
 
     def temp_dir(self) -> str:
         return tempfile.gettempdir()
+
+    def windows_temp(self) -> str:
+        """{win}\\Temp, Inno's: where an elevated process of ours makes its
+        admin-only folders. Other users may add to it but cannot rename or
+        delete what is not theirs."""
+        return self.temp_dir()
+
+    def admin_made_dir(self, path: str) -> bool:
+        """``path`` is a folder (not a link or junction) owned by
+        Administrators or SYSTEM: only an elevated process made it."""
+        return os.path.isdir(path) and not os.path.islink(path)
+
+    def make_admin_only_dir(self, path: str) -> bool:
+        """A new folder with P.ADMIN_ONLY_SDDL, made in one step. False when
+        the name is taken or it cannot be made: an existing one is never used."""
+        try:
+            os.mkdir(path, 0o755)
+            return True
+        except OSError:
+            return False
 
     # Files
     def needs_admin(self, directory: str) -> bool:
@@ -453,6 +474,12 @@ class InnoEngine(Engine):
         self._elevated = bool(machine.elevated())
         self._helper = None
         self._user_data_left = False
+        self._run_id = ""
+        if self._elevated:
+            # Nothing elevated writes where the player's programs chose: the
+            # log given (an elevated uninstaller passes its own) only when an
+            # elevated process made its folder; else one of our own, or none.
+            self._log_path = self._elevated_log(log_path)
         self.log(f"engine inno {mode}: {flavor.app_name} {flavor.version} build {flavor.build}"
                  f" ({flavor.channel}) setup={setup_path or '-'}"
                  f"{' (runs as administrator)' if self._elevated else ''}")
@@ -484,14 +511,33 @@ class InnoEngine(Engine):
             print(line, flush=True)
         except Exception:  # noqa: BLE001 (no console in the frozen build)
             pass
+        path = self._log_file()
+        if not path:
+            return
         try:
-            with open(self._log_file(), "a", encoding="utf-8") as fh:
+            with open(path, "a", encoding="utf-8") as fh:
                 fh.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {line}\n")
         except OSError:
             pass
 
     def _log_file(self) -> str:
-        return self._log_path or os.path.join(tempfile.gettempdir(), "ttmt-rollcall.log")
+        if self._log_path or self._elevated:
+            return self._log_path
+        return os.path.join(tempfile.gettempdir(), "ttmt-rollcall.log")
+
+    def _new_admin_dir(self, prefix: str) -> str:
+        base = self._m.windows_temp()
+        for _ in range(20):
+            path = os.path.join(base, prefix + secrets.token_hex(16))
+            if self._m.make_admin_only_dir(path):
+                return path
+        return ""
+
+    def _elevated_log(self, given: str) -> str:
+        if given and self._m.admin_made_dir(os.path.dirname(given)):
+            return given
+        folder = self._new_admin_dir(P.LOG_DIR_PREFIX)
+        return os.path.join(folder, "rollcall.log") if folder else ""
 
     def _delete_temp_copy(self) -> None:
         said = self._m.delete_self_later(self._self_dir, self._log_file())
@@ -603,12 +649,55 @@ class InnoEngine(Engine):
         if not self._timer.isActive():
             self._timer.start()
 
-    def _new_run_dir(self, kind: str) -> None:
-        self._run_dir = tempfile.mkdtemp(prefix=f"ttmt-{kind}-", dir=self._m.temp_dir())
+    def _new_run_dir(self, kind: str, *, setup_run: bool = False,
+                     all_users: bool = False) -> bool:
+        """The run's own folder: the window's progress file (Setup's lines at
+        the player's level), its .pause and .cancel requests, and Setup's
+        /LOG. An elevated window makes it admin-only under {win}\\Temp, never
+        in the player's %TEMP%; False when it cannot.
+
+        A Setup run carries a run id (/RCRUN): Setup, when it runs as
+        administrator, writes its lines in a folder it makes itself,
+        {win}\\Temp\\ttmt-rollcall-run-<id>, and nothing in a path the window
+        named. An all-users Setup gets no /LOG: Inno opens that file
+        elevated, before any of our code runs."""
+        if self._elevated:
+            self._run_dir = self._new_admin_dir(P.RUN_DIR_PREFIX)
+            if not self._run_dir:
+                self.log("no admin-only folder for this run could be made")
+                return False
+        else:
+            self._run_dir = tempfile.mkdtemp(prefix=f"ttmt-{kind}-", dir=self._m.temp_dir())
         self._progress = os.path.join(self._run_dir, "progress.txt")
-        self._setup_log = os.path.join(self._run_dir, "setup.log")
-        self._reader = P.LineReader(self._progress)
+        self._setup_log = "" if all_users else os.path.join(self._run_dir, "setup.log")
+        self._run_id = secrets.token_hex(16) if setup_run else ""
+        setup_dir = (os.path.join(self._m.windows_temp(), P.RUN_DIR_PREFIX + self._run_id)
+                     if self._run_id else "")
+        self._reader = _RunReader(self._m, self._progress, setup_dir, self.log)
         self._state = P.RunState()
+        return True
+
+    def _setup_had_no_run_dir(self, step: int, headline: str, result: str) -> None:
+        self.log("setup ran as administrator and could not make its own run folder "
+                 "(the name was taken): it changed nothing")
+        self._fail(Failure(step=step, headline=headline,
+                           body=f"Setup couldn't make a private folder. {result}",
+                           log_path=self._log_path, previous_intact=True))
+
+    def _run_args(self) -> list:
+        args = [f"/LOG={self._setup_log}"] if self._setup_log else []
+        if self._run_id:
+            args.append(f"/RCRUN={self._run_id}")
+        return args + [f"/RCPROGRESS={self._progress}"]
+
+    def _details_log(self) -> str:
+        """What Copy details points at: Setup's /LOG, or with none (an
+        all-users run) the window's own log."""
+        return self._setup_log or self._log_path
+
+    def _no_run_dir(self, step: int, headline: str, body: str, intact: bool = True) -> None:
+        self._fail(Failure(step=step, headline=headline, body=body,
+                           log_path=self._log_path, previous_intact=intact))
 
     def _emit(self, step: int, fraction: float) -> None:
         if (step, fraction) == self._step_sent:
@@ -741,11 +830,14 @@ class InnoEngine(Engine):
             directory = options.directory
             all_users = self._m.needs_admin(directory)
         settings = self._m.read_settings(self._config_dir())
-        self._new_run_dir("setup")
+        if not self._new_run_dir("setup", setup_run=True, all_users=all_users):
+            self._no_run_dir(0, "Couldn’t start the install.",
+                             "No private folder could be made for Setup. Nothing was installed.")
+            return
         args = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART",
                 "/ALLUSERS" if all_users else "/CURRENTUSER",
-                f"/DIR={directory}", f"/TASKS={self._tasks(options, settings)}",
-                f"/LOG={self._setup_log}", f"/RCPROGRESS={self._progress}"]
+                f"/DIR={directory}", f"/TASKS={self._tasks(options, settings)}"]
+        args += self._run_args()
         if self._test_fail_at >= 0:
             args.append(f"/RCTESTFAIL={self._test_fail_at}")
         self._started = time.monotonic()
@@ -850,6 +942,11 @@ class InnoEngine(Engine):
                 return
             self._start_config()
             return
+        if not s.hello and code == P.SETUP_NO_RUN_DIR:
+            self._setup_had_no_run_dir(INSTALL_STEP_UNPACK, "Couldn’t start the install.",
+                                       "Nothing was installed." if not self._upgrade
+                                       else "Nothing was changed.")
+            return
         if not s.hello and code == P.SETUP_CANCELLED_BEFORE_INSTALL:
             self.log("setup never started its install: the administrator prompt was declined")
             self._cancelled()
@@ -862,7 +959,7 @@ class InnoEngine(Engine):
         if s.has_error("backup"):
             failed_step = INSTALL_STEP_UNPACK
         self._fail(install_failure(failed_step, s, error_code, message, upgrade=self._upgrade,
-                                   log_path=self._setup_log,
+                                   log_path=self._details_log(),
                                    short_name=self._flavor.short_name))
 
     # Fresh install stopped after Setup had already finished: take it out.
@@ -880,7 +977,7 @@ class InnoEngine(Engine):
             self._fail(Failure(
                 step=INSTALL_STEP_SHORTCUTS, headline="Couldn’t stop the install.",
                 body="It finished before it could be stopped. Uninstall it from Settings > Apps.",
-                log_path=self._setup_log))
+                log_path=self._details_log()))
             return
         self._set_phase("undo")
 
@@ -895,7 +992,7 @@ class InnoEngine(Engine):
             self._fail(Failure(
                 step=INSTALL_STEP_SHORTCUTS, headline="Couldn’t stop the install.",
                 body="It finished before it could be stopped. Uninstall it from Settings > Apps.",
-                log_path=self._setup_log))
+                log_path=self._details_log()))
 
     # "Saving your choices": the installed app merges them into settings.json.
     def _start_config(self) -> None:
@@ -1010,11 +1107,14 @@ class InnoEngine(Engine):
                      f"so nothing was changed.",
                 log_path=self._log_path, previous_intact=True))
             return
-        self._new_run_dir("update")
+        if not self._new_run_dir("update", setup_run=True, all_users=record.all_users):
+            self._no_run_dir(1, "The update didn’t finish.",
+                             "No private folder could be made for Setup, so nothing was changed.")
+            return
         args = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART",
                 "/ALLUSERS" if record.all_users else "/CURRENTUSER",
                 f"/DIR={record.directory}"]
-        args += [f"/LOG={self._setup_log}", f"/RCPROGRESS={self._progress}"]
+        args += self._run_args()
         if self._test_fail_at >= 0:
             args.append(f"/RCTESTFAIL={self._test_fail_at}")
         if not self._hold_setup():
@@ -1049,11 +1149,14 @@ class InnoEngine(Engine):
             self._emit(1, 1.0)
             self._start_reopen()
             return
+        if not s.hello and code == P.SETUP_NO_RUN_DIR:
+            self._setup_had_no_run_dir(1, "The update didn’t finish.", "Nothing was changed.")
+            return
         if not s.hello and code == P.SETUP_CANCELLED_BEFORE_INSTALL:
             self._fail(Failure(
                 step=1, headline="The update didn’t finish.",
                 body="Windows asked for permission and it wasn't given, so nothing was changed.",
-                log_path=self._setup_log, previous_intact=True))
+                log_path=self._details_log(), previous_intact=True))
             return
         error_code, message = read_setup_error(self._read_log())
         intact = previous_intact(s, True)
@@ -1066,7 +1169,7 @@ class InnoEngine(Engine):
         if error_code:
             detail = f"{message} · {hresult(error_code)}" if message else hresult(error_code)
         self._fail(Failure(step=1, headline="The update didn’t finish.", body=body,
-                           detail=detail, log_path=self._setup_log, previous_intact=intact))
+                           detail=detail, log_path=self._details_log(), previous_intact=intact))
 
     def _start_reopen(self) -> None:
         self._emit(2, INDETERMINATE)
@@ -1152,10 +1255,13 @@ class InnoEngine(Engine):
                 body=f"{self._flavor.short_name} isn't installed on this PC.",
                 log_path=self._log_path, previous_intact=True))
             return
-        self._new_run_dir("glowup")
+        if not self._new_run_dir("glowup", setup_run=True, all_users=record.all_users):
+            self._no_run_dir(GLOWUP_UNPACKING, "The update didn’t finish.",
+                             "No private folder could be made for Setup, so nothing was changed.")
+            return
         args = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART",
-                "/ALLUSERS" if record.all_users else "/CURRENTUSER", f"/DIR={record.directory}",
-                f"/LOG={self._setup_log}", f"/RCPROGRESS={self._progress}"]
+                "/ALLUSERS" if record.all_users else "/CURRENTUSER", f"/DIR={record.directory}"]
+        args += self._run_args()
         if self._test_fail_at >= 0:
             args.append(f"/RCTESTFAIL={self._test_fail_at}")
         self._glow.directory = record.directory
@@ -1227,6 +1333,10 @@ class InnoEngine(Engine):
             self._glow_emit(GLOWUP_INSTALLING, 1.0)
             self._finish()
             return
+        if not s.hello and code == P.SETUP_NO_RUN_DIR:
+            self._setup_had_no_run_dir(GLOWUP_UNPACKING, "The update didn’t finish.",
+                                       "Nothing was changed.")
+            return
         if not s.hello and code == P.SETUP_CANCELLED_BEFORE_INSTALL:
             self.log("setup never started its install: the administrator prompt was declined")
             self._cancelled()
@@ -1244,7 +1354,7 @@ class InnoEngine(Engine):
                            body=("Nothing was changed." if intact and s.backup != "ok" else
                                  "Your previous version is back. Nothing was lost." if intact
                                  else f"Run the updater again to repair {self._flavor.short_name}."),
-                           detail=detail, log_path=self._setup_log, previous_intact=intact))
+                           detail=detail, log_path=self._details_log(), previous_intact=intact))
 
     # Uninstall --------------------------------------------------------------
 
@@ -1288,11 +1398,16 @@ class InnoEngine(Engine):
         if not self._m.file_free(uninstaller) and waited < UNINSTALLER_FREE_WAIT_S:
             return
         self._emit(0, 1.0)
-        self._new_run_dir("uninstall")
+        if not self._new_run_dir("uninstall"):
+            self._no_run_dir(1, "Couldn’t remove the files.",
+                             "No private folder could be made for the uninstaller. "
+                             f"{self._flavor.short_name} is still installed.")
+            return
         directory = self._app_dir()
         self._files_total = max(1, self._m.count_files(directory)) if directory else 1
-        args = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART",
-                f"/LOG={self._setup_log}", f"/RCPROGRESS={self._progress}"]
+        # An elevated window's run folder is admin-only and its own: the
+        # elevated uninstaller's /LOG and progress lines go there.
+        args = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"] + self._run_args()
         self.log("uninstaller: " + P.command_line(uninstaller, args))
         try:
             self._proc = self._m.start(uninstaller, args)
@@ -1327,7 +1442,7 @@ class InnoEngine(Engine):
                       if declined else "The uninstaller stopped with an error. ")
                 + f"{self._flavor.short_name} is still installed.",
                 detail=(f"{message} · {hresult(error_code)}" if error_code else message),
-                log_path=self._setup_log))
+                log_path=self._details_log()))
             return
         self._emit(1, 1.0)
         self._emit(2, 0.0)
@@ -1380,7 +1495,7 @@ class InnoEngine(Engine):
             step=3, headline="Couldn’t clean up.",
             body=f"{self._flavor.short_name} is removed, but some of your settings "
                  "couldn't be deleted.",
-            detail=detail, log_path=self._setup_log))
+            detail=detail, log_path=self._details_log()))
 
     def _hand_over_user_data(self) -> None:
         """An elevated window deletes no user data itself: the folder is
@@ -1501,6 +1616,37 @@ class InnoEngine(Engine):
                 body="The installer hit an unexpected error.", detail=str(error),
                 log_path=self._log_path,
                 previous_intact=previous_intact(self._state, self._upgrade)))
+
+
+class _RunReader:
+    """A run's progress lines. A Setup at the player's level appends them to
+    the window's own file. A Setup that runs as administrator writes them
+    only in a folder it made itself ({win}\\Temp\\ttmt-rollcall-run-<id>):
+    that folder is read once it is seen to be owned by Administrators or
+    SYSTEM, and from then on the window's own file is not. A folder of that
+    name made by anything else is never read (Setup could not make its own,
+    and exits with P.SETUP_NO_RUN_DIR)."""
+
+    def __init__(self, machine: Machine, own: str, setup_dir: str, log):
+        self._m = machine
+        self._own = P.LineReader(own)
+        self._setup_dir = setup_dir
+        self._setup: P.LineReader | None = None
+        self._refused = False
+        self._log = log
+
+    def read(self) -> list:
+        if (self._setup is None and self._setup_dir and not self._refused
+                and os.path.lexists(self._setup_dir)):
+            if self._m.admin_made_dir(self._setup_dir):
+                self._setup = P.LineReader(os.path.join(self._setup_dir, "progress.txt"))
+                self._log(f"setup writes its progress in {self._setup_dir}")
+            else:
+                self._refused = True
+                self._log(f"{self._setup_dir} was not made by an administrator: not read")
+        if self._setup is not None:
+            return self._setup.read()
+        return self._own.read()
 
 
 class _GlowRun:

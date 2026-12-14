@@ -57,6 +57,55 @@ _k32.PeekNamedPipe.argtypes = [wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD,
 _k32.WaitNamedPipeW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD]
 _k32.GetCurrentProcessId.restype = wintypes.DWORD
 
+# Admin-only folders (S12.3).
+_a32 = ctypes.WinDLL("advapi32", use_last_error=True)
+READ_CONTROL = 0x00020000
+FILE_READ_ATTRIBUTES = 0x80
+FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
+FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
+FILE_ATTRIBUTE_DIRECTORY = 0x10
+FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+SE_FILE_OBJECT = 1
+OWNER_SECURITY_INFORMATION = 1
+WIN_LOCAL_SYSTEM_SID = 22
+WIN_BUILTIN_ADMINISTRATORS_SID = 26
+
+
+class _ByHandleFileInformation(ctypes.Structure):
+    _fields_ = [("dwFileAttributes", wintypes.DWORD),
+                ("ftCreationTime", wintypes.FILETIME),
+                ("ftLastAccessTime", wintypes.FILETIME),
+                ("ftLastWriteTime", wintypes.FILETIME),
+                ("dwVolumeSerialNumber", wintypes.DWORD),
+                ("nFileSizeHigh", wintypes.DWORD),
+                ("nFileSizeLow", wintypes.DWORD),
+                ("nNumberOfLinks", wintypes.DWORD),
+                ("nFileIndexHigh", wintypes.DWORD),
+                ("nFileIndexLow", wintypes.DWORD)]
+
+
+class _SecurityAttributes(ctypes.Structure):
+    _fields_ = [("nLength", wintypes.DWORD),
+                ("lpSecurityDescriptor", wintypes.LPVOID),
+                ("bInheritHandle", wintypes.BOOL)]
+
+
+_k32.GetWindowsDirectoryW.argtypes = [wintypes.LPWSTR, wintypes.UINT]
+_k32.GetWindowsDirectoryW.restype = wintypes.UINT
+_k32.GetFileInformationByHandle.argtypes = [wintypes.HANDLE,
+                                            ctypes.POINTER(_ByHandleFileInformation)]
+_k32.CreateDirectoryW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(_SecurityAttributes)]
+_k32.LocalFree.argtypes = [wintypes.HLOCAL]
+_k32.LocalFree.restype = wintypes.HLOCAL
+_a32.GetSecurityInfo.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.DWORD,
+                                 ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,
+                                 ctypes.c_void_p, ctypes.c_void_p,
+                                 ctypes.POINTER(ctypes.c_void_p)]
+_a32.GetSecurityInfo.restype = wintypes.DWORD
+_a32.IsWellKnownSid.argtypes = [ctypes.c_void_p, ctypes.c_int]
+_a32.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
+    wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p]
+
 _WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 _k32.GetSystemDirectoryW.argtypes = [wintypes.LPWSTR, wintypes.UINT]
 _k32.GetSystemDirectoryW.restype = wintypes.UINT
@@ -138,6 +187,57 @@ class WindowsMachine(Machine):
 
     def image_of(self, pid: int) -> str:
         return self._image(int(pid)) if pid else ""
+
+    # ── Admin-only folders under {win}\\Temp (S12.3) ─────────────────────────
+
+    def windows_temp(self) -> str:
+        """GetWindowsDirectoryW + Temp: Inno's {win}\\Temp, which Setup uses."""
+        buf = ctypes.create_unicode_buffer(32768)
+        n = _k32.GetWindowsDirectoryW(buf, len(buf))
+        if not n or n >= len(buf):
+            raise OSError("the Windows folder cannot be read")
+        return os.path.join(buf.value, "Temp")
+
+    def admin_made_dir(self, path: str) -> bool:
+        """Read through a handle that does not follow a link: a folder, not a
+        reparse point, owned by Administrators or SYSTEM."""
+        handle = _k32.CreateFileW(path, READ_CONTROL | FILE_READ_ATTRIBUTES, 7, None,
+                                  OPEN_EXISTING,
+                                  FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                                  None)
+        if not handle or handle == INVALID_HANDLE_VALUE:
+            return False
+        try:
+            info = _ByHandleFileInformation()
+            if not _k32.GetFileInformationByHandle(handle, ctypes.byref(info)):
+                return False
+            attributes = info.dwFileAttributes
+            if not attributes & FILE_ATTRIBUTE_DIRECTORY or attributes & FILE_ATTRIBUTE_REPARSE_POINT:
+                return False
+            owner = ctypes.c_void_p()
+            descriptor = ctypes.c_void_p()
+            if _a32.GetSecurityInfo(handle, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION,
+                                    ctypes.byref(owner), None, None, None,
+                                    ctypes.byref(descriptor)) != 0:
+                return False
+            try:
+                return bool(_a32.IsWellKnownSid(owner, WIN_BUILTIN_ADMINISTRATORS_SID)
+                            or _a32.IsWellKnownSid(owner, WIN_LOCAL_SYSTEM_SID))
+            finally:
+                _k32.LocalFree(descriptor)
+        finally:
+            _k32.CloseHandle(handle)
+
+    def make_admin_only_dir(self, path: str) -> bool:
+        descriptor = ctypes.c_void_p()
+        if not _a32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                P.ADMIN_ONLY_SDDL, 1, ctypes.byref(descriptor), None):
+            return False
+        try:
+            attributes = _SecurityAttributes(ctypes.sizeof(_SecurityAttributes), descriptor, False)
+            return bool(_k32.CreateDirectoryW(path, ctypes.byref(attributes)))
+        finally:
+            _k32.LocalFree(descriptor)
 
     # ── This process's level and the player's ──────────────────────────────
 

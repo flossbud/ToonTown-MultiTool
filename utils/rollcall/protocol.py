@@ -44,6 +44,18 @@ EXIT_NO_WINDOW = 3          # Setup falls back to its wizard (installer.iss RC_E
 
 # Inno Setup exit codes this protocol relies on (checked in Inno's source).
 SETUP_OK = 0
+# Setup ran as administrator and could not make its own run folder (the name
+# was taken, or the id was missing): it wrote nothing and started nothing.
+# installer.iss RC_EXIT_NO_RUN_DIR.
+SETUP_NO_RUN_DIR = 70
+
+# The admin-only folders an elevated process of ours makes under {win}\Temp
+# (installer.iss RcMakeAdminOnlyDir, winplat.make_admin_only_dir): only
+# SYSTEM and Administrators can change them, other users may read and run,
+# and Administrators own them. Nothing is inherited from the parent.
+ADMIN_ONLY_SDDL = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)"
+RUN_DIR_PREFIX = "ttmt-rollcall-run-"     # + the run id: Setup's progress, or the window's run
+LOG_DIR_PREFIX = "ttmt-rollcall-log-"     # + a unique part: the elevated window log
 SETUP_CANCELLED_BEFORE_INSTALL = 2   # also: the UAC prompt was declined
 SETUP_INSTALL_ABORTED = 5            # cancel, or a file error answered "Abort"
 
