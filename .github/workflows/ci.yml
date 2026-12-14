@@ -62,9 +62,9 @@ jobs:
     needs: build-windows
     runs-on: windows-latest
     timeout-minutes: 30
-    # A probe first: whether a hosted runner's Defender can do this at all.
-    # It reports and does not turn the run red until it has shown that.
-    continue-on-error: true
+    # A flagged build turns the run red. The runner can do the check (EICAR
+    # was flagged once its exclusions were taken away); if a runner cannot,
+    # the step warns (exit 2) and stays green.
     permissions:
       actions: read
       contents: read
