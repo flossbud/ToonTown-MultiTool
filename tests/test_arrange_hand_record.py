@@ -271,3 +271,144 @@ def test_the_window_list_names_the_owner_it_read(qapp):
     wm = WindowManager()
     wm._window_owners = {"0x1400007": 4242}
     assert wm.owner_of("0x1400007") == 4242 and wm.owner_of("0x9") is None
+
+
+# ── homes: a window dragged to another screen (ruled 2026-12-13) ─────────
+
+from tests.test_arrange_controller import SIDE  # noqa: E402
+from utils.arrange import layout  # noqa: E402
+
+ON_B = (3000, 200, 1000, 700)
+
+
+def test_homes_round_trip_beside_the_floating_list(tmp_path):
+    path = str(tmp_path / "arrange_state.json")
+    assert hand_record.save(path, [("1", 111)], [("2", 222, "B")])
+    assert hand_record.load_all(path) == ([("1", 111)], [("2", 222, "B")])
+    assert hand_record.load(path) == [("1", 111)]      # what a version-1 reader takes
+    with open(path, encoding="utf-8") as f:
+        assert json.load(f)["version"] == 2
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump({"version": 2, "floating": [{"window": "1", "process": 111}],
+                   "homes": [{"window": "1", "process": 111, "screen": "B"},   # floating
+                             {"window": "2", "process": 222},                  # no screen
+                             {"window": "3", "process": 333, "screen": ""},
+                             {"window": "4", "process": 444, "screen": "B"},
+                             {"window": "4", "process": 444, "screen": "C"}]}, f)
+    assert hand_record.load_all(path) == ([("1", 111)], [("4", 444, "B")])
+
+
+def test_a_version_1_record_has_no_homes(tmp_path):
+    path = str(tmp_path / "arrange_state.json")
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump({"version": 1, "floating": [{"window": "1", "process": 3}]}, f)
+    assert hand_record.load_all(path) == ([("1", 3)], [])
+
+
+@pytest.fixture
+def two_screens():
+    clock = Clock()
+    wm = FakeWM([WIDE, SIDE])
+    lines: list[str] = []
+    homes: list[dict] = []
+    core = ArrangeCore(wm, clock=clock, sleep=clock.sleep, log=lines.append,
+                       on_homes=homes.append)
+    return core, wm, clock, lines, homes
+
+
+def test_a_window_kept_on_its_screen_at_the_start_joins_that_screen_s_layout(two_screens):
+    core, wm, clock, lines, homes = two_screens
+    for w in "123":
+        wm.add(w)
+    core.set_windows(["1", "2", "3"], keep_homes={"2": "B"})
+    core.set_enabled(True)
+    run(core, clock, 3)
+    plan = layout.arrange([layout.Window("1"), layout.Window("2", "B"), layout.Window("3")],
+                          [WIDE, SIDE])
+    assert all(wm.rects[w] == plan[w].rect for w in "123")
+    assert wm.rects["2"] == SIDE.area
+    assert ("[Arrange] toon 2 (0x2) was moved by hand to B before the restart: it joins that"
+            " screen's layout") in lines
+    assert homes == [{"2": "B"}]
+
+
+def test_a_home_whose_screen_is_gone_at_the_start_joins_the_main_screen(rig):
+    core, wm, clock, lines, _told = rig                  # one screen: A
+    for w in "12":
+        wm.add(w)
+    core.set_enabled(True)
+    core.set_windows(["1", "2"], keep_homes={"2": "B"})
+    run(core, clock, 3)
+    assert core.wins["2"].home is None and at_plan(wm, ["1", "2"])
+    assert ("[Arrange] toon 2 (0x2) was moved by hand to B before the restart, and that"
+            " screen is gone: it joins the main screen's layout") in lines
+
+
+def test_a_home_whose_screen_is_found_gone_later_is_said(rig):
+    """The screens not read yet when the windows come: the first read drops
+    the home, in one line."""
+    core, wm, clock, lines, _told = rig
+    for w in "12":
+        wm.add(w)
+    core.set_windows(["1", "2"], keep_homes={"2": "B"})
+    assert core.wins["2"].home == "B"                    # no screens read yet
+    core.set_enabled(True)
+    run(core, clock, 3)
+    assert core.wins["2"].home is None and at_plan(wm, ["1", "2"])
+    assert "[Arrange] toon 2 (0x2)'s screen B is gone: it joins the main screen's layout" \
+        in lines
+
+
+def test_a_drag_to_another_screen_is_told_and_arrange_now_keeps_it(two_screens):
+    core, wm, clock, lines, homes = two_screens
+    for w in "12":
+        wm.add(w)
+    core.set_windows(["1", "2"])
+    core.set_enabled(True)
+    run(core, clock, C.GRACE_S + 1)
+    wm.rects["2"] = ON_B
+    run(core, clock, 2 * C.TICK_S + 0.01)
+    assert homes[-1] == {"2": "B"}
+    core.set_enabled(False)                              # off forgets homes
+    assert homes[-1] == {}
+
+
+def test_a_restart_puts_a_homed_window_back_on_its_screen(qapp, tmp_path):
+    path = str(tmp_path / "arrange_state.json")
+    hand_record.save(path, [], [("2", 222, "B")])
+    fake = FakeWM([WIDE, SIDE])
+    fake.add("1")
+    fake.add("2")
+    lines: list[str] = []
+    wm = WM(["1", "2"], {"1": 111, "2": 222})
+    arr = C.WindowArranger(fake, Settings(), wm, log=lines.append, record_path=path)
+    arr.start()
+    try:
+        assert wait(lambda: fake.rects["2"] == SIDE.area)
+        assert "[Arrange] hand-moved record: 0 window(s) from the last run, 1 on a screen of" \
+               " their own" in lines
+        assert arr.core().wins["2"].home == "B"
+        assert wait(lambda: hand_record.load_all(path) == ([], [("2", 222, "B")]))
+    finally:
+        arr.shutdown()
+    assert hand_record.load_all(path) == ([], [("2", 222, "B")])
+
+
+def test_a_homed_window_of_another_process_is_forgotten(qapp, tmp_path):
+    path = str(tmp_path / "arrange_state.json")
+    hand_record.save(path, [], [("2", 222, "B")])
+    fake = FakeWM([WIDE, SIDE])
+    fake.add("1")
+    fake.add("2")
+    lines: list[str] = []
+    wm = WM(["1", "2"], {"1": 111, "2": 999})
+    arr = C.WindowArranger(fake, Settings(), wm, log=lines.append, record_path=path)
+    arr.start()
+    try:
+        assert wait(lambda: at_plan(fake, ["1", "2"], screens=(WIDE, SIDE)))
+        assert arr.core().wins["2"].home is None
+        assert ("[Arrange] window 2 was moved by hand in the last run, but another process"
+                " has it now: forgotten") in lines
+    finally:
+        arr.shutdown()
+    assert hand_record.load_all(path) == ([], [])
