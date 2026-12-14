@@ -1290,8 +1290,10 @@ end;
 
 // A folder that only SYSTEM and administrators can change (other users may
 // read and run), made in one step with those rights: there is no moment
-// when it has the rights of its parent. False if it cannot be made or the
-// name is taken: an existing folder is never used.
+// when it has the rights of its parent. Its owner is named too (O:BA): an
+// owner can always change the rights, and an elevated token may make the
+// user the owner by default. False if it cannot be made or the name is
+// taken: an existing folder is never used.
 function RcMakeAdminOnlyDir(const Path: String): Boolean;
 var
   Attributes: TRcSecurityAttributes;
@@ -1299,7 +1301,7 @@ var
 begin
   Result := False;
   Descriptor := 0;
-  if not RcSddlToDescriptor('D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)',
+  if not RcSddlToDescriptor('O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)',
                             1, Descriptor, 0) then
     Exit;
   try

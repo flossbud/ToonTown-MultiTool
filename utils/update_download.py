@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import shutil
 import stat
 import sys
 import tempfile
@@ -72,10 +73,18 @@ class FolderUnusable(OSError):
 FOLDER_LINE = ("[update] the download folder {path} is not used ({why}): nothing is "
                "listed, written or deleted there")
 _FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+_FILE_ATTRIBUTE_DIRECTORY = 0x10
 _ADMINISTRATORS = "S-1-5-32-544"
+_SYSTEM = "S-1-5-18"
 ADMIN_OWNED = "the Administrators group owns it"
+OPEN_TO_OTHERS = "others could write in it"
 SET_ASIDE_LINE = ("[update] the download folder {path} was made by a copy running as "
                   "administrator: set aside as {aside}, nothing in it used; a new one is made")
+SET_ASIDE_OPEN_LINE = ("[update] the download folder {path} was open to other users: "
+                       "set aside as {aside}, nothing in it used; a new one is made")
+REMOVED_ASIDE_LINE = "[update] removed {n} download folder(s) set aside by {versions}"
+NOT_REMOVED_ASIDE_LINE = "[update] a download folder set aside earlier could not be removed: {path}"
+_ASIDE_RE = re.compile(r"^ttmt-update\.old-(?:(v[^/\\]+)-)?(\d+)$")
 _said_unusable = False
 
 
@@ -109,13 +118,16 @@ def folder_problem(path: str) -> str:
 
 
 def _set_aside(path: str) -> str:
-    """Rename ``path`` to the first free ``<path>.old-<n>``; nothing in it
-    is read, listed or deleted. "" when it cannot be renamed, and never
-    from a copy running as administrator."""
+    """Rename ``path`` to the first free ``<path>.old-<version>-<n>``;
+    nothing in it is read, listed or deleted. The version is this one's:
+    once another version runs (an update installed), remove_set_aside takes
+    it away. "" when it cannot be renamed, and never from a copy running as
+    administrator."""
     if update_level.refused("setting the download folder aside"):
         return ""
+    from utils.version import APP_VERSION
     for n in range(1, 100):
-        aside = f"{path}.old-{n}"
+        aside = f"{path}.old-v{APP_VERSION}-{n}"
         if os.path.lexists(aside):
             continue
         try:
@@ -124,6 +136,15 @@ def _set_aside(path: str) -> str:
             return ""
         return aside
     return ""
+
+
+def _open_to_others(path: str) -> bool:
+    """POSIX: the folder's mode has any bit beyond 0700 (others could write
+    in it, or list it, while it was so): what is in it is not ours alone."""
+    try:
+        return bool(stat.S_IMODE(os.lstat(path).st_mode) & ~0o700)
+    except OSError:
+        return False
 
 
 def _make_private(path: str) -> str:
@@ -144,6 +165,83 @@ def _make_private(path: str) -> str:
         return f"it cannot be made private: {e.strerror}"
     finally:
         os.close(fd)
+    return ""
+
+
+class _WinFolder:
+    """The Windows calls _make_private_win makes, on one open handle (tests
+    put a fake in their place)."""
+
+    def open(self, path: str):
+        import win32file
+        # READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES; every sharing;
+        # BACKUP_SEMANTICS (a folder) | OPEN_REPARSE_POINT (a link put there
+        # is opened as itself, not followed).
+        return win32file.CreateFile(path, 0x00020000 | 0x00040000 | 0x80, 0x7, None, 3,
+                                    0x02000000 | 0x00200000, None)
+
+    def attributes(self, handle) -> int:
+        import win32file
+        return int(win32file.GetFileInformationByHandle(handle)[0])
+
+    def owner(self, handle) -> str:
+        import win32security
+        sd = win32security.GetSecurityInfo(handle, win32security.SE_FILE_OBJECT,
+                                           win32security.OWNER_SECURITY_INFORMATION)
+        return win32security.ConvertSidToStringSid(sd.GetSecurityDescriptorOwner())
+
+    def set_private(self, handle, sids) -> None:
+        """A protected access list: full control for each of ``sids``, given
+        on to what is made inside, nothing inherited from the parent."""
+        import ntsecuritycon as con
+        import win32security
+        acl = win32security.ACL()
+        for text in sids:
+            acl.AddAccessAllowedAceEx(win32security.ACL_REVISION,
+                                      con.OBJECT_INHERIT_ACE | con.CONTAINER_INHERIT_ACE,
+                                      con.FILE_ALL_ACCESS,
+                                      win32security.ConvertStringSidToSid(text))
+        win32security.SetSecurityInfo(
+            handle, win32security.SE_FILE_OBJECT,
+            win32security.DACL_SECURITY_INFORMATION
+            | win32security.PROTECTED_DACL_SECURITY_INFORMATION,
+            None, None, acl, None)
+
+    def close(self, handle) -> None:
+        handle.Close()
+
+
+def _make_private_win(path: str, api=None) -> str:
+    """Windows: the access list of the very folder just checked (opened
+    without following a link, owner read again on the handle) set at each
+    use to this user, SYSTEM and Administrators, nothing inherited. That is
+    POSIX's 0700, where root can always reach a folder too; Administrators
+    stay so that an all-users Setup run with another account's consent can
+    still read the installer. Why not, or ""."""
+    api = api or _WinFolder()
+    me = _own_sid()
+    if me is None:
+        return "its owner cannot be read"
+    try:
+        handle = api.open(path)
+    except Exception as e:  # noqa: BLE001
+        return f"it cannot be opened: {e}"
+    try:
+        attributes = api.attributes(handle)
+        if attributes & _FILE_ATTRIBUTE_REPARSE_POINT:
+            return "it is a link or a junction"
+        if not attributes & _FILE_ATTRIBUTE_DIRECTORY:
+            return "it is not a folder"
+        if api.owner(handle) != me:
+            return "another user owns it"
+        api.set_private(handle, (me, _SYSTEM, _ADMINISTRATORS))
+    except Exception as e:  # noqa: BLE001
+        return f"it cannot be made private: {e}"
+    finally:
+        try:
+            api.close(handle)
+        except Exception:  # noqa: BLE001
+            pass
     return ""
 
 
@@ -172,12 +270,15 @@ def _own_sid():
 def download_dir() -> str:
     """Where update downloads live: one folder under the temp directory, so a
     partial file survives a restart of the app. Made private to this user
-    when it is made, and again at each use on Linux and macOS (a folder made
-    under umask 0); used only while it is a plain folder this user owns
-    (folder_problem): a link or junction put there would send every write
-    and every delete of an update somewhere else. On Windows a folder owned
-    by the Administrators group is set aside once and a new one made.
-    Raises FolderUnusable, after one log line, when it may not be used."""
+    at each use (Linux and macOS: mode 0700; Windows: an access list of
+    this user, SYSTEM and Administrators, nothing inherited); used only
+    while it is a plain folder this user owns (folder_problem): a link or
+    junction put there would send every write and every delete of an
+    update somewhere else. A folder whose files may not be ours alone is
+    set aside once and a new one made: on Windows one the Administrators
+    group owns (made by an elevated copy), on Linux and macOS one open to
+    other users (made under umask 0 by an older version). Raises
+    FolderUnusable, after one log line, when it may not be used."""
     global _said_unusable
     path = os.path.join(tempfile.gettempdir(), "ttmt-update")
     try:
@@ -187,23 +288,70 @@ def download_dir() -> str:
     except OSError as e:
         raise FolderUnusable(f"{path}: {e.strerror}") from e
     why = folder_problem(path)
-    if why == ADMIN_OWNED:
+    if not why and sys.platform != "win32" and _open_to_others(path):
+        why = OPEN_TO_OTHERS
+    if why in (ADMIN_OWNED, OPEN_TO_OTHERS):
         aside = _set_aside(path)
         if aside:
-            worker_output.write(SET_ASIDE_LINE.format(path=path, aside=aside))
+            line = SET_ASIDE_LINE if why == ADMIN_OWNED else SET_ASIDE_OPEN_LINE
+            worker_output.write(line.format(path=path, aside=aside))
             try:
                 os.mkdir(path, 0o700)
             except OSError as e:
                 raise FolderUnusable(f"{path}: {e.strerror}") from e
             why = folder_problem(path)
-    if not why and sys.platform != "win32":
-        why = _make_private(path)
+    if not why:
+        why = _make_private_win(path) if sys.platform == "win32" else _make_private(path)
     if why:
         if not _said_unusable:
             _said_unusable = True
             worker_output.write(FOLDER_LINE.format(path=path, why=why))
         raise FolderUnusable(f"{path}: {why}")
     return path
+
+
+def remove_set_aside(local_tag: str) -> int:
+    """Remove the download folders that another version set aside
+    (``ttmt-update.old-<version>-<n>``, and the older ``.old-<n>``): an
+    update has installed since, and nothing will ever use them. Called at
+    start. A link there is removed as a link; nothing is followed (rmtree
+    does not go into a link or junction inside). Linux and macOS: only a
+    folder this user owns. Returns how many went."""
+    if update_level.refused("removing old download folders"):
+        return 0
+    temp = tempfile.gettempdir()
+    try:
+        names = os.listdir(temp)
+    except OSError:
+        return 0
+    removed, versions = 0, set()
+    for name in sorted(names):
+        match = _ASIDE_RE.match(name)
+        if match is None or match.group(1) == local_tag:
+            continue
+        path = os.path.join(temp, name)
+        try:
+            st = os.lstat(path)
+            if sys.platform != "win32" and st.st_uid != os.getuid():
+                continue
+            if stat.S_ISLNK(st.st_mode) or (getattr(st, "st_file_attributes", 0)
+                                            & _FILE_ATTRIBUTE_REPARSE_POINT):
+                try:
+                    os.unlink(path)
+                except OSError:
+                    os.rmdir(path)          # a junction or a link to a folder (Windows)
+            elif stat.S_ISDIR(st.st_mode):
+                shutil.rmtree(path)
+            else:
+                os.unlink(path)
+        except OSError:
+            print(NOT_REMOVED_ASIDE_LINE.format(path=path))
+            continue
+        removed += 1
+        versions.add(match.group(1) or "an older version")
+    if removed:
+        print(REMOVED_ASIDE_LINE.format(n=removed, versions=", ".join(sorted(versions))))
+    return removed
 
 
 def asset_paths(asset: dict, out_dir: Optional[str] = None) -> tuple[str, str]:

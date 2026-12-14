@@ -2623,6 +2623,18 @@ def _offer_macos_permissions_at_startup(window, fallback_settings) -> str:
         window, manager, _mp.is_install_location_ok(bundle_path), settings)
 
 
+def _remove_old_download_folders() -> None:
+    """Download folders an older version set aside (update_download.
+    download_dir): removed once another version runs, i.e. after an update
+    installed. A copy running as administrator leaves them (one log line)."""
+    try:
+        from utils import update_download
+        from utils.version import APP_VERSION
+        update_download.remove_set_aside(f"v{APP_VERSION}")
+    except Exception as exc:                              # noqa: BLE001
+        print(f"[update] old download folders not checked: {exc}")
+
+
 def _install_pending_update() -> bool:
     """True if a waiting update was handed to the update window (exit now)."""
     try:
@@ -2733,6 +2745,7 @@ if __name__ == "__main__":
             if _guard is not None:
                 _guard.release()
             sys.exit(0)
+    _remove_old_download_folders()
 
     if sys.platform == "darwin":
         from utils.macos_spawn import method_line

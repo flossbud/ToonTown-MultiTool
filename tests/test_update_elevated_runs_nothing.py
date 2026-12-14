@@ -235,6 +235,7 @@ def _doors():
     return {
         "update_download.fetch": update_download.fetch,
         "update_download.discard": update_download.discard,
+        "update_download.remove_set_aside": update_download.remove_set_aside,
         "update_flow.discard_downloads": update_flow.discard_downloads,
         "handoff.start_update_window": handoff.start_update_window,
         "UpdateRunner.run_update": UpdateRunner.run_update,

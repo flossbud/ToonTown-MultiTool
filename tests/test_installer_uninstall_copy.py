@@ -49,7 +49,9 @@ def test_the_folder_is_new_and_under_the_windows_temp_folder():
 
 def test_it_is_made_in_one_step_with_rights_for_system_and_administrators_only():
     body = _routine("RcMakeAdminOnlyDir")
-    sddl = re.search(r"'(D:[^']*)'", body).group(1)
+    descriptor = re.search(r"'(O:[^']*)'", body).group(1)
+    assert descriptor.startswith("O:BAD:")          # owner: the Administrators group
+    sddl = descriptor[len("O:BA"):]
     assert sddl.startswith("D:P")                   # protected: nothing from the parent
     aces = re.findall(r"\(([^)]*)\)", sddl)
     full = [a.split(";")[-1] for a in aces if a.split(";")[2] == "FA"]

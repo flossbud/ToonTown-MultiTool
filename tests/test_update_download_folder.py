@@ -154,24 +154,61 @@ def test_on_windows_the_folder_is_this_users_only(temp, monkeypatch, owner, prob
     assert update_download.folder_problem(str(temp.folder)) == problem
 
 
+from utils.version import APP_VERSION
+
+OLD = f"ttmt-update.old-v{APP_VERSION}"
+
+
+class FakeWinFolder:
+    """update_download._WinFolder on the test's folder: the handle is the
+    path, the owner comes from the test's _owner_sid, and the access list
+    set is recorded."""
+    calls: list = []
+
+    def open(self, path):
+        FakeWinFolder.calls.append(("open", path))
+        return path
+
+    def attributes(self, handle):
+        st = os.lstat(handle)
+        if stat.S_ISLNK(st.st_mode):
+            return 0x400
+        return 0x10 if stat.S_ISDIR(st.st_mode) else 0x20
+
+    def owner(self, handle):
+        return update_download._owner_sid(handle)
+
+    def set_private(self, handle, sids):
+        FakeWinFolder.calls.append(("set", handle, tuple(sids)))
+
+    def close(self, handle):
+        FakeWinFolder.calls.append(("close", handle))
+
+
+def _windows(monkeypatch, owner=lambda p: ME):
+    FakeWinFolder.calls = []
+    monkeypatch.setattr(update_download.sys, "platform", "win32")
+    monkeypatch.setattr(update_download, "_own_sid", lambda: ME)
+    monkeypatch.setattr(update_download, "_owner_sid", owner)
+    monkeypatch.setattr(update_download, "_WinFolder", FakeWinFolder)
+
+
 def _admin_made(temp, monkeypatch):
     """Windows, and the folder there now was made by an elevated copy (it
     holds that copy's Setup.exe); a folder made now is this user's."""
     temp.folder.mkdir()
     (temp.folder / "Setup.exe").write_bytes(b"old")
-    monkeypatch.setattr(update_download.sys, "platform", "win32")
-    monkeypatch.setattr(update_download, "_own_sid", lambda: ME)
-    monkeypatch.setattr(update_download, "_owner_sid", lambda p: (
+    _windows(monkeypatch, owner=lambda p: (
         ADMINS if os.path.exists(os.path.join(p, "Setup.exe")) else ME))
 
 
 def test_a_folder_an_elevated_copy_made_is_set_aside_and_a_new_one_made(
         temp, monkeypatch, capsys):
     _admin_made(temp, monkeypatch)
-    (temp.temp / "ttmt-update.old-1").mkdir()
+    (temp.temp / f"{OLD}-1").mkdir()
     path = update_download.download_dir()
     assert path == str(temp.folder) and os.listdir(path) == []
-    aside = temp.temp / "ttmt-update.old-2"
+    aside = temp.temp / f"{OLD}-2"
     assert os.listdir(aside) == ["Setup.exe"] and (aside / "Setup.exe").read_bytes() == b"old"
     out = capsys.readouterr().out
     assert (f"[update] the download folder {temp.folder} was made by a copy running as "
@@ -198,16 +235,151 @@ def test_a_copy_running_as_administrator_sets_nothing_aside(temp, monkeypatch):
     with pytest.raises(update_download.FolderUnusable):
         update_download.download_dir()
     assert os.listdir(temp.folder) == ["Setup.exe"]
-    assert not (temp.temp / "ttmt-update.old-1").exists()
+    assert not (temp.temp / f"{OLD}-1").exists()
+
+
+# ── S12.4: private at each use, and what was open to others is set aside ─
+
+def test_on_windows_the_access_list_is_set_at_each_use_on_the_folder_it_opened(
+        temp, monkeypatch):
+    _windows(monkeypatch)
+    path = update_download.download_dir()
+    update_download.download_dir()
+    sets = [c for c in FakeWinFolder.calls if c[0] == "set"]
+    assert sets == [("set", path, (ME, "S-1-5-18", ADMINS))] * 2
+    assert FakeWinFolder.calls.count(("close", path)) == 2
+
+
+@pytest.mark.parametrize("change, why", [
+    ("junction", "it is a link or a junction"),
+    ("owner", "another user owns it"),
+    ("open", "it cannot be opened"),
+    ("set", "it cannot be made private"),
+])
+def test_on_windows_a_folder_the_handle_does_not_confirm_is_not_used(
+        temp, monkeypatch, capsys, change, why):
+    """What the path said is read again on the open handle: a junction put
+    there between the two, or an owner that changed, is not used."""
+    _windows(monkeypatch)
+    temp.folder.mkdir()
+
+    class Changed(FakeWinFolder):
+        def open(self, path):
+            if change == "open":
+                raise OSError("Access is denied")
+            return super().open(path)
+
+        def attributes(self, handle):
+            return 0x410 if change == "junction" else super().attributes(handle)
+
+        def owner(self, handle):
+            return "S-1-5-21-1-2-3-1002" if change == "owner" else ME
+
+        def set_private(self, handle, sids):
+            if change == "set":
+                raise OSError("Access is denied")
+            super().set_private(handle, sids)
+
+    monkeypatch.setattr(update_download, "_WinFolder", Changed)
+    with pytest.raises(update_download.FolderUnusable):
+        update_download.download_dir()
+    assert why in capsys.readouterr().out
+    assert not [c for c in FakeWinFolder.calls if c[0] == "set"]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes")
-def test_an_old_folder_open_to_others_is_made_private(temp):
-    """A folder made under umask 0 (S11.5): 0700 on the folder just checked."""
+@pytest.mark.parametrize("mode", [0o777, 0o755, 0o770, 0o701])
+def test_an_old_folder_open_to_others_is_set_aside_with_what_is_in_it(
+        temp, capsys, mode):
+    """A folder made under umask 0 by an older version: what is in it may
+    not be ours alone, so it is not kept with its contents (S12.4)."""
     temp.folder.mkdir()
-    os.chmod(temp.folder, 0o777)
+    (temp.folder / "Setup.exe").write_bytes(b"planted")
+    os.chmod(temp.folder, mode)
+    path = update_download.download_dir()
+    assert path == str(temp.folder) and os.listdir(path) == []
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o700
+    aside = temp.temp / f"{OLD}-1"
+    assert os.listdir(aside) == ["Setup.exe"]
+    assert (f"[update] the download folder {temp.folder} was open to other users: "
+            f"set aside as {aside}, nothing in it used; a new one is made") \
+        in capsys.readouterr().out
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes")
+def test_a_private_folder_is_kept_with_what_is_in_it(temp):
+    """0700 (or narrower: made 0700 again): a partial download resumes."""
+    temp.folder.mkdir()
+    (temp.folder / "Setup.exe.part").write_bytes(b"half")
+    os.chmod(temp.folder, 0o500)
     assert update_download.download_dir() == str(temp.folder)
+    assert os.listdir(temp.folder) == ["Setup.exe.part"]
     assert stat.S_IMODE(os.stat(temp.folder).st_mode) == 0o700
+
+
+# ── S12.4: a set-aside folder goes once another version runs ─────────────
+
+def _aside(temp, name, files=("Setup.exe",)):
+    folder = temp.temp / name
+    folder.mkdir()
+    for f in files:
+        (folder / f).write_bytes(b"x")
+    return folder
+
+
+def test_folders_another_version_set_aside_are_removed(temp, capsys):
+    other = _aside(temp, "ttmt-update.old-v0.7.9-1")
+    legacy = _aside(temp, "ttmt-update.old-2")
+    mine = _aside(temp, f"{OLD}-1")
+    unrelated = _aside(temp, "ttmt-update.old-v0.7.9-x")
+    assert update_download.remove_set_aside(f"v{APP_VERSION}") == 2
+    assert not other.exists() and not legacy.exists()
+    assert mine.exists() and unrelated.exists()
+    assert ("[update] removed 2 download folder(s) set aside by an older version, v0.7.9"
+            in capsys.readouterr().out)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX links")
+def test_a_link_with_that_name_is_removed_as_a_link_and_nothing_is_followed(temp):
+    os.symlink(temp.elsewhere, temp.temp / "ttmt-update.old-v0.7.9-1",
+               target_is_directory=True)
+    inside = _aside(temp, "ttmt-update.old-v0.7.9-2", files=())
+    os.symlink(temp.elsewhere, inside / "keep", target_is_directory=True)
+    assert update_download.remove_set_aside(f"v{APP_VERSION}") == 2
+    assert sorted(os.listdir(temp.elsewhere)) == NAMES
+    assert not os.path.lexists(temp.temp / "ttmt-update.old-v0.7.9-1")
+    assert not inside.exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX owners")
+def test_another_users_folder_with_that_name_is_left(temp, monkeypatch):
+    other = _aside(temp, "ttmt-update.old-v0.7.9-1")
+    someone = os.getuid() + 1
+    monkeypatch.setattr(update_download.os, "getuid", lambda: someone)
+    assert update_download.remove_set_aside(f"v{APP_VERSION}") == 0
+    assert other.exists()
+
+
+def test_a_copy_running_as_administrator_removes_nothing(temp, monkeypatch, capsys):
+    other = _aside(temp, "ttmt-update.old-v0.7.9-1")
+    monkeypatch.setattr("utils.game_start.running_elevated", lambda *a, **k: True)
+    assert update_download.remove_set_aside(f"v{APP_VERSION}") == 0
+    assert other.exists()
+    assert "removing old download folders refused" in capsys.readouterr().out
+
+
+def test_the_start_removes_them_after_the_waiting_update_check():
+    import ast
+    main_py = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                           "main.py")
+    tree = ast.parse(open(main_py, encoding="utf-8").read())
+    # Earlier __main__ blocks handle the environment and bootstrap.
+    src, = (ast.unparse(n) for n in tree.body if isinstance(n, ast.If)
+            and "__main__" in ast.dump(n.test) and "_install_pending_update()" in ast.unparse(n))
+    assert src.index("_install_pending_update()") < src.index("_remove_old_download_folders()")
+    func = [n for n in tree.body if isinstance(n, ast.FunctionDef)
+            and n.name == "_remove_old_download_folders"][0]
+    assert "update_download.remove_set_aside(f'v{APP_VERSION}')" in ast.unparse(func)
 
 
 def test_a_plain_folder_is_made_private_and_used(temp):
