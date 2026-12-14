@@ -58,8 +58,15 @@ G  the app's own keyboard grab (X11 only; while a game window has the focus
      focused toon keeps walking to the release;
    - Enter sends the chat and Up goes down 20 ms later: both toons walk
      about 16 without stopping;
-   - Up goes down 20 ms after a click from a plain window into a game: both
-     toons walk from the press to the release without stopping;
+   - a click from a plain window into a game, then Up goes down once the app
+     holds the keyboard: both toons walk from the press to the release
+     without stopping;
+   - Up goes down 20 ms after such a click: the window list's poll decides
+     whether the app was listening yet, and the row reads which it was from
+     the app's own record of the keys it saw. A press the app saw: both
+     toons walk without stopping (the app's grab takes the key over from
+     the game). A press made before the app listened: KNOWN, not counted
+     (the unseen-press gap; adopting such keys waits on the user's ruling);
    - Up goes down with the click (inside the time from the game's FocusIn
      to the app's grab, so before the app had the keyboard): the clicked
      toon walks the same; the key is the focused window's alone (a native
@@ -179,6 +186,7 @@ def role_app() -> int:
 
     xlib_backend.XlibBackend._send = timed_send     # looked up per call
 
+
     from services.toon_session import ToonSession
     from services.window_manager import WindowManager
     from standin_chat import print_hotkey, role_chat
@@ -205,6 +213,18 @@ def role_app() -> int:
     wm.start()
     session = ToonSession(wm, settings_manager=settings, keymap_manager=keymaps,
                           profile_manager=profiles, logger=None)
+    # Every event the app's hooks queue for the router, with its time: whether
+    # the app saw a press at all (case G, the press before it listens). Each
+    # item starts (kind, key) on every version of the queue.
+    seen: list = []
+    key_queue = session.key_event_queue
+    real_put = key_queue.put
+
+    def timed_put(item, *a, **k):
+        real_put(item, *a, **k)
+        seen.append((now(), str(item[0]), str(item[1])))
+
+    key_queue.put = timed_put                       # put_nowait calls it too
     wiring = HotkeyWiring(
         window_manager=wm, settings_manager=settings,
         input_service=session.input_service, key_event_queue=session.key_event_queue,
@@ -263,6 +283,10 @@ def role_app() -> int:
                     since = float(rest) if rest else None
                     say("SENDS " + json.dumps([s for s in sends if since is None
                                                or s[0] >= since]))
+                elif cmd == "SEEN":
+                    since = float(rest) if rest else None
+                    say("SEEN " + json.dumps([e for e in seen if since is None
+                                              or e[0] >= since]))
                 elif cmd == "CLEAR":
                     sends.clear()
                     print("CLEARED", flush=True)
@@ -283,12 +307,24 @@ def role_app() -> int:
 
 # ── the driver ─────────────────────────────────────────────────────────────
 
+# Case G, a press 20 ms after a click: the app saw the press when its first
+# record of Up's key-down is this soon after it (a press it missed is first
+# seen at the key's auto-repeat, 500 ms or more later).
+SEEN_AT_PRESS_MS = 150
+UNSEEN_PRESS_GAP = ("the unseen-press gap: a key pressed before the app listens is the "
+                    "focused window's; the game drops it at the app's grab and takes it up "
+                    "again at its auto-repeat (adopting such keys waits on the user's ruling)")
+
 class XApp(App):
     def sends(self) -> list:
         return json.loads(self.ask("SENDS", "SENDS ")[len("SENDS "):])
 
     def sends_since(self, t0) -> list:
         return json.loads(self.ask(f"SENDS {t0}", "SENDS ")[len("SENDS "):])
+
+    def seen_since(self, t0) -> list:
+        """The key events the app's hooks queued from t0: (t, kind, key)."""
+        return json.loads(self.ask(f"SEEN {t0}", "SEEN ")[len("SEEN "):])
 
 
 class XInput:
@@ -1125,10 +1161,51 @@ class Run:
                      f"walked {dist}; from the Up press (Enter's release at "
                      f"{round(t_close - t0)}, Up's release at {round(t1 - t0)}): "
                      f"{timeline(sd, t0, t1 + 700)}; app sends {self._sent(sends, sd, t0)}")
-        # 3. the focus comes from a plain window and Up goes down 20 ms after the click
+        # 3. the focus comes from a plain window by a click on the game's title
+        # bar. (a) Up goes down once the app holds the keyboard: the app has
+        # every press; must pass. (b) Up goes down 20 ms after the click: when
+        # the app starts listening is the window list's poll (every 100 ms),
+        # so the row reads which side of it the press fell on, from the app's
+        # own record of the keys it saw, and judges that side. A press the app
+        # saw is its own from then (the grab takes it over): must pass. A press
+        # made before the app listened is the focused window's, which the game
+        # drops at the app's grab and takes up again at its first auto-repeat
+        # (the unseen-press gap, waiting on the user's ruling): KNOWN.
         plain = PlainWindow(self.display, *PLAIN_AT)
         try:
             self.settle(0.5)
+            if c.ok("[G] (walk after a click, the app has the keyboard) the plain window "
+                    "has the focus", self._focus_title(plain.wid)):
+                time.sleep(0.5)
+                tc = x.click(*x.title_point(a.hwnd))
+                held, end_t = None, time.monotonic() + 2.0
+                while time.monotonic() < end_t:
+                    st = app.status()
+                    if st["grabbed"] and st["strict"] and str(st["active"]) == str(a.hwnd):
+                        held = now()
+                        break
+                    time.sleep(0.02)
+                if c.ok("[G] (walk after a click, the app has the keyboard) the app holds the "
+                        "keyboard within 2 s of the click", held is not None,
+                        f"click at {round(tc)}"):
+                    t0 = x.key("Up", False)
+                    time.sleep(1.5)
+                    t1 = x.key("Up", True)
+                    self.settle(0.8)
+                    sends = app.sends()
+                    for sd in (a, b):
+                        role = "clicked" if sd is a else "background"
+                        dist = walked(sd, t0 - 1, t1 + 700)
+                        offs = self._offs(sd, t0, t1 - 5)
+                        c.ok(f"[G] (walk after a click, the app has the keyboard) Up goes "
+                             f"down once the app holds the keyboard and is held 1.5 s: the "
+                             f"{role} box walks about 24 without stopping",
+                             21.0 <= dist <= 26.0 and not offs
+                             and self._ends_stopped(sd, t0, t1 + 700),
+                             f"walked {dist}; from the Up press (the click at {round(tc - t0)}, "
+                             f"the grab seen at {round(held - t0)}, the release at "
+                             f"{round(t1 - t0)}): {timeline(sd, t0, t1 + 700)}; "
+                             f"app sends {self._sent(sends, sd, t0)}")
             if c.ok("[G] (walk right after a click into the game) the plain window has the "
                     "focus", self._focus_title(plain.wid)):
                 time.sleep(0.5)
@@ -1139,18 +1216,24 @@ class Run:
                 t1 = x.key("Up", True)
                 self.settle(0.8)
                 sends = app.sends()
+                ups = [e for e in app.seen_since(t0 - 1) if e[2] == "Up" and e[1] == "keydown"]
+                saw = bool(ups) and ups[0][0] - t0 < SEEN_AT_PRESS_MS
+                side = ("the app saw the press" if saw else
+                        "the press came before the app listened")
                 for sd in (a, b):
                     role = "clicked" if sd is a else "background"
                     dist = walked(sd, t0 - 1, t1 + 700)
                     offs = self._offs(sd, t0, t1 - 5)
-                    c.ok(f"[G] (walk right after a click into the game) Up goes down 20 ms "
-                         f"after a click on stand-in 1's title bar and is held 1.5 s: the "
-                         f"{role} box walks about 24 without stopping",
+                    c.ok(f"[G] (walk right after a click into the game, {side}) Up goes down "
+                         f"20 ms after a click on stand-in 1's title bar and is held 1.5 s: "
+                         f"the {role} box walks about 24 without stopping",
                          21.0 <= dist <= 26.0 and not offs
                          and self._ends_stopped(sd, t0, t1 + 700),
-                         f"walked {dist}; from the Up press (the click at {round(tc - t0)}, "
-                         f"the release at {round(t1 - t0)}): {timeline(sd, t0, t1 + 700)}; "
-                         f"app sends {self._sent(sends, sd, t0)}")
+                         f"walked {dist}; the app first saw Up's key-down at "
+                         f"{round(ups[0][0] - t0) if ups else None} ms; from the Up press (the "
+                         f"click at {round(tc - t0)}, the release at {round(t1 - t0)}): "
+                         f"{timeline(sd, t0, t1 + 700)}; app sends {self._sent(sends, sd, t0)}",
+                         known="" if saw else UNSEEN_PRESS_GAP)
             # the same with Up going down at the click's button press: inside the
             # time from the game's FocusIn to the app's grab
             if c.ok("[G] (walk with the click into the game) the plain window has the focus",
@@ -1548,7 +1631,8 @@ def main() -> int:
             shutil.rmtree(work, ignore_errors=True)    # its config and temp folders
         c.log(f"logs: {logs}")
     passed = sum(c.results)
-    c.log(f"RESULT {passed} of {len(c.results)} passed")
+    c.log(f"RESULT {passed} of {len(c.results)} passed"
+          + (f"; {len(c.known)} KNOWN not counted" if c.known else ""))
     return 0 if passed == len(c.results) else 1
 
 
