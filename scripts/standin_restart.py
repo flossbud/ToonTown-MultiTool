@@ -755,6 +755,51 @@ class RestartCases:
         self.quit_row("3", "the tray's Quit, games with no name (2)", app, "tray")
         self.close_all()
 
+    def home_kept(self, app, b, right, cfg, cfg_tag):
+        """T4 homes: Bravo, dragged by hand onto the right screen, lives
+        there (its home); after a quit and a start with the same config it is
+        in that screen's layout again, not the main screen's, and the app
+        says why. Returns the restarted app."""
+        name, (rx, ry, rw, rh), _primary = right
+        self.xw.move_resize(b.hwnd, rx + 80, ry + 90, 600, 420)     # a pager's move
+        end = time.monotonic() + 6
+        home = None
+        while time.monotonic() < end:
+            home = ((app.status().get("arrange") or {}).get("wins", {})
+                    .get(str(b.hwnd), {}).get("home"))
+            if home:
+                break
+            time.sleep(0.2)
+        flags = [] if home else [f"g: Bravo dragged onto {name} has no home there"]
+        self.quit_row("6", "the tray's Quit (Bravo dragged to the other screen)", app, "tray")
+        try:
+            with open(os.path.join(cfg, "arrange_state.json"), encoding="utf-8") as f:
+                record = json.load(f)
+        except (OSError, ValueError) as e:
+            record = f"unreadable: {e!r}"
+        app, _w, _row = self.started("6", "restart: Bravo's screen kept", cfg,
+                                     f"{cfg_tag}-home", focused=b)
+        end = time.monotonic() + 8
+        frame, after = None, None
+        while time.monotonic() < end:
+            after = ((app.status().get("arrange") or {}).get("wins", {})
+                     .get(str(b.hwnd), {}).get("home"))
+            frame = self.xw.outer(b.hwnd)
+            if after and frame and rx <= frame[0] < rx + rw:
+                break
+            time.sleep(0.2)
+        if not after:
+            flags.append(f"g: Bravo has no home after the restart (record {record})")
+        if not (frame and rx <= frame[0] < rx + rw):
+            flags.append(f"g: Bravo is not on {name} after the restart: at {frame}")
+        said = [ln for ln in app.said("[Arrange]") if "before the restart" in ln
+                or "hand-moved record" in ln]
+        self.note("6", "restart: Bravo, dragged to the other screen before the quit, is in "
+                  "that screen's layout again", not flags, flags,
+                  [f"g: home before the quit {home}, after {after}; Bravo at {frame}",
+                   f"g: record {json.dumps(record)[:300]}", f"g: the app: {said}"])
+        return app
+
     def hand_moved_kept(self, app, a, floated, moved) -> None:
         """T4: Alpha, moved by hand before the quit, is still out of the
         layout after the restart: the start leaves it where the player left
@@ -970,11 +1015,14 @@ class RestartCases:
             self.xw.move_resize(b.hwnd, mons[1][1][0] + 60 if mons and len(mons) > 1 else 760,
                                 80, 620, 440)
             time.sleep(1.0)
+            cfg_split = self.new_config("6-split")
             app, _w, _row = self.started("6", "start with one game per screen",
-                                         self.new_config("6-split"), "6-split", focused=a)
+                                         cfg_split, "6-split", focused=a)
             self.note("6", "two screens at the start", True, [],
                       [f"screens {(app.status().get('arrange') or {}).get('screens')}",
                        f"Alpha at {self.xw.outer(a.hwnd)}, Bravo at {self.xw.outer(b.hwnd)}"])
+            if mons and len(mons) > 1:
+                app = self.home_kept(app, b, mons[1], cfg_split, "6-split")
             self.quit_row("6", "the tray's Quit (two screens)", app, "tray")
         self.close_all()
 

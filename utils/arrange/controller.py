@@ -60,7 +60,10 @@ Arrange now, which brings every floating window back on the screen it is on
 A floating window stays floating across a restart (utils/arrange/
 hand_record.py): the set is written when it changes and at quit, as window
 id + owning process, and a start that lists the same window of the same
-process keeps it out of the layout from the first pass.
+process keeps it out of the layout from the first pass. A window's home
+screen is kept the same way (the screen's id beside the window): a start
+puts it in that screen's layout, or in the main screen's when that screen
+is gone (said in one line).
 """
 from __future__ import annotations
 
@@ -150,14 +153,17 @@ class ArrangeCore:
                  sleep: Callable[[float], None] = time.sleep,
                  log: Callable[[str], None] = print,
                  on_screens: Callable[[list], None] | None = None,
-                 on_floating: Callable[[list], None] | None = None) -> None:
+                 on_floating: Callable[[list], None] | None = None,
+                 on_homes: Callable[[dict], None] | None = None) -> None:
         self.backend = backend
         self._clock = clock
         self._sleep = sleep
         self._log = log
         self._on_screens = on_screens
         self._on_floating = on_floating
+        self._on_homes = on_homes
         self._floating_told: tuple = ()
+        self._homes_told: tuple = ()
         self.enabled = False
         self.main = ""
         self.order: list[str] = []
@@ -206,11 +212,15 @@ class ArrangeCore:
             self._stamp()
             self._schedule("main screen")
 
-    def set_windows(self, wids, keep_floating=()) -> None:
+    def set_windows(self, wids, keep_floating=(), keep_homes=None) -> None:
         """The window list, in launch order. ``keep_floating``: new windows
         the player had moved out of the layout before a restart (the same
-        window of the same process): they come in floating."""
+        window of the same process): they come in floating. ``keep_homes``:
+        new windows the player had dragged to another screen before it
+        ({window: screen id}): they join that screen's layout, or the main
+        screen's when that screen is gone."""
         keep = {str(w) for w in keep_floating or ()}
+        homes = {str(w): str(sc) for w, sc in (keep_homes or {}).items() if sc}
         wids = [str(w) for w in wids]
         seen = set()
         wids = [w for w in wids if not (w in seen or seen.add(w))]
@@ -225,14 +235,26 @@ class ArrangeCore:
                     forget(w)
                 except Exception:
                     pass
+        known = {sc.id for sc in self.screens}
+        gone_homes = {}
         for w in added:
-            self.wins[w] = _Win(floating=w in keep)
+            home = homes.get(w) if w not in keep else None
+            if home is not None and known and home not in known:
+                gone_homes[w], home = home, None
+            self.wins[w] = _Win(floating=w in keep, home=home)
         changed = wids != self.order
         self.order = wids
         for w in added:
             if w in keep:
                 self._log(f"[Arrange] {self.name(w)} was moved by hand before the restart:"
                           " left where it is until Arrange now")
+            elif self.wins[w].home is not None:
+                self._log(f"[Arrange] {self.name(w)} was moved by hand to {self.wins[w].home}"
+                          " before the restart: it joins that screen's layout")
+            elif w in gone_homes:
+                self._log(f"[Arrange] {self.name(w)} was moved by hand to {gone_homes[w]}"
+                          " before the restart, and that screen is gone: it joins the main"
+                          " screen's layout")
         if changed and self.enabled:
             self._schedule("windows" if not (added or gone)
                            else ("window appeared" if added else "window gone"))
@@ -261,17 +283,32 @@ class ArrangeCore:
         """The floating windows, in launch order."""
         return [w for w in self.order if w in self.wins and self.wins[w].floating]
 
+    def homes(self) -> dict:
+        """{window: its home screen's id}, for the windows that have one and
+        are in the layout (a floating window has none)."""
+        return {w: self.wins[w].home for w in self.order
+                if w in self.wins and self.wins[w].home is not None
+                and not self.wins[w].floating}
+
     def _tell_floating(self) -> None:
-        """on_floating(the floating windows) when that set changed."""
+        """on_floating(the floating windows) when that set changed, and
+        on_homes(the homes) when those changed."""
         now = tuple(self.floating())
-        if now == self._floating_told:
-            return
-        self._floating_told = now
-        if self._on_floating is not None:
-            try:
-                self._on_floating(list(now))
-            except Exception as e:  # noqa: BLE001
-                self._log(f"[Arrange] the hand-moved record was not updated: {e!r}")
+        if now != self._floating_told:
+            self._floating_told = now
+            if self._on_floating is not None:
+                try:
+                    self._on_floating(list(now))
+                except Exception as e:  # noqa: BLE001
+                    self._log(f"[Arrange] the hand-moved record was not updated: {e!r}")
+        homes = tuple(self.homes().items())
+        if homes != self._homes_told:
+            self._homes_told = homes
+            if self._on_homes is not None:
+                try:
+                    self._on_homes(dict(homes))
+                except Exception as e:  # noqa: BLE001
+                    self._log(f"[Arrange] the hand-moved record was not updated: {e!r}")
 
     # ── time ───────────────────────────────────────────────────────────
 
@@ -322,9 +359,16 @@ class ArrangeCore:
             return False
         self.screens = screens
         ids = {s.id for s in screens}
-        for info in self.wins.values():
+        lost = False
+        for wid, info in self.wins.items():
             if info.home is not None and info.home not in ids:
-                info.home = None          # its screen went away: auto again
+                # Its screen went away: the main screen's layout again.
+                self._log(f"[Arrange] {self.name(wid)}'s screen {info.home} is gone: it joins"
+                          " the main screen's layout")
+                info.home = None
+                lost = True
+        if lost:
+            self._tell_floating()
         if stamp:
             self._stamp()
         if self._on_screens is not None:
@@ -758,10 +802,16 @@ class WindowArranger(QObject):
         self._record_path = record_path
         self._record_lock = threading.Lock()
         self._record: list[tuple[str, int]] = []
+        self._record_homes: list[tuple[str, int, str]] = []
         self._record_until = 0.0
+        # What the core last told (its worker thread; at quit, the core read
+        # after the worker stopped): the record is both.
+        self._told_floating: list = []
+        self._told_homes: dict = {}
         if backend is not None:
             self._core = ArrangeCore(backend, log=self._log, on_screens=self._screens_seen,
-                                     on_floating=self._floating_now)
+                                     on_floating=self._floating_now,
+                                     on_homes=self._homes_now)
 
     # -- public ------------------------------------------------------------
 
@@ -835,6 +885,7 @@ class WindowArranger(QObject):
             # At quit: the windows the player moved by hand stay theirs at the
             # next start. Read only once the worker has stopped (it owns the
             # core); every change was written as it happened anyway.
+            self._told_homes = self._core.homes()
             self._floating_now(self._core.floating())
         if self._wm is not None and self._started and self._backend is not None:
             try:
@@ -862,14 +913,16 @@ class WindowArranger(QObject):
         if self._backend is None:
             return
         try:
-            entries = hand_record.load(self._path())
+            entries, homes = hand_record.load_all(self._path())
         except Exception as e:  # noqa: BLE001
             self._log(f"[Arrange] the hand-moved record could not be read: {e!r}")
-            entries = []
+            entries, homes = [], []
         with self._record_lock:
             self._record = list(entries)
+            self._record_homes = list(homes)
             self._record_until = time.monotonic() + RECORD_MATCH_S
-        self._log(f"[Arrange] hand-moved record: {len(entries)} window(s) from the last run")
+        self._log(f"[Arrange] hand-moved record: {len(entries)} window(s) from the last run"
+                  + (f", {len(homes)} on a screen of their own" if homes else ""))
 
     def _owner(self, wid: str):
         owner_of = getattr(self._wm, "owner_of", None)
@@ -881,47 +934,69 @@ class WindowArranger(QObject):
             return None
 
     def _windows_event(self, wids: list) -> tuple:
-        """("windows", wids, the new ones to keep floating). A record entry is
-        used up when its window is listed: kept when the same process owns
-        it, dropped otherwise; one never listed within RECORD_MATCH_S is
-        dropped."""
-        keep, said = [], []
+        """("windows", wids, the new ones to keep floating, the new ones'
+        homes). A record entry is used up when its window is listed: kept
+        when the same process owns it, dropped otherwise; one never listed
+        within RECORD_MATCH_S is dropped."""
+        keep, homes, said = [], {}, []
         with self._record_lock:
-            if self._record and not self.enabled():
-                said.append(f"[Arrange] off: the {len(self._record)} hand-moved window(s) of"
+            pending = len(self._record) + len(self._record_homes)
+            if pending and not self.enabled():
+                said.append(f"[Arrange] off: the {pending} hand-moved window(s) of"
                             " the last run are forgotten")
-                self._record = []
-            if self._record and time.monotonic() > self._record_until:
-                said.append(f"[Arrange] {len(self._record)} hand-moved window(s) of the last run"
+                self._record, self._record_homes = [], []
+            elif pending and time.monotonic() > self._record_until:
+                said.append(f"[Arrange] {pending} hand-moved window(s) of the last run"
                             " never came back: forgotten")
-                self._record = []
-            for wid, pid in list(self._record):
+                self._record, self._record_homes = [], []
+            for entry in list(self._record) + list(self._record_homes):
+                wid, pid = entry[0], entry[1]
                 if wid not in wids:
                     continue
-                self._record.remove((wid, pid))
+                if len(entry) == 2:
+                    self._record.remove(entry)
+                else:
+                    self._record_homes.remove(entry)
                 owner = self._owner(wid)
                 if owner == pid:
-                    keep.append(wid)
+                    if len(entry) == 2:
+                        keep.append(wid)
+                    else:
+                        homes[wid] = entry[2]
                 else:
                     said.append(f"[Arrange] window {wid} was moved by hand in the last run, but"
                                 f" {'its process cannot be read' if owner is None else 'another process has it now'}:"
                                 " forgotten")
         for line in said:
             self._log(line)
-        return ("windows", wids, keep)
+        return ("windows", wids, keep, homes)
 
     def _floating_now(self, wids) -> None:
-        """Write the record: the floating windows with their processes, and
-        the last run's entries that may still come."""
-        entries = []
-        for wid in wids:
+        self._told_floating = list(wids)
+        self._write_record()
+
+    def _homes_now(self, homes) -> None:
+        self._told_homes = dict(homes)
+        self._write_record()
+
+    def _write_record(self) -> None:
+        """Write the record: the floating windows and the homes with their
+        processes, and the last run's entries that may still come."""
+        entries, homes = [], []
+        for wid in self._told_floating:
             owner = self._owner(wid)
             if owner:
                 entries.append((str(wid), int(owner)))
+        for wid, screen in self._told_homes.items():
+            owner = self._owner(wid)
+            if owner:
+                homes.append((str(wid), int(owner), str(screen)))
         with self._record_lock:
-            if self._record and time.monotonic() <= self._record_until:
-                entries += [e for e in self._record if e not in entries]
-        hand_record.save(self._path(), entries)
+            if time.monotonic() <= self._record_until:
+                listed = {e[0] for e in entries} | {h[0] for h in homes}
+                entries += [e for e in self._record if e[0] not in listed]
+                homes += [h for h in self._record_homes if h[0] not in listed]
+        hand_record.save(self._path(), entries, homes)
 
     def _on_qt_screens(self, *_args) -> None:
         self._post(("screens",))
@@ -949,7 +1024,8 @@ class WindowArranger(QObject):
         kind = event[0]
         core = self._core
         if kind == "windows":
-            core.set_windows(event[1], event[2] if len(event) > 2 else ())
+            core.set_windows(event[1], event[2] if len(event) > 2 else (),
+                             event[3] if len(event) > 3 else None)
         elif kind == "enabled":
             core.set_enabled(event[1])
         elif kind == "main":
