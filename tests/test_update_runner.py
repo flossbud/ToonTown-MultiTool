@@ -188,11 +188,7 @@ def test_flatpak_install_scope_defaults_system_when_missing(tmp_path):
     assert flatpak_install_scope(str(tmp_path / "nope")) == "--system"
 
 
-def test_windows_installer_launched_silent_with_relaunch_flag(monkeypatch, tmp_path):
-    # The in-app updater drives the installer silently and asks it to reopen
-    # the app on finish (the installer's Restart Manager is off, so relaunch is
-    # owned by the /RELAUNCH param). Without /RELAUNCH the app would stay closed
-    # after a successful silent update -> reads as "nothing happened".
+def _classic_windows_run(monkeypatch, tmp_path, window_up=True):
     import os
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication, QWidget, QMessageBox
@@ -200,24 +196,53 @@ def test_windows_installer_launched_silent_with_relaunch_flag(monkeypatch, tmp_p
     parent = QWidget()
     runner = UpdateRunner(parent)
     monkeypatch.setattr("utils.install_method.detect", lambda: InstallMethod.WINDOWS_INSTALLER)
+    monkeypatch.setattr("utils.update_level.elevated", lambda: False)
     setup = tmp_path / "ttmt-setup.exe"
     setup.write_bytes(b"setup")
     monkeypatch.setattr(runner, "_download_asset",
                         lambda asset, out_dir=None: str(setup))
     monkeypatch.setattr(QMessageBox, "exec", lambda self: QMessageBox.Yes)
-    monkeypatch.setattr(QApplication, "quit", staticmethod(lambda *a: None))
+    quits = []
+    monkeypatch.setattr(QApplication, "quit", staticmethod(lambda *a: quits.append(True)))
     popened = []
-    monkeypatch.setattr("utils.update_runner.subprocess.Popen",
+    monkeypatch.setattr("subprocess.Popen",
                         lambda argv, *a, **k: popened.append(argv) or MagicMock())
+    handed = []
+
+    def start_update_window(path, **kwargs):
+        handed.append((path, kwargs))
+        return window_up
+
+    monkeypatch.setattr("utils.rollcall.handoff.start_update_window", start_update_window)
+    failed = []
+    runner.failed.connect(failed.append)
     runner.run_update({"tag_name": "v2.4.0", "html_url": "https://example/r",
                        "assets": [{"name": "ToonTownMultiTool-Setup-v2.4.0.exe",
                                    "browser_download_url": "https://x/s.exe", "size": 5,
                                    "digest": "sha256:" + hashlib.sha256(b"setup").hexdigest()}]})
-    assert popened, "installer was not launched"
-    argv = popened[0]
-    assert argv[0].endswith("ttmt-setup.exe")
-    assert "/SILENT" in argv
-    assert "/RELAUNCH=1" in argv
+    return setup, handed, popened, quits, failed
+
+
+def test_the_classic_window_updates_through_the_update_window(monkeypatch, tmp_path):
+    """S12.2: like the toon window, the installer is held from its check to
+    its start and checked again by the window (/RCSHA256). No silent Setup
+    run of a file nobody holds."""
+    setup, handed, popened, quits, failed = _classic_windows_run(monkeypatch, tmp_path)
+    assert popened == []
+    assert len(handed) == 1
+    path, kwargs = handed[0]
+    assert path == str(setup)
+    assert kwargs["sha256"] == hashlib.sha256(b"setup").hexdigest()
+    assert kwargs["app_pid"] > 0 and kwargs["from_version"].startswith("v")
+    assert quits == [True] and failed == []
+
+
+def test_the_classic_window_stays_open_when_the_update_window_does_not_come_up(
+        monkeypatch, tmp_path):
+    setup, handed, popened, quits, failed = _classic_windows_run(monkeypatch, tmp_path,
+                                                                 window_up=False)
+    assert len(handed) == 1 and popened == [] and quits == []
+    assert failed and str(setup) in failed[0]
 
 
 def test_restart_app_flatpak_relaunches_via_flatpak_run_not_execv(monkeypatch):

@@ -12,7 +12,6 @@ import logging
 import os
 import shlex
 import shutil
-import subprocess
 import sys
 import tempfile
 import webbrowser
@@ -253,17 +252,24 @@ class UpdateRunner(QObject):
         if not update_download.file_matches(path, asset):
             self.failed.emit("The download didn\u2019t match the release, so nothing was installed.")
             return
+        # The update window, as the toon window starts it: the installer is
+        # held from its check to its start, the window checks and holds it
+        # again for its run (/RCSHA256), then reopens the app. No silent
+        # fallback: that would start a file nobody holds.
+        from utils.rollcall.handoff import start_update_window
+        from utils.version import APP_VERSION
         try:
-            # /RELAUNCH=1 tells the installer to reopen the app after this
-            # silent update (we quit it below; the installer's Restart Manager
-            # is off, so relaunch is owned by this flag).
-            subprocess.Popen([path, "/SILENT", "/SUPPRESSMSGBOXES", "/RELAUNCH=1"])
-        except (OSError, subprocess.SubprocessError) as e:
-            self.failed.emit(f"Failed to launch installer: {e}. Installer saved at {path}")
+            started = bool(start_update_window(
+                path, app_pid=os.getpid(), from_version=f"v{APP_VERSION}",
+                sha256=update_download.expected_sha256(asset)))
+        except Exception as e:  # noqa: BLE001
+            _log.warning("The update window did not start: %s", e)
+            started = False
+        if not started:
+            self.failed.emit(f"The update window didn\u2019t start. Installer saved at {path}")
             return
-        # `QApplication.quit()` posts a quit event but the event loop has to
-        # run to process it. Use a singleShot so the installer Popen above
-        # actually starts before we tear down.
+        # `QApplication.quit()` posts a quit event; the update window is
+        # already up and waits for this process to exit.
         from PySide6.QtWidgets import QApplication
         QApplication.quit()
 

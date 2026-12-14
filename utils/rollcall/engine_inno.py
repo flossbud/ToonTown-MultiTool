@@ -69,28 +69,7 @@ class InstallRecord:
     deselected_tasks: tuple = ()
 
 
-class FileHold:
-    """A file kept open for reading. On Windows (winplat) it is opened with
-    read sharing only, so nobody can write, rename, replace or delete it
-    until close(); elsewhere (tests) it is a plain read handle."""
-
-    def __init__(self, fh):
-        self._fh = fh
-
-    def sha256(self) -> str:
-        """The file's SHA-256, read from the top through this handle."""
-        import hashlib
-        self._fh.seek(0)
-        digest = hashlib.sha256()
-        for block in iter(lambda: self._fh.read(1024 * 1024), b""):
-            digest.update(block)
-        return digest.hexdigest()
-
-    def close(self) -> None:
-        try:
-            self._fh.close()
-        except OSError:
-            pass
+FileHold = P.FileHold      # utils/rollcall/protocol.py: the app holds Setup the same way
 
 
 class Machine:

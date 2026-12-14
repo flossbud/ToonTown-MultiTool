@@ -1,5 +1,6 @@
 """The app's side of the update handoff: start Setup in update mode, return
 True only once the update window says it is up."""
+import hashlib
 import os
 import subprocess
 import sys
@@ -24,9 +25,13 @@ def _ready_path(command):
     return command[start:].split(" ")[0].strip('"')
 
 
+SETUP_BYTES = b"MZ"
+SETUP_SHA = hashlib.sha256(SETUP_BYTES).hexdigest()
+
+
 def _run(tmp_path, react, **kwargs):
     setup = tmp_path / "Setup.exe"
-    setup.write_bytes(b"MZ")
+    setup.write_bytes(SETUP_BYTES)
     seen = {}
 
     def popen(command):
@@ -34,6 +39,7 @@ def _run(tmp_path, react, **kwargs):
         return react(command)
 
     logs = []
+    kwargs.setdefault("sha256", SETUP_SHA)
     ok = handoff.start_update_window(str(setup), app_pid=4242, from_version="v0.8.0-alpha.1",
                                      popen=popen, sleep=lambda s: None, log=logs.append,
                                      **kwargs)
@@ -110,3 +116,89 @@ def test_importing_it_pulls_in_nothing_heavy():
     out = subprocess.run([sys.executable, "-c", code], cwd=REPO, capture_output=True,
                          text=True, check=True).stdout.strip()
     assert out == ""
+
+
+# ── the installer held from its check to its start (S12.2) ───────────────
+
+def _up(command):
+    P.write_ready(_ready_path(command), P.READY_UP)
+    return Proc()
+
+
+def test_the_installer_is_held_from_the_check_until_setup_has_started(tmp_path):
+    order = []
+
+    class Hold:
+        def sha256(self):
+            order.append("check")
+            return SETUP_SHA
+
+        def close(self):
+            order.append("let go")
+
+    def hold_file(path):
+        order.append("open")
+        return Hold()
+
+    def react(command):
+        order.append("start")
+        return _up(command)
+
+    ok, command, _ = _run(tmp_path, react, hold_file=hold_file)
+    assert ok
+    assert order == ["open", "check", "start", "let go"]
+    assert f"/RCSHA256={SETUP_SHA}" in command
+
+
+def test_a_file_that_is_not_the_release_s_is_not_started(tmp_path):
+    """Swapped between the caller's own check and this one: what is started
+    is what the hold read, and that is not the release's."""
+    started = []
+    ok, _, logs = _run(tmp_path, lambda c: started.append(c) or _up(c),
+                       sha256="0" * 64)
+    assert ok is False and started == []
+    assert any("does not match its release: nothing started" in line for line in logs)
+
+
+def test_no_checksum_starts_nothing(tmp_path):
+    started = []
+    ok, _, logs = _run(tmp_path, lambda c: started.append(c) or _up(c), sha256="")
+    assert ok is False and started == []
+    assert any("no checksum" in line for line in logs)
+
+
+def test_a_file_that_cannot_be_held_starts_nothing(tmp_path):
+    started = []
+    ok, _, logs = _run(tmp_path, lambda c: started.append(c) or _up(c),
+                       hold_file=lambda path: None)
+    assert ok is False and started == []
+    assert any("could not be opened to check it" in line for line in logs)
+
+
+def test_the_hold_is_let_go_when_setup_does_not_start(tmp_path):
+    closed = []
+
+    class Hold:
+        def sha256(self):
+            return SETUP_SHA
+
+        def close(self):
+            closed.append(True)
+
+    def refuse(command):
+        raise OSError("no")
+
+    ok, _, _ = _run(tmp_path, refuse, hold_file=lambda path: Hold())
+    assert ok is False and closed == [True]
+
+
+def test_the_hold_reads_the_file_it_holds(tmp_path):
+    f = tmp_path / "Setup.exe"
+    f.write_bytes(b"MZ" * 1000)
+    hold = P.hold_file(str(f))
+    try:
+        assert hold.sha256() == hashlib.sha256(b"MZ" * 1000).hexdigest()
+        assert hold.sha256() == hashlib.sha256(b"MZ" * 1000).hexdigest()   # from the top again
+    finally:
+        hold.close()
+    assert P.hold_file(str(tmp_path / "missing.exe")) is None

@@ -242,3 +242,65 @@ def remove(path: str) -> None:
         os.remove(path)
     except OSError:
         pass
+
+
+class FileHold:
+    """A file kept open for reading. On Windows (hold_file) it is opened with
+    read sharing only, so nobody can write, rename, replace or delete it
+    until close(); elsewhere it is a plain read handle."""
+
+    def __init__(self, fh):
+        self._fh = fh
+
+    def sha256(self) -> str:
+        """The file's SHA-256, read from the top through this handle."""
+        import hashlib
+        self._fh.seek(0)
+        digest = hashlib.sha256()
+        for block in iter(lambda: self._fh.read(1024 * 1024), b""):
+            digest.update(block)
+        return digest.hexdigest()
+
+    def close(self) -> None:
+        try:
+            self._fh.close()
+        except OSError:
+            pass
+
+
+def hold_file(path: str):
+    """Open ``path`` so that what is checked through the handle is what gets
+    started (FileHold); None if it cannot be opened.
+
+    Windows: read sharing only. While the handle is open nobody can open the
+    file to write, rename, replace or delete it (each needs write or delete
+    access, which the sharing refuses), and starting it still works (image
+    loading asks for read and execute). Python's own open() shares writing
+    too, so the file is opened with CreateFileW here. Elsewhere: open()."""
+    import sys
+    if sys.platform != "win32":
+        try:
+            return FileHold(open(path, "rb"))
+        except OSError:
+            return None
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateFileW.restype = wintypes.HANDLE
+    k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                                wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD,
+                                wintypes.HANDLE]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    generic_read, file_share_read, open_existing, attribute_normal = (
+        0x80000000, 0x1, 3, 0x80)
+    handle = k32.CreateFileW(path, generic_read, file_share_read, None,
+                             open_existing, attribute_normal, None)
+    if not handle or handle == wintypes.HANDLE(-1).value:
+        return None
+    try:
+        fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+    except OSError:
+        k32.CloseHandle(handle)
+        return None
+    return FileHold(os.fdopen(fd, "rb"))

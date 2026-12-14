@@ -9,8 +9,9 @@ version. Setup unpacks the Roll Call update window and starts it; once the
 window is on screen it writes "up" to the ready file, and only then does
 this return True: the caller quits, and the window (already showing) waits
 for this process to exit, installs, and reopens the app. If the window never
-comes up, this returns False and the app keeps running; the caller can fall
-back to the old silent update (/SILENT /SUPPRESSMSGBOXES /RELAUNCH=1).
+comes up, this returns False and the app keeps running. No caller falls back
+to a silent Setup run: that would start a file nobody holds. (Setup still
+takes /SILENT /RELAUNCH=1 from older versions' classic window.)
 """
 from __future__ import annotations
 
@@ -84,12 +85,23 @@ def _popen(command: str):
 def start_update_window(setup_path: str, *, app_pid: int, from_version: str,
                         sha256: str = "",
                         timeout_s: float = READY_TIMEOUT_S, popen=_popen,
-                        clock=time.monotonic, sleep=time.sleep, log=print) -> bool:
-    """Start Setup in update mode; True once the update window is up."""
+                        clock=time.monotonic, sleep=time.sleep, log=print,
+                        hold_file=P.hold_file) -> bool:
+    """Start Setup in update mode; True once the update window is up.
+
+    ``sha256`` is the release's checksum for the installer, and it is
+    required. The file is opened the way the update window opens it
+    (protocol.hold_file: on Windows nobody can write, rename or replace it
+    while it is open), checked through that handle, started, and let go
+    only once it has started: the program started is the one checked. The
+    update window then holds it again for its own run (/RCSHA256)."""
     if update_level.refused("starting the update window", log=log):
         return False
     if not setup_path or not os.path.isfile(setup_path):
         log(f"[RollCall] handoff: no installer at {setup_path!r}")
+        return False
+    if not sha256:
+        log("[RollCall] handoff: no checksum for the installer: nothing started")
         return False
     ready = os.path.join(tempfile.gettempdir(),
                          f"ttmt-update-ready-{int(app_pid)}-{int(time.time() * 1000)}.txt")
@@ -100,12 +112,28 @@ def start_update_window(setup_path: str, *, app_pid: int, from_version: str,
     except ValueError as error:
         log(f"[RollCall] handoff: {error}")
         return False
-    log(f"[RollCall] handoff: {command}")
-    try:
-        proc = popen(command)
-    except OSError as error:
-        log(f"[RollCall] handoff: Setup did not start: {error}")
+    hold = hold_file(setup_path)
+    if hold is None:
+        log(f"[RollCall] handoff: the installer could not be opened to check it: "
+            f"nothing started ({setup_path!r})")
         return False
+    try:
+        try:
+            got = hold.sha256()
+        except OSError as error:
+            log(f"[RollCall] handoff: the installer could not be read: nothing started ({error})")
+            return False
+        if got != sha256:
+            log("[RollCall] handoff: the installer does not match its release: nothing started")
+            return False
+        log(f"[RollCall] handoff: {command}")
+        try:
+            proc = popen(command)
+        except OSError as error:
+            log(f"[RollCall] handoff: Setup did not start: {error}")
+            return False
+    finally:
+        hold.close()          # after the start: the image is mapped, the window holds it next
     deadline = clock() + timeout_s
     while True:
         word = P.read_ready(ready)

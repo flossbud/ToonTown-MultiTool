@@ -104,12 +104,14 @@ def test_the_classic_installer_is_checked_after_the_confirmation(qapp, monkeypat
 
     monkeypatch.setattr("utils.widgets.launchpad.popups.can_ask", lambda parent: True)
     monkeypatch.setattr("utils.widgets.launchpad.popups.confirm_install_update", confirm)
-    popened, failed = [], []
-    monkeypatch.setattr("utils.update_runner.subprocess.Popen",
+    popened, handed, failed = [], [], []
+    monkeypatch.setattr("subprocess.Popen",
                         lambda argv, *a, **k: popened.append(argv))
+    monkeypatch.setattr("utils.rollcall.handoff.start_update_window",
+                        lambda path, **kw: handed.append(path) or True)
     runner.failed.connect(failed.append)
     runner.run_update(_info())
-    assert popened == []
+    assert popened == [] and handed == []
     assert failed == ["The download didn’t match the release, so nothing was installed."]
 
 
@@ -127,8 +129,13 @@ def test_the_classic_installer_that_still_matches_is_started(qapp, monkeypatch, 
     monkeypatch.setattr("utils.widgets.launchpad.popups.confirm_install_update",
                         lambda parent, tag: True)
     monkeypatch.setattr(QApplication, "quit", staticmethod(lambda *a: None))
-    popened = []
-    monkeypatch.setattr("utils.update_runner.subprocess.Popen",
+    popened, handed = [], []
+    monkeypatch.setattr("subprocess.Popen",
                         lambda argv, *a, **k: popened.append(argv))
+    monkeypatch.setattr("utils.rollcall.handoff.start_update_window",
+                        lambda path, **kw: handed.append((path, kw)) or True)
     runner.run_update(_info())
-    assert popened and popened[0][0] == str(path)
+    # Handed to the update window (S12.2), which holds and checks it again.
+    assert popened == []
+    assert handed and handed[0][0] == str(path)
+    assert handed[0][1]["sha256"] == hashlib.sha256(DATA).hexdigest()
