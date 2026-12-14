@@ -672,6 +672,20 @@ def _settle(card, ms=700):
     assert not tfx.moving(card) and card.graphicsEffect() is None
 
 
+def _held_at(widget, key, ms):
+    """Pause the widget's `key` move and set its own clock to `ms`: its
+    frame is computed there and then. A wall-clock wait reads a moment like
+    cdIn's squash (about 16 ms of its 260 ms are under 0.97) too late: the
+    wait starts after the test's own setup, the animation timer starts a
+    new move up to one tick early, and under load the wait overshoots.
+    Resume the returned animation to let it finish."""
+    from utils.toonkit import motion as km
+    anim = getattr(widget, km._STORE)["fx:" + key]
+    anim.pause()
+    anim.setCurrentTime(int(ms))
+    return anim
+
+
 def test_a_click_that_picks_a_card_squashes_it_and_pops_its_badge(stage, moving):
     card = stage.card_for("b")
     stage.card_clicked.emit("b")
@@ -680,8 +694,9 @@ def test_a_click_that_picks_a_card_squashes_it_and_pops_its_badge(stage, moving)
     assert layer is not None and {"pick", "num", "head"} <= layer.keys
     assert layer.before is not None                      # fading from the unpicked card
     assert layer.geometry().contains(card.geometry())
-    QTest.qWait(140)                                     # cdIn's 55 %: squashed
+    anim = _held_at(card, "pick", T.MS_CARD_IN * 0.55)  # cdIn's 55 %: squashed
     assert layer.sy < 0.97 and layer.dy > 3
+    anim.resume()
     _settle(card)
     assert card.fx("head_sy", 1.0) == 1.0 and card.fx("num_scale", 1.0) == 1.0
 
