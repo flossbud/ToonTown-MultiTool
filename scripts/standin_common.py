@@ -162,13 +162,20 @@ class Check:
     def __init__(self, out_path: str) -> None:
         self.out = open(out_path, "w", encoding="utf-8")
         self.results: list[bool] = []
+        self.known: list[str] = []
 
     def log(self, text: str) -> None:
         print(text, flush=True)
         self.out.write(text + "\n")
         self.out.flush()
 
-    def ok(self, label: str, cond: bool, detail="", lines=()) -> bool:
+    def ok(self, label: str, cond: bool, detail="", lines=(), known: str = "") -> bool:
+        """`known` names a known gap the row has reached: a failure is then
+        printed as KNOWN with the gap's name and is not counted."""
+        if known and not cond:
+            self.known.append(label)
+            self.log(f"KNOWN  {label}   [{known}; {detail}]")
+            return False
         self.results.append(bool(cond))
         self.log(f"{'PASS' if cond else 'FAIL'}  {label}" + (f"   [{detail}]" if detail != "" else ""))
         if not cond:

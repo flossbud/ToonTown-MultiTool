@@ -233,6 +233,9 @@ class RestartCases:
         the games (a), and every game with a name has its name (b)."""
         want = sorted(str(w) for w in want)
         named = {str(sd.hwnd) for sd in self.games if sd.api_name}
+        # A minimized game's strip is hidden while it is (utils/strips/attach):
+        # every strip presented means every strip of a game on screen.
+        shown = [x for x in want if "_NET_WM_STATE_HIDDEN" not in self.xw.states(int(x))]
         timeline, t_found, t_named, t_strips = [], None, None, None
         end = time.monotonic() + limit
         st = {}
@@ -248,13 +251,13 @@ class RestartCases:
                 t_named = round(t)
             strips = st.get("strips") or {}
             if t_found is not None and t_strips is None and all(
-                    (strips.get(x) or {}).get("presented") for x in want):
+                    (strips.get(x) or {}).get("presented") for x in shown):
                 t_strips = round(t)
             if t_found is not None and t_named is not None and t_strips is not None:
                 break
             time.sleep(0.1)
         return {"st": st, "found_ms": t_found, "named_ms": t_named, "strips_ms": t_strips,
-                "timeline": timeline,
+                "timeline": timeline, "minimized": [x for x in want if x not in shown],
                 "up_ms": round(app.t_up - app.t_start)}
 
     # ── the player's side ─────────────────────────────────────────────────
@@ -322,7 +325,9 @@ class RestartCases:
                          f"{[sd.api_name for sd in self.games if sd.api_name and str(sd.hwnd) not in have]}")
         order = [self.label(x) for x in st.get("windows", [])]
         info.append(f"a: up {w['up_ms']} ms after start; listed {w['found_ms']} ms after up; "
-                    f"named {w['named_ms']} ms; strips {w['strips_ms']} ms; order {order}")
+                    f"named {w['named_ms']} ms; strips {w['strips_ms']} ms; order {order}"
+                    + (f"; minimized (no strip shown) {[self.label(x) for x in w['minimized']]}"
+                       if w.get("minimized") else ""))
         seats = st.get("seats", [])
         strips = st.get("strips") or {}
         wrong = {self.label(s["wid"]): (strips.get(s["wid"], {}).get("seat"), s["slot"])
@@ -331,8 +336,8 @@ class RestartCases:
             flags.append(f"a: strip seat != toon slot {wrong}")
         if w["strips_ms"] is None and live:
             win = st.get("window") or {}
-            flags.append(f"a: not every strip was presented in 15 s "
-                         f"{[(self.label(k), v.get('geom')) for k, v in strips.items() if not v.get('presented')]}"
+            flags.append(f"a: not every strip of a game on screen was presented in 15 s "
+                         f"{[(self.label(k), v.get('geom')) for k, v in strips.items() if not v.get('presented') and k not in w.get('minimized', ())]}"
                          f"; the app's window {'shown' if win.get('visible') else 'hidden'} at "
                          f"{win.get('geom')}")
         if before is not None:
