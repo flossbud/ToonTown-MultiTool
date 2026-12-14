@@ -1098,6 +1098,27 @@ class Run:
                 if r["k"] == "input" and r["name"] == "forward" and r["on"] is False]
 
     @staticmethod
+    def _stops(sd: Standin, t0, t1) -> list:
+        """(off, on) for each stop of the walker's forward between t0 and t1;
+        on is None when it did not come back on before t1."""
+        out = []
+        for r in sd.records(t0, t1):
+            if r["k"] == "input" and r["name"] == "forward":
+                if r["on"] is False:
+                    out.append([r["t"], None])
+                elif out and out[-1][1] is None:
+                    out[-1][1] = r["t"]
+        return [tuple(x) for x in out]
+
+    @staticmethod
+    def _focus_out_grab(sd: Standin, t0, t1):
+        """When the window's FocusOut(Grab) came between t0 and t1, or None."""
+        for r in sd.records(t0, t1):
+            if r["k"] == "xev" and r["e"] == "FocusOut" and r.get("mode") == "Grab":
+                return r["t"]
+        return None
+
+    @staticmethod
     def _ends_stopped(sd: Standin, t0, t1) -> bool:
         sp = speeds(sd.records(t0, t1))
         return (not sp or sp[-1] == 0.0) and "arrow_up" not in held_now(sd)
@@ -1126,13 +1147,26 @@ class Run:
             sends = app.sends()
             chat = [(r["state"], r["text"]) for r in a.records(t_open - 1, t1 + 700)
                     if r["k"] == "chat"]
-            offs = self._offs(a, t_close, t1 - 5)
+            # One stop is allowed: at the app's grab, the game drops the held
+            # key at FocusOut(Grab) and the app presses it again after the
+            # grant; when the engine reads its queue between the two, the
+            # walk stops for a frame. At most 50 ms, starting within 50 ms of
+            # the FocusOut(Grab); any other stop fails the row.
+            stops = self._stops(a, t_close, t1 - 5)
+            fo = self._focus_out_grab(a, t_close - 5, t1)
+            grab_stop = (len(stops) == 1 and fo is not None and stops[0][1] is not None
+                         and abs(stops[0][0] - fo) <= 50 and stops[0][1] - stops[0][0] <= 50)
+            said_stop = ("no stop" if not stops else "; ".join(
+                f"a stop of {'?' if on is None else round(on - off)} ms, from "
+                f"{'?' if fo is None else round(off - fo)} ms after the FocusOut(Grab)"
+                for off, on in stops))
             c.ok("[G] (chat closes, Up held) the focused toon walks with the chat line open "
-                 "and keeps walking from the chat's close to the release",
+                 "and keeps walking from the chat's close to the release (one stop of at most "
+                 "50 ms at the app's grab allowed)",
                  chat == [("open", ""), ("sent", "hi")] and walked(a, t0, t_close) > 5
-                 and not offs and walked(a, t_close + 300, t1) > 8
+                 and (not stops or grab_stop) and walked(a, t_close + 300, t1) > 8
                  and self._ends_stopped(a, t0, t1 + 700),
-                 f"chat {chat}; walked {walked(a, t0, t_close)} with the line open, "
+                 f"{said_stop}; chat {chat}; walked {walked(a, t0, t_close)} with the line open, "
                  f"{walked(a, t_close + 300, t1)} from 300 ms after the close to the release; "
                  f"from the Up press (the close at {round(t_close - t0)}, the release at "
                  f"{round(t1 - t0)}): {timeline(a, t0, t1 + 700)}; app sends to it "
