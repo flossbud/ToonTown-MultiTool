@@ -1,5 +1,6 @@
 """The flag routes the launcher's view, and says so in the log."""
 import os
+import time
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("TTMT_NO_VENV_REEXEC", "1")
@@ -170,6 +171,24 @@ def test_layout_mode_does_not_resurrect_the_old_launcher(qapp, monkeypatch):
         tab.shutdown()
 
 
+def _probe_handled(tab, qapp, limit_s=10.0):
+    """LaunchTab starts the keyring probe on a thread, and its result
+    rebuilds the launcher (_on_keyring_probe_complete -> _build_ui): a new
+    GrandstandView, or a new sections container. A widget added to a shown
+    parent is shown by a call Qt queues for the next event pass, so a check
+    made one processEvents() after show() could read the launcher the probe
+    was replacing (it failed that way under load, whenever the probe was
+    done before the test's processEvents()). Wait until the probe has been
+    handled: its thread is cleared only after its result has run (the
+    result, the thread's quit and its finished signal are queued in that
+    order). The limit is for a probe that never answers, not a timing."""
+    end = time.monotonic() + limit_s
+    while tab._probe_thread is not None and time.monotonic() < end:
+        qapp.processEvents()
+        time.sleep(0.005)
+    assert tab._probe_thread is None, "the keyring probe did not finish"
+
+
 def test_legacy_sections_are_hidden_on_the_flagged_path(qapp, monkeypatch):
     """Live-validated defect: both LaunchSections were parented to the scroll
     widget unconditionally and, being in no layout, painted at (0,0) over the
@@ -180,6 +199,7 @@ def test_legacy_sections_are_hidden_on_the_flagged_path(qapp, monkeypatch):
     from tabs.launch_tab import LaunchTab
     tab = LaunchTab(settings_manager=SettingsManager())
     try:
+        _probe_handled(tab, qapp)                        # the launcher after its rebuild
         tab.show()
         qapp.processEvents()
         assert tab.grandstand.isVisible() is True        # the baseline is real
@@ -203,6 +223,7 @@ def test_legacy_sections_still_show_when_the_flag_is_off(qapp, monkeypatch):
     from tabs.launch_tab import LaunchTab
     tab = LaunchTab(settings_manager=SettingsManager())
     try:
+        _probe_handled(tab, qapp)                        # the launcher after its rebuild
         tab.show()
         qapp.processEvents()
         assert tab.ttr_section.isVisible() is True
