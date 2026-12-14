@@ -22,6 +22,10 @@ def test_darwin_wiring_builds_service_and_ghost_cursors(monkeypatch):
     # those tests already use).
     import sys
     from tests.test_click_sync_ui import build_multitoon_tab
+    # Imported before the platform is patched: on 'darwin' urllib.request
+    # (reached through requests) imports _scproxy at module level, and Linux
+    # has none. A real Mac has it; this is the test's order, not the app's.
+    import tabs.multitoon._tab  # noqa: F401
     monkeypatch.setattr(sys, "platform", "darwin")
 
     captures = []
