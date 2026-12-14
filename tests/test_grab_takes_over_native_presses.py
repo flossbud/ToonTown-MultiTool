@@ -1,0 +1,158 @@
+"""The X11 grab taken while a key is held natively (item 1, ruled 2026-12-14).
+
+Taking the route_all keyboard grab sends the game in front FocusOut(Grab),
+and its engine releases every key it held. A press it had natively (the
+hook's mark: not withheld) was never sent by the router, so nothing would
+deliver it again: the toon stopped (case G "chat closes, Up held"; slice 2's
+0-5 ms window between the listener and the grab).
+
+When the grab is granted the router takes those presses over: their mark
+turns withheld; the walk directions and jump (REPRESS_ACTIONS) are pressed
+again in that window, recorded so the release pairs; no other key is pressed
+again (a one-shot the game dropped is not fired twice), and its release
+sends that window nothing.
+"""
+import time
+
+import pytest
+
+from services.chat_fsm import KeyClass, KeyDecision
+from tests import test_input_service_instant_action as T
+from tests.key_event_helpers import mark
+
+WINDOWS = ["w1", "w2", "w3"]
+ON = [True] * 3
+SET0 = [0] * 3
+
+
+class _Grabber:
+    def __init__(self, takes=True):
+        self.takes = takes
+
+    def takes_the_keyboard(self):
+        return self.takes
+
+
+@pytest.fixture
+def svc(monkeypatch):
+    s, sent, _ = T._svc(monkeypatch)
+    s._sent_log = sent
+    s._intended_ttr_strict = True
+    monkeypatch.setattr(s, "_ttr_strict_supported", lambda: True)
+    s._key_grabber = _Grabber()
+    return s
+
+
+def _press(svc, key, withheld):
+    """A fresh key-down as the run loop takes it: the hook's mark and the
+    window in front, then the chat gate's dispatch."""
+    mark(svc, key, withheld)
+    svc._press_focus[key] = str(svc.window_manager.get_active_window())
+    svc._fsm_handle_keydown(key, time.monotonic(), ON, SET0, svc._movement_keys(), WINDOWS)
+
+
+def _grant(svc):
+    svc._on_grabs_changed("arrows")
+    svc._run_grab_takeovers(ON, SET0, WINDOWS)
+
+
+def _to(svc, win):
+    return [s for s in svc._sent_log if s[1] == win]
+
+
+def test_a_native_walk_key_is_pressed_again_in_the_focused_game_and_released_once(svc):
+    _press(svc, "Up", False)
+    assert _to(svc, "w1") == []                     # it had the key natively
+    _grant(svc)
+    assert _to(svc, "w1") == [("keydown", "w1", "Up")]
+    assert svc._press_withheld("Up")
+    svc._dispatch_keyup("Up", ON, SET0)
+    assert _to(svc, "w1") == [("keydown", "w1", "Up"), ("keyup", "w1", "Up")]
+    assert _to(svc, "w2") == [("keydown", "w2", "Up"), ("keyup", "w2", "Up")]
+
+
+def test_a_native_one_shot_is_not_fired_again_and_its_release_sends_the_game_nothing(svc):
+    _press(svc, "Delete", False)                    # Perform Action in set 0
+    _grant(svc)
+    assert _to(svc, "w1") == []
+    assert svc._press_withheld("Delete")
+    svc._dispatch_keyup("Delete", ON, SET0)
+    assert _to(svc, "w1") == []
+
+
+def test_a_withheld_key_is_left_as_it_is(svc):
+    _press(svc, "Up", True)
+    assert _to(svc, "w1") == [("keydown", "w1", "Up")]
+    _grant(svc)
+    assert _to(svc, "w1") == [("keydown", "w1", "Up")]   # no second key-down
+    svc._dispatch_keyup("Up", ON, SET0)
+    assert _to(svc, "w1") == [("keydown", "w1", "Up"), ("keyup", "w1", "Up")]
+
+
+def test_no_key_held_sends_nothing(svc):
+    _grant(svc)
+    assert svc._sent_log == []
+
+
+def test_a_key_the_window_did_not_have_at_its_press_is_not_pressed_there(svc, monkeypatch):
+    """A key pressed natively in another window and held across a focus
+    move: the window now in front never had it (case C), so it gets none."""
+    _press(svc, "Up", False)
+    monkeypatch.setattr(svc.window_manager, "get_active_window", lambda: "w2", raising=False)
+    _grant(svc)
+    assert [s for s in svc._sent_log if s[0] == "keydown" and s[1] == "w2"] == [
+        ("keydown", "w2", "Up")]                    # only its own background send
+    assert _to(svc, "w1") == []
+
+
+def test_a_walk_key_held_through_a_chat_line_is_pressed_again_when_it_closes(svc, monkeypatch):
+    """Case G, chat closes with Up held: in the line Up is a caret key (kept
+    from the other toons, no hold); the game walks on it natively. The line
+    closes, the app takes the keyboard back, the game drops Up: the focused
+    toon gets it again and keeps walking, its release one key-up. The other
+    toons get nothing (a close is not a demote)."""
+    monkeypatch.setattr(svc._chat_fsm, "on_keydown",
+                        lambda k, now, ctx: KeyDecision(kind=KeyClass.TYPING))
+    svc.global_chat_active = True
+    _press(svc, "Up", False)
+    assert "Up" in svc.bg_typing_held and not svc.holds.contains("Up")
+    svc.global_chat_active = False                  # the line is sent
+    _grant(svc)
+    assert _to(svc, "w1") == [("keydown", "w1", "Up")]
+    assert "Up" not in svc.bg_typing_held
+    svc._dispatch_keyup("Up", ON, SET0)
+    assert _to(svc, "w1") == [("keydown", "w1", "Up"), ("keyup", "w1", "Up")]
+    assert _to(svc, "w2") == [] and _to(svc, "w3") == []
+
+
+def test_a_line_key_that_is_not_a_walk_key_is_not_pressed_again(svc, monkeypatch):
+    monkeypatch.setattr(svc._chat_fsm, "on_keydown",
+                        lambda k, now, ctx: KeyDecision(kind=KeyClass.TYPING))
+    svc.global_chat_active = True
+    _press(svc, "h", False)
+    svc.global_chat_active = False
+    _grant(svc)
+    assert _to(svc, "w1") == []
+    assert not svc.holds.contains("h")
+
+
+def test_a_key_already_released_is_not_pressed_again(svc, monkeypatch):
+    _press(svc, "Up", False)
+    monkeypatch.setattr(svc, "_key_phys_state", lambda key: False)
+    _grant(svc)
+    assert _to(svc, "w1") == []
+
+
+def test_a_grab_that_does_not_take_the_keyboard_takes_nothing_over(svc):
+    svc._key_grabber = _Grabber(takes=False)        # a passive grab, or Windows / macOS
+    _press(svc, "Up", False)
+    _grant(svc)
+    assert _to(svc, "w1") == []
+    assert not svc._press_withheld("Up")
+
+
+def test_nothing_is_pressed_again_while_a_chat_line_is_open(svc, monkeypatch):
+    _press(svc, "Up", False)
+    monkeypatch.setattr(svc, "_line_open", lambda: True)
+    _grant(svc)
+    assert _to(svc, "w1") == []

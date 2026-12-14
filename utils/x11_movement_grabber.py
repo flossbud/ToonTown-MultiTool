@@ -147,6 +147,12 @@ class MovementKeyGrabber:
             self._grab_changed_at = time.monotonic()
         self._kb_grabbed = value
 
+    def takes_the_keyboard(self) -> bool:
+        """The route_all keyboard grab is held: every key goes to us, and the
+        window in front got FocusOut(Grab) when it was taken (its engine
+        released every key it held; InputService._take_over_native_presses)."""
+        return self._keyboard_grabbed
+
     def withholds_now(self, keysym, press=True) -> bool:
         """Whether a key pressed now goes to us and not to the window in
         front: the route_all keyboard grab is held, or (the Corporate Clash

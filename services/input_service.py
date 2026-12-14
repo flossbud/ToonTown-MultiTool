@@ -375,6 +375,10 @@ class InputService(QObject):
         # handed from the GUI thread to the run loop, where the holds live;
         # and keys to press again whose gate opened (_repress_gate).
         self._focus_moves: queue.Queue = queue.Queue()
+        # The X11 route_all grab was granted (_on_grabs_changed, the grabber's
+        # thread): the run loop takes over the presses the window in front had
+        # natively (_take_over_native_presses).
+        self._grab_takeovers: queue.Queue = queue.Queue()
         # Toons whose seat came from their names (or whose name wait ended)
         # while keys may be held: redecide_holds, _run_seat_changes.
         self._seat_changes: queue.Queue = queue.Queue()
@@ -426,6 +430,10 @@ class InputService(QObject):
         # from the window in front). Set at the press's key-down, used for
         # its repeats and its key-up, dropped at the key-up (I1).
         self._press_marks: dict[str, bool] = {}
+        # key -> the window in front at that press's key-down (the poll's
+        # reading), kept and dropped with its mark: which window had a native
+        # press when the X11 grab takes it (_take_over_native_presses).
+        self._press_focus: dict[str, str] = {}
         # Modifier keys physically down, from the hook's events in order:
         # what a key sent "as typed" carries.
         self._mods_down: set = set()
@@ -1171,6 +1179,14 @@ class InputService(QObject):
         if _ITRACE:
             _itrace("grabs_changed", f"canonical={canonical} intent={self._intended_ttr_strict} "
                                      f"-> ttr_grabs_active={self._ttr_grabs_active}")
+        if self._ttr_grabs_active:
+            takes = getattr(self._key_grabber, "takes_the_keyboard", None)
+            try:
+                took = bool(takes()) if takes is not None else False
+            except Exception:  # noqa: BLE001
+                took = False
+            if took:
+                self._grab_takeovers.put(True)
 
     def _on_strict_ttr_setting_changed(self, key: str = "", value=None) -> None:
         """React to the strict_ttr_separation toggle changing at runtime.
@@ -2128,6 +2144,97 @@ class InputService(QObject):
                 if self.logging_enabled:
                     self.input_log.emit(f"[Input] '{key}' pressed again in {win}: it lost "
                                         "the focus while the key was held")
+
+    # ── the X11 grab taken while keys are held ──────────────────────────
+    # Taking the route_all keyboard grab sends the window in front
+    # FocusOut(Grab), and its engine releases every key it held. A press it
+    # had natively (the hook's mark: not withheld) then has no delivery
+    # there: the router never sent it, and the window lost it. So when the
+    # grab is granted, the router becomes its delivery: its mark turns
+    # withheld, and the walk directions and jump are pressed again in that
+    # window. No other key: the game dropped a one-shot or a charge key, and
+    # pressing it again would act twice; its release sends the window
+    # nothing (no send to it is recorded). A key the router never saw (its
+    # listener was not running yet) is not taken over: whose it is waits on
+    # a ruling.
+    # No focus gate is waited on (as a focus move's re-press does): the
+    # focus stays on the window under a grab, and the grant is the gate.
+    # The server queued the window's FocusOut(Grab) before it answered the
+    # grab request, and one server orders every event to that window, so a
+    # key-down sent after the grant reaches it after its FocusOut.
+
+    def _run_grab_takeovers(self, enabled, assignments, window_ids) -> None:
+        took = False
+        while True:
+            try:
+                self._grab_takeovers.get_nowait()
+            except queue.Empty:
+                break
+            took = True
+        if took:
+            self._take_over_native_presses(enabled, assignments, window_ids)
+
+    def _take_over_native_presses(self, enabled, assignments, window_ids) -> None:
+        native = [key for key, withheld in self._press_marks.items() if not withheld]
+        if not native:
+            return
+        for key in native:
+            self._press_marks[key] = True
+        if self._line_open() or self.keymap_manager is None:
+            return
+        try:
+            active = str(self.window_manager.get_active_window() or "")
+        except Exception:  # noqa: BLE001
+            return
+        ids = [str(w) for w in window_ids]
+        if active not in ids:
+            return
+        i = ids.index(active)
+        if i >= len(enabled) or not enabled[i]:
+            return
+        from utils.game_registry import GameRegistry
+        game = GameRegistry.instance().get_game_for_window(active) or "ttr"
+        if game != "ttr":
+            return
+        set_idx = assignments[i] if i < len(assignments) else 0
+        now = time.monotonic()
+        said = []
+        for key in native:
+            if self._press_focus.get(key) != active:
+                continue        # the window did not have it at its press
+            if self._key_phys_state(key) is False:
+                continue        # released: its key-up is on its way
+            action, out_key = self._toon_binding(game, set_idx, key)
+            if action not in REPRESS_ACTIONS:
+                continue
+            keysym = self._resolve_keysym(out_key)
+            if not keysym:
+                continue
+            entry = self.holds.get(key)
+            if entry is None:
+                # Taken while a line was open (a caret key in it, kept from
+                # the other toons): from now on it is this toon's walk key, as
+                # at a demote (_press_held_after_demote), for this window alone.
+                if not self.holds.acquire(key, HoldKind.MOVEMENT, now):
+                    continue
+                self.bg_typing_held.discard(key)
+                self._line_typed.pop(key, None)
+                self._send_via_backend("keydown", active, keysym)
+                self._record_sends(key, [(active, keysym)], active)
+            elif entry.kind is HoldKind.MOVEMENT and entry.sends is not None:
+                if any(str(w) == active and ks == keysym for w, ks in entry.sends):
+                    continue
+                self._send_via_backend("keydown", active, keysym)
+                self.holds.add_send(key, (active, keysym), self._window_owner(active))
+            else:
+                continue
+            said.append(f"'{key}' ({keysym})")
+        if said:
+            line = (f"[Input] held keys pressed again in {active}: the keyboard grab took "
+                    f"them from it ({', '.join(said)})")
+            print(line, flush=True)
+            if self.logging_enabled:
+                self.input_log.emit(line)
 
     # ── a seat that came from a toon's name while keys are held ─────────
 
@@ -3580,6 +3687,7 @@ class InputService(QObject):
                         window_ids = self.window_manager.get_window_ids()
 
                     self._run_focus_moves(enabled, assignments, window_ids)
+                    self._run_grab_takeovers(enabled, assignments, window_ids)
                     if self._fsm_enabled:
                         self._fsm_sync_gate(self.window_manager.get_active_window())
                     self._run_seat_changes()
@@ -3664,6 +3772,8 @@ class InputService(QObject):
                         if action == "keydown":
                             if fresh:
                                 self._press_marks[key] = withheld
+                                self._press_focus[key] = str(
+                                    self.window_manager.get_active_window() or "")
 
                             if self._fsm_enabled:
                                 dec = self._fsm_handle_keydown(
@@ -3930,6 +4040,7 @@ class InputService(QObject):
             return bool(self._dispatch_keyup(key, enabled, assignments))
         finally:
             self._press_marks.pop(key, None)
+            self._press_focus.pop(key, None)
 
     def _refuse_unmarked(self, item) -> None:
         """A queued item without the hook's decision for its press is not
