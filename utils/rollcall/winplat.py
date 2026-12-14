@@ -139,6 +139,33 @@ class WindowsMachine(Machine):
     def image_of(self, pid: int) -> str:
         return self._image(int(pid)) if pid else ""
 
+    # ── This process's level and the player's ──────────────────────────────
+
+    def elevated(self) -> bool:
+        from utils.game_start import running_elevated
+        return running_elevated()
+
+    def profile_dir(self) -> str:
+        """FOLDERID_Profile, from this process's token: not %USERPROFILE%,
+        which the environment can carry."""
+        guid = (ctypes.c_ubyte * 16)(*bytes.fromhex("8f856c5e220e60479afeea3317b67173"))
+        path = ctypes.c_wchar_p()
+        shell32 = ctypes.WinDLL("shell32")
+        ole32 = ctypes.WinDLL("ole32")
+        if shell32.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(path)) != 0:
+            raise OSError("the profile folder cannot be read")
+        try:
+            return path.value
+        finally:
+            ole32.CoTaskMemFree(path)
+
+    def start_as_player(self, argv, cwd: str = ""):
+        # The one door that starts a program from an elevated process at the
+        # player's level; GameStartRefused when it cannot (the caller leaves
+        # the settings where they are).
+        from utils.game_start import start_game
+        return start_game(list(argv), cwd=cwd or None)
+
     def delete_empty_app_key(self, app_name: str, all_users: bool) -> None:
         import winreg
         root = winreg.HKEY_LOCAL_MACHINE if all_users else winreg.HKEY_CURRENT_USER

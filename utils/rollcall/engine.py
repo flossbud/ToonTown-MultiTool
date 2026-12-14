@@ -121,6 +121,12 @@ class Engine(QObject):
         that is shorter (``%USERPROFILE%\\.config\\toontown_multitool``)."""
         raise NotImplementedError
 
+    def user_data_left(self) -> bool:
+        """Uninstall: the player asked for their accounts and settings to
+        go, and they were left (an elevated window could not have them
+        removed at the player's level)."""
+        return False
+
     def previous_version(self) -> str:
         """Update mode: the tag the app is being updated from ("" if unknown)."""
         return ""

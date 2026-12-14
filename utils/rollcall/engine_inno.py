@@ -50,6 +50,10 @@ CONFIG_WAIT_S = 90.0
 REOPEN_WAIT_S = 120.0         # the app's window after an update (a UAC prompt may be up)
 UNINSTALLER_FREE_WAIT_S = 15.0
 STEP_DWELL_S = 0.35           # uninstall steps 3 and 4 are quick: let each be seen
+SETTINGS_HELPER_WAIT_S = 60.0  # the settings removal at the player's level
+
+# The settings removal's exit codes (remove_settings_main).
+REMOVED_OK, REMOVED_SOME_LEFT, REMOVED_NOTHING_THERE, REMOVED_REFUSED = 0, 3, 4, 5
 
 INSTALL_STEP_UNPACK, INSTALL_STEP_COPY, INSTALL_STEP_SHORTCUTS, INSTALL_STEP_SAVE = range(4)
 
@@ -111,6 +115,30 @@ class Machine:
         if home:
             return os.path.join(home, config_dir_name)
         return os.path.join(os.path.expanduser("~"), ".config", config_dir_name)
+
+    def elevated(self) -> bool:
+        """This process runs as administrator (or its level cannot be read)."""
+        return False
+
+    def profile_dir(self) -> str:
+        """This user's profile folder, from the account, not the
+        environment (Windows: the known folder)."""
+        return os.path.expanduser("~")
+
+    def helper_argv(self) -> list:
+        """This program, to be started again with other arguments."""
+        if getattr(sys, "frozen", False):
+            return [sys.executable]
+        return [sys.executable, "-m", "utils.rollcall.app"]
+
+    def start_as_player(self, argv, cwd: str = ""):
+        """Start ``argv`` at the player's level and return a Popen-like
+        object. Windows: the game-start door (utils/game_start.start_game:
+        the desktop shell's token when this process is elevated); raises
+        when that door refuses. Never with this process's own token when
+        it is elevated."""
+        import subprocess
+        return subprocess.Popen(list(argv), cwd=cwd or None)
 
     def read_settings(self, config_dir: str) -> dict:
         import json
@@ -422,8 +450,12 @@ class InnoEngine(Engine):
         self._step_sent = (-1, -2.0)
         self._wrote_ready = False
         self._glow = _GlowRun()
+        self._elevated = bool(machine.elevated())
+        self._helper = None
+        self._user_data_left = False
         self.log(f"engine inno {mode}: {flavor.app_name} {flavor.version} build {flavor.build}"
-                 f" ({flavor.channel}) setup={setup_path or '-'}")
+                 f" ({flavor.channel}) setup={setup_path or '-'}"
+                 f"{' (runs as administrator)' if self._elevated else ''}")
         # Update mode: the install updated is the one the running app runs
         # from, read from its process while it waits for this window, never
         # whichever record the registry lists first: a per-user record any
@@ -494,7 +526,15 @@ class InnoEngine(Engine):
         return Installed(record.version, record.build, record.directory, record.all_users)
 
     def _config_dir(self) -> str:
+        if self._elevated:
+            # TTMT_CONFIG_DIR and XDG_CONFIG_HOME come from the player's
+            # environment, which any program of theirs can set: an elevated
+            # window acts on neither.
+            return os.path.join(self._m.profile_dir(), ".config", self._flavor.config_dir_name)
         return self._m.config_dir(self._flavor.config_dir_name)
+
+    def user_data_left(self) -> bool:
+        return self._user_data_left
 
     def default_options(self) -> InstallOptions:
         record = self._install_record()
@@ -516,7 +556,8 @@ class InnoEngine(Engine):
             check_updates=bool(check), keep_alive=keep_alive)
 
     def config_dir_display(self) -> str:
-        if os.environ.get("TTMT_CONFIG_DIR") or os.environ.get("XDG_CONFIG_HOME"):
+        if not self._elevated and (os.environ.get("TTMT_CONFIG_DIR")
+                                   or os.environ.get("XDG_CONFIG_HOME")):
             return self._config_dir()
         return "%USERPROFILE%\\.config\\" + self._flavor.config_dir_name
 
@@ -1318,19 +1359,77 @@ class InnoEngine(Engine):
                 self._m.remove_tree(leftover)
             self._m.remove_dir_if_empty(directory)
         self._m.delete_empty_app_key(self._flavor.app_name, all_users)
+        if self._wipe and self._elevated:
+            self._hand_over_user_data()
+            return
         if self._wipe:
             config = self._config_dir()
             self.log(f"removing the user data in {config}")
             if os.path.isdir(config) and not self._m.remove_tree(config):
-                self._fail(Failure(
-                    step=3, headline="Couldn’t clean up.",
-                    body=f"{self._flavor.short_name} is removed, but some of your settings "
-                         "couldn't be deleted.",
-                    detail=config, log_path=self._setup_log))
+                self._user_data_not_all_removed(config)
                 return
+        self._remove_done()
+
+    def _remove_done(self) -> None:
         self._emit(3, 1.0)
         self._record_read = False
         self._finish()
+
+    def _user_data_not_all_removed(self, detail: str) -> None:
+        self._fail(Failure(
+            step=3, headline="Couldn’t clean up.",
+            body=f"{self._flavor.short_name} is removed, but some of your settings "
+                 "couldn't be deleted.",
+            detail=detail, log_path=self._setup_log))
+
+    def _hand_over_user_data(self) -> None:
+        """An elevated window deletes no user data itself: the folder is
+        named by the player's environment, which any program of theirs can
+        set. It starts this program again at the player's level (the
+        game-start door), which works the folder out there and removes it.
+        If that door refuses, the folder is left and the done screen says
+        where it is."""
+        argv = self._m.helper_argv() + [
+            "--mode", "remove-settings", "--config-dir-name", self._flavor.config_dir_name]
+        try:
+            self._helper = self._m.start_as_player(argv, cwd=self._self_dir)
+        except Exception as error:  # noqa: BLE001 (GameStartRefused, or any failure)
+            self._helper = None
+            self._leave_user_data(f"the player's level could not be reached ({error})")
+            return
+        self.log(f"removing the user data at the player's level (pid "
+                 f"{getattr(self._helper, 'pid', '?')})")
+        self._set_phase("remove-settings")
+
+    def _follow_remove_settings(self) -> None:
+        helper = self._helper
+        code = helper.poll()
+        if code is None:
+            if time.monotonic() - self._phase_started < SETTINGS_HELPER_WAIT_S:
+                return
+            try:
+                helper.kill()
+            except Exception:  # noqa: BLE001
+                pass
+            self._helper = None
+            self._leave_user_data(f"the removal did not end in {int(SETTINGS_HELPER_WAIT_S)} s")
+            return
+        self._helper = None
+        if code in (REMOVED_OK, REMOVED_NOTHING_THERE):
+            self.log(f"user data removed at the player's level (exit {code})")
+            self._remove_done()
+        elif code == REMOVED_SOME_LEFT:
+            self.log("user data: some of it could not be removed at the player's level")
+            self._user_data_not_all_removed(self.config_dir_display())
+        elif code == REMOVED_REFUSED:
+            self._leave_user_data("the player's level is administrator here (UAC off?)")
+        else:
+            self._leave_user_data(f"the removal ended with {code}")
+
+    def _leave_user_data(self, why: str) -> None:
+        self.log(f"user data not removed: {why}; it stays in {self.config_dir_display()}")
+        self._user_data_left = True
+        self._remove_done()
 
     # Open ---------------------------------------------------------------------
 
@@ -1390,6 +1489,8 @@ class InnoEngine(Engine):
                 self._follow_remove_shortcuts()
             elif phase == "remove-cleanup":
                 self._follow_remove_cleanup()
+            elif phase == "remove-settings":
+                self._follow_remove_settings()
             elif self._closing is None:
                 self._timer.stop()
         except Exception as error:  # noqa: BLE001 (a bug must not freeze the window)
@@ -1517,6 +1618,37 @@ class _Closer:
     def _end(self, closed: bool) -> None:
         self._finished = True
         self.done.emit(closed)
+
+
+# ── The settings removal at the player's level ─────────────────────────────
+
+def remove_settings_main(argv, *, machine: Machine | None = None) -> int:
+    """``--mode remove-settings``: started by an elevated uninstall window
+    through the game-start door. Works the settings folder out from this
+    process's own environment (the player's: TTMT_CONFIG_DIR,
+    XDG_CONFIG_HOME, else ~/.config) and removes it. Never as
+    administrator. Exit: 0 removed, 3 some of it left, 4 nothing there,
+    5 refused (this process is elevated: UAC off, or the door failed)."""
+    parser = argparse.ArgumentParser(prog="rollcall-remove-settings", add_help=False)
+    parser.add_argument("--config-dir-name", default="toontown_multitool")
+    args, _unknown = parser.parse_known_args(list(argv))
+    if machine is None:
+        if sys.platform == "win32":
+            from utils.rollcall.winplat import WindowsMachine
+            machine = WindowsMachine()
+        else:
+            machine = Machine()
+    if machine.elevated():
+        print("[RollCall] remove-settings: runs as administrator: nothing removed", flush=True)
+        return REMOVED_REFUSED
+    path = machine.config_dir(args.config_dir_name)
+    if not os.path.isdir(path):
+        print(f"[RollCall] remove-settings: nothing at {path}", flush=True)
+        return REMOVED_NOTHING_THERE
+    ok = machine.remove_tree(path)
+    print(f"[RollCall] remove-settings: {path} {'removed' if ok else 'not all removed'}",
+          flush=True)
+    return REMOVED_OK if ok else REMOVED_SOME_LEFT
 
 
 # ── Building it from Setup's flags ─────────────────────────────────────────

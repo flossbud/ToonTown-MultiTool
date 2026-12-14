@@ -1402,8 +1402,9 @@ begin
   // /SILENT and /VERYSILENT suppress MsgBox (it returns 0, which falls
   // through to the else branch and aborts uninstall). In silent mode just
   // proceed without prompting; the user-data purge stays off (the user
-  // didn't ask for it; the uninstall window removes it itself, as the
-  // player, when its box is ticked).
+  // didn't ask for it). When its box is ticked the uninstall window has it
+  // removed at the player's level; an elevated window never deletes it
+  // itself (its folder is named by the player's environment).
   if UninstallSilent then
   begin
     if RcProgressFile <> '' then

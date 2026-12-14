@@ -322,7 +322,16 @@ def self_check(shots: str = "") -> int:
 
 
 def main(argv=None) -> int:
-    args, extra = _parse(sys.argv[1:] if argv is None else argv)
+    argv = sys.argv[1:] if argv is None else list(argv)
+    pre = argparse.ArgumentParser(add_help=False)
+    pre.add_argument("--mode", default="")
+    early, rest = pre.parse_known_args(argv)
+    if early.mode == "remove-settings":
+        # No window: an elevated uninstall window starts this at the
+        # player's level to remove the settings folder (engine_inno).
+        from utils.rollcall.engine_inno import remove_settings_main
+        return remove_settings_main(rest)
+    args, extra = _parse(argv)
     try:
         from PySide6.QtCore import QTimer
         from PySide6.QtWidgets import QApplication

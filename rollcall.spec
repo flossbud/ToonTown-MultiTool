@@ -33,6 +33,9 @@ hiddenimports = [
 ]
 if sys.platform == 'win32':
     hiddenimports.append('utils.rollcall.winplat')
+    # An elevated uninstall window starts its settings removal at the
+    # player's level through the game-start door (ctypes only).
+    hiddenimports += ['utils.game_start', 'utils.host_spawn']
 
 excludes = [
     # The app's world: none of it is imported from utils.rollcall.
