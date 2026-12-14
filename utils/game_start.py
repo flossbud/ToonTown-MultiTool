@@ -278,7 +278,19 @@ class ShellStartedProcess:
 def running_elevated(_api=None) -> bool:
     """True when this program must not open things with its own token:
     Windows, and elevated or unreadable (unreadable counts as elevated, so
-    a failure never opens a page as administrator)."""
+    a failure never opens a page as administrator).
+
+    Two readings of "elevated" on purpose; do not make them one. This one
+    (TokenElevation, or integrity High or above; unreadable counts) guards
+    what must never run with administrator power: the game-start door, the
+    links and files opened through the shell, and every update door
+    (utils/update_level). E3's offer to restart as administrator reads
+    integrity alone (utils/win32_integrity.is_running_elevated). They
+    disagree only on a token no player has: a restricted copy of an
+    administrator token marked Medium, which Windows still calls elevated
+    (GitHub's runner, scripts/start_at_normal_level.py). Each fails safe for
+    what it guards: a false "elevated" here costs a feature (the shell's
+    token, no update), a false "not elevated" there only shows the offer."""
     if sys.platform != "win32" and _api is None:
         return False
     try:
