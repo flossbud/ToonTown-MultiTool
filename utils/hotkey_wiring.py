@@ -46,6 +46,29 @@ class _WithoutActions:
         return getattr(self._settings, name)
 
 
+# The input service's bridges the hook reads by getattr, with what a missing
+# one does. A missing bridge is None in the hook, and None means a quiet
+# default; so each one not found is said at start (a renamed or cut bridge
+# once made every X11 press read as the focused window's own).
+_BRIDGES = (
+    ("routes_hotkeys",
+     "typeable hotkey chords fire from the hook, not through the key router"),
+    ("grabber_withholds_now",
+     "every press reads as the focused window's own: on X11 the focused game "
+     "gets no key from the router"),
+)
+
+
+def _bridges(input_service) -> dict:
+    found = {}
+    for name, what in _BRIDGES:
+        fn = getattr(input_service, name, None)
+        if fn is None:
+            print(f"[Input] no bridge {name}: {what}", flush=True)
+        found[name] = fn
+    return found
+
+
 class HotkeyWiring(QObject):
     # Provider registration failures, after the provider applied bindings:
     # whatever its failures() returns. For a hotkeys settings page.
@@ -71,6 +94,7 @@ class HotkeyWiring(QObject):
         self._grabber_wire_error_logged = False
         self._grabber_lookup = {"lookup": None}
 
+        bridges = _bridges(input_service)
         self.hotkey_manager = HotkeyManager(
             window_manager,
             key_event_queue,
@@ -79,8 +103,8 @@ class HotkeyWiring(QObject):
             fire_hotkeys=not sys.platform.startswith("linux"),
             hotkey_repeat_ok=self._repeat_ok_ids,
             vk_keysym_lookup=input_service.grabber_keysym_for_vk,
-            router_running=getattr(input_service, "routes_hotkeys", None),
-            withheld_now=getattr(input_service, "grabber_withholds_now", None),
+            router_running=bridges["routes_hotkeys"],
+            withheld_now=bridges["grabber_withholds_now"],
         )
         # hotkey_triggered is emitted on the listener thread; the connection
         # to a QObject slot hops to the GUI thread. Emission is gated by
