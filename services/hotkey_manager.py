@@ -77,12 +77,15 @@ _WIN32_STOP_DEFER_MAX_S = 30.0
 
 class _WinHeld:
     """A physical key the filter saw go down and not yet up."""
-    __slots__ = ("withheld", "keysym", "at")
+    __slots__ = ("withheld", "keysym", "at", "elsewhere")
 
-    def __init__(self, withheld: bool, keysym, at: float):
+    def __init__(self, withheld: bool, keysym, at: float, elsewhere: bool = False):
         self.withheld = withheld   # its down was suppressed (and enqueued)
         self.keysym = keysym       # the keysym its down was enqueued under
         self.at = at               # its last down (the press or a repeat)
+        # Another program was in front at its press: it is that program's
+        # key alone, never withheld and never routed (_win_foreground_elsewhere).
+        self.elsewhere = elsewhere
 
 
 def _join_quietly(listener):
@@ -193,6 +196,10 @@ class HotkeyManager(QObject):
         # repeat; read by on_global_key_press for the same event (pynput calls
         # the filter, then on_press, on the hook thread).
         self._win_native_repeat = False
+        # Set by the filter for every key-down it lets through: another
+        # program was in front at that key's press (one GetForegroundWindow,
+        # _win_foreground_elsewhere). on_press then queues nothing for it.
+        self._win_press_elsewhere = False
 
         # hotkey_hook(mods: frozenset, keys: frozenset) -> action_id|None is a
         # PURE exact-set lookup against the current bindings. The manager
@@ -503,6 +510,7 @@ class HotkeyManager(QObject):
             vk = getattr(data, "vkCode", None)
             if msg in (_WM_KEYDOWN, _WM_SYSKEYDOWN):
                 self._win_native_repeat = False
+                self._win_press_elsewhere = False
                 at = self._clock()
                 held = self._win_held.get(vk)
                 repeat = (held is not None and self._win_last_down == vk
@@ -512,6 +520,7 @@ class HotkeyManager(QObject):
                     held.at = at
                     if not held.withheld:
                         self._win_native_repeat = True
+                        self._win_press_elsewhere = held.elsewhere
                         return True      # a native press repeats natively
                     keysym = held.keysym
                     # Withheld press: its repeats are withheld too, and go
@@ -544,7 +553,12 @@ class HotkeyManager(QObject):
                         self._suppressed_down.discard(held.keysym)
                     keysym = self._win_keysym(vk)
                     withheld = False
-                    if keysym is not None:
+                    # One read of the window in front decides both: another
+                    # program's key is never withheld from it, and on_press
+                    # never routes it (the poll's focus can be 0.1 s old).
+                    elsewhere = keysym is not None and self._win_foreground_elsewhere()
+                    self._win_press_elsewhere = elsewhere
+                    if keysym is not None and not elsewhere:
                         sp = self.suppress_predicate
                         if sp is not None and sp(keysym) \
                                 and self.window_manager.should_capture_input():
@@ -556,7 +570,7 @@ class HotkeyManager(QObject):
                             except queue.Full:
                                 print("[HotkeyManager] queue full, dropping suppressed keydown")
                             withheld = True
-                    self._win_held[vk] = _WinHeld(withheld, keysym, at)
+                    self._win_held[vk] = _WinHeld(withheld, keysym, at, elsewhere)
                     if not withheld:
                         if self._stop_deferred_until is not None and held is not None \
                                 and held.withheld and not self._withheld_down():
@@ -591,6 +605,31 @@ class HotkeyManager(QObject):
             # Raises SuppressException (NOT an error we catch) → OS-level suppress.
             listener.suppress_event()
         return True
+
+    def _win_foreground_elsewhere(self) -> bool:
+        """(The hook, Windows.) The window in front right now, read at the
+        key: a window that is neither the game the poll last saw in front nor
+        any other listed game. Its key is then that program's alone: never
+        withheld and never routed. The poll reads the focus every 0.1 s, and a
+        key typed in the next program within that time was taken from it and
+        sent to the toons (security audit area 3, note 5). No window in front
+        (the moment between two game windows) and another game in front leave
+        the decision to the poll's reading: nobody would get the key natively,
+        and a game would get it twice (natively and from the router)."""
+        try:
+            import ctypes
+            hwnd = ctypes.windll.user32.GetForegroundWindow()
+        except Exception:  # noqa: BLE001
+            return False
+        if not hwnd:
+            return False
+        wid = str(int(hwnd))
+        try:
+            if wid == str(self.window_manager.get_active_window()):
+                return False
+            return wid not in {str(w) for w in self.window_manager.get_window_ids()}
+        except Exception:  # noqa: BLE001
+            return False
 
     def _win_async_down(self, vk) -> bool:
         get = self._async_key_down
@@ -974,6 +1013,12 @@ class HotkeyManager(QObject):
             if _ITRACE:
                 _itrace("hk_press", f"DROP keydown (should_capture=False) raw={key!r} "
                                     f"active={self.window_manager.active_window_id!r}")
+            return None
+        if sys.platform == "win32" and self._win_press_elsewhere:
+            # The hook read another program in front at this key's press: its
+            # key alone, whatever the poll still says.
+            if _ITRACE:
+                _itrace("hk_press", f"DROP keydown (another program in front) raw={key!r}")
             return None
         # Chord-capture holiday: the pressed keys belong to the recording
         # capture widget - no hotkey consult (re-recording a bound chord must
