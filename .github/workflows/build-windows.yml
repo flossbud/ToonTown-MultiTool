@@ -184,9 +184,22 @@ jobs:
         shell: pwsh
         run: New-Item -Path dist\ToonTownMultiTool\.beta_flavor -ItemType File -Force | Out-Null
 
+      # The compiler is pinned: the Setup that ships is compiled by the same
+      # Inno Setup the local box proves the installer with (RedirectionGuard
+      # and the admin-only folders were checked there). A runner image that
+      # brings another version is replaced, and the step fails if ISCC is not
+      # that version afterwards.
       - name: Install Inno Setup
         shell: pwsh
-        run: choco install innosetup -y --no-progress
+        env:
+          INNO_VERSION: '6.7.1'
+        run: |
+          choco install innosetup --version $env:INNO_VERSION --allow-downgrade --force -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "choco install innosetup $env:INNO_VERSION failed with exit $LASTEXITCODE" }
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          $got = (Get-Item $iscc).VersionInfo.ProductVersion
+          Write-Host "ISCC $got"
+          if (-not ($got -and $got.Trim().StartsWith($env:INNO_VERSION))) { throw "ISCC is $got, not $env:INNO_VERSION" }
 
       - name: Compile installer
         shell: pwsh
