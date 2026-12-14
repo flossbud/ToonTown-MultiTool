@@ -3938,7 +3938,8 @@ class InputService(QObject):
         if kind in self._unmarked_said:
             return
         self._unmarked_said.add(kind)
-        print(f"[Input] a key event without the hook's decision was not routed: {item!r}",
+        # The kind only: the key is the player's (the key trace is theirs alone).
+        print(f"[Input] a key event without the hook's decision was not routed ({kind})",
               flush=True)
 
     def _line_open(self) -> bool:

@@ -777,12 +777,30 @@ class HotkeyManager(QObject):
                 withheld = keysym in self._suppressed_down
             else:
                 withheld = self._darwin_fresh_decision(Q, event, keysym)
-            self._darwin_decision = (event, withheld)
+            self._darwin_decision = (event, withheld, keysym)
             return withheld
         except Exception as e:  # noqa: BLE001
             if _ITRACE:
                 _itrace("hk_intercept", f"error deciding err={e}")
             return False
+
+    def _undecide_press(self) -> None:
+        """The press on_press decided was not queued: its decision does not
+        stand. macOS: the intercept that follows passes this event, and a
+        fresh press leaves no pairing entry, so its key-up passes too. A
+        repeat keeps its press's decision: let through alone it would be a
+        second press, in the game, of a key the router holds (a lost repeat
+        is harmless: the router's hold goes on). X11 and Windows: nothing to
+        undo, the server or the filter has already routed the event."""
+        decided = getattr(self, "_darwin_decision", None)
+        if decided is None or self._darwin_repeat:
+            return
+        event, withheld, keysym = decided
+        self._darwin_decision = (event, False, keysym)
+        if withheld and keysym:
+            self._suppressed_down.discard(keysym)
+        if _ITRACE:
+            _itrace("hk_intercept", f"undecided (not queued) keysym={keysym}")
 
     def _darwin_fresh_decision(self, Q, event, keysym) -> bool:
         # Chord-capture holiday: a recording capture widget must SEE the
@@ -968,6 +986,11 @@ class HotkeyManager(QObject):
             return None
 
         normalized = None
+        # The decision for this press stands only once the press is queued
+        # (or eaten on purpose by a hotkey). A press dropped before that, by
+        # an error or a full queue, must not stay withheld: nobody would
+        # deliver it (_undecide_press).
+        decided = keep = False
         try:
             fam = _MOD_FAMILY.get(getattr(key, "name", "") or "")
             if fam:
@@ -978,8 +1001,10 @@ class HotkeyManager(QObject):
             normalized = self.normalize_key(key)
             # The hook's decision for this press, made once and carried by
             # every event queued for it below (services/key_events). A press
-            # returned from above was not decided, so not withheld.
-            withheld = self._press_mark(normalized)
+            # returned from above was not decided, so not withheld; nor is
+            # one with no key name, which is never queued.
+            withheld = self._press_mark(normalized) if normalized else False
+            decided = bool(normalized)
             # `not fam` matters: modifiers DO normalize (ctrl_l -> Control_L),
             # so without it modifier presses would enter _held_keys and
             # poison the full-set consult.
@@ -1041,6 +1066,7 @@ class HotkeyManager(QObject):
                         try:
                             key_events.put_hotkey(self.key_event_queue, normalized, first,
                                                   emit, withheld, timeout=0.05)
+                            keep = True
                         except queue.Full:
                             print("[HotkeyManager] Warning: key event queue full after "
                                   "timeout, dropping a hotkey")
@@ -1052,6 +1078,7 @@ class HotkeyManager(QObject):
                         # Cross-thread emission auto-queues to the GUI-thread
                         # receiver (this runs on the pynput listener thread).
                         self.hotkey_triggered.emit(action_id)
+                    keep = True       # the hotkey's own key: eaten on purpose
                     return None                       # never enqueue
                 # No match: drop any tracked hold for BOTH key forms BEFORE the
                 # enqueue. A chord key held while its modifiers are released
@@ -1071,6 +1098,7 @@ class HotkeyManager(QObject):
                 try:
                     key_events.put_key(self.key_event_queue, kind, normalized, withheld,
                                        timeout=0.05)
+                    keep = True
                     if _ITRACE and normalized in ("Return", "Escape"):
                         _itrace("hk_press", f"ENQUEUE keydown {normalized} "
                                             f"active={self.window_manager.active_window_id!r}")
@@ -1078,6 +1106,9 @@ class HotkeyManager(QObject):
                     print("[HotkeyManager] Warning: key event queue full after timeout, dropping keydown event.")
         except Exception as e:
             print(f"[HotkeyManager] Keydown handler error: {e}")
+        finally:
+            if decided and not keep:
+                self._undecide_press()
 
         # Suppression is handled by the platform layer, NOT by returning False
         # here: on Windows that stops the listener (use _win32_event_filter); on
