@@ -783,7 +783,7 @@ class InputService(QObject):
         try:
             for entry in self.holds.drain():
                 try:
-                    self._dispatch_keyup_for_entry(entry, enabled, assignments)
+                    self._release_drained(entry, enabled, assignments)
                 except Exception as e:  # noqa: BLE001
                     self._note_router_error(e)
             try:
@@ -2567,6 +2567,15 @@ class InputService(QObject):
             if win != active_window:
                 self._send_via_backend("keyup", win, keysym)
 
+    def _release_drained(self, entry, enabled, assignments):
+        # A physical key-up may never reach the router after a drain.
+        # Keep the mark through delivery, then retire just this hold:
+        # a native press without a hold may still need X11 grab takeover.
+        try:
+            self._dispatch_keyup_for_entry(entry, enabled, assignments)
+        finally:
+            self._retire_press(entry.key)
+
     def _drain_kind(self, kind, enabled, assignments):
         """Drain held keys of one kind, dispatching keyup via that kind's
         send path. Used when the caller wants to clear only one bucket
@@ -2577,7 +2586,7 @@ class InputService(QObject):
             entry = self.holds.release(key)
             if entry is None:
                 continue
-            self._dispatch_keyup_for_entry(entry, enabled, assignments)
+            self._release_drained(entry, enabled, assignments)
 
     def _drain_all_held(self, enabled, assignments):
         """Drain every held key across all kinds, dispatching keyup via
@@ -2585,7 +2594,7 @@ class InputService(QObject):
         paths intentionally skip per-key logging; callers log the regime
         change instead."""
         for entry in self.holds.drain():
-            self._dispatch_keyup_for_entry(entry, enabled, assignments)
+            self._release_drained(entry, enabled, assignments)
 
     def _send_typing_to_bg(self, key, enabled, assignments, movement_keys=None,
                            only=None):
@@ -4013,8 +4022,11 @@ class InputService(QObject):
             self._release_focused_passthrough(key)
             return bool(self._dispatch_keyup(key, enabled, assignments))
         finally:
-            self._press_marks.pop(key, None)
-            self._press_focus.pop(key, None)
+            self._retire_press(key)
+
+    def _retire_press(self, key):
+        self._press_marks.pop(key, None)
+        self._press_focus.pop(key, None)
 
     def _refuse_unmarked(self, item) -> None:
         """A queued item without the hook's decision for its press is not
