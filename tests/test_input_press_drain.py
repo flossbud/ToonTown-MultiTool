@@ -277,3 +277,41 @@ def test_refresh_before_a_router_pass_reaches_the_focus_marker(keyboard, monkeyp
     put(k.q, "keydown", "q", True)
     k.step()
     assert ("keydown", "t1", "q", ("Shift_L",)) in typed
+
+
+def test_focus_returns_during_the_routers_check_of_an_old_alt_down(keyboard, monkeypatch):
+    from tests.key_event_helpers import put
+
+    k = keyboard
+    sent = []
+    k.svc._send_via_backend = lambda action, win, key, modifiers=None: sent.append(
+        (action, win, key, tuple(modifiers or ())))
+    put(k.q, "keydown", "Alt_L", False)
+    k.active = "other"
+    k.svc._modifier_focus(k.active)
+    k.active = "t1"  # the poll sees the return before its signal is handled
+
+    # Force the return just after the router has fetched the old marker.
+    state = vars(k.svc).pop("_modifier_boundary")
+    switched = False
+
+    def read(svc):
+        nonlocal switched
+        previous = state
+        if not switched and sys._getframe(1).f_code.co_name == "_in_current_focus":
+            switched = True
+            svc._modifier_focus(k.active)
+        return previous
+
+    def write(svc, value):
+        nonlocal state
+        state = value
+
+    monkeypatch.setattr(type(k.svc), "_modifier_boundary", property(read, write), raising=False)
+    k.step()
+    assert switched
+    assert not k.svc._typed_modifiers()
+    put(k.q, "keydown", "Shift_L", False)
+    put(k.q, "keydown", "q", True)
+    k.step()
+    assert ("keydown", "t1", "q", ("Shift_L",)) in sent
