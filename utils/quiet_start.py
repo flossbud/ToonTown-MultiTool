@@ -207,9 +207,9 @@ def _stack_win32(own: int, games: list[str], *, zorder=None, set_pos=None) -> st
 
 def _stack_x11(own: int, games: list[str]) -> str:
     from Xlib import X
-    from Xlib import display as xdisplay
+    from utils.x11_display import open_display
     from Xlib.protocol import event as xevent
-    d = xdisplay.Display()
+    d = open_display()
     try:
         root = d.screen().root
         prop = root.get_full_property(d.intern_atom("_NET_CLIENT_LIST_STACKING"), 0)

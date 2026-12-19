@@ -40,8 +40,8 @@ _REMOVE, _ADD = 0, 1
 def _get_display():
     global _display
     if _display is None:
-        from Xlib import display as xdisplay
-        _display = xdisplay.Display()
+        from utils.x11_display import open_display
+        _display = open_display()
     return _display
 
 

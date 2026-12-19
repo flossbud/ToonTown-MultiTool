@@ -694,9 +694,9 @@ class WebPanelsPresenter(QObject):
             wm = None
             if sys.platform == "linux" and os.environ.get("DISPLAY"):
                 try:
-                    from Xlib import display as xdisplay
+                    from utils.x11_display import open_display
                     from utils.x11_frameless_bootstrap import detect_wm_name
-                    d = xdisplay.Display()
+                    d = open_display()
                     try:
                         wm = detect_wm_name(d)
                     finally:

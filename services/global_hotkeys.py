@@ -35,10 +35,11 @@ import threading
 
 from PySide6.QtCore import QObject, Signal
 
+from utils.x11_display import open_display
 from utils.hotkey_chords import parse_chord, x_modmask
 
 try:
-    from Xlib import X, XK, display as xdisplay
+    from Xlib import X, XK
     from Xlib import error as xerror
     _HAS_XLIB = True
 except Exception:                                     # pragma: no cover
@@ -174,7 +175,7 @@ class X11GlobalHotkeys(GlobalHotkeyProvider):
             self._close_wake_pipe()
             return False
         try:
-            self._display = xdisplay.Display()
+            self._display = open_display()
             self._root = self._display.screen().root
             self._root.change_attributes(event_mask=X.KeyPressMask | X.KeyReleaseMask)
         except Exception:

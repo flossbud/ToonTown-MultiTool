@@ -85,8 +85,8 @@ def _x11_focus_left(window_id: int, timeout: float) -> bool:
     every event, so a key event sent after the answer reaches the window
     after its FocusOut."""
     try:
-        from Xlib import display as xdisplay
-        d = xdisplay.Display()
+        from utils.x11_display import open_display
+        d = open_display()
     except Exception:  # noqa: BLE001
         return False
     try:

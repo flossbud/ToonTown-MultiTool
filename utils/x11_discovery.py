@@ -49,8 +49,8 @@ def _open_display():
     if cached is not None:
         return cached
     try:
-        from Xlib import display as xdisplay  # type: ignore
-        d = xdisplay.Display()
+        from utils.x11_display import open_display
+        d = open_display()
     except Exception:
         return None
     _thread_local.display = d

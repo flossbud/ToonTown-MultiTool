@@ -167,8 +167,9 @@ def x11_activate(game_wid, requester: int = 0) -> bool:
     """Ask the window manager to activate the game window, as a pager does
     (source indication 2), so focus-stealing prevention lets it through."""
     try:
-        from Xlib import X, display, protocol
-        d = display.Display()
+        from Xlib import X, protocol
+        from utils.x11_display import open_display
+        d = open_display()
     except Exception:
         return False
     try:

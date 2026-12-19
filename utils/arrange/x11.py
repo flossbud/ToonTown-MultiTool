@@ -160,8 +160,8 @@ class X11Backend:
     def _display(self):
         d = getattr(self._local, "display", None)
         if d is None:
-            from Xlib import display as xdisplay
-            d = xdisplay.Display()
+            from utils.x11_display import open_display
+            d = open_display()
             # A window can go between our query and our request; python-xlib
             # would print every such BadWindow. A gone window is a None.
             d.set_error_handler(lambda *_a, **_k: None)

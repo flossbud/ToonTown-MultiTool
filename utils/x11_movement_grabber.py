@@ -30,10 +30,11 @@ import threading
 import time
 from typing import Callable, Optional
 
+from utils.x11_display import open_display
 from utils.input_trace import trace as _itrace, ENABLED as _ITRACE
 
 try:
-    from Xlib import display as _xlib_display, X, XK
+    from Xlib import X, XK
     from Xlib.error import BadAccess, ConnectionClosedError
     _HAS_XLIB = True
 except ImportError:
@@ -213,7 +214,7 @@ class MovementKeyGrabber:
         if self._thread is not None and self._thread.is_alive():
             return True
         try:
-            self._display = _xlib_display.Display()
+            self._display = open_display()
         except Exception as e:  # noqa: BLE001
             print(f"[x11_movement_grabber] cannot open display: {e}")
             return False

@@ -15,8 +15,10 @@ from __future__ import annotations
 import threading
 from functools import wraps
 
-from Xlib import display as xdisplay, X, XK, error
+from Xlib import X, XK, error
 from Xlib.protocol import event as xevent
+
+from utils.x11_display import open_display
 
 
 # Map xdotool-style modifier names to X modifier masks
@@ -60,7 +62,7 @@ class XlibBackend:
 
     @_serialized
     def connect(self):
-        self._display = xdisplay.Display()
+        self._display = open_display()
         self._num_lock_mask = None
 
     @_serialized

@@ -80,8 +80,8 @@ def _platform_name() -> str:
 
 
 def _read_from_x() -> list[Rect]:
-    from Xlib import display
-    d = display.Display()
+    from utils.x11_display import open_display
+    d = open_display()
     try:
         return gtk_workareas(d)
     finally:

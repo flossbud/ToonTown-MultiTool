@@ -72,13 +72,10 @@ def _real_enumerator() -> list[tuple[int, str]]:
     that has WM_NAME set. Returns an empty list if Xlib can't open a
     display (headless test box, Windows host, etc.); never raises.
     """
-    try:
-        from Xlib import display as xdisplay  # type: ignore
-    except Exception:
-        return []
+    from utils.x11_display import open_display
     d = None
     try:
-        d = xdisplay.Display()
+        d = open_display()
         root = d.screen().root
         out: list[tuple[int, str]] = []
         _walk_titles(root, out)
@@ -112,13 +109,10 @@ def _walk_titles(window, out: list[tuple[int, str]]) -> None:
 def _real_unmapper(wid: int) -> None:
     """Issue XUnmapWindow on `wid`. Opens a fresh display per call to
     avoid cross-thread Display sharing; matches utils.x11_discovery pattern."""
-    try:
-        from Xlib import display as xdisplay  # type: ignore
-    except Exception:
-        return
+    from utils.x11_display import open_display
     d = None
     try:
-        d = xdisplay.Display()
+        d = open_display()
         # Create a Window object bound to the existing wid and unmap it.
         win = d.create_resource_object("window", wid)
         win.unmap()
