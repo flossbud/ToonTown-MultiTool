@@ -857,6 +857,16 @@ class InputService(QObject):
                 return
             self._key_grabber = grabber
 
+            # Only X11 relies on the grabber for the hook's press mark
+            # and the XGrabKeyboard takeover. Report missing bridges once
+            # here, never on the per-key path.
+            for name, effect in (
+                ("takes_the_keyboard", "held native keys are not taken over on an X11 grab"),
+                ("withholds_now", "X11 presses read native, so the focused game misses grabbed keys"),
+            ):
+                if not callable(getattr(grabber, name, None)):
+                    print(f"[Input] no bridge {name}: {effect}", flush=True)
+
         cb = getattr(self, "grabber_created_callback", None)
         if cb is not None:
             try:

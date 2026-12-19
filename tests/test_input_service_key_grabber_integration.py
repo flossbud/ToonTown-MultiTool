@@ -532,3 +532,41 @@ def test_focus_change_to_empty_window_id_uninstalls(monkeypatch):
     grabber.uninstall_grabs.reset_mock()
     svc._on_active_window_changed_for_grabber("")
     grabber.uninstall_grabs.assert_called_once()
+
+
+@pytest.mark.parametrize("platform, missing", [
+    ("linux", "takes_the_keyboard"), ("linux", "withholds_now"),
+    ("linux", None), ("win32", None), ("darwin", None),
+])
+def test_grabber_reports_missing_platform_bridges_once_at_creation(svc, monkeypatch, capsys,
+                                                                  platform, missing):
+    import sys
+    from types import SimpleNamespace
+
+    from utils import x11_movement_grabber as x11
+
+    grabber = SimpleNamespace(prepare=lambda **kwargs: True)
+    if platform == "linux":
+        grabber.takes_the_keyboard = lambda: False
+        grabber.withholds_now = lambda key: True
+        if missing:
+            delattr(grabber, missing)
+        monkeypatch.setattr(x11, "xlib_available", lambda: True)
+        monkeypatch.setattr(x11, "MovementKeyGrabber", lambda: grabber)
+    elif platform == "win32":
+        monkeypatch.setattr("utils.win32_movement_grabber.Win32MovementKeyGrabber", lambda: grabber)
+    else:
+        monkeypatch.setattr("utils.macos_movement_grabber.MacOSMovementKeyGrabber", lambda: grabber)
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(svc, "_on_active_window_changed_for_grabber", lambda wid: None)
+    capsys.readouterr()
+    svc._start_key_grabber()
+    assert svc._key_grabber is grabber
+    lines = [s for s in capsys.readouterr().out.splitlines() if "[Input] no bridge" in s]
+    if missing:
+        assert len(lines) == 1 and lines[0].startswith(f"[Input] no bridge {missing}: ")
+    else:
+        assert not lines
+    svc._start_key_grabber()
+    svc.grabber_withholds_now("Up")
+    assert "[Input] no bridge" not in capsys.readouterr().out
