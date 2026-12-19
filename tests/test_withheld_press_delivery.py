@@ -8,6 +8,7 @@ key-up (_press_marks) and never works it out again from the grabs, the
 focus or the chat gate as they are later. FOCUSED_DELIVERY names the path
 for each chat-gate verdict.
 """
+import ast
 import queue
 import time
 from pathlib import Path
@@ -261,10 +262,16 @@ def test_no_producer_queues_an_event_by_hand():
     """Every producer goes through services/key_events."""
     root = Path(__file__).resolve().parents[1]
     for rel in ("services/hotkey_manager.py", "services/input_service.py"):
-        text = (root / rel).read_text()
-        for kind in ("keydown", "keyup", "keyrepeat", "hotkey"):
-            assert f'.put(("{kind}"' not in text, (rel, kind)
-            assert f'put_nowait(("{kind}"' not in text, (rel, kind)
+        tree = ast.parse((root / rel).read_text(encoding="utf-8"))
+        for call in ast.walk(tree):
+            if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Attribute):
+                continue
+            if call.func.attr in {"put", "put_nowait"}:
+                # Check the destination, including puts with a variable kind.
+                assert ast.unparse(call.func.value) in {
+                    "self._focus_moves", "self._repress_ready",
+                    "self._seat_changes", "self._grab_takeovers",
+                }, (rel, call.lineno, ast.unparse(call))
 
 
 # ── X11: the grab's state, read when the press is reported ─────────────────

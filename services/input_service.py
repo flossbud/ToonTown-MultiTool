@@ -844,7 +844,9 @@ class InputService(QObject):
                 return  # no X11 display: strict separation degrades to no-op
             grabber = MovementKeyGrabber()
             ok = grabber.prepare(
-                on_key=self._on_grabbed_key,
+                # XRecord sees passive grabs too. HotkeyManager already
+                # queues each press with grabber_withholds_now's decision.
+                on_key=None,
                 should_consume=self._should_consume_grabbed_key,
                 on_passthrough=self._on_passthrough_key,
                 on_grabs_changed=self._on_grabs_changed,
@@ -1274,17 +1276,6 @@ class InputService(QObject):
             self._on_active_window_changed_for_grabber(seed or "")
         except Exception as e:  # noqa: BLE001
             print(f"[InputService] grabber reseed on suspend change failed: {e}")
-
-    def _on_grabbed_key(self, action: str, keysym: str) -> None:
-        """Forward a consumed grab event into the same queue pynput uses."""
-        if _ITRACE:
-            _itrace("grabbed_enqueue", f"action={action} keysym={keysym}")
-        try:
-            event_queue = self.get_event_queue()
-            if event_queue is not None:
-                event_queue.put_nowait((action, keysym))
-        except Exception as e:  # noqa: BLE001
-            print(f"[InputService] enqueue from grabber failed: {e}")
 
     def _on_passthrough_key(self, action: str, keysym: str) -> None:
         """Hand a non-grabbed key that arrived during an active grab back to the
