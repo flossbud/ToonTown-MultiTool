@@ -43,6 +43,26 @@ def _serialized(method):
     return call
 
 
+def _failure_reason(operation: str, exc: Exception) -> str:
+    """Copy only plain diagnostics. An X error can carry a live resource."""
+    try:
+        code = getattr(exc, "code", None)
+        if type(code) is not int:
+            code = getattr(exc, "errno", None)
+    except Exception:
+        code = None  # Even an incomplete X error must not break cleanup.
+    detail = f", code {code}" if type(code) is int else ""
+    return f"{operation} ({type(exc).__name__}{detail})."
+
+
+def _report(reason: str | None) -> None:
+    if reason:
+        try:
+            print(f"[Input] {reason}", flush=True)
+        except (OSError, ValueError):
+            pass  # A closed output stream must not affect a release or teardown.
+
+
 class XlibBackend:
     """One leaf lock per connection, also used for connect and close.
 
@@ -56,6 +76,7 @@ class XlibBackend:
     def __init__(self):
         self._display_lock = threading.RLock()
         self._display = None
+        self._xres_failed = False
         # The modifier bit Num Lock sets, read from the server's modifier
         # mapping at the first send and again when it changes; None: unread.
         self._num_lock_mask = None
@@ -63,16 +84,23 @@ class XlibBackend:
     @_serialized
     def connect(self):
         self._display = open_display()
+        self._xres_failed = False
         self._num_lock_mask = None
 
+    def disconnect(self) -> None:
+        _, reason = self._disconnect()
+        _report(reason)
+
     @_serialized
-    def disconnect(self):
-        if self._display:
-            try:
+    def _disconnect(self) -> tuple[None, str | None]:
+        try:
+            if self._display:
                 self._display.close()
-            except Exception:
-                pass
+        except Exception as exc:
+            return None, _failure_reason("Could not close the X11 input connection", exc)
+        finally:
             self._display = None
+        return None, None
 
     @_serialized
     def get_window_x(self, win_id_str: str) -> int | None:
@@ -91,7 +119,6 @@ class XlibBackend:
         except Exception:
             return None
 
-    @_serialized
     def get_window_pid(self, win_id_str: str) -> int | None:
         """Get the host PID for a window using the XRes extension.
 
@@ -99,31 +126,50 @@ class XlibBackend:
         clients, since the X server always sees the true PID.
         Returns None if XRes is unavailable or the query fails.
         """
-        if not self._display:
-            return None
-        try:
-            from utils.x11_discovery import xres_client_pid
-            return xres_client_pid(self._display, win_id_str)
-        except Exception:
-            return None
+        pid, reason = self._read_pid(win_id_str)
+        _report(reason)
+        return pid
 
     @_serialized
+    def _read_pid(self, win_id_str: str) -> tuple[int | None, str | None]:
+        # This also runs inside _window_owner's lock. Decide once per
+        # failure episode here, let the outer public caller print the line.
+        if not self._display:
+            return None, None
+        try:
+            from utils.x11_discovery import xres_client_pid
+            pid = xres_client_pid(self._display, win_id_str)
+        except Exception as exc:
+            if self._xres_failed:
+                return None, None
+            self._xres_failed = True
+            return None, _failure_reason("Could not identify the window owner with XRes", exc)
+        if pid is not None:
+            self._xres_failed = False
+        return pid, None
+
     def window_owner(self, win_id_str: str) -> int | None:
         """The process that owns the window: None when the window no longer
         exists, 0 when it is there but its owner cannot be read (see
         InputService._window_owner). XRes names the client that holds the
         id, so a freed id that a new client has taken reads as the new one."""
+        owner, reason = self._window_owner(win_id_str)
+        _report(reason)
+        return owner
+
+    @_serialized
+    def _window_owner(self, win_id_str: str) -> tuple[int | None, str | None]:
         if not self._display:
-            return 0
+            return 0, None
         try:
             win = self._display.create_resource_object("window", int(win_id_str))
             win.get_geometry()
         except (error.BadWindow, error.BadDrawable):
-            return None
+            return None, None
         except Exception:
-            return 0
-        pid = self.get_window_pid(win_id_str)
-        return int(pid) if pid else 0
+            return 0, None
+        pid, reason = self._read_pid(win_id_str)
+        return (int(pid) if pid else 0), reason
 
     @_serialized
     def _keycode_for(self, keysym_str: str):
