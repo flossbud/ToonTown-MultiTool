@@ -1716,7 +1716,7 @@ begin
   if IsAdmin then
   begin
     // As administrator the settings stay: the folder belongs to the player
-    // (over the shoulder, {userprofile} is the administrator's own).
+    // (over the shoulder, the current profile is the administrator's own).
     Msg :=
       '{#MyAppName} will be removed from your computer.' + #13#10 + #13#10 +
       'Your accounts and settings will not be removed. They are in ' +
@@ -1743,9 +1743,43 @@ begin
   end;
 end;
 
-procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+// The stock wizard runs this only as the player. Require a drive-absolute
+// profile below the root. Reject empty components and dot/space aliases
+// instead of letting Windows resolve them to a different folder.
+function RcValidStockProfile(const Profile: String): Boolean;
+var
+  I: Integer;
+  Path: String;
+begin
+  Result := False;
+  if Length(Profile) <= 3 then Exit;
+  if Pos(Profile[1], 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz') = 0 then Exit;
+  if Copy(Profile, 2, 2) <> ':\' then Exit;
+  Path := Profile + '\';
+  for I := 4 to Length(Path) do
+  begin
+    if (Path[I] < #32) or (Pos(Path[I], '/:*?"<>|') <> 0) then Exit;
+    if (Path[I] = '\') and (Pos(Path[I - 1], '\. ') <> 0) then Exit;
+  end;
+  Result := True;
+end;
+
+procedure RcRemoveStockSettings(Profile: String);
 var
   ConfigDir: String;
+begin
+  Profile := RemoveBackslashUnlessRoot(Profile);
+  if not RcValidStockProfile(Profile) then
+  begin
+    Log('[RollCall] invalid player profile, settings left in place');
+    Exit;
+  end;
+  ConfigDir := Profile + '\.config\{#ConfigDirName}';
+  if DirExists(ConfigDir) then
+    DelTree(ConfigDir, True, True, True);
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
     RcLine('removing')
@@ -1753,11 +1787,7 @@ begin
   begin
     RcLine('removed');
     if ShouldPurgeUserData and (not IsAdmin) then
-    begin
-      ConfigDir := ExpandConstant('{userprofile}\.config\{#ConfigDirName}');
-      if DirExists(ConfigDir) then
-        DelTree(ConfigDir, True, True, True);
-    end;
+      RcRemoveStockSettings(GetEnv('USERPROFILE'));
   end;
 end;
 
