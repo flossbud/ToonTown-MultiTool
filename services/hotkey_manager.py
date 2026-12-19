@@ -556,7 +556,7 @@ class HotkeyManager(QObject):
                     # One read of the window in front decides both: another
                     # program's key is never withheld from it, and on_press
                     # never routes it (the poll's focus can be 0.1 s old).
-                    elsewhere = keysym is not None and self._win_foreground_elsewhere()
+                    elsewhere = self._win_foreground_elsewhere()
                     self._win_press_elsewhere = elsewhere
                     if keysym is not None and not elsewhere:
                         sp = self.suppress_predicate
