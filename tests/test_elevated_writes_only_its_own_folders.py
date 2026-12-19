@@ -11,7 +11,7 @@ administrator write or delete there. Now:
 - the window gives each Setup run an id (/RCRUN); Setup as administrator
   writes its progress only in {win}\\Temp\\ttmt-rollcall-run-<id>, a folder it
   makes itself, admin-only; the window reads that folder once it sees that
-  Administrators own it, and never one that anything else made;
+  its owner and protected access list match exactly;
 - an all-users Setup gets no /LOG (Inno opens it elevated before any of our
   code runs);
 - an elevated window's run folder and log are admin-only folders of its own
@@ -32,9 +32,10 @@ from utils.rollcall import engine_inno as E
 from utils.rollcall import protocol as P
 from utils.rollcall.engine import GLOWUP_UNPACKING, InstallOptions
 
-from tests.test_rollcall_engine_inno import (  # noqa: F401
-    FLAVOR, RECORD, FakeMachine, last, make, tick,
-)
+from tests import test_rollcall_engine_inno as engine_tests
+from tests.test_rollcall_engine_inno import FLAVOR, RECORD, FakeMachine, last, tick
+
+make = engine_tests.make
 
 ISS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "packaging", "windows",
                    "installer.iss")
@@ -48,7 +49,7 @@ def _setup_dir(machine, proc):
 def _say_elevated(machine, proc, *lines):
     """What Setup as administrator does: its lines in a folder it made."""
     folder = _setup_dir(machine, proc)
-    os.makedirs(folder, exist_ok=True)
+    assert machine.make_admin_only_dir(folder)
     with open(os.path.join(folder, "progress.txt"), "a", encoding="utf-8") as fh:
         for line in lines:
             fh.write(line + "\r\n")
@@ -105,14 +106,14 @@ def test_the_window_reads_the_folder_setup_made(make, qapp):
     assert f"setup writes its progress in {_setup_dir(machine, setup)}" in log
 
 
-def test_a_run_folder_not_made_by_an_administrator_is_never_read(make, qapp):
+def test_an_admin_owned_but_writable_run_folder_is_never_read(make, qapp):
     engine, machine, events, setup = _install(make, qapp, all_users=True)
-    machine.admin_made_dir = lambda path: False
     _say_elevated(machine, setup, "hello 1 v 1 yes", "installed", "end")
+    machine.descriptors[_setup_dir(machine, setup)] = "O:BAD:P(A;OICI;FA;;;BU)"
     tick(engine, qapp, 2)
     assert not engine._state.hello
     log = open(engine._log_file(), encoding="utf-8").read()
-    assert "was not made by an administrator: not read" in log
+    assert "failed the admin-only folder check: not read" in log
 
 
 @pytest.mark.parametrize("mode", ["install", "update", "glowup"])
@@ -172,10 +173,6 @@ class ElevatedMachine(FakeMachine):
         self.made.append(path)
         return super().make_admin_only_dir(path)
 
-    def admin_made_dir(self, path):
-        # Only a folder under {win}\Temp counts as one an administrator made.
-        return os.path.dirname(path) == str(self.wintemp) and os.path.isdir(path)
-
 
 def _elevated_engine(qapp, machine, log_path, **kwargs):
     engine = E.InnoEngine(machine=machine, mode="uninstall", flavor=FLAVOR,
@@ -202,8 +199,8 @@ def test_an_elevated_window_runs_in_admin_only_folders_of_its_own(make, qapp, tm
     progress = proc.arg("/RCPROGRESS=")
     run = os.path.dirname(progress)
     assert run in machine.made and os.path.basename(run).startswith(P.RUN_DIR_PREFIX)
-    assert proc.arg("/LOG=") == os.path.join(run, "setup.log")
-    assert proc.arg("/RCRUN=") is None             # the uninstaller writes in the window's folder
+    assert proc.arg("/LOG=") is None
+    assert HEX32.fullmatch(proc.arg("/RCRUN="))
     assert not (tmp_path / "planted").exists()
 
 
@@ -211,7 +208,7 @@ def test_an_elevated_window_keeps_a_log_an_administrator_made_the_folder_for(mak
                                                                             tmp_path):
     machine = ElevatedMachine(tmp_path, record=RECORD)
     given = machine.wintemp / (P.LOG_DIR_PREFIX + "0" * 32) / "rollcall.log"
-    given.parent.mkdir()
+    assert FakeMachine.make_admin_only_dir(machine, str(given.parent))
     engine, events = _elevated_engine(qapp, machine, str(given))
     assert engine._log_file() == str(given)
     assert machine.made == []                      # the folder it was given is used, no new one
@@ -323,12 +320,27 @@ def test_the_all_users_rerun_takes_no_log_path():
     assert ".allusers.log" not in body
 
 
-def test_an_elevated_uninstaller_writes_progress_only_into_an_admin_made_folder():
+def test_an_elevated_uninstaller_ignores_the_supplied_progress_path():
     body = _routine("InitializeUninstall")
-    assert "not RcAdminOwned(ExtractFileDir(RcRequestFile))" in body
-    owned = _routine("RcAdminOwned")
-    assert "$02200000" in owned                     # BACKUP_SEMANTICS + OPEN_REPARSE_POINT
-    assert "RcIsWellKnownSid(Owner, 26) or RcIsWellKnownSid(Owner, 22)" in owned
+    assert "RcProgressFile := RcAdminRunFile;" in body
+    assert "ExtractFileDir(RcRequestFile)" not in body
+    assert "if not IsAdmin then" in body.split("RcProgressFile := RcRequestFile;")[0]
+
+
+def test_the_sweep_checks_the_opened_directory_and_protected_descriptor():
+    body = _routine("RcAdminOwned")
+    assert "ExpandConstant('{win}')" in body
+    assert "ttmt-rollcall-log-" in body and "ttmt-rollcall-run-" in body
+    assert "$02200000" in body                     # BACKUP_SEMANTICS + OPEN_REPARSE_POINT
+    assert "RcGetFileInformationByHandle(Handle, Info)" in body
+    assert "(Info.Attributes and $400)" in body
+    assert "RcGetSecurityInfo(Handle, 1, RC_OWNER_DACL" in body
+    assert "RC_OWNER_DACL = 5;" in _text()
+    assert "RcSameAdminSecurity(Descriptor)" in body
+    check = _routine("RcSameAdminSecurity")
+    assert "RcSddlToDescriptor(RC_ADMIN_ONLY" in check
+    assert check.count("RcDescriptorToSddl(") == 2
+    assert "RcCompareStringOrdinal" in check
 
 
 def test_the_stock_uninstaller_as_administrator_removes_no_settings():
@@ -349,3 +361,35 @@ def test_old_admin_folders_are_swept_only_when_an_administrator_owns_them():
     assert "if not IsAdmin then Exit;" in sweep
     assert "RcSweepOldAdminFolders;" in _routine("InitializeSetup")
     assert "RcSweepOldAdminFolders;" in _routine("InitializeUninstall")
+
+
+@pytest.mark.parametrize("case", ["outside", "writable", "wrong-name", "other-file", "run-dir"])
+def test_a_folder_owner_alone_cannot_authorize_a_log(qapp, tmp_path, case):
+    machine = ElevatedMachine(tmp_path, record=RECORD)
+    parent = tmp_path if case == "outside" else machine.wintemp
+    prefix = {"wrong-name": "other-", "run-dir": P.RUN_DIR_PREFIX}.get(case, P.LOG_DIR_PREFIX)
+    folder = parent / (prefix + "2" * 32)
+    if case == "writable":
+        folder.mkdir()
+        machine.descriptors[str(folder)] = "O:BAD:P(A;OICI;FA;;;BU)"
+    else:
+        assert machine.make_admin_only_dir(str(folder))
+    given = folder / ("other.txt" if case == "other-file" else "rollcall.log")
+    engine, _ = _elevated_engine(qapp, machine, str(given))
+    assert engine._log_file() != str(given)
+    assert not given.exists()
+
+
+def test_uninstaller_creates_its_own_progress_folder(qapp, tmp_path):
+    machine = ElevatedMachine(tmp_path, record=RECORD)
+    engine, _ = _elevated_engine(qapp, machine, "", uninstaller=RECORD.uninstaller,
+                                 app_dir=RECORD.directory, uninstall_all_users=True)
+    engine.uninstall(False)
+    tick(engine, qapp)
+    proc = machine.started[-1]
+    assert HEX32.fullmatch(proc.arg("/RCRUN=") or "")
+    assert proc.arg("/LOG=") is None
+    _say_elevated(machine, proc, "hello 1 v 1 uninstall", "removing")
+    assert _setup_dir(machine, proc) != os.path.dirname(proc.arg("/RCPROGRESS="))
+    tick(engine, qapp)
+    assert engine._state.hello

@@ -86,3 +86,66 @@ def test_inno_passes_its_own_install_mode():
     source = (ROOT / "packaging/windows/installer.iss").read_text(encoding="utf8")
     body = source.split("function RcHandOverUninstall", 1)[1].split("function InitializeUninstall", 1)[0]
     assert "if IsAdminInstallMode then\n    Params := Params + ' --uninstall-all-users';" in body
+
+
+@pytest.mark.parametrize("case", [
+    "correct", "outside", "nested", "wrong-prefix", "junction", "file", "no-dacl",
+    "system", "writable", "unprotected", "extra-ace", "unreadable", "cannot-convert",
+])
+def test_admin_folder_checks_location_and_exact_protected_access(winplat, tmp_path, case):
+    from utils.rollcall import protocol as P
+
+    machine = winplat.WindowsMachine()
+    temp = tmp_path / "wintemp"
+    machine.windows_temp = lambda: str(temp)
+    name = P.RUN_DIR_PREFIX + "a" * 32
+    path = {"outside": tmp_path / name, "nested": temp / "extra" / name,
+            "wrong-prefix": temp / "other"}.get(case, temp / name)
+    k32, a32 = winplat._k32, winplat._a32
+    k32.CreateFileW.return_value = 123
+    a32.IsWellKnownSid.return_value = True
+
+    def attributes(handle, info):
+        assert handle == 123
+        info._obj.dwFileAttributes = {"junction": 0x410, "file": 0x80}.get(case, 0x10)
+        return True
+
+    def security(handle, kind, mask, owner, group, dacl, sacl, descriptor):
+        if case == "unreadable":
+            return 5
+        descriptor._obj.value = 1
+        return 0
+
+    def reference(sddl, revision, output, size):
+        assert sddl == P.ADMIN_ONLY_SDDL
+        output._obj.value = 2
+        return True
+
+    def convert(descriptor, revision, mask, output, size):
+        assert mask == 5
+        if case == "cannot-convert":
+            return False
+        correct = P.ADMIN_ONLY_SDDL
+        actual = {
+            "no-dacl": "O:BA",
+            "system": correct.replace("O:BA", "O:SY"),
+            "writable": correct.replace("0x1200a9", "FA"),
+            "unprotected": correct.replace("D:P", "D:"),
+            "extra-ace": correct + "(A;OICI;FA;;;WD)",
+        }.get(case, correct)
+        output._obj.value = actual if descriptor.value == 1 else correct
+        return True
+
+    k32.GetFileInformationByHandle.side_effect = attributes
+    a32.GetSecurityInfo.side_effect = security
+    a32.ConvertStringSecurityDescriptorToSecurityDescriptorW.side_effect = reference
+    a32.ConvertSecurityDescriptorToStringSecurityDescriptorW.side_effect = convert
+    assert machine.admin_made_dir(str(path)) == (case == "correct")
+    if case in {"outside", "nested", "wrong-prefix"}:
+        k32.CreateFileW.assert_not_called()
+    else:
+        assert k32.CreateFileW.call_args.args[5] & 0x00200000
+        k32.CloseHandle.assert_called_once_with(123)
+    if case == "correct":
+        assert a32.GetSecurityInfo.call_args.args[2] == 5
+        assert k32.LocalFree.call_count == 4

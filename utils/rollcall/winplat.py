@@ -68,8 +68,8 @@ FILE_ATTRIBUTE_DIRECTORY = 0x10
 FILE_ATTRIBUTE_REPARSE_POINT = 0x400
 SE_FILE_OBJECT = 1
 OWNER_SECURITY_INFORMATION = 1
-WIN_LOCAL_SYSTEM_SID = 22
-WIN_BUILTIN_ADMINISTRATORS_SID = 26
+DACL_SECURITY_INFORMATION = 4
+ADMIN_SECURITY = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION
 
 
 class _ByHandleFileInformation(ctypes.Structure):
@@ -103,7 +103,8 @@ _a32.GetSecurityInfo.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.DWORD,
                                  ctypes.c_void_p, ctypes.c_void_p,
                                  ctypes.POINTER(ctypes.c_void_p)]
 _a32.GetSecurityInfo.restype = wintypes.DWORD
-_a32.IsWellKnownSid.argtypes = [ctypes.c_void_p, ctypes.c_int]
+_a32.ConvertSecurityDescriptorToStringSecurityDescriptorW.argtypes = [
+    ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(ctypes.c_wchar_p), ctypes.c_void_p]
 _a32.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
     wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p]
 
@@ -129,6 +130,17 @@ UNINSTALL_KEY = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall"
 
 def _norm(path: str) -> str:
     return os.path.normcase(os.path.abspath(path))
+
+
+def _owner_and_dacl(descriptor) -> str:
+    value = ctypes.c_wchar_p()
+    if not _a32.ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            descriptor, 1, ADMIN_SECURITY, ctypes.byref(value), None):
+        return ""
+    try:
+        return value.value or ""
+    finally:
+        _k32.LocalFree(ctypes.cast(value, ctypes.c_void_p))
 
 
 def _known_folder(folder_id: str) -> str:
@@ -213,9 +225,8 @@ class WindowsMachine(Machine):
             raise OSError("the Windows folder cannot be read")
         return os.path.join(buf.value, "Temp")
 
-    def admin_made_dir(self, path: str) -> bool:
-        """Read through a handle that does not follow a link: a folder, not a
-        reparse point, owned by Administrators or SYSTEM."""
+    def _has_admin_security(self, path: str) -> bool:
+        """Check type, owner and DACL on one handle without following a link."""
         handle = _k32.CreateFileW(path, READ_CONTROL | FILE_READ_ATTRIBUTES, 7, None,
                                   OPEN_EXISTING,
                                   FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
@@ -229,17 +240,24 @@ class WindowsMachine(Machine):
             attributes = info.dwFileAttributes
             if not attributes & FILE_ATTRIBUTE_DIRECTORY or attributes & FILE_ATTRIBUTE_REPARSE_POINT:
                 return False
-            owner = ctypes.c_void_p()
-            descriptor = ctypes.c_void_p()
-            if _a32.GetSecurityInfo(handle, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION,
-                                    ctypes.byref(owner), None, None, None,
-                                    ctypes.byref(descriptor)) != 0:
+            actual = ctypes.c_void_p()
+            if _a32.GetSecurityInfo(handle, SE_FILE_OBJECT, ADMIN_SECURITY, None, None,
+                                    None, None, ctypes.byref(actual)) != 0:
                 return False
             try:
-                return bool(_a32.IsWellKnownSid(owner, WIN_BUILTIN_ADMINISTRATORS_SID)
-                            or _a32.IsWellKnownSid(owner, WIN_LOCAL_SYSTEM_SID))
+                expected = ctypes.c_void_p()
+                if not _a32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                        P.ADMIN_ONLY_SDDL, 1, ctypes.byref(expected), None):
+                    return False
+                try:
+                    # Windows can spell the same access mask differently.
+                    # Format both descriptors the same way, including D:P.
+                    wanted = _owner_and_dacl(expected)
+                    return bool(wanted) and _owner_and_dacl(actual) == wanted
+                finally:
+                    _k32.LocalFree(expected)
             finally:
-                _k32.LocalFree(descriptor)
+                _k32.LocalFree(actual)
         finally:
             _k32.CloseHandle(handle)
 

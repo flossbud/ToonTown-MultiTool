@@ -51,6 +51,7 @@ class FakeMachine(E.Machine):
         self.tmp = tmp_path
         self.record = record
         self.admin_dirs = set(admin_dirs)
+        self.descriptors = {}
         self.started = []
         self.launched = []
         self.running = set()          # pids of the app
@@ -92,6 +93,16 @@ class FakeMachine(E.Machine):
 
     def temp_dir(self):
         return str(self.tmp)
+
+    def make_admin_only_dir(self, path):
+        if not super().make_admin_only_dir(path):
+            return False
+        self.descriptors[path] = P.ADMIN_ONLY_SDDL
+        return True
+
+    def _has_admin_security(self, path):
+        return (os.path.isdir(path) and not os.path.islink(path)
+                and self.descriptors.get(path) == P.ADMIN_ONLY_SDDL)
 
     def needs_admin(self, directory):
         return directory in self.admin_dirs

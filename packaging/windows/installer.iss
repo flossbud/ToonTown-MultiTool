@@ -44,7 +44,8 @@
 ; they behave as they always did.
 ;
 ; unins000.exe (not silent) hands over to the rollcall uninstall window, which
-; runs the uninstaller again with /VERYSILENT /RCPROGRESS=<file>.
+; runs it again with /VERYSILENT /RCRUN=<id> /RCPROGRESS=<file>.
+; As administrator the uninstaller uses only the id to make a fresh folder.
 ;
 ; /DUpdaterBuild=1 builds the Updater (ToonTownMultiTool-Updater-<version>.exe):
 ; the same payload and windows, but a double-click opens the updater window
@@ -235,6 +236,8 @@ const
   // name was taken): it wrote and started nothing. utils/rollcall/protocol.py
   // SETUP_NO_RUN_DIR.
   RC_EXIT_NO_RUN_DIR = 70;
+  RC_ADMIN_ONLY = 'O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)';
+  RC_OWNER_DACL = 5;  // OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION
   RC_BACKUP_SUFFIX = '.previous-version';
   RC_TRASH_SUFFIX = '.removing';
 
@@ -296,7 +299,7 @@ function RcLocalFree(Mem: Cardinal): Cardinal;
 function RcTickCount: Cardinal;
   external 'GetTickCount@kernel32.dll stdcall';
 
-// For the old-folder sweep (RcSweepOldAdminDirs): a folder's owner, read
+// For the old-folder sweep: directory attributes, owner and access list read
 // through a handle that does not follow a link.
 type
   TRcFileTime = record
@@ -304,16 +307,28 @@ type
     High: Cardinal;
   end;
 
+  TRcFileInfo = record
+    Attributes: Cardinal;
+    CreationTime, LastAccessTime, LastWriteTime: TRcFileTime;
+    VolumeSerial, SizeHigh, SizeLow, Links, IndexHigh, IndexLow: Cardinal;
+  end;
+
+function RcGetFileInformationByHandle(Handle: Cardinal; var Info: TRcFileInfo): Boolean;
+  external 'GetFileInformationByHandle@kernel32.dll stdcall';
 function RcCreateFile(Name: String; Access, Share, Security, Disposition, Flags,
   Template: Cardinal): Cardinal;
   external 'CreateFileW@kernel32.dll stdcall';
 function RcCloseHandle(Handle: Cardinal): Boolean;
   external 'CloseHandle@kernel32.dll stdcall';
-function RcGetSecurityInfo(Handle, ObjectType, SecurityInfo: Cardinal; var Owner: Cardinal;
-  Group, Dacl, Sacl: Cardinal; var Descriptor: Cardinal): Cardinal;
+function RcGetSecurityInfo(Handle, ObjectType, SecurityInfo: Cardinal;
+  Owner, Group, Dacl, Sacl: Cardinal; var Descriptor: Cardinal): Cardinal;
   external 'GetSecurityInfo@advapi32.dll stdcall';
-function RcIsWellKnownSid(Sid, SidType: Cardinal): Boolean;
-  external 'IsWellKnownSid@advapi32.dll stdcall';
+function RcDescriptorToSddl(Descriptor, Revision, Mask: Cardinal; var Sddl: Cardinal;
+  SizeOut: Cardinal): Boolean;
+  external 'ConvertSecurityDescriptorToStringSecurityDescriptorW@advapi32.dll stdcall';
+function RcCompareStringOrdinal(A: Cardinal; LenA: Integer; B: Cardinal;
+  LenB: Integer; IgnoreCase: Integer): Integer;
+  external 'CompareStringOrdinal@kernel32.dll stdcall';
 procedure RcGetSystemTimeAsFileTime(var Time: TRcFileTime);
   external 'GetSystemTimeAsFileTime@kernel32.dll stdcall';
 
@@ -377,7 +392,7 @@ var
 begin
   Result := False;
   Descriptor := 0;
-  if not RcSddlToDescriptor('O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)',
+  if not RcSddlToDescriptor(RC_ADMIN_ONLY,
                             1, Descriptor, 0) then
     Exit;
   try
@@ -437,7 +452,7 @@ end;
 // Setup as administrator writes its progress lines only in a folder it
 // makes itself: {win}\Temp\ttmt-rollcall-run-<id>, admin-only. The window
 // names the id (/RCRUN=, 32 hex digits) and reads the folder once it sees
-// that Administrators own it. '' when the id is not one or the folder cannot
+// the owner and protected DACL match. '' when the id is not one or the folder cannot
 // be made (the name is taken): Setup then writes nothing and exits with
 // RC_EXIT_NO_RUN_DIR.
 function RcAdminRunFile: String;
@@ -452,26 +467,61 @@ begin
     Result := Dir + '\progress.txt';
 end;
 
-// The folder's owner is Administrators or SYSTEM, read through a handle that
-// does not follow a link: only an elevated process made it, and a program
-// without administrator rights can neither rename it nor put a junction in
-// its place in {win}\Temp.
-function RcAdminOwned(const Path: String): Boolean;
+// Compare the owner and complete DACL, including the protection flag.
+// Format both with the same Windows API so equivalent masks have the same
+// spelling. No grant, inherited or explicit, may be added.
+function RcSameAdminSecurity(const Actual: Cardinal): Boolean;
 var
-  Handle, Owner, Descriptor: Cardinal;
+  Expected, Wanted, Got: Cardinal;
 begin
   Result := False;
-  // READ_CONTROL; any sharing; OPEN_EXISTING; BACKUP_SEMANTICS + OPEN_REPARSE_POINT.
-  Handle := RcCreateFile(Path, $20000, 7, 0, 3, $02200000, 0);
+  if not RcSddlToDescriptor(RC_ADMIN_ONLY, 1, Expected, 0) then Exit;
+  try
+    if not RcDescriptorToSddl(Expected, 1, RC_OWNER_DACL, Wanted, 0) then Exit;
+    try
+      if not RcDescriptorToSddl(Actual, 1, RC_OWNER_DACL, Got, 0) then Exit;
+      try
+        Result := RcCompareStringOrdinal(Wanted, -1, Got, -1, 0) = 2;
+      finally
+        RcLocalFree(Got);
+      end;
+    finally
+      RcLocalFree(Wanted);
+    end;
+  finally
+    RcLocalFree(Expected);
+  end;
+end;
+
+// Match Machine.admin_made_dir. Check attributes and security on the same
+// handle. An owner alone says nothing about who can rename the directory.
+function RcAdminOwned(const Path: String): Boolean;
+var
+  Handle, Descriptor: Cardinal;
+  Info: TRcFileInfo;
+  Name, Prefix: String;
+  I: Integer;
+begin
+  Result := False;
+  if ExtractFileDir(Path) <> ExpandConstant('{win}') + '\Temp' then Exit;
+  Name := ExtractFileName(Path);
+  Prefix := 'ttmt-rollcall-run-';
+  if Pos(Prefix, Name) <> 1 then Prefix := 'ttmt-rollcall-log-';
+  if (Pos(Prefix, Name) <> 1) or (Length(Name) <= Length(Prefix)) then Exit;
+  for I := Length(Prefix) + 1 to Length(Name) do
+    if Pos(Name[I], 'abcdefghijklmnopqrstuvwxyz0123456789-') = 0 then Exit;
+
+  // READ_CONTROL + FILE_READ_ATTRIBUTES, BACKUP_SEMANTICS + OPEN_REPARSE_POINT.
+  Handle := RcCreateFile(Path, $20080, 7, 0, 3, $02200000, 0);
   if Handle = $FFFFFFFF then Exit;
   try
-    Owner := 0;
-    Descriptor := 0;
-    // SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION.
-    if RcGetSecurityInfo(Handle, 1, 1, Owner, 0, 0, 0, Descriptor) = 0 then
-    begin
-      // WinBuiltinAdministratorsSid, WinLocalSystemSid.
-      Result := RcIsWellKnownSid(Owner, 26) or RcIsWellKnownSid(Owner, 22);
+    if not RcGetFileInformationByHandle(Handle, Info) then Exit;
+    if ((Info.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0) or
+       ((Info.Attributes and $400) <> 0) then Exit;
+    if RcGetSecurityInfo(Handle, 1, RC_OWNER_DACL, 0, 0, 0, 0, Descriptor) <> 0 then Exit;
+    try
+      Result := RcSameAdminSecurity(Descriptor);
+    finally
       RcLocalFree(Descriptor);
     end;
   finally
@@ -481,7 +531,7 @@ end;
 
 // Our admin-only folders outlive the run that made them (the window reads
 // Setup's last lines after Setup has exited). A run as administrator removes
-// those over a day old: only folders an administrator owns, only the files
+// those over a day old: only our protected folders, only the files
 // our runs put there, then the folder if it is empty.
 procedure RcSweepOldAdminDirs(const Prefix: String);
 var
@@ -1594,16 +1644,20 @@ var
   Msg: String;
 begin
   ShouldPurgeUserData := False;
-  RcRequestFile := RcParam('RCPROGRESS');
-  RcProgressFile := RcRequestFile;
   RcSweepOldAdminFolders;
-  // As administrator the progress lines go only into a folder an elevated
-  // process of ours made (the elevated uninstall window's own run folder).
-  if (RcRequestFile <> '') and IsAdmin and
-     (not RcAdminOwned(ExtractFileDir(RcRequestFile))) then
+  RcProgressFile := '';
+  if not IsAdmin then
   begin
-    Log('[RollCall] the progress file is not in an admin-only folder: no progress lines');
-    RcProgressFile := '';
+    RcRequestFile := RcParam('RCPROGRESS');
+    RcProgressFile := RcRequestFile;
+  end
+  else if UninstallSilent and RcFlag('RCRUN') then
+  begin
+    // No caller-supplied path is ever opened. Like a legacy silent
+    // uninstall, a run with no private progress file can still uninstall.
+    RcProgressFile := RcAdminRunFile;
+    if RcProgressFile = '' then
+      Log('[RollCall] could not make a private uninstall folder: no progress lines');
   end;
   Log('[RollCall] uninstaller {#MyAppVersion} build {#MyBuildNumber} flavor={#MyAppFlavor}' +
     ' silent=' + RcBool(UninstallSilent) + ' window-run=' + RcBool(RcProgressFile <> ''));
