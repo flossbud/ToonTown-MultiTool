@@ -139,11 +139,17 @@ def test_a_new_press_takes_its_own_decision(rig, monkeypatch):
         return dispatch(key, *args)
 
     monkeypatch.setattr(svc, "_fsm_handle_keydown", record)
-    for withheld in (True, False):
+    for withheld in (True, False, True):
         put(q, "keydown", "w", withheld)
         T._drive(svc, q, [])
-        assert "w" not in svc._press_marks and "w" not in svc._press_focus
-    assert decisions == [True, False]
+        if withheld:
+            assert "w" not in svc._press_marks and "w" not in svc._press_focus
+        else:
+            # The drain released only the background sends. The next
+            # fresh press must replace this native mark on its own.
+            assert svc._press_marks == {"w": False}
+            assert svc._press_focus == {"w": "w1"}
+    assert decisions == [True, False, True]
 
 
 # ── as typed ───────────────────────────────────────────────────────────────

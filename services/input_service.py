@@ -2215,9 +2215,8 @@ class InputService(QObject):
                 continue
             entry = self.holds.get(key)
             if entry is None:
-                # Taken while a line was open (a caret key in it, kept from
-                # the other toons): from now on it is this toon's walk key, as
-                # at a demote (_press_held_after_demote), for this window alone.
+                # A caret key held through chat, or a native press whose
+                # background sends drained. Resume it for this window alone.
                 if not self.holds.acquire(key, HoldKind.MOVEMENT, now):
                     continue
                 self.bg_typing_held.discard(key)
@@ -2601,13 +2600,14 @@ class InputService(QObject):
                 self._send_via_backend("keyup", win, keysym)
 
     def _release_drained(self, entry, enabled, assignments):
-        # A physical key-up may never reach the router after a drain.
-        # Keep the mark through delivery, then retire just this hold:
-        # a native press without a hold may still need X11 grab takeover.
+        # A drain fully releases a withheld press, even if its physical
+        # key-up never arrives. For a native press the focused game still
+        # has the key, so keep its mark and focus for X11 grab takeover.
         try:
             self._dispatch_keyup_for_entry(entry, enabled, assignments)
         finally:
-            self._retire_press(entry.key)
+            if self._press_withheld(entry.key):
+                self._retire_press(entry.key)
 
     def _drain_kind(self, kind, enabled, assignments):
         """Drain held keys of one kind, dispatching keyup via that kind's
