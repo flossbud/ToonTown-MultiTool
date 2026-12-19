@@ -230,3 +230,54 @@ def test_grab_after_routing_suspension_requires_a_positive_read(svc, monkeypatch
     monkeypatch.setattr(svc, "_key_phys_state", lambda _: read)
     _grant(svc)
     assert _to(svc, "w1") == ([("keydown", "w1", "Up")] if read else [])
+
+
+def _recover(svc, monkeypatch):
+    svc._key_grabber.authorized_epoch = 1.
+    svc._on_grabs_changed(None)
+    monkeypatch.setattr(svc.window_manager, "focus_read_since", lambda epoch: True, raising=False)
+    monkeypatch.setattr(svc, "_routing_decision", lambda wid: None)
+    monkeypatch.setattr(svc, "_apply_routing", lambda *args: None)
+    svc._on_x11_heartbeat(time.monotonic())
+    # A refusal must not consume the pending recovery.
+    svc._on_grabs_changed(None)
+
+
+@pytest.mark.parametrize("native_repeat", [False, True])
+def test_recovery_restores_a_withheld_walk_only_in_front_and_pairs_once(svc, monkeypatch, native_repeat):
+    _press(svc, "Up", True)
+    _recover(svc, monkeypatch)
+    if native_repeat:
+        svc._press_marks["Up"] = False
+    monkeypatch.setattr(svc, "_key_phys_state", lambda key: True)
+    _grant(svc)
+    _grant(svc)  # another notification for the same grant
+    svc._dispatch_keyup("Up", ON, SET0)
+    assert _to(svc, "w1") == [("keydown", "w1", "Up")] * 2 + [("keyup", "w1", "Up")]
+    for win in WINDOWS[1:]:
+        assert _to(svc, win) == [("keydown", win, "Up"), ("keyup", win, "Up")]
+
+
+@pytest.mark.parametrize("skip", ["up", "unknown", "gone", "reused", "chat", "disabled",
+                                  "action", "new", "unlisted", "moved", "no send"])
+def test_recovery_cannot_replay_other_keys_or_windows(svc, monkeypatch, skip):
+    monkeypatch.setattr(svc, "_window_owner", lambda win: 42)
+    key = "Delete" if skip == "action" else "Up"
+    if skip == "new":
+        _recover(svc, monkeypatch)
+    _press(svc, key, True)
+    if skip != "new":
+        _recover(svc, monkeypatch)
+    if skip == "no send":
+        svc.holds.remove_send(key, ("w1", key))
+    if skip == "moved":
+        monkeypatch.setattr(svc.window_manager, "get_active_window", lambda: "w2")
+    if skip in ("gone", "reused"):
+        monkeypatch.setattr(svc, "_window_owner", lambda win: None if skip == "gone" else 43)
+    monkeypatch.setattr(svc, "_key_phys_state", lambda k: {"up": False, "unknown": None}.get(skip, True))
+    svc.global_chat_active = skip == "chat"
+    svc._sent_log.clear()
+    svc._on_grabs_changed("arrows")
+    svc._run_grab_takeovers([skip != "disabled", True, True], SET0,
+                            WINDOWS[1:] if skip == "unlisted" else WINDOWS)
+    assert svc._sent_log == []
