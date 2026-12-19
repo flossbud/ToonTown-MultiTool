@@ -124,18 +124,25 @@ def test_the_mark_goes_with_the_key_up(rig):
     assert svc._press_marks == {}
 
 
-def test_a_new_press_takes_its_own_decision(rig):
+def test_a_new_press_takes_its_own_decision(rig, monkeypatch):
     """A key-up lost: the next key-down is a new press, with its own mark."""
     svc, sent = rig()
     q = queue.Queue()
     svc.get_event_queue = lambda: q
-    put(q, "keydown", "w", True)
-    T._drive(svc, q, [])
-    svc._fsm_seen_down.clear()
-    svc.holds.release("w")
-    put(q, "keydown", "w", False)
-    T._drive(svc, q, [])
-    assert svc._press_marks.get("w") is False
+    decisions = []
+    dispatch = svc._fsm_handle_keydown
+
+    def record(key, *args):
+        # Observe each press before _drive stops the router and drains it.
+        decisions.append(svc._press_marks.get(key))
+        return dispatch(key, *args)
+
+    monkeypatch.setattr(svc, "_fsm_handle_keydown", record)
+    for withheld in (True, False):
+        put(q, "keydown", "w", withheld)
+        T._drive(svc, q, [])
+        assert "w" not in svc._press_marks and "w" not in svc._press_focus
+    assert decisions == [True, False]
 
 
 # ── as typed ───────────────────────────────────────────────────────────────
