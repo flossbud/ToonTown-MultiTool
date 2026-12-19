@@ -156,3 +156,46 @@ def test_nothing_is_pressed_again_while_a_chat_line_is_open(svc, monkeypatch):
     monkeypatch.setattr(svc, "_line_open", lambda: True)
     _grant(svc)
     assert _to(svc, "w1") == []
+
+
+@pytest.mark.parametrize("read, should_repress", [(None, False), (False, False), (True, True)])
+@pytest.mark.parametrize("focus_signal", [True, False])
+def test_before_focus_loss_a_native_caret_key_needs_positive_evidence(
+        svc, monkeypatch, read, should_repress, focus_signal):
+    monkeypatch.setattr(svc._chat_fsm, "on_keydown",
+                        lambda *_: KeyDecision(kind=KeyClass.TYPING))
+    _press(svc, "Up", False)
+    assert not svc.holds.contains("Up")
+    if focus_signal:
+        svc._modifier_focus("other")
+        svc._modifier_focus("w1")
+    else:
+        svc._focus_left_the_games()
+    assert svc._press_marks["Up"] is False and svc._press_focus["Up"] == "w1"
+    monkeypatch.setattr(svc, "_key_phys_state", lambda _: read)
+    _grant(svc)
+    _grant(svc)
+    assert _to(svc, "w1") == ([("keydown", "w1", "Up")] if should_repress else [])
+
+
+@pytest.mark.parametrize("before_return", [True, False])
+def test_a_paused_router_uses_queue_order_for_native_presses(svc, monkeypatch, before_return):
+    import queue
+    from tests.key_event_helpers import put
+
+    q = queue.Queue()
+    svc.get_event_queue = lambda: q
+    monkeypatch.setattr(svc._chat_fsm, "on_keydown",
+                        lambda *_: KeyDecision(kind=KeyClass.TYPING))
+    monkeypatch.setattr(svc, "_key_phys_state", lambda _: None)
+    monkeypatch.setattr(svc, "_start_key_grabber", lambda: None)
+    if before_return:
+        put(q, "keydown", "Up", False)
+    svc._modifier_focus("other")
+    svc._modifier_focus("w1")
+    if not before_return:
+        put(q, "keydown", "Up", False)
+    T._drive(svc, q, [])
+    assert svc._press_marks["Up"] is False and not svc.holds.contains("Up")
+    _grant(svc)
+    assert _to(svc, "w1") == ([] if before_return else [("keydown", "w1", "Up")])
