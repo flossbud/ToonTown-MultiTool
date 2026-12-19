@@ -920,7 +920,6 @@ def test_a_theme_change_cross_fades_the_whole_window(window, qapp, monkeypatch):
     over the new theme. The popup keeps the focus and its keys stay under
     the pointer; under reduced motion the change is at once."""
     import utils.motion as app_motion
-    from PySide6.QtTest import QTest
     from utils import toonkit as tk
     monkeypatch.setattr(app_motion, "_TEST_DURATION_SCALE", 1.0)
     monkeypatch.setattr(app_motion, "is_reduced", lambda: True)  # the sheet lands at once
@@ -951,10 +950,19 @@ def test_a_theme_change_cross_fades_the_whole_window(window, qapp, monkeypatch):
     key = card.key("ok")
     hit = window.container.childAt(key.mapTo(window.container, key.rect().center()))
     assert hit is key or key.isAncestorOf(hit)                    # the fade is not in the way
-    QTest.qWait(tk.T.MS_THEME + 80)
+
+    # A loaded event loop can spend an entire fixed wait painting without
+    # ticking Qt's animation clock. Drive the actual finished callbacks.
+    def finish(owner, name):
+        if tk.motion.running(owner, name):
+            animation = getattr(owner, tk.motion._STORE)[name]
+            animation.setCurrentTime(animation.duration())
+
+    finish(window.container, "fx:fade")
     assert tk.fx.fade_layer(window.container) is None
     key.click()
-    QTest.qWait(tk.T.MS_POPUP_OUT + 80)                           # the card leaving
+    finish(host, "scrim")
+    finish(host, "card")
     assert answers == ["ok"]
 
     monkeypatch.setattr(app_motion, "is_reduced", lambda: True)
