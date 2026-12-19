@@ -199,3 +199,23 @@ def test_a_paused_router_uses_queue_order_for_native_presses(svc, monkeypatch, b
     assert svc._press_marks["Up"] is False and not svc.holds.contains("Up")
     _grant(svc)
     assert _to(svc, "w1") == ([] if before_return else [("keydown", "w1", "Up")])
+
+
+@pytest.mark.parametrize("take_over", [False, True])
+def test_drain_releases_only_the_other_toons_for_a_native_walk_key(svc, take_over):
+    _press(svc, "Up", False)
+    assert svc.holds.contains("Up")
+    svc._drain_all_held(ON, SET0)
+    assert not svc.holds.contains("Up")
+    assert svc._press_marks == {"Up": False}
+    assert svc._press_focus == {"Up": "w1"}
+    assert not _to(svc, "w1")
+    if take_over:
+        _grant(svc)
+        assert svc._press_withheld("Up")
+        assert svc.holds.contains("Up")
+    svc._release_key("Up", time.monotonic(), ON, SET0, svc._movement_keys())
+    assert not svc._press_marks and not svc._press_focus and not svc.holds.contains("Up")
+    for win in WINDOWS:
+        pair = [("keydown", win, "Up"), ("keyup", win, "Up")]
+        assert _to(svc, win) == (pair if take_over or win != "w1" else [])
