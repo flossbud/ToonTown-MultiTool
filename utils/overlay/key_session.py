@@ -21,7 +21,6 @@ panel reverts to deaf) in case the key-window handoff misbehaves live.
 from __future__ import annotations
 
 import os
-import sys
 
 from utils.overlay.backend import overlay_trace
 
@@ -65,21 +64,6 @@ def begin(widget) -> bool:
         return False
     try:
         return bool(begin_fn(w))
-    except Exception:
-        return False
-
-
-def has_keyboard(window) -> bool:
-    """A session may be carried or restored only with positive focus evidence."""
-    try:
-        if sys.platform == "win32":
-            import ctypes
-            foreground = ctypes.windll.user32.GetForegroundWindow()
-            return bool(foreground) and int(foreground) == int(window.winId())
-        if sys.platform == "darwin":
-            win = _get_backend()._nswindow(window)
-            return bool(win is not None and win.isKeyWindow())
-        return bool(window.isActiveWindow())
     except Exception:
         return False
 
