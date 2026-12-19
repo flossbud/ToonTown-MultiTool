@@ -154,14 +154,20 @@ def test_a_page_arriving_never_takes_the_keyboard(qapp, made, monkeypatch):
     flow, panels = _steps(made, sites=("toonhq",))
     flow.screen.activateWindow()
     step = flow.step
-    monkeypatch.setattr(panels, "page_view", lambda key: S.V_ERROR)
-    flow._refresh_step()
-    retry = step.host.card(S.V_ERROR).primary
-    retry.setFocus()
-    qapp.processEvents()
-    assert retry.hasFocus()
-    monkeypatch.undo()
-    assert _wait(qapp, lambda: step.host.view() == S.V_LIVE)
+    # The fake's 5 ms load must not finish while the error card is forced.
+    # That would consume its only change signal with Retry still showing.
+    load = panels._timers["toonhq@99"]
+    load.stop()
+    with monkeypatch.context() as patch:
+        patch.setattr(panels, "page_view", lambda key: S.V_ERROR)
+        flow._refresh_step()
+        retry = step.host.card(S.V_ERROR).primary
+        retry.setFocus()
+        qapp.processEvents()
+        assert retry.hasFocus()
+        assert panels.state("toonhq@99").load == S.LOADING
+    load.timeout.emit()
+    assert step.host.view() == S.V_LIVE
     page = step.host.page()
     focus = qapp.focusWidget()
     assert focus is step.next_button
