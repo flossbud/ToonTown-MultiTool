@@ -27,8 +27,6 @@ player has already clicked somewhere else.
 """
 from __future__ import annotations
 
-import sys
-
 from PySide6.QtCore import Qt
 
 from utils.overlay import key_session
@@ -98,22 +96,7 @@ class KeySessionFocus(FocusPolicy):
             self._held.add(id(window))
 
     def holds(self, window) -> bool:
-        if id(window) not in self._held:
-            return False
-        if sys.platform == "win32":
-            try:
-                import ctypes
-                return int(ctypes.windll.user32.GetForegroundWindow() or 0) == int(window.winId())
-            except Exception:
-                return True
-        if sys.platform == "darwin":
-            try:
-                backend = key_session._get_backend()
-                win = backend._nswindow(window)
-                return bool(win is not None and win.isKeyWindow())
-            except Exception:
-                return True
-        return super().holds(window)
+        return self.held(window) and key_session.has_keyboard(window)
 
     def release(self, window, game_wid, give_back) -> None:
         if id(window) not in self._held:
@@ -128,11 +111,10 @@ class KeySessionFocus(FocusPolicy):
     def carry(self, window) -> None:
         if id(window) not in self._held:
             return
-        if not key_session.carry(window):
-            # The new window did not get the keyboard: no session, and the
-            # window is non-activating again (the player clicks to type).
-            self._held.discard(id(window))
-            key_session.end(window, restore=False)
+        # This runs after the queued attach. A press once opened a
+        # session, but a click elsewhere since then ends it.
+        if not self.holds(window) or not key_session.carry(window):
+            self.release(window, None, give_back=False)
 
 
 def pick_focus_policy(strategy) -> FocusPolicy:
