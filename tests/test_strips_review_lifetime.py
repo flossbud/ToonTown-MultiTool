@@ -122,7 +122,7 @@ def test_queued_old_presentation_changes_cannot_modify_replacement(qapp):
     follower.tracker.stop()
     def post():
         first._style_changed.emit('flat')
-        first._size_changed.emit('small')
+        first._size_changed.emit('small', None)
     worker = threading.Thread(target=post)
     worker.start()
     worker.join()
