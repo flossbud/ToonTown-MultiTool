@@ -10,6 +10,7 @@ import ctypes
 import os
 import subprocess
 from ctypes import wintypes
+from uuid import UUID
 
 from utils.rollcall import protocol as P
 from utils.rollcall.engine_inno import InstallRecord, Machine
@@ -130,6 +131,20 @@ def _norm(path: str) -> str:
     return os.path.normcase(os.path.abspath(path))
 
 
+def _known_folder(folder_id: str) -> str:
+    """Resolve a shell folder for this token, without an environment fallback."""
+    guid = (ctypes.c_ubyte * 16).from_buffer_copy(UUID(folder_id).bytes_le)
+    path = ctypes.c_wchar_p()
+    shell32 = ctypes.WinDLL("shell32")
+    ole32 = ctypes.WinDLL("ole32")
+    try:
+        if shell32.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(path)) != 0 or not path.value:
+            raise OSError("the Windows shell folder cannot be read")
+        return path.value
+    finally:
+        ole32.CoTaskMemFree(path)
+
+
 class WindowsMachine(Machine):
 
     # ── Registry ───────────────────────────────────────────────────────────
@@ -248,16 +263,7 @@ class WindowsMachine(Machine):
     def profile_dir(self) -> str:
         """FOLDERID_Profile, from this process's token: not %USERPROFILE%,
         which the environment can carry."""
-        guid = (ctypes.c_ubyte * 16)(*bytes.fromhex("8f856c5e220e60479afeea3317b67173"))
-        path = ctypes.c_wchar_p()
-        shell32 = ctypes.WinDLL("shell32")
-        ole32 = ctypes.WinDLL("ole32")
-        if shell32.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(path)) != 0:
-            raise OSError("the profile folder cannot be read")
-        try:
-            return path.value
-        finally:
-            ole32.CoTaskMemFree(path)
+        return _known_folder("5e6c858f-0e22-4760-9afe-ea3317b67173")
 
     def start_as_player(self, argv, cwd: str = ""):
         # The one door that starts a program from an elevated process at the
@@ -281,14 +287,15 @@ class WindowsMachine(Machine):
                 return
 
     def shortcut_paths(self, app_name: str, all_users: bool) -> list:
-        if all_users:
-            programs = os.path.join(os.environ.get("PROGRAMDATA", "C:\\ProgramData"),
-                                    "Microsoft", "Windows", "Start Menu", "Programs")
-            desktop = os.path.join(os.environ.get("PUBLIC", "C:\\Users\\Public"), "Desktop")
-        else:
-            programs = os.path.join(os.environ.get("APPDATA", ""),
-                                    "Microsoft", "Windows", "Start Menu", "Programs")
-            desktop = os.path.join(os.path.expanduser("~"), "Desktop")
+        try:
+            if all_users:
+                programs = _known_folder("0139d44e-6afe-49f2-8690-3dafcae6ffb8")  # CommonPrograms
+                desktop = _known_folder("c4aa340d-f20f-4863-afef-f87ef2e6ba25")   # PublicDesktop
+            else:
+                programs = _known_folder("a77f5d77-2e2b-44c3-a6a2-aba601054a51")  # Programs
+                desktop = _known_folder("b4bfcc3a-db2c-424c-b029-7fe99a87c641")   # Desktop
+        except OSError:
+            return []  # Inno already removed the shortcuts it installed.
         group = os.path.join(programs, app_name)
         return [os.path.join(desktop, f"{app_name}.lnk"),
                 os.path.join(group, f"{app_name}.lnk"),

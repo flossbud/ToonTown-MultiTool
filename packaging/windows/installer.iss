@@ -1573,6 +1573,8 @@ begin
     ' --app-dir ' + AddQuotes(RemoveBackslashUnlessRoot(ExpandConstant('{app}'))) +
     ' --self-dir ' + AddQuotes(Dest) +
     RcFlavorArgs;
+  if IsAdminInstallMode then
+    Params := Params + ' --uninstall-all-users';
   if RcWindowLog <> '' then
     Params := Params + ' --log ' + AddQuotes(RcWindowLog);
   if RcParam('RCARGS') <> '' then

@@ -899,10 +899,11 @@ def test_the_ci_cancel_hook_stops_a_fresh_install_mid_copy(make, qapp):
     assert os.path.exists(setup.arg("/RCPROGRESS=") + ".cancel")
 
 
-def test_the_sweep_after_an_uninstall_uses_the_mode_read_before_it(make, qapp):
+def test_the_sweep_after_an_uninstall_keeps_the_uninstallers_mode(make, qapp):
     import dataclasses
     record = dataclasses.replace(RECORD, all_users=True)
-    engine, machine, events = make(mode="uninstall", record=record, app_dir=record.directory)
+    engine, machine, events = make(mode="uninstall", record=record, app_dir=record.directory,
+                                   uninstall_all_users=True)
     seen = []
     machine.shortcut_paths = lambda name, all_users: seen.append(all_users) or []
     engine.uninstall(False)

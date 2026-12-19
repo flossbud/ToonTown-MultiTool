@@ -424,7 +424,7 @@ class InnoEngine(Engine):
                  ready_file: str = "", app_pid: int = 0, from_version: str = "",
                  uninstaller: str = "", app_dir: str = "", self_dir: str = "",
                  log_path: str = "", test_fail_at: int = -1, test_cancel_at: int = -1,
-                 setup_sha256: str = "", parent=None):
+                 setup_sha256: str = "", uninstall_all_users: bool = False, parent=None):
         super().__init__(parent)
         self._m = machine
         self._mode = mode
@@ -438,6 +438,9 @@ class InnoEngine(Engine):
         self._app_pid = app_pid
         self._from = from_version
         self._uninstaller_arg = uninstaller
+        # Inno passes its own scope. A separate per-user registry record
+        # cannot select the folders or registry hive an uninstall sweeps.
+        self._uninstall_all_users = uninstall_all_users
         self._app_dir_arg = app_dir
         self._self_dir = self_dir
         self._log_path = log_path
@@ -1361,9 +1364,6 @@ class InnoEngine(Engine):
     def uninstall(self, remove_user_data: bool) -> None:
         self._wipe = bool(remove_user_data)
         self._cancel_asked = False
-        # Read now: the uninstaller deletes the record, and the sweep after it
-        # needs the install's mode (per-user or all-users shortcuts and keys).
-        self._install_record(refresh=True)
         self._started = time.monotonic()
         self._emit(0, INDETERMINATE)
         self._set_phase("remove-close")
@@ -1452,8 +1452,7 @@ class InnoEngine(Engine):
         # A short dwell per step so each toon visibly leaves.
         if time.monotonic() - self._phase_started < STEP_DWELL_S:
             return
-        record = self._install_record()
-        all_users = record.all_users if record else False
+        all_users = self._uninstall_all_users
         for path in self._m.shortcut_paths(self._flavor.app_name, all_users):
             if path.lower().endswith(".lnk"):
                 self._m.remove_file(path)
@@ -1466,8 +1465,7 @@ class InnoEngine(Engine):
     def _follow_remove_cleanup(self) -> None:
         if time.monotonic() - self._phase_started < STEP_DWELL_S:
             return
-        record = self._install_record()
-        all_users = record.all_users if record else False
+        all_users = self._uninstall_all_users
         directory = self._app_dir()
         if directory:
             for leftover in (directory + P.BACKUP_SUFFIX, directory + P.TRASH_SUFFIX):
@@ -1814,6 +1812,7 @@ def parse_args(argv) -> argparse.Namespace:
     parser.add_argument("--app-pid", type=int, default=0)
     parser.add_argument("--from-version", default="")
     parser.add_argument("--uninstaller", default="")
+    parser.add_argument("--uninstall-all-users", action="store_true")
     parser.add_argument("--app-dir", default="")
     parser.add_argument("--self-dir", default="")
     parser.add_argument("--sha256", default="")
@@ -1837,6 +1836,7 @@ def build_engine(mode: str, argv, *, machine: Machine | None = None) -> Engine:
     engine = InnoEngine(machine=machine, mode=mode, flavor=flavor, setup_path=args.setup,
                         ready_file=args.ready_file, app_pid=args.app_pid,
                         from_version=args.from_version, uninstaller=args.uninstaller,
+                        uninstall_all_users=args.uninstall_all_users,
                         app_dir=args.app_dir, self_dir=args.self_dir, log_path=args.log,
                         test_fail_at=args.test_fail_at, test_cancel_at=args.test_cancel_at,
                         setup_sha256=args.sha256)
