@@ -366,25 +366,34 @@ def role_app(game_pid: int, tap_path: str, phys: bool) -> int:
 
 def role_grabber(tap_path: str) -> int:
     sys.path.insert(0, ROOT)
+    from PySide6.QtCore import QCoreApplication
     from utils.x11_movement_grabber import MovementKeyGrabber
 
+    app = QCoreApplication([sys.argv[0]])
     log: list = []
     g = MovementKeyGrabber()
+
+    def arm(epoch):
+        # This probe always targets one stand-in with the arrows keyset.
+        if g.authorized_epoch != epoch:
+            g.authorized_epoch = epoch
+            g.install_grabs(canonical_set="arrows")
+
+    def changed(canonical):
+        if canonical:
+            print(f"GRABBER READY canonical={canonical} grabs={len(g._grabbed)}", flush=True)
+
     ok = g.prepare(
         on_key=lambda a, k: log.append((now(), a, k, "on_key")),
         should_consume=lambda _k: True,
         on_passthrough=lambda a, k: log.append((now(), a, k, "passthrough")),
-        on_grabs_changed=lambda _c: None)
+        on_grabs_changed=changed, on_heartbeat=arm)
     if not ok:
         print("GRABBER FAILED", flush=True)
         return 2
-    g.install_grabs(canonical_set="arrows", passthrough_keysyms=[])
-    time.sleep(0.5)
-    print(f"GRABBER READY canonical={g._current_canonical} grabs={len(g._grabbed)}", flush=True)
-    done = threading.Event()
-    signal.signal(signal.SIGTERM, lambda *_: done.set())
-    while not done.wait(0.1):
-        pass
+    signal.signal(signal.SIGTERM, lambda *_: app.quit())
+    app.exec()
+    g.stop()
     with open(tap_path, "w") as f:
         json.dump(log, f)
     print("GRABBER DONE", flush=True)
