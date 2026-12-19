@@ -22,6 +22,9 @@ class Display:
         self.overlap = threading.Event()
         self.calls = []
 
+    def set_error_handler(self, handler):
+        self.handler = handler
+
     def record(self, name):
         self.calls.append((threading.get_ident(), name))
         if self.blocked.is_set() and not self.resume.is_set():
@@ -317,3 +320,32 @@ def test_xres_failure_is_shared_by_concurrent_readers(diagnostics, monkeypatch):
     backend.connect()
     assert backend.window_owner("1") == 0
     assert len(lines) == 2
+
+
+def test_async_x_error_logged_once_outside_nested_send_until_clean_round_trip(
+        diagnostics, monkeypatch):
+    backend, lines = diagnostics
+    d = Display()
+    monkeypatch.setattr(xlib_backend, "open_display", lambda: d)
+    backend.connect()
+    err = xlib_backend.error.BadWindow(SimpleNamespace(get_resource_class=lambda cls: None), bytes([0, 3]) + bytes(30))
+
+    def reject():
+        d.handler(err, None)
+        d.handler(err, None)
+
+    d.flush = reject
+    assert backend.send_key("1", "Up")
+    assert backend.send_keyup("1", "Up")
+    expected = "[Input] X11 rejected an input request (BadWindow, code 3)."
+    assert lines == [expected]
+    d.sync = reject
+    backend.sync()  # also sees an error
+    assert lines == [expected]
+    d.flush = lambda: None
+    d.sync = lambda: None
+    assert backend.send_keyup("2", "Up")
+    backend.sync()
+    d.flush = reject
+    assert backend.send_key("1", "Up")
+    assert lines == [expected, expected]
