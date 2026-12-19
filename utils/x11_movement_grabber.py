@@ -95,12 +95,15 @@ class MovementKeyGrabber:
     # router delivers every press the hook marked withheld: withholds_now,
     # services/key_events). Contrast Win32 (non-exclusive hook).
     needs_focused_passthrough = True
+    WORKER_TIMEOUT_S = 2.0
 
     def __init__(self):
         self._display = None
         self._root = None
         self._thread: Optional[threading.Thread] = None
         self._stop = threading.Event()
+        self._ready = threading.Event()
+        self._opened = False
         self._actions: "_queue.Queue[tuple]" = _queue.Queue()
         self._grabbed: list[tuple[int, int]] = []
         self._keycode_to_name: dict[int, tuple[str, str]] = {}
@@ -212,13 +215,9 @@ class MovementKeyGrabber:
         if not _HAS_XLIB:
             return False
         if self._thread is not None and self._thread.is_alive():
-            return True
-        try:
-            self._display = open_display()
-        except Exception as e:  # noqa: BLE001
-            print(f"[x11_movement_grabber] cannot open display: {e}")
-            return False
-        self._root = self._display.screen().root
+            return self._opened and not self._stop.is_set()
+        self._opened = False
+        self._ready.clear()
         self._on_key = on_key
         self._on_passthrough = on_passthrough
         self._should_consume = should_consume
@@ -233,7 +232,11 @@ class MovementKeyGrabber:
             target=self._run, daemon=True, name="MovementKeyGrabber"
         )
         self._thread.start()
-        return True
+        if not self._ready.wait(self.WORKER_TIMEOUT_S):
+            self._stop.set()
+            print("[Input] X11 grabber startup timeout, leaving connection to worker")
+            return False
+        return self._opened
 
     def install_grabs(
         self,
@@ -268,9 +271,11 @@ class MovementKeyGrabber:
             self._actions.put(("uninstall",))
             self._actions.put(("shutdown",))
             self._stop.set()
-            self._thread.join(timeout=2.0)
+            self._thread.join(timeout=self.WORKER_TIMEOUT_S)
+            if self._thread.is_alive():
+                print("[Input] X11 grabber still running, leaving connection to worker")
+                return
         self._thread = None
-        self._cleanup_display()
 
     def _cleanup_display(self) -> None:
         if self._display is not None:
@@ -547,19 +552,22 @@ class MovementKeyGrabber:
         return False
 
     def _run(self) -> None:
+        # Only the worker ever touches its connection, even after a timeout.
         try:
-            self._run_loop()
+            try:
+                self._display = open_display()
+                self._root = self._display.screen().root
+            except Exception as e:  # noqa: BLE001
+                print(f"[x11_movement_grabber] cannot open display: {e}")
+                return
+            self._opened = True
+            self._ready.set()
+            if not self._stop.is_set():
+                self._run_loop()
         finally:
-            # Safety net: never leave the keyboard captured if the worker loop
-            # exits unexpectedly (display error, ConnectionClosed, etc.) while a
-            # route_all keyboard grab is held. Normal teardown also ungrabs via
-            # uninstall / _cleanup_display; this guards the break-out paths.
-            if self._keyboard_grabbed and self._display is not None:
-                try:
-                    self._display.ungrab_keyboard(X.CurrentTime)
-                except Exception:
-                    pass
-                self._keyboard_grabbed = False
+            self._cleanup_display()
+            self._opened = False
+            self._ready.set()
 
     def _run_loop(self) -> None:
         while True:
