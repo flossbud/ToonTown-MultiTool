@@ -100,7 +100,7 @@ def test_recovery_rechecks_even_an_unchanged_decision_after_focus_poll():
     assert g.authorized_epoch == 10.
 
 
-def test_hotkeys_release_and_do_not_arm_pairs_without_a_live_beat():
+def test_hotkeys_release_and_do_not_arm_pairs_without_a_live_beat(capsys):
     from tests.test_global_hotkeys_x11 import _bare_provider
     hot = _bare_provider()
     hot._display.flush = MagicMock()
@@ -117,6 +117,8 @@ def test_hotkeys_release_and_do_not_arm_pairs_without_a_live_beat():
     hot._check_heartbeat()
     assert not hot._grabbed and not hot._grab_sync
     hot._display.flush.assert_called_once()
+    hot._check_heartbeat()
+    assert capsys.readouterr().out.count("GUI heartbeat lost for 2 s, X11 hotkeys released") == 1
     n = len(hot._root.grabs)
     hot._apply_compiled({(10, 0): [("a.pair", 43)]})
     assert len(hot._root.grabs) == n
@@ -155,3 +157,33 @@ def test_epoch_changes_even_when_worker_did_not_see_the_gap(qapp):
     assert beat.epoch is None
     beat.pulse()
     assert beat.epoch == 12.
+
+
+def test_refused_install_is_reported_once_until_a_fresh_decision(capsys):
+    g = movement()
+    for _ in range(3):
+        g.install_grabs("wasd", route_all=True)
+        run(g)
+    assert capsys.readouterr().out.count("X11 grab not taken, no live GUI heartbeat") == 1
+    g.authorized_epoch = g._beat.epoch = 10.
+    g.install_grabs("wasd", route_all=True)
+    run(g)
+    g._beat.epoch = 20.
+    for _ in range(3):
+        g.install_grabs("wasd", route_all=True)
+        run(g)
+    lines = capsys.readouterr().out
+    assert lines.count("X11 keyboard released") == 1
+    assert lines.count("X11 grab not taken, waiting for a fresh focus decision") == 1
+
+
+def test_loss_without_a_grab_does_not_claim_a_release(capsys):
+    g = movement()
+    g._beat.epoch = 1.
+    run(g)
+    g._beat.epoch = None
+    run(g)
+    run(g)
+    lines = capsys.readouterr().out
+    assert lines.count("GUI heartbeat lost") == 1
+    assert "released" not in lines

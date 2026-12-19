@@ -290,6 +290,7 @@ class X11GlobalHotkeys(GlobalHotkeyProvider):
                 self._release_grab(key)
             self._display.ungrab_keyboard(X.CurrentTime)
             self._display.flush()
+            print("[Input] GUI heartbeat lost for 2 s, X11 hotkeys released", flush=True)
             self._table = {}
             self._down.clear()
         if epoch is not None and self._bindings is not None:
