@@ -7,6 +7,7 @@ import rollcall_main
 
 
 def _fake_app(monkeypatch, main):
+    monkeypatch.setattr(rollcall_main, "_elevated", lambda: False)
     module = types.ModuleType("utils.rollcall.app")
     module.main = main
     monkeypatch.setitem(sys.modules, "utils.rollcall.app", module)

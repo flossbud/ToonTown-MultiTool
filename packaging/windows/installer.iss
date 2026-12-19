@@ -36,8 +36,8 @@
 ; are the window's requests. /RCMODE=update /RCPID= /RCFROM= /RCREADY= start
 ; the update window instead (the running app passes them; utils/rollcall/
 ; handoff.py), and /RCSHA256= is this Setup's checksum as the app checked it,
-; passed to the window as --sha256. /RCARGS="..." is appended to rollcall's
-; command line (CI).
+; passed to the window as --sha256. Only a separate desktop-test build
+; (/DRollcallTestArgs=1) understands /RCARGS. Never publish that build.
 ;
 ; Silent runs WITHOUT /RCPROGRESS are the legacy path (older apps update with
 ; /SILENT /SUPPRESSMSGBOXES /RELAUNCH=1, and admins deploy with /VERYSILENT):
@@ -51,6 +51,10 @@
 ; the same payload and windows, but a double-click opens the updater window
 ; (rollcall --mode glowup), and it never installs fresh, silent or not. With
 ; no install found, its window says so; without a window, a message box does.
+
+#ifndef RollcallTestArgs
+  #define RollcallTestArgs "0"
+#endif
 
 #ifndef MyAppName
   #define MyAppName "ToonTown MultiTool"
@@ -1008,6 +1012,31 @@ begin
   Result := RcIsHex(Value, 64);
 end;
 
+// Only the desktop-test binaries accept automation switches. An elevated
+// run reconstructs the exact path-free switches the tests use. No arbitrary
+// tail, no second --uninstaller, --app-dir, --self-dir, --log or --shots.
+function RcTestArguments: String;
+#if RollcallTestArgs == "1"
+var
+  Raw: String;
+#endif
+begin
+  Result := '';
+#if RollcallTestArgs == "1"
+  Raw := RcParam('RCARGS');
+  if not IsAdmin then
+  begin
+    if Raw <> '' then Result := ' ' + Raw;
+  end
+  else if Raw = '--auto' then
+    Result := ' --auto'
+  else if Raw = '--auto --test-fail-at 500' then
+    Result := ' --auto --test-fail-at 500'
+  else if Raw = '--auto --test-cancel-at 300' then
+    Result := ' --auto --test-cancel-at 300';
+#endif
+end;
+
 function RcRunWindow(const Mode, ReadyFile: String; var Code: Integer): Boolean;
 var
   Exe, Dir, Params: String;
@@ -1038,19 +1067,19 @@ begin
   // app, no ready file.
   if not IsAdmin then
     Params := Params + ' --log ' + AddQuotes(RcWindowLog);
-  if ReadyFile <> '' then
+  if (ReadyFile <> '') and (not IsAdmin) then
     Params := Params + ' --ready-file ' + AddQuotes(ReadyFile);
   if Mode = 'update' then
   begin
-    Params := Params + ' --app-pid ' + RcParam('RCPID') +
-      ' --from-version ' + AddQuotes(RcParam('RCFROM'));
+    Params := Params + ' --app-pid ' + IntToStr(StrToIntDef(RcParam('RCPID'), 0));
+    if not IsAdmin then
+      Params := Params + ' --from-version ' + AddQuotes(RcParam('RCFROM'));
     // The window checks Setup against it and holds the file before it
     // starts it (an all-users Setup asks for administrator).
     if RcIsSha256(RcParam('RCSHA256')) then
       Params := Params + ' --sha256 ' + RcParam('RCSHA256');
   end;
-  if RcParam('RCARGS') <> '' then
-    Params := Params + ' ' + RcParam('RCARGS');
+  Params := Params + RcTestArguments;
   RcStampWindowLog('{#BuildKind} {#MyAppVersion} build {#MyBuildNumber} flavor={#MyAppFlavor}: starting the ' + Mode + ' window');
   if not ExecAsOriginalUser(Exe, Params, Dir, SW_SHOWNORMAL, ewWaitUntilTerminated, Code) then
   begin
@@ -1203,6 +1232,9 @@ var
   Mode, ReadyFile: String;
   A: TArrayOfString;
 begin
+#if RollcallTestArgs == "1"
+  Log('[Setup] test arguments compiled in');
+#endif
   RcRequestFile := RcParam('RCPROGRESS');
   RcProgressFile := RcRequestFile;
   RcStep := -1;
@@ -1272,9 +1304,9 @@ begin
 #ifdef UpdaterBuild
     Mode := 'glowup';
 #endif
-    // As administrator Setup neither writes nor deletes a ready file (it is
-    // in the player's %TEMP%): it only looks for the window's "up".
-    ReadyFile := RcParam('RCREADY');
+    // An elevated run has no ready file, even when the caller names one.
+    ReadyFile := '';
+    if not IsAdmin then ReadyFile := RcParam('RCREADY');
     if (ReadyFile = '') and (not IsAdmin) then
       ReadyFile := RcTempDir + '\ttmt-rollcall-ready-' + IntToStr(RcGetCurrentProcessId) + '.txt';
     if RcRunWindow(Mode, ReadyFile, Code) then
@@ -1627,8 +1659,7 @@ begin
     Params := Params + ' --uninstall-all-users';
   if RcWindowLog <> '' then
     Params := Params + ' --log ' + AddQuotes(RcWindowLog);
-  if RcParam('RCARGS') <> '' then
-    Params := Params + ' ' + RcParam('RCARGS');
+  Params := Params + RcTestArguments;
   RcStampWindowLog('uninstaller {#MyAppVersion} build {#MyBuildNumber}: starting the uninstall window');
   Result := Exec(Dest + '\{#RollcallExe}', Params, Dest, SW_SHOWNORMAL, ewNoWait, Code);
   if not Result then
@@ -1643,6 +1674,9 @@ var
   Response: Integer;
   Msg: String;
 begin
+#if RollcallTestArgs == "1"
+  Log('[Setup] test arguments compiled in');
+#endif
   ShouldPurgeUserData := False;
   RcSweepOldAdminFolders;
   RcProgressFile := '';

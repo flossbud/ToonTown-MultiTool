@@ -10,7 +10,7 @@ quote, and a backslash before a quote is not an escape):
                          honour <file>.pause and <file>.cancel
     /RCMODE=update /RCPID=<pid> /RCFROM=<tag> /RCREADY=<file>
                          start the update window (the app passes these)
-    /RCARGS=<text>       appended to the window's command line (tests)
+    /RCARGS=<text>       desktop-test builds only, limited switches as administrator
     /RCLOG=<file>        the window's log file (default %TEMP%\\ttmt-rollcall.log)
     /RCWIZARD            the stock wizard, never the window
     /RCTESTFAIL=<permille>

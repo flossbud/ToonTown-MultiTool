@@ -74,16 +74,17 @@ jobs:
         shell: pwsh
         run: |
           $exe = (Resolve-Path "dist\rollcall\rollcall.exe").Path
-          $log = Join-Path $env:TEMP 'ttmt-rollcall.log'
-          Remove-Item $log -ErrorAction SilentlyContinue
-          $p = Start-Process -FilePath $exe -ArgumentList '--self-check', '--shots', "$env:RUNNER_TEMP\rollcall-self-check" -PassThru `
-            -RedirectStandardOutput rollcall-startup.txt
+          # An elevated window never opens the player's TEMP log.
+          $log = Join-Path $env:RUNNER_TEMP 'rollcall-selfcheck.out'
+          $p = Start-Process -FilePath $exe -ArgumentList '--self-check' -PassThru `
+            -RedirectStandardOutput $log -RedirectStandardError "$log.err"
           $null = $p.Handle
           if (-not $p.WaitForExit(120000)) { throw 'rollcall --self-check hung' }
-          if (-not (Select-String -Path rollcall-startup.txt -SimpleMatch '[Startup] environment scrub complete' -Quiet)) {
+          if (-not (Select-String -Path $log -SimpleMatch '[Startup] environment scrub complete' -Quiet)) {
             throw 'Missing Roll Call startup environment stamp'
           }
           if (Test-Path $log) { Get-Content $log }
+          if (Test-Path "$log.err") { Get-Content "$log.err" }
           $size = (Get-ChildItem dist\rollcall -Recurse -File | Measure-Object Length -Sum).Sum
           $files = (Get-ChildItem dist\rollcall -Recurse -File).Count
           Write-Host ("rollcall build: {0:N1} MB in {1} files" -f ($size / 1MB), $files)
@@ -94,12 +95,22 @@ jobs:
 
       - name: Package Roll Call
         shell: pwsh
-        run: Compress-Archive -Path "dist\rollcall\*" -DestinationPath "rollcall-windows.zip"
+        env:
+          VERSION_LABEL: ${{ inputs.version_label }}
+          BETA: ${{ inputs.beta }}
+          BUILD_NUMBER: ${{ steps.buildinfo.outputs.BUILD_NUMBER }}
+        run: |
+          Compress-Archive -Path "dist\rollcall\*" -DestinationPath "rollcall-windows.zip"
+          # Data only. The desktop job uses the production payload and channel.
+          @{version=$env:VERSION_LABEL; beta=($env:BETA -eq 'true'); build=[int]$env:BUILD_NUMBER} |
+            ConvertTo-Json | Set-Content rollcall-build.json -Encoding utf8
 
       - uses: actions/upload-artifact@v7
         with:
           name: windows-rollcall
-          path: rollcall-windows.zip
+          path: |
+            rollcall-windows.zip
+            rollcall-build.json
 
   build-windows-installer:
     needs: build-windows

@@ -560,7 +560,7 @@ class InnoEngine(Engine):
             self.log(f"temp copy: {said}")
 
     def _write_ready(self, word: str) -> None:
-        if self._ready and not self._wrote_ready:
+        if not self._elevated and self._ready and not self._wrote_ready:
             self._wrote_ready = P.write_ready(self._ready, word)
             self.log(f"ready file {self._ready}: {word}")
 

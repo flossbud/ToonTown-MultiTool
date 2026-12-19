@@ -137,6 +137,12 @@ jobs:
           name: windows-installer
           path: installer-in
 
+      - name: Download production Updater
+        uses: actions/download-artifact@v8
+        with:
+          name: windows-updater
+          path: updater-in
+
       - name: Silent install
         shell: pwsh
         run: |
@@ -147,7 +153,7 @@ jobs:
           $target = "$env:RUNNER_TEMP\ttmt-install"
           $installLog = "$env:RUNNER_TEMP\install.log"
           $proc = Start-Process -FilePath $installer `
-            -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/DIR=$target", "/LOG=$installLog", "/TASKS=desktopicon" `
+            -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/DIR=$target", "/LOG=$installLog", "/TASKS=desktopicon", "/RCARGS=--auto" `
             -Wait -PassThru
           Write-Host "--- installer exit code: $($proc.ExitCode) ---"
           if (Test-Path $installLog) {
@@ -167,7 +173,30 @@ jobs:
           }
           if ($log -notmatch 'Parameters: --apply-installer-config') { throw 'the wizard config step did not run' }
           if ($log -match 'starting the install window') { throw 'a silent install must not show the window' }
+          if ($log.Contains('[Setup] test arguments compiled in')) { throw 'Test build in production Setup' }
           Write-Host 'LEGACY SILENT INSTALL OK'
+
+      - name: Silent update with the production Updater
+        shell: pwsh
+        run: |
+          # Use the window-driven silent protocol. The incoming build has
+          # the same version, so legacy mode would ask for confirmation.
+          $updater = (Get-ChildItem updater-in\ToonTownMultiTool-Updater-*.exe)[0].FullName
+          $target = "$env:RUNNER_TEMP\ttmt-install"
+          # Leave the app exe and unins000.dat in place. They identify the
+          # install for backup. Prove the update restores the missing window.
+          $exe = Join-Path $target 'rollcall\rollcall.exe'
+          $before = (Get-FileHash $exe).Hash
+          Move-Item $exe "$env:RUNNER_TEMP\before-update.exe"
+          $runId = [guid]::NewGuid().ToString('N')
+          $logFile = "$env:RUNNER_TEMP\silent-update.log"
+          $proc = Start-Process -FilePath $updater -Wait -PassThru -ArgumentList `
+            "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=$target", "/LOG=$logFile", `
+            "/RCRUN=$runId", "/RCPROGRESS=$env:RUNNER_TEMP\update.txt", "/RCARGS=--auto"
+          $log = Get-Content $logFile -Raw
+          if ($proc.ExitCode -ne 0 -or $log -notmatch '\[RollCall\] updater .*silent=yes .*window-run=yes' -or
+              $log.Contains('[Setup] test arguments compiled in') -or $log.Contains('starting the glowup window') -or
+              (Get-FileHash $exe).Hash -ne $before) { throw 'Production Updater silent replacement failed' }
 
       - name: Launch-test the installed EXE
         shell: pwsh
@@ -193,7 +222,11 @@ jobs:
         run: |
           $unins = "$env:RUNNER_TEMP\ttmt-install\unins000.exe"
           if (Test-Path $unins) {
-            $proc = Start-Process -FilePath $unins -ArgumentList "/VERYSILENT" -Wait -PassThru
+            $logFile = "$env:RUNNER_TEMP\silent-uninstall.log"
+            $proc = Start-Process -FilePath $unins -ArgumentList "/VERYSILENT", "/LOG=$logFile", "/RCARGS=--auto" -Wait -PassThru
+            $log = Get-Content $logFile -Raw
+            if ($log.Contains('[Setup] test arguments compiled in') -or $log.Contains('starting the uninstall window') -or
+                (Test-Path "$env:RUNNER_TEMP\ttmt-install\ToonTownMultiTool.exe")) { throw 'Production uninstall failed' }
             if ($proc.ExitCode -ne 0) { throw "Uninstaller exited $($proc.ExitCode)" }
           } else {
             throw "Expected uninstaller at $unins"
@@ -204,7 +237,7 @@ jobs:
   # phase proves its outcome with files, registry keys and log stamps.
   test-windows-rollcall:
     runs-on: windows-latest
-    timeout-minutes: 45      # five Setup runs more for the Updater
+    timeout-minutes: 60      # includes two private compiles and the elevated repair
     steps:
       - uses: actions/checkout@v6
 
@@ -212,26 +245,54 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Download installer artifact
-        uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@v8
         with:
-          name: windows-installer
-          path: installer-in
+          name: windows-zip
+          path: zip-in
 
-      - name: Download Updater artifact
-        uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@v8
         with:
-          name: windows-updater
-          path: updater-in
+          name: windows-rollcall
+          path: rollcall-in
 
-      - name: Locate Setup
+      - name: Compile private desktop checks from the same two payloads
         shell: pwsh
         run: |
-          $setup = (Get-ChildItem installer-in\ToonTownMultiTool-Setup-*.exe)[0].FullName
-          "ROLLCALL_SETUP=$setup" | Out-File -FilePath $env:GITHUB_ENV -Append
-          $updater = (Get-ChildItem updater-in\ToonTownMultiTool-Updater-*.exe)[0].FullName
-          "ROLLCALL_UPDATER=$updater" | Out-File -FilePath $env:GITHUB_ENV -Append
-          "ROLLCALL_OUT=$env:RUNNER_TEMP\rollcall-check" | Out-File -FilePath $env:GITHUB_ENV -Append
+          choco install innosetup --version 6.7.1 --allow-downgrade --force -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed' }
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if ((Get-Item $iscc).VersionInfo.ProductVersion.Trim() -notmatch '^6\.7\.1(?:\.|$)') { throw 'Expected ISCC 6.7.1' }
+          $meta = Get-Content rollcall-in\rollcall-build.json -Raw | ConvertFrom-Json -AsHashtable
+          if ($meta.Count -ne 3 -or $meta.beta -isnot [bool] -or $meta.version -isnot [string] -or
+              $meta.version -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9._+-]{0,127}\z' -or
+              $meta.build -isnot [long] -or $meta.build -le 0 -or $meta.build -gt 2147483647) { throw 'Bad build metadata' }
+          $zip = (Get-ChildItem zip-in\ToonTownMultiTool-Portable-*.zip)[0]
+          if ($zip.BaseName -cne "ToonTownMultiTool-Portable-$($meta.version)") { throw 'Wrong payload version' }
+          Expand-Archive $zip.FullName -DestinationPath dist\ToonTownMultiTool
+          Expand-Archive rollcall-in\rollcall-windows.zip -DestinationPath dist\rollcall
+          if (-not (Test-Path dist\rollcall\rollcall.exe)) { throw 'Missing Roll Call' }
+          $bytes = (Get-ChildItem dist\ToonTownMultiTool,dist\rollcall -File -Recurse | Measure-Object Length -Sum).Sum
+          $flavor, $name, $config = 'stable', 'ToonTown MultiTool', 'toontown_multitool'
+          if ($meta.beta) {
+            $flavor, $name, $config = 'beta', 'ToonTown MultiTool Beta', 'toontown_multitool_beta'
+            New-Item dist\ToonTownMultiTool\.beta_flavor -ItemType File -Force | Out-Null
+          }
+          $ids = Get-Content packaging\windows\guids.env -Raw | ConvertFrom-StringData
+          $id = $ids["${flavor}_APPID"]
+          if (-not $id) { throw 'Missing AppId' }
+          $defines = @("/DMyAppVersion=$($meta.version)", "/DMyBuildNumber=$($meta.build)", "/DMyAppName=$name",
+                       "/DMyAppId=$id", "/DMyAppFlavor=$flavor", "/DConfigDirName=$config",
+                       "/DMyPayloadBytes=$bytes", "/DRollcallTestArgs=1")
+          $private = Join-Path $env:RUNNER_TEMP 'desktop-binaries'
+          New-Item $private -ItemType Directory -Force | Out-Null
+          & $iscc @defines "/O$private" /DOutputBaseFilename=DesktopCheck-Install packaging\windows\installer.iss
+          if ($LASTEXITCODE -ne 0) { throw 'Test Setup failed to compile' }
+          & $iscc @defines "/O$private" /DOutputBaseFilename=DesktopCheck-Update /DUpdaterBuild=1 packaging\windows\installer.iss
+          if ($LASTEXITCODE -ne 0) { throw 'Test Updater failed to compile' }
+          "ROLLCALL_FLAVOR=$flavor" >> $env:GITHUB_ENV
+          "ROLLCALL_SETUP=$private\DesktopCheck-Install.exe" >> $env:GITHUB_ENV
+          "ROLLCALL_UPDATER=$private\DesktopCheck-Update.exe" >> $env:GITHUB_ENV
+          "ROLLCALL_OUT=$env:RUNNER_TEMP\rollcall-check" >> $env:GITHUB_ENV
 
       - name: Cancel mid-copy leaves nothing (fresh PC)
         shell: pwsh
@@ -268,6 +329,20 @@ jobs:
         if: ${{ !cancelled() }}
         shell: pwsh
         run: ./scripts/rollcall_windows_check.ps1 -Phase updater-absent -Setup $env:ROLLCALL_SETUP -Updater $env:ROLLCALL_UPDATER -Out $env:ROLLCALL_OUT
+
+      - name: Elevated all-users repair and uninstall
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: ./scripts/rollcall_windows_check.ps1 -Phase all-users -Setup $env:ROLLCALL_SETUP -Out $env:ROLLCALL_OUT
+
+      - name: Prove the desktop builds opted into automation
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          foreach ($file in 'setup-install-first.log','updater-current.log','uninstall-first.log') {
+            $log = Get-Content (Join-Path $env:ROLLCALL_OUT $file) -Raw
+            if (-not $log.Contains('[Setup] test arguments compiled in')) { throw "Wrong desktop binary in $file" }
+          }
 
       - name: Upload screenshots and logs
         if: always()

@@ -51,12 +51,11 @@ def _log(what: str, argv) -> None:
         import tempfile
         import time
         import traceback
+        # If the engine did not load we cannot validate a supplied path.
+        if _elevated():
+            return
         path = _flag("--log", argv)
         if not path:
-            # Running as administrator, the player's %TEMP% is not ours to
-            # write: the elevated uninstaller passes an admin-only --log.
-            if _elevated():
-                return
             path = os.path.join(tempfile.gettempdir(), "ttmt-rollcall.log")
         with open(path, "a", encoding="utf-8") as fh:
             fh.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} [RollCall] {what}\n"
@@ -67,7 +66,7 @@ def _log(what: str, argv) -> None:
 
 def _window_was_up(argv) -> bool:
     path = _flag("--ready-file", argv)
-    if not path:
+    if not path or _elevated():
         return False
     try:
         with open(path, "r", encoding="utf-8") as fh:

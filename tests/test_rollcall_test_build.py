@@ -1,0 +1,99 @@
+"""Release packages have no test command line and elevated windows ignore ready paths."""
+from pathlib import Path
+
+import pytest
+
+from utils.rollcall import app, protocol as P
+from tests.test_elevated_writes_only_its_own_folders import ElevatedMachine, _elevated_engine
+
+ROOT = Path(__file__).resolve().parents[1]
+ISS = (ROOT / "packaging/windows/installer.iss").read_text(encoding="utf-8")
+TEST = (ROOT / ".github/workflows/test-windows.yml").read_text(encoding="utf-8")
+BUILD = (ROOT / ".github/workflows/build-windows.yml").read_text(encoding="utf-8")
+STAMP = "[Setup] test arguments compiled in"
+
+
+@pytest.mark.parametrize("word", [P.READY_UP, P.READY_NO_WINDOW])
+def test_elevated_window_never_writes_the_callers_ready_file(qapp, tmp_path, word):
+    ready = tmp_path / "ready"
+    ready.write_bytes(b"unchanged")
+    machine = ElevatedMachine(tmp_path)
+    engine, _ = _elevated_engine(qapp, machine, "", ready_file=str(ready))
+    engine._write_ready(word)
+    qapp.processEvents()
+    assert ready.read_bytes() == b"unchanged"
+
+
+def test_elevated_error_path_does_not_open_an_unchecked_log(monkeypatch, tmp_path):
+    import rollcall_main
+
+    monkeypatch.setattr(rollcall_main, "_elevated", lambda: True)
+    target = tmp_path / "ignored"
+    rollcall_main._log("could not load", ["--log", str(target)])
+    assert not target.exists()
+
+
+def test_production_omits_the_test_argument_reader_and_stamp():
+    # Examine both compile-time branches. An innocent /RCARGS=--auto cannot
+    # even be read by the production installer, updater or uninstaller.
+    import re
+    code = ISS.split("[Code]", 1)[1]
+    gated = r'#if RollcallTestArgs == "1"\n(.*?)#endif'
+    default = re.sub(gated, "", code, flags=re.S)
+    assert "RcParam('RCARGS')" not in default
+    assert STAMP not in default
+    assert '#define RollcallTestArgs "0"' in ISS
+    assert code.count("RcParam('RCARGS')") == 1
+    assert code.count(STAMP) == 2
+    assert "if (ReadyFile <> '') and (not IsAdmin)" in code
+    assert "IntToStr(StrToIntDef(RcParam('RCPID'), 0))" in code
+
+
+def test_test_pair_is_local_to_the_desktop_job():
+    smoke, ui = TEST.split("  test-windows-rollcall:", 1)
+    assert "RollcallTestArgs" not in BUILD + smoke
+    assert "/DRollcallTestArgs=1" in ui
+    assert STAMP in smoke and STAMP in ui
+    assert "/RCARGS=--auto" in smoke and "windows-updater" in smoke
+    assert "windows-zip" in ui and "windows-rollcall" in ui
+    upload = ui.split("actions/upload-artifact@", 1)[1]
+    assert "ROLLCALL_OUT" in upload and "*.exe" not in upload
+
+
+def test_only_known_state_names_go_to_the_protected_log():
+    lines = []
+    app._log_auto_state(lines.append, "current")
+    app._log_auto_state(lines.append, "anything from the player")
+    app._log_auto_state(lines.append, "idle\nother")
+    assert lines == ["state: current"]
+
+
+def test_elevated_test_build_reconstructs_only_the_path_free_arguments():
+    import re
+
+    function = ISS.split("function RcTestArguments: String;", 1)[1].split("function RcRunWindow", 1)[0]
+    elevated = function.split("if not IsAdmin then", 1)[1].split("else if", 1)[1]
+    assert re.findall(r"Result := (.*?)(?:;|\n)", elevated) == [
+        "' --auto'", "' --auto --test-fail-at 500'", "' --auto --test-cancel-at 300'"]
+    assert "RcParam(" not in elevated
+    assert ISS.count("Params := Params + RcTestArguments;") == 2
+
+
+def test_elevated_fallback_ignores_a_preexisting_ready_signal(monkeypatch, tmp_path):
+    import rollcall_main
+
+    monkeypatch.setattr(rollcall_main, "_elevated", lambda: True)
+    ready = tmp_path / "ready"
+    ready.write_text("up\n", encoding="utf-8")
+    assert not rollcall_main._window_was_up(["--ready-file", str(ready)])
+
+
+def test_all_users_check_observes_the_real_and_decoy_folders():
+    script = (ROOT / "scripts/rollcall_windows_check.ps1").read_text(encoding="utf-8")
+    assert "-Phase all-users" in TEST
+    case = script.split("function Test-AllUsers", 1)[1].split("$phaseMark =", 1)[0]
+    for required in ("HKLM:", "CommonPrograms", "CommonDesktopDirectory", "/ALLUSERS",
+                     "state: maint", "temp copy removed", "$env:PUBLIC = $decoy",
+                     "$env:PROGRAMDATA = $decoy", "-ceq 'unchanged'", "[IO.FileSystemWatcher]",
+                     "unexpected player temp activity"):
+        assert required in case

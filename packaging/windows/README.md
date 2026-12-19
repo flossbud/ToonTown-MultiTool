@@ -33,19 +33,32 @@ pyinstaller --noconfirm rollcall.spec
 dist\rollcall\rollcall.exe --self-check
 ```
 
-How a run goes, and the flags between Setup and the windows, are at the top
-of `installer.iss` and in `utils/rollcall/protocol.py`. Useful by hand:
+Use `/RCWIZARD` to open Inno's stock wizard. Production Setup, Updater and
+uninstallers ignore `/RCARGS`. For desktop tests only, compile both installers
+with `/DRollcallTestArgs=1` and the same app and Roll Call payloads. Keep
+these files out of release artifacts. Each test binary and its uninstaller
+write `[Setup] test arguments compiled in` to the Inno log.
 
-- `Setup.exe /RCWIZARD`: the stock wizard instead of the window.
-- `Setup.exe "/RCARGS=--auto --shots C:\shots"`: the window clicks through
-  by itself and saves a screenshot per state (Setup exits with the window's
-  code: 0 done, 1 failed, 2 cancelled).
-- `--test-fail-at 500` / `--test-cancel-at 300` in `/RCARGS`: a forced copy
-  failure (the previous version must come back) or a stop mid-copy (nothing
-  may be left).
+On a disposable clean Windows test machine with Python 3.12 on PATH, run
+this from the checkout in an ordinary user's PowerShell 7 session. Use
+paths without spaces for the screenshots. Add `-Beta` for the beta pair.
 
-`scripts/rollcall_windows_check.ps1` runs every path on a clean Windows
-machine (CI: test-windows.yml, test-windows-rollcall).
+```powershell
+pwsh -NoProfile -File scripts/rollcall_windows_check.ps1 -Phase all -Setup C:\S12\DesktopCheck-Install.exe -Updater C:\S12\DesktopCheck-Update.exe -Out C:\S12\logs
+```
+
+The script installs, repairs, updates and removes the test application.
+An elevated session can also exercise the machine-wide case separately.
+
+```powershell
+pwsh -NoProfile -File scripts/rollcall_windows_check.ps1 -Phase all-users -Setup C:\S12\DesktopCheck-Install.exe -Out C:\S12\admin-logs
+```
+
+A test window accepts `/RCARGS=--auto`. For a failed copy or cancellation
+the script adds `--test-fail-at 500` or `--test-cancel-at 300` inside the
+same quoted argument. These three forms are the entire elevated list.
+Screenshots via `--shots` are available only at the player's level. The
+desktop job reports any skipped level checks as warnings.
 
 ## Build the stable installer locally
 

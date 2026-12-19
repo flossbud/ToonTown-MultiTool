@@ -210,6 +210,15 @@ class Shots:
         return path
 
 
+def _log_auto_state(write, state: str) -> None:
+    # All local users can read an elevated run's log. Only fixed state
+    # names may go there, never the displayed text or a toon stamp.
+    if state in ("idle", "newer", "maint", "busy", "run", "ask", "stopping",
+                 "undone", "fail", "done", "check", "closing", "ready", "unpack",
+                 "install", "running", "absent", "current"):
+        write(f"state: {state}")
+
+
 class AutoDriver:
     """Clicks the forward path so a machine can run the whole window."""
 
@@ -217,12 +226,13 @@ class AutoDriver:
     LINGER_MS = 1800
     GLOWUP_DONE_MS = 4000        # glowup.DONE_OPEN_MS, then the app starting
 
-    def __init__(self, app, window, mode: str, wipe: bool):
+    def __init__(self, app, window, mode: str, wipe: bool, state_log=log):
         from PySide6.QtCore import QTimer
         self._app = app
         self._window = window
         self._mode = mode
         self._wipe = wipe
+        self._state_log = state_log
         self._QTimer = QTimer
         self.exit_code: int | None = None
         self._readies = 0
@@ -252,7 +262,7 @@ class AutoDriver:
         self._QTimer.singleShot(linger_ms or self.LINGER_MS, lambda: self._app.exit(code))
 
     def _on_state(self, state: str) -> None:
-        log(f"state: {state}")
+        _log_auto_state(self._state_log, state)
         if state == "fail":
             self._exit(EXIT_FAILED)
         elif state == "undone":
@@ -344,6 +354,8 @@ def main(argv=None) -> int:
         from utils.rollcall.engine_inno import remove_settings_main
         return remove_settings_main(rest)
     args, extra = _parse(argv)
+    if _elevated():
+        args.shots = ""
     try:
         from PySide6.QtCore import QTimer
         from PySide6.QtWidgets import QApplication
@@ -374,7 +386,8 @@ def main(argv=None) -> int:
     if mode != "glowup":          # the updater window stamps itself once it knows its toon
         log(f"{mode} window, engine={engine_name}, {engine.flavor().version}")
     shots = Shots(window, args.shots) if args.shots else None
-    driver = AutoDriver(app, window, mode, args.auto_wipe) if args.auto else None
+    state_log = engine.log if engine_name == "inno" else log
+    driver = AutoDriver(app, window, mode, args.auto_wipe, state_log) if args.auto else None
     window.centre_on_screen()
     window.show()
     window.raise_()
