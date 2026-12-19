@@ -379,6 +379,7 @@ class InputService(QObject):
         # thread): the run loop takes over the presses the window in front had
         # natively (_take_over_native_presses).
         self._grab_takeovers: queue.Queue = queue.Queue()
+        self._grab_recovery_before: float | None = None
         # Toons whose seat came from their names (or whose name wait ended)
         # while keys may be held: redecide_holds, _run_seat_changes.
         self._seat_changes: queue.Queue = queue.Queue()
@@ -921,6 +922,10 @@ class InputService(QObject):
         if not self.window_manager.focus_read_since(epoch):
             return
         decision = self._routing_decision(self.window_manager.get_active_window() or "")
+        if grabber.authorized_epoch is not None:
+            # A new GUI run after a gap. Keep the cutoff through refusals
+            # until the worker reports a real route_all grant.
+            self._grab_recovery_before = epoch
         grabber.authorized_epoch = epoch
         self._apply_routing(decision, "after GUI heartbeat")
 
@@ -1214,7 +1219,8 @@ class InputService(QObject):
             except Exception:  # noqa: BLE001
                 took = False
             if took:
-                self._grab_takeovers.put(True)
+                self._grab_takeovers.put(self._grab_recovery_before)
+                self._grab_recovery_before = None
 
     def _on_strict_ttr_setting_changed(self, key: str = "", value=None) -> None:
         """React to the strict_ttr_separation toggle changing at runtime.
@@ -2177,18 +2183,19 @@ class InputService(QObject):
 
     def _run_grab_takeovers(self, enabled, assignments, window_ids) -> None:
         took = False
+        recovery = None
         while True:
             try:
-                self._grab_takeovers.get_nowait()
+                recovery = self._grab_takeovers.get_nowait() or recovery
             except queue.Empty:
                 break
             took = True
         if took:
-            self._take_over_native_presses(enabled, assignments, window_ids)
+            self._take_over_native_presses(enabled, assignments, window_ids, recovery)
 
-    def _take_over_native_presses(self, enabled, assignments, window_ids) -> None:
+    def _take_over_native_presses(self, enabled, assignments, window_ids, recovery=None) -> None:
         native = [key for key, withheld in self._press_marks.items() if not withheld]
-        if not native:
+        if not native and recovery is None:
             return
         for key in native:
             self._press_marks[key] = True
@@ -2211,10 +2218,18 @@ class InputService(QObject):
         set_idx = assignments[i] if i < len(assignments) else 0
         now = time.monotonic()
         said = []
-        for key in native:
+        restore = []
+        if recovery is not None and self._ttr_grabs_active:
+            # FocusOut(Grab) also dropped keys we already sent in front.
+            # A repeat in the gap can read native. Use the hold's actual
+            # sends, independent of that mark. Background toons kept theirs.
+            restore = [entry.key for entry in self.holds.entries()
+                       if entry.pressed_at < recovery
+                       and any(str(w) == active for w, _ in entry.sends or ())]
+        for key in dict.fromkeys([*native, *restore]):
             if self._press_focus.get(key) != active:
                 continue        # the window did not have it at its press
-            if key in self._prior_focus_presses:
+            if key in restore or key in self._prior_focus_presses:
                 # A release outside the games may never have reached us.
                 if not self._key_still_physically_down(key):
                     continue
@@ -2227,7 +2242,14 @@ class InputService(QObject):
             if not keysym:
                 continue
             entry = self.holds.get(key)
-            if entry is None:
+            if key in restore:
+                # Reuse the original send and owner record for one key-up.
+                if (entry is None or entry.kind is not HoldKind.MOVEMENT
+                        or not any(str(w) == active and ks == keysym for w, ks in entry.sends or ())
+                        or self._owner_changed(active, dict(entry.owners).get(active))):
+                    continue
+                self._send_via_backend("keydown", active, keysym)
+            elif entry is None:
                 # A caret key held through chat, or a native press whose
                 # background sends drained. Resume it for this window alone.
                 if not self.holds.acquire(key, HoldKind.MOVEMENT, now):
