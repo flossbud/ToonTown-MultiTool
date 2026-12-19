@@ -18,6 +18,8 @@ without the decision is refused there too (a log line, nothing routed).
 """
 from __future__ import annotations
 
+import queue
+
 KEY_KINDS = frozenset({"keydown", "keyrepeat", "keyup"})
 
 
@@ -58,3 +60,41 @@ def read(item):
     if kind == "hotkey" and isinstance(key, tuple) and len(key) == 3:
         return item
     return None
+
+
+class ModifierBoundary:
+    """A control marker in the same FIFO as the keys, never a key event.
+
+    Each return to a game gets its own marker. Draining an older marker
+    cannot open a later focus interval. If the queue is full, conservatively
+    wait for an empty queue instead of blocking the focus handler.
+    """
+
+    def __init__(self):
+        self.reached = False
+        self.full = False
+
+    def enqueue(self, q):
+        try:
+            q.put_nowait(self)
+        except queue.Full:
+            self.full = True
+
+
+def take(q):
+    """Drain any focus markers before returning the next item or raising Empty."""
+    while True:
+        item = q.get_nowait()
+        if not isinstance(item, ModifierBoundary):
+            return item
+        item.reached = True
+
+
+def discard(q):
+    """Discard queued keys on refresh or shutdown, honoring focus markers."""
+    if q is not None:
+        while True:
+            try:
+                take(q)
+            except queue.Empty:
+                return

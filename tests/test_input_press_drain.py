@@ -146,3 +146,134 @@ def test_kind_drain_retires_only_released_entries(monkeypatch, tmp_path):
     assert svc._press_marks == {"Up": True}
     assert svc._press_focus == {"Up": "t1"}
     assert svc.holds.contains("Up") and not svc.holds.contains("Delete")
+
+
+def test_alt_released_away_cannot_modify_a_later_typed_key(keyboard):
+    from tests.key_event_helpers import put
+
+    k = keyboard
+    typed = []
+    k.svc._send_via_backend = lambda action, win, key, modifiers=None: typed.append(
+        (action, win, key, tuple(modifiers or ())))
+    put(k.q, "keydown", "Alt_L", False)
+    k.step()
+    assert k.svc._typed_modifiers() == ["Alt_L"]
+    k.active = "other"
+    put(k.q, "keyup", "Alt_L", False)
+    k.step()
+    assert not k.svc._typed_modifiers()
+    k.active = "t1"
+    put(k.q, "keyrepeat", "Alt_L", False)
+    put(k.q, "keydown", "q", True)
+    k.step()
+    assert ("keydown", "t1", "q", ()) in typed
+    assert not k.svc._typed_modifiers()
+
+
+def test_focus_signal_clears_modifiers_even_between_passes(keyboard):
+    k = keyboard
+    k.svc._mods_down.add("Shift_R")
+    k.svc._on_active_window_changed_for_grabber("t2")
+    assert k.svc._typed_modifiers() == ["Shift_R"]
+    k.svc._on_active_window_changed_for_grabber("other")
+    assert not k.svc._typed_modifiers()
+
+
+@pytest.mark.parametrize("already_routed", [False, True])
+def test_alt_released_away_before_router_can_take_a_cleanup_pass(keyboard, already_routed):
+    from tests.key_event_helpers import put
+
+    k = keyboard
+    put(k.q, "keydown", "Alt_L", False)
+    if already_routed:
+        k.step()
+    k.active = "other"
+    k.svc._on_active_window_changed_for_grabber(k.active)
+    # No Alt-up: the listener stopped while the player was away.
+    k.active = "t1"
+    k.svc._on_active_window_changed_for_grabber(k.active)
+    put(k.q, "keydown", "Shift_R", False)
+    k.step()
+    assert k.svc._typed_modifiers() == ["Shift_R"]
+
+
+def test_modifier_held_through_a_focus_gap_needs_a_new_press(keyboard):
+    from tests.key_event_helpers import put
+
+    k = keyboard
+    put(k.q, "keydown", "Alt_L", False)
+    k.step()
+    for k.active in ("other", "t1"):
+        k.svc._on_active_window_changed_for_grabber(k.active)
+    put(k.q, "keyrepeat", "Alt_L", False)
+    k.step()
+    assert not k.svc._typed_modifiers()
+    put(k.q, "keyup", "Alt_L", False)
+    k.step()
+    put(k.q, "keydown", "Alt_L", False)
+    k.step()
+    assert k.svc._typed_modifiers() == ["Alt_L"]
+
+
+def test_only_the_last_focus_marker_permits_modifiers(keyboard):
+    from tests.key_event_helpers import put
+
+    k = keyboard
+    for key in ("Alt_L", "Control_L"):
+        put(k.q, "keydown", key, False)
+        for k.active in ("other", "t1"):
+            k.svc._on_active_window_changed_for_grabber(k.active)
+    put(k.q, "keydown", "Shift_L", False)
+    k.step()
+    assert k.svc._typed_modifiers() == ["Shift_L"]
+
+
+def test_full_queue_cannot_lose_the_modifier_boundary(keyboard):
+    from tests.key_event_helpers import put
+
+    k = keyboard
+    k.q.maxsize = 1
+    put(k.q, "keydown", "Alt_L", False)
+    for k.active in ("other", "t1"):
+        k.svc._on_active_window_changed_for_grabber(k.active)
+    k.step()
+    assert not k.svc._typed_modifiers()
+    k.step()  # the router has seen the queue empty
+    put(k.q, "keydown", "Shift_R", False)
+    k.step()
+    assert k.svc._typed_modifiers() == ["Shift_R"]
+
+
+@pytest.mark.parametrize("refresh", ["session", "tab", "discard"])
+def test_refresh_before_a_router_pass_reaches_the_focus_marker(keyboard, monkeypatch, refresh):
+    from unittest.mock import MagicMock
+
+    from services import toon_session
+    from tabs.multitoon import _tab
+    from tests.key_event_helpers import put
+
+    k = keyboard
+    for k.active in ("other", "t1"):
+        k.svc._on_active_window_changed_for_grabber(k.active)
+    assert not k.q.empty()
+    if refresh == "discard":
+        k.svc._discard_queued_keys()
+    else:
+        mod = toon_session if refresh == "session" else _tab
+        monkeypatch.setattr(mod, "invalidate_port_to_wid_cache", lambda: None)
+        monkeypatch.setattr(mod, "clear_stale_names", lambda _: None)
+        target = MagicMock()
+        target._refresh_is_coalesced.return_value = False
+        target._key_event_queue = target.key_event_queue = k.q
+        if refresh == "session":
+            toon_session.ToonSession.refresh(target)
+        else:
+            _tab.MultitoonTab.manual_refresh(target)
+    assert k.q.empty()
+    typed = []
+    k.svc._send_via_backend = lambda action, win, key, modifiers=None: typed.append(
+        (action, win, key, tuple(modifiers or ())))
+    put(k.q, "keydown", "Shift_L", False)
+    put(k.q, "keydown", "q", True)
+    k.step()
+    assert ("keydown", "t1", "q", ("Shift_L",)) in typed

@@ -17,6 +17,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from services import key_events
+
 from tests.key_event_helpers import HookQueue, bind
 
 from services.chat_fsm import chord_types
@@ -79,7 +81,7 @@ SHIFT = _key(name="shift")
 def _items(q):
     out = []
     while not q.empty():
-        out.append(q.get_nowait())
+        out.append(key_events.take(q))
     return out
 
 

@@ -7,6 +7,8 @@ correctly bound to F8."""
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+from services import key_events
+
 
 def _make_hotkey_manager():
     """Construct a HotkeyManager with stub deps. We never start the listener."""
@@ -164,7 +166,7 @@ def test_win32_release_while_ctrl_held_pairs_with_its_press(monkeypatch):
     hm.on_global_key_release(SimpleNamespace(char="\x17", vk=0x57))
     events = []
     while not q.empty():
-        events.append(q.get_nowait())
+        events.append(key_events.take(q))
     # on_press queues only what the hook let through: native (False)
     assert events == [("keydown", "w", False), ("keydown", "Control_L", False),
                       ("keyup", "w", False)]

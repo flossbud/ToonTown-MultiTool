@@ -23,6 +23,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from services import key_events
+
 from utils.win32_movement_grabber import _HOOK_VK_FOR_KEYSYM
 
 WM_KEYDOWN, WM_KEYUP = 0x0100, 0x0101
@@ -125,7 +127,7 @@ class _Rig:
     def press(self, key) -> list[tuple[str, str, str]]:
         """Physical keydown. Returns what the dispatcher delivered."""
         assert self._hook(WM_KEYDOWN, key), f"{key} should be withheld"
-        kind, k, withheld = self.q.get_nowait()
+        kind, k, withheld = key_events.take(self.q)
         assert (kind, k, withheld) == ("keydown", key, True)
         self.svc._press_marks[key] = withheld   # the run loop keeps it at the press
         enabled, assignments, mk = self._args()
@@ -136,7 +138,7 @@ class _Rig:
 
     def release(self, key) -> list[tuple[str, str, str]]:
         assert self._hook(WM_KEYUP, key), f"{key} release should be withheld"
-        assert self.q.get_nowait() == ("keyup", key, True)
+        assert key_events.take(self.q) == ("keyup", key, True)
         enabled, assignments, mk = self._args()
         before = len(self.sent)
         try:

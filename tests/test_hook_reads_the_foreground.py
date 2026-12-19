@@ -20,6 +20,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from services import key_events
+
 from services.hotkey_manager import HotkeyManager, _WM_KEYDOWN, _WM_KEYUP
 
 GAME_A, GAME_B, BROWSER = 1001, 1002, 5555
@@ -91,7 +93,7 @@ def _down(r):
 def _queued(r):
     out = []
     while not r.q.empty():
-        out.append(r.q.get_nowait())
+        out.append(key_events.take(r.q))
     return out
 
 

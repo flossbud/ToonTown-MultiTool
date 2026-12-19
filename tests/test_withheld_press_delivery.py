@@ -335,7 +335,7 @@ def test_x11_a_release_reads_the_grab_without_the_trace(monkeypatch):
     hm.on_global_key_press(SimpleNamespace(char="w"))
     hm.on_global_key_release(SimpleNamespace(char="w"))
     assert calls == [("w", True), ("w", False)]
-    assert [q.get_nowait(), q.get_nowait()] == [("keydown", "w", True), ("keyup", "w", True)]
+    assert [key_events.take(q), key_events.take(q)] == [("keydown", "w", True), ("keyup", "w", True)]
 
 
 def test_x11_on_press_marks_with_the_grabs_reading(monkeypatch):
@@ -351,7 +351,7 @@ def test_x11_on_press_marks_with_the_grabs_reading(monkeypatch):
     from types import SimpleNamespace
     hm.on_global_key_press(SimpleNamespace(char="w"))
     hm.on_global_key_press(SimpleNamespace(char="q"))
-    assert [q.get_nowait(), q.get_nowait()] == [("keydown", "w", True), ("keydown", "q", False)]
+    assert [key_events.take(q), key_events.take(q)] == [("keydown", "w", True), ("keydown", "q", False)]
 
 
 # ── macOS: pynput's order ─────────────────────────────────────────────────
@@ -403,3 +403,42 @@ def test_the_mac_note_reads_as_ruled():
     assert INSTANT_NOTE_MAC_MODIFIER == (
         "While its own window has focus it gets your real key, held as long as "
         "you hold it: on a Mac a modifier key cannot be held back.")
+
+
+def test_no_consumer_bypasses_the_key_queue_boundary():
+    import ast
+
+    root = Path(__file__).resolve().parents[1]
+    paths = [root / "main.py"]
+    for folder in ("services", "tabs", "utils", "scripts"):
+        paths.extend((root / folder).rglob("*.py"))
+    violations = []
+    for path in paths:
+        source = path.read_text(encoding="utf-8-sig")
+        if "event_queue" not in source and "key_queue" not in source:
+            continue
+        tree = ast.parse(source)
+        names = {"event_queue", "key_event_queue", "_key_event_queue", "key_queue"}
+
+        def key_queue(node):
+            if isinstance(node, ast.Call):
+                return isinstance(node.func, ast.Attribute) and node.func.attr in {
+                    "get_event_queue", "get_key_event_queue", "_get_key_event_queue"}
+            if isinstance(node, ast.Attribute):
+                return node.attr in names
+            return isinstance(node, ast.Name) and node.id in names
+
+        for scope in ast.walk(tree):
+            if not isinstance(scope, ast.FunctionDef):
+                continue
+            aliases = {target.id for stmt in ast.walk(scope) if isinstance(stmt, ast.Assign)
+                       and key_queue(stmt.value) for target in stmt.targets if isinstance(target, ast.Name)}
+            for call in ast.walk(scope):
+                if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Attribute):
+                    continue
+                if call.func.attr not in {"get", "get_nowait"}:
+                    continue
+                obj = call.func.value
+                if key_queue(obj) or (isinstance(obj, ast.Name) and obj.id in aliases):
+                    violations.append((str(path.relative_to(root)), call.lineno, ast.unparse(obj)))
+    assert violations == []

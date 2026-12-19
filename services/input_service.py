@@ -437,6 +437,8 @@ class InputService(QObject):
         # Modifier keys physically down, from the hook's events in order:
         # what a key sent "as typed" carries.
         self._mods_down: set = set()
+        self._modifier_boundary = None
+        self._modifiers_away = False
         self._unmarked_said: set = set()
         # key -> the owner of that window at the keydown (_window_owner)
         self._focused_passthrough_owner: dict[str, object] = {}
@@ -714,11 +716,7 @@ class InputService(QObject):
             event_queue = self.get_event_queue()
         except Exception:  # noqa: BLE001
             return
-        while event_queue is not None:
-            try:
-                event_queue.get_nowait()
-            except queue.Empty:
-                break
+        key_events.discard(event_queue)
 
     def recover_router(self) -> bool:
         """Before the broadcast starts again after the router was reported
@@ -952,6 +950,7 @@ class InputService(QObject):
         The routing itself is _routing_decision's; what is done here and not on
         a window-list change belongs to a focus change only.
         """
+        self._modifier_focus(window_id)
         # A focus move while keys are held: the run loop presses again, in
         # the window that lost the focus, what that toon should keep doing.
         prev, self._focus_prev = self._focus_prev, (str(window_id) if window_id else None)
@@ -1029,6 +1028,7 @@ class InputService(QObject):
         (two signals), so by the time this queued slot runs the id can be
         back in the window manager's list."""
         self._ledger_retain(_ids)
+        self._modifier_focus(self.window_manager.get_active_window())
         self._redecide("listed while focused")
 
     def _routing_decision(self, window_id: str) -> "_Routing":
@@ -1341,6 +1341,22 @@ class InputService(QObject):
             return str(active)
         except Exception:
             return None
+
+    def _modifier_focus(self, window_id):
+        # A modifier counts only after the most recent return to a game.
+        # The listener may have missed its release while another app had
+        # focus, even if the entire trip happened between router passes.
+        if not self._listed(window_id):
+            self._modifiers_away = True
+            self._mods_down = set()
+        elif self._modifiers_away:
+            boundary = self._modifier_boundary = key_events.ModifierBoundary()
+            self._modifiers_away = False
+            q = self.get_event_queue()
+            if q is not None:
+                boundary.enqueue(q)
+            else:
+                boundary.reached = True
 
     def _typed_modifiers(self) -> list:
         """The modifier keys down now, as the hook's events say: what a key
@@ -2309,6 +2325,9 @@ class InputService(QObject):
         reset; nothing pending is pressed again. A key still down when the
         focus comes back is then no press the router took: its repeats press
         no toon (_repeat_continues_a_press) and its key-up sends nothing."""
+        # The router just discarded queued releases. This also covers an
+        # editor taking focus and installations with no grabber signal.
+        self._mods_down.clear()
         if len(self.holds) > 0:
             enabled     = self.get_enabled_toons()
             assignments = self._get_assignments(enabled)
@@ -3593,6 +3612,9 @@ class InputService(QObject):
         try:
             while self.running and (gen is None or gen == self._router_gen):
                 try:
+                    boundary = self._modifier_boundary
+                    if boundary and not boundary.reached and boundary.full and event_queue.empty():
+                        boundary.reached = True
                     if not self.should_send_input():
                         if not ours_said:
                             # Looked at on every pass, not only the first: the
@@ -3616,7 +3638,7 @@ class InputService(QObject):
                         drained = []
                         while not event_queue.empty():
                             try:
-                                item = event_queue.get_nowait()
+                                item = key_events.take(event_queue)
                                 if _ITRACE:
                                     drained.append(item)
                                 if item[0] == "hotkey" and not self._line_open():
@@ -3680,7 +3702,7 @@ class InputService(QObject):
 
                     while not event_queue.empty():
                         try:
-                            item = event_queue.get_nowait()
+                            item = key_events.take(event_queue)
                         except queue.Empty:
                             break
                         parsed = key_events.read(item)
@@ -3703,8 +3725,15 @@ class InputService(QObject):
                         if key in MODIFIER_KEYS:
                             if action == "keyup":
                                 self._mods_down.discard(key)
-                            else:
-                                self._mods_down.add(key)
+                            elif action == "keydown":
+                                # A late repeat is not a fresh modifier press.
+                                mods = self._mods_down
+                                boundary = self._modifier_boundary
+                                if (not self._modifiers_away and (not boundary or boundary.reached)
+                                        and self.should_send_input()):
+                                    mods.add(key)
+                                elif _ITRACE:
+                                    _itrace("focus", "modifier down ignored outside current game focus")
                         # A new press: the hook's decision for it holds for
                         # its repeats and its key-up (X11 repeats come as a
                         # buffered key-up and a key-down: the dedup below).
