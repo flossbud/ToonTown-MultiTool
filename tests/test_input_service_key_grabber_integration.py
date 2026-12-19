@@ -91,21 +91,44 @@ def test_should_consume_false_when_registry_lookup_raises(svc, monkeypatch):
     assert svc._should_consume_grabbed_key("Up") is False
 
 
-def test_on_grabbed_key_enqueues_into_event_queue(svc):
+def test_passive_grab_and_xrecord_deliver_once(monkeypatch, capsys):
+    """The focused CC toon uses WASD. Only the arrow toon gets Up."""
+    import sys
+    from types import SimpleNamespace
+
+    from services.hotkey_manager import HotkeyManager
+    from tests import test_input_service_instant_action as T
+    from utils import x11_movement_grabber as gm
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(gm, "X", SimpleNamespace(KeyPress=2, KeyRelease=3,
+                                                 AsyncKeyboard=1, ReplayKeyboard=5),
+                        raising=False)
     q = queue.Queue()
-    svc.get_event_queue = lambda: q
-    svc._on_grabbed_key("keydown", "Up")
-    svc._on_grabbed_key("keyup", "Up")
-    assert q.get_nowait() == ("keydown", "Up")
-    assert q.get_nowait() == ("keyup", "Up")
+    router, sent, _ = T._svc(monkeypatch, queue_obj=q, windows=("w1", "w2"), games={"w1": "cc"})
+    grabber = gm.MovementKeyGrabber()
 
+    def prepare(on_key, should_consume, **kwargs):
+        grabber._on_key = on_key
+        grabber._should_consume = should_consume
+        return True
 
-def test_on_grabbed_key_swallows_full_queue(svc, capsys):
-    full_q = queue.Queue(maxsize=1)
-    full_q.put_nowait(("keydown", "X"))  # fill it
-    svc.get_event_queue = lambda: full_q
-    # Must not raise; the print falls into capsys.
-    svc._on_grabbed_key("keydown", "Up")
+    monkeypatch.setattr(gm, "xlib_available", lambda: True)
+    monkeypatch.setattr(gm, "MovementKeyGrabber", lambda: grabber)
+    monkeypatch.setattr(grabber, "prepare", prepare)
+    router._start_key_grabber()
+    grabber._display = MagicMock()
+    grabber._grabbed = [(111, 0)]
+    grabber._keycode_to_name = {111: ("grabbed", "Up")}
+    hook = HotkeyManager(MagicMock(), q, withheld_now=router.grabber_withholds_now)
+    for kind, callback in ((gm.X.KeyPress, hook.on_global_key_press),
+                           (gm.X.KeyRelease, hook.on_global_key_release)):
+        grabber._handle_event(SimpleNamespace(detail=111, time=1, type=kind))
+        callback(SimpleNamespace(name="up", char=None))
+    assert list(q.queue) == [("keydown", "Up", True), ("keyup", "Up", True)]
+    T._drive(router, q, [])
+    assert sent == [("keydown", "w2", "Up"), ("keyup", "w2", "Up")]
+    assert "was not routed" not in capsys.readouterr().out
 
 
 def test_start_key_grabber_skipped_when_xlib_unavailable(svc, monkeypatch):

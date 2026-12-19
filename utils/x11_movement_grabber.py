@@ -200,7 +200,7 @@ class MovementKeyGrabber:
 
     def prepare(
         self,
-        on_key: Callable[[str, str], None],
+        on_key: Optional[Callable[[str, str], None]],
         should_consume: Callable[[str], bool],
         on_passthrough: Optional[Callable[[str, str], None]] = None,
         on_grabs_changed: Optional[Callable[[Optional[str]], None]] = None,
@@ -246,8 +246,10 @@ class MovementKeyGrabber:
         delivery. The grabber is suppress-only: ALL routing and delivery is
         driven by the pynput/XRecord feed in InputService (movement to the
         correct toon; non-movement to the focused toon). route_all=False (CC,
-        default): legacy conflicting-keyset / GrabModeSync / passthrough +
-        on_key routing. Safe from any thread.
+        default): passive conflicting-keyset grabs with GrabModeSync.
+        The router uses XRecord here too, so on_key may be None. The
+        passthrough callback still handles keys redirected during a grab.
+        Safe from any thread.
 
         route_keys is accepted for signature parity with the Win32 grabber
         and ignored: the persistent XGrabKeyboard already redirects EVERY
