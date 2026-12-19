@@ -598,7 +598,9 @@ class MovementKeyGrabber:
                         if live is None or epoch != live:
                             why = ("no live GUI heartbeat" if live is None else
                                    "waiting for a fresh focus decision")
-                            if why != self._install_refusal:
+                            # Waiting for the first beat and focus poll is normal.
+                            # Warn only after an observed heartbeat loss.
+                            if self._lost and why != self._install_refusal:
                                 self._install_refusal = why
                                 print(f"[Input] X11 grab not taken, {why}", flush=True)
                             continue
