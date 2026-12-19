@@ -11,6 +11,8 @@ from __future__ import annotations
 import queue
 from unittest.mock import MagicMock
 
+from services import key_events
+
 from services.hotkey_manager import HotkeyManager
 
 
@@ -277,6 +279,6 @@ def test_no_stranded_keyup_when_chord_key_held_past_modifiers():
     hm.on_global_key_release(_fake_key(char="h"))     # final physical release
     events = []
     while not q.empty():
-        events.append(q.get_nowait())
+        events.append(key_events.take(q))
     assert ("keydown", "h", False) in events          # the miss was enqueued
     assert ("keyup", "h", False) in events            # ...and its keyup passed

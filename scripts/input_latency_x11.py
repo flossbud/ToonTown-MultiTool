@@ -267,6 +267,7 @@ def role_app(game_pid: int, tap_path: str, phys: bool) -> int:
     from utils.game_registry import GameRegistry
     GameRegistry.instance().register(game_pid, "ttr")    # as the launcher does
 
+    from services import key_events
     from services.toon_session import ToonSession
     from services.window_manager import WindowManager
     from utils.hotkey_wiring import HotkeyWiring
@@ -300,6 +301,8 @@ def role_app(game_pid: int, tap_path: str, phys: bool) -> int:
                 return bool(km[kc >> 3] & (1 << (kc & 7))) if kc else None
 
     def put(item, block=True, timeout=None):
+        if isinstance(item, key_events.ModifierBoundary):
+            return base_put(item, block, timeout)
         t = now()
         down = physically_down(item[1]) if (probe is not None and item[0] == "keyup") else None
         tap.append((t, item[0], item[1], down, threading.current_thread().name))

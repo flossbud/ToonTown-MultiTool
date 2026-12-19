@@ -36,6 +36,7 @@ from dataclasses import dataclass, replace
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 
+from services import key_events
 from services.chat_handling import compute_effective_chat_enabled
 from services.click_sync_wiring import click_sync_supports_game
 from services.keep_alive import (
@@ -767,11 +768,7 @@ class ToonSession(QObject):
             for wid, toon in self._toons.items()
             if toon.keyset_chosen or toon.counters_chosen
         }
-        while not self._key_event_queue.empty():
-            try:
-                self._key_event_queue.get_nowait()
-            except Exception:  # noqa: BLE001
-                break
+        key_events.discard(self._key_event_queue)
         # Dropping the window list empties the session; the poll loop
         # re-detects within a couple of seconds and the toons come back.
         self._input_service.stop()

@@ -76,7 +76,7 @@ def test_a_queued_press_is_withheld(darwin):
     hk = _hk(q)
     ev = _event(keycode=KC_W, target_pid=101)
     assert _press(hk, q, ev) is None                     # withheld
-    assert key_events.read(hk.key_event_queue.get_nowait()) == ("keydown", "w", True)
+    assert key_events.read(key_events.take(hk.key_event_queue)) == ("keydown", "w", True)
     assert not _up(hk, q)                                # its key-up is the router's too
 
 

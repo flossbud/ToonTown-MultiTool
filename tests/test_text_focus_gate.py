@@ -20,6 +20,8 @@ import queue
 from unittest.mock import MagicMock
 
 import pytest
+
+from services import key_events
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QLineEdit, QPlainTextEdit, QPushButton, QSpinBox,
                                QVBoxLayout, QWidget)
@@ -298,7 +300,7 @@ def _key(char=None, name=None):
 def _hotkeys(q):
     out = []
     while not q.empty():
-        kind, item, _withheld = q.get_nowait()
+        kind, item, _withheld = key_events.take(q)
         if kind == "hotkey":
             out.append(item)
     return out
@@ -359,7 +361,7 @@ def test_end_to_end_the_router_fires_nothing_typed_into_our_field(
     hm.on_global_key_release(_key(char="g"))
     events = []
     while not q.empty():
-        events.append(q.get_nowait())
+        events.append(key_events.take(q))
     assert [e[0] for e in events] == ["hotkey", "keyup"]
     rq = queue.Queue()
     svc, _sent = _router(monkeypatch, rq)

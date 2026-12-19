@@ -187,6 +187,7 @@ def role_app() -> int:
     xlib_backend.XlibBackend._send = timed_send     # looked up per call
 
 
+    from services import key_events
     from services.toon_session import ToonSession
     from services.window_manager import WindowManager
     from standin_chat import print_hotkey, role_chat
@@ -214,15 +215,16 @@ def role_app() -> int:
     session = ToonSession(wm, settings_manager=settings, keymap_manager=keymaps,
                           profile_manager=profiles, logger=None)
     # Every event the app's hooks queue for the router, with its time: whether
-    # the app saw a press at all (case G, the press before it listens). Each
-    # item starts (kind, key) on every version of the queue.
+    # the app saw a press at all (case G, the press before it listens). Focus
+    # markers share the FIFO but are not physical keys.
     seen: list = []
     key_queue = session.key_event_queue
     real_put = key_queue.put
 
     def timed_put(item, *a, **k):
         real_put(item, *a, **k)
-        seen.append((now(), str(item[0]), str(item[1])))
+        if not isinstance(item, key_events.ModifierBoundary):
+            seen.append((now(), str(item[0]), str(item[1])))
 
     key_queue.put = timed_put                       # put_nowait calls it too
     wiring = HotkeyWiring(

@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import Qt, Signal, Slot, QTimer, QVariantAnimation, QEasingCurve, QRectF, QPointF, QSize
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPainterPath, QPixmap
+from services import key_events
 from services.chat_handling import compute_effective_chat_enabled
 from services.input_service import InputService
 from services.keep_alive import dispatch_keep_alive_cycle as _dispatch_keep_alive_cycle
@@ -2790,12 +2791,7 @@ class MultitoonTab(QWidget):
         self._refresh_toon_name_labels()
         self._refresh_toon_stats_labels()
         
-        while not self.key_event_queue.empty():
-            try:
-                self.key_event_queue.get_nowait()
-            except Exception:
-                pass
-                
+        key_events.discard(self.key_event_queue)
         if self.service_running:
             self.input_service.stop()
             self.window_manager.clear_window_ids()
