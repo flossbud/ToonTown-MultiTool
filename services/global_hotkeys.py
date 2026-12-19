@@ -154,6 +154,8 @@ class GlobalHotkeyProvider(QObject):
 
 
 class X11GlobalHotkeys(GlobalHotkeyProvider):
+    WORKER_TIMEOUT_S = 2.0
+
     def __init__(self, repeat_ok_ids: frozenset = frozenset()):
         super().__init__()
         self._repeat_ok = repeat_ok_ids
@@ -167,6 +169,8 @@ class X11GlobalHotkeys(GlobalHotkeyProvider):
         self._cmd = queue.Queue()
         self._wake_r, self._wake_w = os.pipe()
         self._thread = None
+        self._ready = threading.Event()
+        self._opened = False
         self._running = False
 
     # -- public API (GUI thread) --------------------------------------
@@ -174,25 +178,17 @@ class X11GlobalHotkeys(GlobalHotkeyProvider):
         if not _HAS_XLIB:
             self._close_wake_pipe()
             return False
-        try:
-            self._display = open_display()
-            self._root = self._display.screen().root
-            self._root.change_attributes(event_mask=X.KeyPressMask | X.KeyReleaseMask)
-        except Exception:
-            try:
-                if self._display is not None:
-                    self._display.close()
-            except Exception:
-                pass
-            self._display = None
-            self._root = None
-            self._close_wake_pipe()
-            return False
+        if self._thread is not None:
+            return self._running and self._opened
         self._running = True
         self._thread = threading.Thread(
             target=self._run, daemon=True, name="global-hotkeys-x11")
         self._thread.start()
-        return True
+        if not self._ready.wait(self.WORKER_TIMEOUT_S):
+            self._running = False
+            print("[GlobalHotkeys] X11 startup timeout, leaving connection to worker")
+            return False
+        return self._opened
 
     def apply_bindings(self, bindings: dict) -> None:
         """Thread-safe: compiled + grabbed on the event thread."""
@@ -212,7 +208,9 @@ class X11GlobalHotkeys(GlobalHotkeyProvider):
         self._running = False
         self._wakeup()
         if self._thread is not None:
-            self._thread.join(timeout=2.0)
+            self._thread.join(timeout=self.WORKER_TIMEOUT_S)
+            if self._thread.is_alive():
+                print("[GlobalHotkeys] X11 worker still running, leaving connection to worker")
 
     def _wakeup(self) -> None:
         if self._wake_w == -1:
@@ -237,7 +235,12 @@ class X11GlobalHotkeys(GlobalHotkeyProvider):
     # -- event thread ---------------------------------------------------
     def _run(self) -> None:
         try:
+            self._display = open_display()
+            self._root = self._display.screen().root
+            self._root.change_attributes(event_mask=X.KeyPressMask | X.KeyReleaseMask)
             fd = self._display.fileno()
+            self._opened = True
+            self._ready.set()
             while self._running:
                 self._drain_commands()
                 # Drain events buffered during a rebind BEFORE blocking in
@@ -253,7 +256,11 @@ class X11GlobalHotkeys(GlobalHotkeyProvider):
         except Exception as e:                        # noqa: BLE001
             print(f"[GlobalHotkeys] event loop died: {e}")
         finally:
+            self._running = False
             self._teardown()
+            self._root = self._display = None
+            self._opened = False
+            self._ready.set()
 
     def _drain_commands(self) -> None:
         while True:

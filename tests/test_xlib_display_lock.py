@@ -171,3 +171,23 @@ def test_no_backend_operation_bypasses_the_leaf_lock():
             if isinstance(node, ast.Return) and node.value:
                 assert node.value not in access
                 assert "create_resource_object" not in ast.unparse(node.value)
+
+
+def test_click_sync_motion_and_disconnect_wait_for_mouse_connection():
+    mouse = xlib_backend.XlibBackend()
+    display = mouse._display = Display()
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        query = pool.submit(mouse.key_physically_down, "Up")
+        assert display.blocked.wait(5)
+        try:
+            motion = pool.submit(mouse.send_motion, "1001", 1, 1, 2, 2)
+            close = pool.submit(mouse.disconnect)
+            assert not display.overlap.wait(.1), display.calls
+        finally:
+            display.resume.set()
+        assert query.result(5) is False
+        sent = motion.result(5)
+        close.result(5)
+    ops = [op for tid, op in display.calls]
+    assert ops[-1] == "close"
+    assert ("flush" in ops) == sent
