@@ -12,6 +12,9 @@ trigger the portal. Geometry lookups use Xlib directly (fix #6).
 
 from __future__ import annotations
 
+import threading
+from functools import wraps
+
 from Xlib import display as xdisplay, X, XK, error
 from Xlib.protocol import event as xevent
 
@@ -29,25 +32,47 @@ MODIFIER_MASKS = {
 _MOD_ROWS = range(3, 8)
 
 
+def _serialized(method):
+    """Keep the whole request, reply and flush on one thread at a time."""
+    @wraps(method)
+    def call(self, *args, **kwargs):
+        with self._display_lock:
+            return method(self, *args, **kwargs)
+    return call
+
+
 class XlibBackend:
+    """One leaf lock per connection, also used for connect and close.
+
+    Only Xlib calls and local computation under it. Never wait on another
+    app lock, signal Qt, call a service or let a window or reply escape.
+    RLock lets a tap include both sends and an owner read include XRes.
+    Two concurrent readers can consume each other's replies and leave
+    the GUI waiting in select while the keyboard is grabbed.
+    """
+
     def __init__(self):
+        self._display_lock = threading.RLock()
         self._display = None
         # The modifier bit Num Lock sets, read from the server's modifier
         # mapping at the first send and again when it changes; None: unread.
         self._num_lock_mask = None
 
+    @_serialized
     def connect(self):
         self._display = xdisplay.Display()
         self._num_lock_mask = None
 
+    @_serialized
     def disconnect(self):
         if self._display:
             try:
                 self._display.close()
-            except Exception as e:
-                print(f"[XlibBackend] Failed to close display: {e}")
+            except Exception:
+                pass
             self._display = None
 
+    @_serialized
     def get_window_x(self, win_id_str: str) -> int | None:
         """Get window X position via Xlib — no subprocess needed.
 
@@ -64,6 +89,7 @@ class XlibBackend:
         except Exception:
             return None
 
+    @_serialized
     def get_window_pid(self, win_id_str: str) -> int | None:
         """Get the host PID for a window using the XRes extension.
 
@@ -76,10 +102,10 @@ class XlibBackend:
         try:
             from utils.x11_discovery import xres_client_pid
             return xres_client_pid(self._display, win_id_str)
-        except Exception as e:
-            print(f"[XlibBackend] XRes PID query failed for window {win_id_str}: {e}")
-        return None
+        except Exception:
+            return None
 
+    @_serialized
     def window_owner(self, win_id_str: str) -> int | None:
         """The process that owns the window: None when the window no longer
         exists, 0 when it is there but its owner cannot be read (see
@@ -87,17 +113,17 @@ class XlibBackend:
         id, so a freed id that a new client has taken reads as the new one."""
         if not self._display:
             return 0
-        from Xlib import error as xerror
         try:
             win = self._display.create_resource_object("window", int(win_id_str))
             win.get_geometry()
-        except (xerror.BadWindow, xerror.BadDrawable):
+        except (error.BadWindow, error.BadDrawable):
             return None
         except Exception:
             return 0
         pid = self.get_window_pid(win_id_str)
         return int(pid) if pid else 0
 
+    @_serialized
     def _keycode_for(self, keysym_str: str):
         """Convert an xdotool-style keysym string to an X keycode."""
         ks = XK.string_to_keysym(keysym_str)
@@ -108,6 +134,7 @@ class XlibBackend:
         kc = self._display.keysym_to_keycode(ks)
         return kc if kc else None
 
+    @_serialized
     def key_physically_down(self, keysym_str: str):
         """Tri-state physical-key check via XQueryKeymap.
 
@@ -115,9 +142,8 @@ class XlibBackend:
         when the answer is unknown (no display, unmappable keysym, or query
         failure) so callers can fall back to their default behavior rather than
         guess. Querying the server's keymap is a direct physical-state read and
-        is unaffected by the GrabModeAsync movement grab (no freeze). Must be
-        called on the thread that owns this Display (the InputService worker,
-        same as send_event)."""
+        is unaffected by the GrabModeAsync movement grab (no freeze). Reads share the
+        same connection lock as key delivery and shutdown."""
         if not self._display:
             return None
         try:
@@ -167,6 +193,7 @@ class XlibBackend:
     # Only the lock bits are copied: the modifiers that are held (Shift,
     # Control, Alt) are the router's to send, as before.
 
+    @_serialized
     def _read_num_lock_mask(self) -> int:
         try:
             codes = set()
@@ -182,6 +209,7 @@ class XlibBackend:
             pass
         return 0
 
+    @_serialized
     def _mapping_changed(self) -> bool:
         """Take this connection's events (it selects none, but the server
         sends every client MappingNotify) and say whether a mapping changed.
@@ -203,6 +231,7 @@ class XlibBackend:
             pass
         return changed
 
+    @_serialized
     def lock_stamp(self) -> str:
         """The startup line: sent keys carry the lock keys, and the modifier
         Num Lock is on. Call on the thread that sends."""
@@ -211,6 +240,7 @@ class XlibBackend:
         row = {1 << r: f"Mod{r - 2}" for r in _MOD_ROWS}.get(self._num_lock_mask or 0, "none")
         return f"[Input] sent keys carry Caps Lock and Num Lock (Num Lock is {row})"
 
+    @_serialized
     def _lock_state(self) -> int:
         """The lock bits the keyboard has now (0 when they cannot be read:
         a key is then sent as before)."""
@@ -222,20 +252,7 @@ class XlibBackend:
             return 0
         return mask & (X.LockMask | self._num_lock_mask)
 
-    def _make_event(self, win, event_type, keycode, state=0):
-        cls = xevent.KeyPress if event_type == X.KeyPress else xevent.KeyRelease
-        return cls(
-            time=X.CurrentTime,
-            root=self._display.screen().root,
-            window=win,
-            same_screen=1,
-            child=X.NONE,
-            root_x=0, root_y=0,
-            event_x=0, event_y=0,
-            state=state,
-            detail=keycode
-        )
-
+    @_serialized
     def _send(self, win_id_str: str, event_type: int, keysym_str: str, state: int = 0) -> bool:
         if not self._display:
             return False
@@ -247,7 +264,10 @@ class XlibBackend:
             if not kc:
                 return False
             win = self._display.create_resource_object("window", int(win_id_str))
-            ev = self._make_event(win, event_type, kc, state | locks)
+            cls = xevent.KeyPress if event_type == X.KeyPress else xevent.KeyRelease
+            ev = cls(time=X.CurrentTime, root=self._display.screen().root,
+                     window=win, same_screen=1, child=X.NONE, root_x=0, root_y=0,
+                     event_x=0, event_y=0, state=state | locks, detail=kc)
             win.send_event(ev, propagate=True)
             self._display.flush()
             return True
@@ -275,6 +295,7 @@ class XlibBackend:
         return self._modifier_mask([names[m.split("_")[0]] for m in modifiers
                                     if m.split("_")[0] in names])
 
+    @_serialized
     def send_key(self, win_id_str: str, keysym_str: str, modifiers: list = None) -> bool:
         state = self._modifier_mask(modifiers) if modifiers else 0
         if not self._send(win_id_str, X.KeyPress, keysym_str, state): return False
@@ -286,6 +307,7 @@ class XlibBackend:
     # False = event_mask=0 (deliver to the window's creator client).
     _POINTER_MASKED = True
 
+    @_serialized
     def _send_pointer_event(self, win_id_str: str, ev_cls, mask: int,
                             x: int, y: int, root_x: int, root_y: int,
                             detail: int, state: int, time: int) -> bool:
@@ -340,6 +362,7 @@ class XlibBackend:
             win_id_str, xevent.MotionNotify, motion_mask,
             x, y, root_x, root_y, 0, state, time)
 
+    @_serialized
     def sync(self):
         if self._display:
             self._display.sync()
