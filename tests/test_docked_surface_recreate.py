@@ -169,6 +169,7 @@ def test_the_key_session_policy_carries_or_ends_without_handing_back(app, monkey
     monkeypatch.setattr(key_session, "end", lambda w, restore=True: calls.append(("end", restore)))
     policy = F.KeySessionFocus()
     window = QWidget()
+    monkeypatch.setattr(policy, "holds", lambda w: True)
     policy.carry(window)                       # no session: nothing
     assert calls == [] and not policy.held(window)
     policy.take(window)
@@ -214,3 +215,33 @@ def test_a_later_page_in_a_window_that_already_had_one_makes_no_recreation(app):
     _page_arrives(app, content)
     assert surface.windowHandle() is once
     surface.dismiss()
+
+@pytest.mark.parametrize("platform", ["win32", "darwin", "linux"])
+@pytest.mark.parametrize("unreadable", [False, True])
+def test_a_stale_key_session_ends_without_taking_focus(app, monkeypatch, platform, unreadable):
+    import ctypes
+    import sys
+    from types import SimpleNamespace
+
+    calls = []
+
+    def active():
+        if unreadable:
+            raise RuntimeError("no native window")
+        return False
+
+    window = SimpleNamespace(isActiveWindow=active, winId=lambda: 77)
+    monkeypatch.setattr(sys, "platform", platform)
+    user32 = SimpleNamespace(GetForegroundWindow=lambda: 77 if active() else 99)
+    monkeypatch.setattr(ctypes, "windll", SimpleNamespace(user32=user32), raising=False)
+    backend = SimpleNamespace(_nswindow=lambda w: SimpleNamespace(isKeyWindow=active))
+    monkeypatch.setattr(key_session, "_get_backend", lambda: backend)
+    monkeypatch.setattr(key_session, "begin", lambda w: True)
+    monkeypatch.setattr(key_session, "carry", lambda w: calls.append("carry") or True)
+    monkeypatch.setattr(key_session, "end", lambda w, restore=True: calls.append(("end", restore)))
+    policy = F.KeySessionFocus()
+    policy.take(window)
+    assert policy.held(window)
+    policy.carry(window)
+    assert calls == [("end", False)]
+    assert not policy.held(window)
