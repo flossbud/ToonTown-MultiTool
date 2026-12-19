@@ -1347,10 +1347,10 @@ class InputService(QObject):
             return None
 
     def _modifier_focus(self, window_id):
-        # A modifier counts only after the most recent return to a game.
-        # The listener may have missed its release while another app had
-        # focus, even if the entire trip happened between router passes.
-        if not self._listed(window_id):
+        # A release can be lost away from games or while suspended,
+        # including when a router failure discards queued key-ups.
+        # set_routing_suspended re-seeds this slot on both transitions.
+        if self._routing_suspended or not self._listed(window_id):
             self._modifier_boundary = (True, None)
             self._mods_down = set()
             self._prior_focus_presses.update(self._press_marks)

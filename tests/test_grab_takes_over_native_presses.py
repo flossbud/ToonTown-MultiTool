@@ -219,3 +219,14 @@ def test_drain_releases_only_the_other_toons_for_a_native_walk_key(svc, take_ove
     for win in WINDOWS:
         pair = [("keydown", win, "Up"), ("keyup", win, "Up")]
         assert _to(svc, win) == (pair if take_over or win != "w1" else [])
+
+
+@pytest.mark.parametrize("read", [None, False, True])
+def test_grab_after_routing_suspension_requires_a_positive_read(svc, monkeypatch, read):
+    _press(svc, "Up", False)
+    svc.set_routing_suspended(True)
+    assert not svc.holds.contains("Up") and svc._press_marks["Up"] is False
+    svc.set_routing_suspended(False)
+    monkeypatch.setattr(svc, "_key_phys_state", lambda _: read)
+    _grant(svc)
+    assert _to(svc, "w1") == ([("keydown", "w1", "Up")] if read else [])

@@ -12,12 +12,13 @@ recording grabber and backend. They are construction checks: the grab itself
 is an X11 / Win32 / macOS mechanism that only a live run exercises.
 """
 
+import time
 from types import SimpleNamespace
 
 import pytest
 
 from tests.toon_session_harness import Rig
-from tests.key_event_helpers import mark, stand_in_hook
+from tests.key_event_helpers import mark, put, stand_in_hook
 
 
 class RecordingGrabber:
@@ -283,3 +284,46 @@ def test_the_consume_predicate_says_no_from_the_moment_routing_is_suspended(hook
     hooked.input._routing_suspended = True          # grabs not yet removed
     assert hooked.input._should_consume_grabbed_key(key) is False
     assert suppressed(hooked) == []
+
+
+@pytest.mark.parametrize("read", [None, False, True])
+def test_start_all_takes_over_a_native_walk_only_if_still_down(stage, monkeypatch, read):
+    focus(stage, "a")
+    svc = stage.input
+    key = stage.keymaps.get_key_for_action("ttr", 0, "forward")
+    enabled = svc.get_enabled_toons()
+    assignments = svc._get_assignments(enabled)
+    windows = stage.wm.get_window_ids()
+    mark(svc, key, False)
+    svc._press_focus[key] = "a"
+    svc._fsm_handle_keydown(key, time.monotonic(), enabled, assignments,
+                            svc._movement_keys(), windows)
+    assert svc.holds.contains(key)
+    stage.session.stop()
+    assert not svc.holds.contains(key) and svc._press_marks[key] is False
+    stage.sent.clear()
+    if read is not True:
+        put(svc.get_event_queue(), "keyup", key, False)
+    monkeypatch.setattr(svc._key_grabber, "takes_the_keyboard", lambda: True, raising=False)
+    monkeypatch.setattr(svc, "_key_phys_state", lambda _: read)
+    stage.session.start()
+    # The first router pass after Start handles the grant before queued releases.
+    svc._run_grab_takeovers(enabled, assignments, windows)
+    assert svc._press_marks[key] is True
+    assert stage.sent == ([("keydown", "a", key)] if read else [])
+
+
+def test_router_recovery_forgets_a_modifier_whose_release_was_discarded(stage, monkeypatch):
+    focus(stage, "a")
+    svc = stage.input
+    svc._mods_down.add("Control_L")
+    put(svc.get_event_queue(), "keyup", "Control_L", False)
+    svc._router_failed("test stall")
+    assert svc.get_event_queue().empty() and svc._routing_suspended
+    # The stalled thread comes back. No focus signal and no second key-up.
+    with monkeypatch.context() as m:
+        m.setattr(svc, "thread", SimpleNamespace(is_alive=lambda: True))
+        svc._loop_turned_at = time.monotonic()
+        stage.session.start()
+        assert not svc._routing_suspended and not svc._router_down()
+        assert not svc._typed_modifiers()

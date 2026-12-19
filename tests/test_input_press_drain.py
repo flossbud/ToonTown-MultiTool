@@ -315,3 +315,16 @@ def test_focus_returns_during_the_routers_check_of_an_old_alt_down(keyboard, mon
     put(k.q, "keydown", "q", True)
     k.step()
     assert ("keydown", "t1", "q", ("Shift_L",)) in sent
+
+
+def test_paused_router_ignores_modifier_queued_before_suspension(keyboard):
+    from tests.key_event_helpers import put
+
+    k = keyboard
+    put(k.q, "keydown", "Control_L", False)
+    k.svc.set_routing_suspended(True)
+    k.svc._modifier_focus("t1")
+    k.svc.set_routing_suspended(False)
+    put(k.q, "keydown", "Shift_L", False)
+    k.step()
+    assert k.svc._typed_modifiers() == ["Shift_L"]
