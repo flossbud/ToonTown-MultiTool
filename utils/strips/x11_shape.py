@@ -18,8 +18,8 @@ _display = None
 def _get_display():
     global _display
     if _display is None:
-        from Xlib import display as xdisplay
-        d = xdisplay.Display()
+        from utils.x11_display import open_display
+        d = open_display()
         d.set_error_handler(lambda *_: None)
         _display = d
     return _display

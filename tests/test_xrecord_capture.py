@@ -232,7 +232,7 @@ def test_start_lifecycle_and_clean_stream_end_fires_on_died(monkeypatch):
         made.append(d)
         return d
 
-    monkeypatch.setattr(xc.xdisplay, "Display", fake_display)
+    monkeypatch.setattr(xc, "open_display", fake_display)
     died = threading.Event()
     cap = xc.XRecordCapture(lambda *a: None, on_died=died.set)
     assert cap.start() is True
@@ -285,7 +285,7 @@ def _ranges(monkeypatch, **kw):
         def close(self):
             pass
 
-    monkeypatch.setattr("utils.xrecord_capture.xdisplay.Display", _Display)
+    monkeypatch.setattr("utils.xrecord_capture.open_display", _Display)
     cap = XRecordCapture(lambda *a: None, **kw)
     assert cap.start() is False
     return asked[0]

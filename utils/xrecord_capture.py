@@ -13,9 +13,11 @@ from __future__ import annotations
 
 import threading
 
-from Xlib import X, display as xdisplay
+from Xlib import X
 from Xlib.ext import record
 from Xlib.protocol import rq
+
+from utils.x11_display import open_display
 
 _EVENT_FIELD = rq.EventField(None)  # hoisted: allocated once, not per event
 
@@ -49,8 +51,8 @@ class XRecordCapture:
                 # called stop()) still holds X connections; reclaim first.
                 self.stop()
             try:
-                self._ctl = xdisplay.Display()
-                self._data = xdisplay.Display()
+                self._ctl = open_display()
+                self._data = open_display()
                 if not self._ctl.has_extension("RECORD"):
                     self._cleanup()
                     return False

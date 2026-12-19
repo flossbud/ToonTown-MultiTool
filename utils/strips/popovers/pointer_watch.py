@@ -28,9 +28,10 @@ class _X11Probe:
     """Pointer buttons and a passive Escape grab on a connection of its own."""
 
     def __init__(self) -> None:
-        from Xlib import X, XK, display
+        from Xlib import X, XK
+        from utils.x11_display import open_display
         self.X = X
-        self.d = display.Display()
+        self.d = open_display()
         self.root = self.d.screen().root
         self.escape = self.d.keysym_to_keycode(XK.XK_Escape)
         self._grabbed = False

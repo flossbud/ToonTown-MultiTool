@@ -60,6 +60,10 @@ from utils.venv_reexec import reexec_into_venv
 reexec_into_venv(__file__)
 del reexec_into_venv
 
+# Do this before opening any connection, including in startup probes.
+from utils.x11_display import enable_x11_threads
+enable_x11_threads()
+
 # Diagnostic: trace every Xlib.display.Display open/close so we can
 # attribute the X11 client-slot leak (see
 # docs/handoff-pynput-x11-client-leak-bug.md) to a specific creation
@@ -2098,9 +2102,9 @@ def _detect_wm_name_safe():
     if not os.environ.get("DISPLAY"):
         return None  # no X server (headless / pure Wayland): skip the noisy probe
     try:
-        from Xlib import display as _xd
+        from utils.x11_display import open_display
         from utils.x11_frameless_bootstrap import detect_wm_name
-        d = _xd.Display()
+        d = open_display()
         try:
             return detect_wm_name(d)
         finally:

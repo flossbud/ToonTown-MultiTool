@@ -19,9 +19,9 @@ class X11OverlayBackend(OverlayBackend):
         self._shape = None
         from utils.overlay.backend import overlay_trace
         try:
-            from Xlib import display as xdisplay
+            from utils.x11_display import open_display
             from Xlib.ext import shape
-            self._display = xdisplay.Display()
+            self._display = open_display()
             if self._display.query_extension("SHAPE") is None:
                 self._display = None
                 overlay_trace("X11OverlayBackend: SHAPE extension NOT advertised by server")

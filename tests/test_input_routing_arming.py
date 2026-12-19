@@ -493,7 +493,7 @@ def x11_rig(monkeypatch, tmp_path, qapp):
     d.screen.return_value.root.grab_keyboard.side_effect = keyboard.grab
     d.keysym_to_keycode.side_effect = lambda ks: 100 + (ks % 50)
     d.pending_events.return_value = 0
-    monkeypatch.setattr(grabber_mod._xlib_display, "Display", lambda: d)
+    monkeypatch.setattr(grabber_mod, "open_display", lambda: d)
     rig = _build_rig("linux", monkeypatch, tmp_path, None)
     rig.keyboard = keyboard
     rig.display = d

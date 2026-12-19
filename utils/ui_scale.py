@@ -191,8 +191,9 @@ def usable_device_size(monitor: tuple[int, int, int, int] | None, size: tuple[in
 
 
 def _probe_x11() -> tuple[float, float] | None:
-    from Xlib import X, Xatom, display
-    d = display.Display()
+    from Xlib import X, Xatom
+    from utils.x11_display import open_display
+    d = open_display()
     try:
         screen = d.screen()
         root = screen.root

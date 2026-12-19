@@ -30,7 +30,7 @@ def fake_display(monkeypatch):
     # grab is treated as granted in tests (MagicMock would otherwise return a
     # truthy Mock != 0 and the grabber would consider the grab denied).
     root.grab_keyboard.return_value = X.GrabSuccess
-    monkeypatch.setattr(grabber_mod._xlib_display, "Display", lambda: d)
+    monkeypatch.setattr(grabber_mod, "open_display", lambda: d)
     return d, root
 
 

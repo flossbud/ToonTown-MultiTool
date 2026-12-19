@@ -266,7 +266,7 @@ def bootstrap(monkeypatch):
     from PySide6 import QtCore
 
     xdisplay, timers = _XDisplay(), _Timers()
-    monkeypatch.setattr(Xlib.display, "Display", lambda: xdisplay)
+    monkeypatch.setattr("utils.x11_display.open_display", lambda: xdisplay)
     monkeypatch.setattr(QtCore.QTimer, "singleShot",
                         staticmethod(timers.single_shot))
     return xdisplay, timers

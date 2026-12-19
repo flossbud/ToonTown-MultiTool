@@ -156,8 +156,9 @@ def run_frame_then_strip(window, *, settings, border_only=False):
     from PySide6.QtCore import QTimer
 
     try:
-        from Xlib import display as _xd, Xatom
-        d = _xd.Display()
+        from Xlib import Xatom
+        from utils.x11_display import open_display
+        d = open_display()
         mwh = d.intern_atom("_MOTIF_WM_HINTS")
         opacity = d.intern_atom("_NET_WM_WINDOW_OPACITY")
         fe = d.intern_atom("_NET_FRAME_EXTENTS")
