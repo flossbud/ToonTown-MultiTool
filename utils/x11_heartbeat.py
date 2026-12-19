@@ -40,7 +40,8 @@ class Heartbeat(QObject):
 
 def gui_heartbeat() -> Heartbeat:
     """Called on the GUI thread at worker startup. Qt timers also run in
-    nested event loops (menus and modal dialogs). No Qt loop means no beat."""
+    nested event loops (menus and modal dialogs). A process without a GUI
+    event loop gets no keyboard grabs by design, including standalone probes."""
     app = QCoreApplication.instance()
     if app is None:
         return Heartbeat()
