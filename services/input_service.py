@@ -850,6 +850,7 @@ class InputService(QObject):
                 # XRecord sees passive grabs too. HotkeyManager already
                 # queues each press with grabber_withholds_now's decision.
                 on_key=None,
+                on_heartbeat=self._on_x11_heartbeat,
                 should_consume=self._should_consume_grabbed_key,
                 on_passthrough=self._on_passthrough_key,
                 on_grabs_changed=self._on_grabs_changed,
@@ -910,6 +911,18 @@ class InputService(QObject):
                 self.settings_manager.on_change(self._on_strict_ttr_setting_changed)
             except Exception as e:  # noqa: BLE001
                 print(f"[InputService] settings on_change connect failed: {e}")
+
+    def _on_x11_heartbeat(self, epoch: float) -> None:
+        """Re-evaluate unchanged focus too, but only after a new poll.
+        A queued pre-pause focus signal cannot authorize the next epoch."""
+        grabber = self._key_grabber
+        if grabber is None or grabber.authorized_epoch == epoch:
+            return
+        if not self.window_manager.focus_read_since(epoch):
+            return
+        decision = self._routing_decision(self.window_manager.get_active_window() or "")
+        grabber.authorized_epoch = epoch
+        self._apply_routing(decision, "after GUI heartbeat")
 
     def _canonical_set_for_toon_index(self, toon_index: int) -> str | None:
         """Return 'wasd' or 'arrows' for the keyset assigned to the toon at

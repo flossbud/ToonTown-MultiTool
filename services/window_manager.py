@@ -514,6 +514,10 @@ class WindowManager(QObject):
             current_active = x11_discovery.get_active_window_id()
         return current_active, self_frontmost
 
+    def focus_read_since(self, when: float) -> bool:
+        """A completed focus poll after GUI startup or recovery."""
+        return self._focus_read_at >= when
+
     def get_active_window(self):
         with self._lock:
             return self._active_id

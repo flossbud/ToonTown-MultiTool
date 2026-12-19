@@ -36,6 +36,7 @@ import threading
 from PySide6.QtCore import QObject, Signal
 
 from utils.x11_display import open_display
+from utils.x11_heartbeat import gui_heartbeat
 from utils.hotkey_chords import parse_chord, x_modmask
 
 try:
@@ -171,6 +172,9 @@ class X11GlobalHotkeys(GlobalHotkeyProvider):
         self._thread = None
         self._ready = threading.Event()
         self._opened = False
+        self._bindings = None
+        self._beat = None
+        self._live_epoch = None
         self._running = False
 
     # -- public API (GUI thread) --------------------------------------
@@ -180,6 +184,7 @@ class X11GlobalHotkeys(GlobalHotkeyProvider):
             return False
         if self._thread is not None:
             return self._running and self._opened
+        self._beat = gui_heartbeat()
         self._running = True
         self._thread = threading.Thread(
             target=self._run, daemon=True, name="global-hotkeys-x11")
@@ -243,16 +248,16 @@ class X11GlobalHotkeys(GlobalHotkeyProvider):
             self._ready.set()
             while self._running:
                 self._drain_commands()
+                self._check_heartbeat()
                 # Drain events buffered during a rebind BEFORE blocking in
                 # select (they are in xlib's queue, not on the socket, so
                 # select would sit on them for the full timeout).
                 while self._display.pending_events():
+                    self._check_heartbeat()
                     self._handle_event(self._display.next_event())
-                r, _w, _x = select.select([fd, self._wake_r], [], [], 1.0)
+                r, _w, _x = select.select([fd, self._wake_r], [], [], .05)
                 if self._wake_r in r:
                     os.read(self._wake_r, 64)
-                while self._display.pending_events():
-                    self._handle_event(self._display.next_event())
         except Exception as e:                        # noqa: BLE001
             print(f"[GlobalHotkeys] event loop died: {e}")
         finally:
@@ -269,12 +274,32 @@ class X11GlobalHotkeys(GlobalHotkeyProvider):
             except queue.Empty:
                 return
             if kind == "apply":
-                compiled, failures = _compile_bindings(self._display, payload)
-                # _apply_compiled mutates this same dict with grab-time
-                # refusals, so the stamp below sees BOTH failure kinds.
-                self._failures = failures
-                self._apply_compiled(compiled)
-                self._print_stamp()
+                self._bindings = payload
+                if self._check_heartbeat() and self._live_epoch is not None:
+                    self._rebind()
+
+    def _check_heartbeat(self) -> bool:
+        """Return True if unchanged. Global bindings need no focus decision.
+        A paused GUI must not leave a synchronous chord freezing X input."""
+        epoch = self._beat.epoch
+        if epoch == self._live_epoch:
+            return True
+        self._live_epoch = epoch
+        if self._grabbed:
+            for key in list(self._grabbed):
+                self._release_grab(key)
+            self._display.ungrab_keyboard(X.CurrentTime)
+            self._display.flush()
+            self._table = {}
+            self._down.clear()
+        if epoch is not None and self._bindings is not None:
+            self._rebind()
+        return False
+
+    def _rebind(self):
+        compiled, self._failures = _compile_bindings(self._display, self._bindings)
+        self._apply_compiled(compiled)
+        self._print_stamp()
 
     def _print_stamp(self) -> None:
         """Running-code stamp: reports what is ACTUALLY armed (grabbed) and
@@ -349,6 +374,11 @@ class X11GlobalHotkeys(GlobalHotkeyProvider):
             catch = xerror.CatchError()   # traps async errors for THESE requests only
             ok = True
             for lock in _LOCK_COMBOS:
+                if self._live_epoch is None or self._beat.epoch != self._live_epoch:
+                    self._release_grab(key)  # possibly part-way through the variants
+                    self._display.ungrab_keyboard(X.CurrentTime)
+                    self._display.flush()
+                    return
                 try:
                     self._root.grab_key(keycode, mask | lock, True,
                                         X.GrabModeAsync, kbd_mode,

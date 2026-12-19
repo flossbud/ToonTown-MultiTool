@@ -494,6 +494,7 @@ def x11_rig(monkeypatch, tmp_path, qapp):
     d.keysym_to_keycode.side_effect = lambda ks: 100 + (ks % 50)
     d.pending_events.return_value = 0
     monkeypatch.setattr(grabber_mod, "open_display", lambda: d)
+    monkeypatch.setattr(grabber_mod, "gui_heartbeat", lambda: MagicMock(epoch=1.))
     rig = _build_rig("linux", monkeypatch, tmp_path, None)
     rig.keyboard = keyboard
     rig.display = d
