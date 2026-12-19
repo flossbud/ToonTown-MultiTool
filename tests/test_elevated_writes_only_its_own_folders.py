@@ -393,3 +393,22 @@ def test_uninstaller_creates_its_own_progress_folder(qapp, tmp_path):
     assert _setup_dir(machine, proc) != os.path.dirname(proc.arg("/RCPROGRESS="))
     tick(engine, qapp)
     assert engine._state.hello
+
+
+def test_sweep_exceptions_cannot_abort_setup_or_uninstall():
+    sweep = _routine("RcSweepOldAdminFolders")
+    protected, handler = sweep.split("\n  except\n")
+    assert protected.index("try") < protected.index("RcSweepOldAdminDirs(")
+    assert protected.count("RcSweepOldAdminDirs(") == 2
+    assert handler.count("Log(") == 1
+    assert "old folder cleanup failed" in handler
+    assert "raise" not in handler.lower()
+    # A missing sweep export must fail inside that try, never at load time.
+    imports = _text().split("function RcGetFileInformationByHandle", 1)[1].split("GetSystemTimeAsFileTime@kernel32.dll", 1)
+    assert imports[0].count("stdcall delayload") == 6
+    assert imports[1].startswith(" stdcall delayload")
+
+
+def test_cardinal_handle_declarations_stay_in_an_x86_installer():
+    setup = _text().split("[Setup]", 1)[1].split("\n[", 1)[0]
+    assert "#if Ver >= 0x07000000\nSetupArchitecture=x86\n#endif" in setup

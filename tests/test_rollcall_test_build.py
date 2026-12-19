@@ -97,3 +97,17 @@ def test_all_users_check_observes_the_real_and_decoy_folders():
                      "$env:PROGRAMDATA = $decoy", "-ceq 'unchanged'", "[IO.FileSystemWatcher]",
                      "unexpected player temp activity"):
         assert required in case
+
+
+def test_elevated_repair_exercises_the_real_old_folder_sweep():
+    script = (ROOT / "scripts/rollcall_windows_check.ps1").read_text(encoding="utf-8")
+    check = script.split("function Test-OldFolders", 1)[1].split("function Test-AllUsers", 1)[0]
+    for required in ("Window-Logs", "setup writes its progress in", "AddDays(-3)",
+                     "Junction", "TTMT-ROLLCALL-RUN-", "start_at_normal_level.py",
+                     "AreAccessRulesProtected", "removed an old folder", "old folder cleanup failed",
+                     "/LOG=", "$code -eq 0", "$removed.Count -eq 2"):
+        assert required in check
+    assert "icacls.exe" in script and "S-1-5-32-544" in script
+    assert P.ADMIN_ONLY_SDDL.removeprefix("O:BA") in script
+    case = script.split("function Test-AllUsers", 1)[1]
+    assert case.index("Repair used the machine record") < case.index("Test-OldFolders") < case.index("$env:PUBLIC = $decoy")

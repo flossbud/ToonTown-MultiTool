@@ -274,6 +274,94 @@ function Copy-Logs {
         }
 }
 
+function Assert-AdminFolder([string] $path, [string] $label) {
+    $folder = Get-Item -LiteralPath $path
+    Check ($folder.PSIsContainer -and -not ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint)) "$label is a directory"
+    $acl = Get-Acl -LiteralPath $path
+    Check ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -eq 'S-1-5-32-544') "$label owner is Administrators"
+    $save = Join-Path $Out "sweep-$label.acl"
+    & icacls.exe $path /save $save /q | Out-Host
+    Check ($LASTEXITCODE -eq 0) "icacls read $label"
+    $lines = @(Get-Content -LiteralPath $save -Encoding Unicode)
+    $expected = 'D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)'
+    Check ($lines.Count -eq 2 -and $lines[1] -ceq $expected) "$label exact protected DACL: $($lines[1])"
+}
+
+function Test-OldFolders($before, [string] $dir) {
+    # Only the repair's own new protected window log can name its run id.
+    $logs = @(Window-Logs | Where-Object { -not $before.ContainsKey($_) })
+    $prefix = [regex]::Escape("setup writes its progress in $adminTemp\")
+    $pattern = "(?m)$prefix(ttmt-rollcall-run-[a-f0-9]{32})\r?$"
+    $repair = @($logs | Where-Object { (Get-Content -LiteralPath $_ -Raw) -cmatch $pattern })
+    Check ($repair.Count -eq 1) 'one new repair log names a verified run'
+    $match = [regex]::Match((Get-Content -LiteralPath $repair[0] -Raw), $pattern)
+    $run = Join-Path $adminTemp $match.Groups[1].Value
+    $logDir = Split-Path -Parent $repair[0]
+    Assert-AdminFolder $run 'run'
+    Assert-AdminFolder $logDir 'log'
+    Copy-Item -LiteralPath $repair[0] -Destination (Join-Path $Out 'swept-repair.log')
+
+    # Unique disposable fixtures. Leave them in the test VM so a failed
+    # check never needs to clean up an untrusted folder or follow a link.
+    $id = [guid]::NewGuid().ToString('N')
+    $open = Join-Path $adminTemp "ttmt-rollcall-run-open-$id"
+    $user = Join-Path $adminTemp "ttmt-rollcall-run-user-$id"
+    $link = Join-Path $adminTemp "ttmt-rollcall-run-link-$id"
+    $upper = Join-Path $adminTemp "TTMT-ROLLCALL-RUN-CASE-$id"
+    $target = Join-Path $adminTemp "sweep-target-$id"
+    New-Item -ItemType Directory -Path $open | Out-Null
+    Check (-not (Get-Acl -LiteralPath $open).AreAccessRulesProtected) 'inherited fixture'
+    $security = Get-Acl -LiteralPath $run
+    foreach ($path in $upper,$target) {
+        [IO.FileSystemAclExtensions]::Create([IO.DirectoryInfo]::new($path), $security)
+    }
+    Assert-AdminFolder $upper 'uppercase'
+    New-Item -ItemType Junction -Path $link -Target $target | Out-Null
+    Check ((Get-Item -LiteralPath $link).LinkType -eq 'Junction') 'junction fixture'
+
+    $python = (Get-Command python -CommandType Application | Select-Object -First 1).Source
+    $helper = Join-Path $repo 'scripts\start_at_normal_level.py'
+    $argsNormal = @('-B', ('"{0}"' -f $helper), '--timeout', '30', '--', ('"{0}"' -f $python),
+                    '-I', '-B', '-c', '"import sys,os; os.mkdir(sys.argv[1])"', ('"{0}"' -f $user))
+    $level = Start-And-Wait $python $argsNormal 60 'sweep-level'
+    if ($level -eq 3) {
+        Write-Host '::warning title=Roll Call sweep::No normal token. Testing a user-owned folder instead of lower-level creation.'
+        $owned = Get-Acl -LiteralPath $run
+        $owned.SetOwner([Security.Principal.WindowsIdentity]::GetCurrent().User)
+        [IO.FileSystemAclExtensions]::Create([IO.DirectoryInfo]::new($user), $owned)
+    } else {
+        Check ($level -eq 0) 'created the lower-level fixture'
+    }
+    Check ((Get-Acl -LiteralPath $user).GetOwner([Security.Principal.SecurityIdentifier]).Value -ne 'S-1-5-32-544') 'non-admin owner'
+    foreach ($path in $open,$user,$target,$upper) {
+        [IO.File]::WriteAllText((Join-Path $path 'setup.log'), $id)
+    }
+    $aged = [DateTime]::UtcNow.AddDays(-3)
+    foreach ($path in $run,$logDir,$open,$user,$upper) {
+        [IO.Directory]::SetLastWriteTimeUtc($path, $aged)
+    }
+    # Set the junction's own time, without traversing it.
+    & $python -I -B -c 'import os,sys,time; t=time.time()-259200; p=sys.argv[1]; os.utime(p,(t,t),follow_symlinks=False); assert os.lstat(p).st_mtime < t+2' $link
+    Check ($LASTEXITCODE -eq 0) 'aged the junction itself'
+
+    $trace = Join-Path $Out 'all-users-sweep.log'
+    $code = Run-Setup @('/ALLUSERS','/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',
+                        ('/DIR="{0}"' -f $dir), ('/LOG="{0}"' -f $trace), "/RCRUN=$id",
+                        ('/RCPROGRESS="{0}\sweep.txt"' -f $Out), '/TASKS=desktopicon,startmenuicon')
+    Check ($code -eq 0) "elevated sweep Setup exited successfully ($code)"
+    $text = Get-Content -LiteralPath $trace -Raw
+    Check ($text -notmatch 'old folder cleanup failed|runtime error') 'no sweep error'
+    $removed = @([regex]::Matches($text, 'removed an old folder: ([^\r\n]+)') | ForEach-Object { $_.Groups[1].Value })
+    Check ($removed.Count -eq 2) 'only two removals'
+    foreach ($path in $run,$logDir) {
+        Check ($removed -contains $path -and -not (Test-Path -LiteralPath $path)) "swept $path"
+    }
+    Check ((Get-Item -LiteralPath $link).LinkType -eq 'Junction') 'junction survived'
+    foreach ($path in $open,$user,$target,$upper) {
+        Check ([IO.File]::ReadAllText((Join-Path $path 'setup.log')) -ceq $id) "kept $path and its contents"
+    }
+}
+
 function Test-AllUsers {
     if (-not $elevated) {
         Write-Host '::warning title=Roll Call all-users::Requires an administrator session. Run this phase separately on the Windows test machine.'
@@ -343,6 +431,7 @@ function Test-AllUsers {
                $log.Contains('install finished') -and $log.Contains('/ALLUSERS')) 'Repair used the machine record'
         Check (Test-Path (Join-Path $dir 'ToonTownMultiTool.exe')) 'repaired program present'
         foreach ($link in $links) { Check (Test-Path -LiteralPath $link) "common link present: $link" }
+        Test-OldFolders $mark $dir
         # Only the uninstall sees these overrides. It must use the shell
         # folders, even with convincing names in both environment paths.
         $env:PUBLIC = $decoy

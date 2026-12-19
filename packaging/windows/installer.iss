@@ -135,6 +135,11 @@ RedirectionGuard=yes
 ; an all-users one (RcNeedsAllUsersRespawn): legacy silent updates of such an
 ; install keep updating it in place, as they did with the dialog allowed.
 PrivilegesRequiredOverridesAllowed=commandline
+; The external declarations below use 32-bit Cardinal handles and pointers.
+; Inno 6 builds x86 Setup only. Keep that choice explicit from Inno 7 on.
+#if Ver >= 0x07000000
+SetupArchitecture=x86
+#endif
 ArchitecturesInstallIn64BitMode=x64
 WizardStyle=modern
 WizardSizePercent=120
@@ -318,23 +323,23 @@ type
   end;
 
 function RcGetFileInformationByHandle(Handle: Cardinal; var Info: TRcFileInfo): Boolean;
-  external 'GetFileInformationByHandle@kernel32.dll stdcall';
+  external 'GetFileInformationByHandle@kernel32.dll stdcall delayload';
 function RcCreateFile(Name: String; Access, Share, Security, Disposition, Flags,
   Template: Cardinal): Cardinal;
-  external 'CreateFileW@kernel32.dll stdcall';
+  external 'CreateFileW@kernel32.dll stdcall delayload';
 function RcCloseHandle(Handle: Cardinal): Boolean;
-  external 'CloseHandle@kernel32.dll stdcall';
+  external 'CloseHandle@kernel32.dll stdcall delayload';
 function RcGetSecurityInfo(Handle, ObjectType, SecurityInfo: Cardinal;
   Owner, Group, Dacl, Sacl: Cardinal; var Descriptor: Cardinal): Cardinal;
-  external 'GetSecurityInfo@advapi32.dll stdcall';
+  external 'GetSecurityInfo@advapi32.dll stdcall delayload';
 function RcDescriptorToSddl(Descriptor, Revision, Mask: Cardinal; var Sddl: Cardinal;
   SizeOut: Cardinal): Boolean;
-  external 'ConvertSecurityDescriptorToStringSecurityDescriptorW@advapi32.dll stdcall';
+  external 'ConvertSecurityDescriptorToStringSecurityDescriptorW@advapi32.dll stdcall delayload';
 function RcCompareStringOrdinal(A: Cardinal; LenA: Integer; B: Cardinal;
   LenB: Integer; IgnoreCase: Integer): Integer;
-  external 'CompareStringOrdinal@kernel32.dll stdcall';
+  external 'CompareStringOrdinal@kernel32.dll stdcall delayload';
 procedure RcGetSystemTimeAsFileTime(var Time: TRcFileTime);
-  external 'GetSystemTimeAsFileTime@kernel32.dll stdcall';
+  external 'GetSystemTimeAsFileTime@kernel32.dll stdcall delayload';
 
 // Forward declarations: InitializeWizard references @OnConsentDeclineClick
 // and @OnConsentAcceptClick to wire the consent-page buttons, but the
@@ -575,8 +580,12 @@ end;
 procedure RcSweepOldAdminFolders;
 begin
   if not IsAdmin then Exit;
-  RcSweepOldAdminDirs('ttmt-rollcall-run-');
-  RcSweepOldAdminDirs('ttmt-rollcall-log-');
+  try
+    RcSweepOldAdminDirs('ttmt-rollcall-run-');
+    RcSweepOldAdminDirs('ttmt-rollcall-log-');
+  except
+    Log('[RollCall] old folder cleanup failed, continuing');
+  end;
 end;
 
 function RcBool(const B: Boolean): String;
