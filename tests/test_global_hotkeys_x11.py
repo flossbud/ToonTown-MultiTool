@@ -1,4 +1,6 @@
 """X11GlobalHotkeys unit tests against a fake Display - no real X."""
+from types import SimpleNamespace
+
 import pytest
 
 pytest.importorskip("Xlib")
@@ -172,6 +174,8 @@ def test_compile_pair_members_sharing_one_keycode_fails_legibly():
 
 def _bare_provider():
     prov = X11GlobalHotkeys.__new__(X11GlobalHotkeys)   # no real X connect
+    prov._beat = SimpleNamespace(epoch=1.)
+    prov._live_epoch = 1.
     prov._display, prov._root = _fake_display(), _FakeRoot()
     prov._grabbed = {}
     prov._grab_sync = set()

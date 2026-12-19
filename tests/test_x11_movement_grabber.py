@@ -31,6 +31,7 @@ def fake_display(monkeypatch):
     # truthy Mock != 0 and the grabber would consider the grab denied).
     root.grab_keyboard.return_value = X.GrabSuccess
     monkeypatch.setattr(grabber_mod, "open_display", lambda: d)
+    monkeypatch.setattr(grabber_mod, "gui_heartbeat", lambda: MagicMock(epoch=1.))
     return d, root
 
 

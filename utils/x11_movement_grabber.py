@@ -31,6 +31,7 @@ import time
 from typing import Callable, Optional
 
 from utils.x11_display import open_display
+from utils.x11_heartbeat import gui_heartbeat
 from utils.input_trace import trace as _itrace, ENABLED as _ITRACE
 
 try:
@@ -104,6 +105,11 @@ class MovementKeyGrabber:
         self._stop = threading.Event()
         self._ready = threading.Event()
         self._opened = False
+        self._beat = None
+        self._heartbeat_slot = None
+        self.authorized_epoch = None
+        self._live_epoch = None
+        self._lost = False
         self._actions: "_queue.Queue[tuple]" = _queue.Queue()
         self._grabbed: list[tuple[int, int]] = []
         self._keycode_to_name: dict[int, tuple[str, str]] = {}
@@ -208,6 +214,7 @@ class MovementKeyGrabber:
         should_consume: Callable[[str], bool],
         on_passthrough: Optional[Callable[[str, str], None]] = None,
         on_grabs_changed: Optional[Callable[[Optional[str]], None]] = None,
+        on_heartbeat: Optional[Callable[[float], None]] = None,
     ) -> bool:
         """Open the Xlib display and start the event-loop thread.
         Installs zero grabs. Returns True on success, False if Xlib is
@@ -218,6 +225,9 @@ class MovementKeyGrabber:
             return self._opened and not self._stop.is_set()
         self._opened = False
         self._ready.clear()
+        self._beat = gui_heartbeat()
+        self._live_epoch = self.authorized_epoch = self._beat.epoch
+        self._lost = False
         self._on_key = on_key
         self._on_passthrough = on_passthrough
         self._should_consume = should_consume
@@ -236,6 +246,9 @@ class MovementKeyGrabber:
             self._stop.set()
             print("[Input] X11 grabber startup timeout, leaving connection to worker")
             return False
+        if self._opened and on_heartbeat is not None:
+            self._heartbeat_slot = on_heartbeat
+            self._beat.tick.connect(on_heartbeat)
         return self._opened
 
     def install_grabs(
@@ -258,7 +271,7 @@ class MovementKeyGrabber:
         route_keys is accepted for signature parity with the Win32 grabber
         and ignored: the persistent XGrabKeyboard already redirects EVERY
         key, so per-key suppression sets are meaningless here."""
-        self._actions.put(("install", canonical_set,
+        self._actions.put(("install", self.authorized_epoch, canonical_set,
                            list(passthrough_keysyms or []), route_all))
 
     def uninstall_grabs(self) -> None:
@@ -267,6 +280,9 @@ class MovementKeyGrabber:
         self._actions.put(("uninstall",))
 
     def stop(self) -> None:
+        if self._heartbeat_slot is not None:
+            self._beat.tick.disconnect(self._heartbeat_slot)
+            self._heartbeat_slot = None
         if self._thread is not None and self._thread.is_alive():
             self._actions.put(("uninstall",))
             self._actions.put(("shutdown",))
@@ -386,6 +402,9 @@ class MovementKeyGrabber:
                 continue
             self._keycode_to_name[keycode] = ("grabbed", keysym_name)
             for mod in _LOCK_MODIFIERS:
+                if self._live_epoch is None or self._beat.epoch != self._live_epoch:
+                    self._check_heartbeat()
+                    return
                 try:
                     self._root.grab_key(keycode, mod, True,
                                         X.GrabModeAsync, X.GrabModeSync)
@@ -407,10 +426,10 @@ class MovementKeyGrabber:
             pass
         self._current_canonical = canonical_set
 
-    def _uninstall_grabs_inline(self) -> None:
+    def _uninstall_grabs_inline(self, *, emergency=False) -> None:
         # Release the persistent route_all keyboard grab first so the keyboard is
         # never left captured (focus-away / toggle-off / shutdown all route here).
-        if self._keyboard_grabbed:
+        if self._keyboard_grabbed and not emergency:
             try:
                 self._display.ungrab_keyboard(X.CurrentTime)
             except Exception:
@@ -423,10 +442,18 @@ class MovementKeyGrabber:
                 pass
         if self._grabbed:
             self._grab_changed_at = time.monotonic()
-        try:
-            self._display.sync()
-        except Exception:
-            pass
+        if emergency:
+            # Remove passive grabs first. A chord could otherwise activate
+            # between UngrabKeyboard and its UngrabKey, freezing input again.
+            self._display.ungrab_keyboard(X.CurrentTime)
+            self._keyboard_grabbed = False
+            # No reply, callback or log before the release reaches the socket.
+            self._display.flush()
+        else:
+            try:
+                self._display.sync()
+            except Exception:
+                pass
         self._grabbed = []
         self._keycode_to_name = {}
         self._current_canonical = None
@@ -450,6 +477,9 @@ class MovementKeyGrabber:
         from a client that holds it (AlreadyGrabbed), so trying again only
         wins once that client has let go. The refusal is logged once, the
         grant after a refusal once. Returns whether the grab is held."""
+        if self._live_epoch is None or self._beat.epoch != self._live_epoch:
+            self._check_heartbeat()
+            return False
         status, error = None, None
         try:
             status = self._root.grab_keyboard(
@@ -529,6 +559,21 @@ class MovementKeyGrabber:
         except Exception as e:  # noqa: BLE001
             print(f"[x11_movement_grabber] on_grabs_changed raised: {e}")
 
+    def _check_heartbeat(self):
+        epoch = self._beat.epoch
+        if self._live_epoch != epoch:
+            previous, self._live_epoch = self._live_epoch, epoch
+            if previous is not None:
+                self._lost = True
+                self._grab_refused_since = self._wanted_canonical = None
+                # Nobody can reinstall from the previous epoch. XRecord now
+                # marks new presses native in front and still feeds the other
+                # toons. The router itself is not suspended.
+                self._uninstall_grabs_inline(emergency=True)
+                print("[Input] GUI heartbeat lost for 2 s, X11 keyboard released", flush=True)
+                self._notify_grabs_changed()
+        return epoch
+
     def _drain_actions(self) -> bool:
         """Process queued install/uninstall actions. Returns True if a
         shutdown action was seen."""
@@ -537,7 +582,12 @@ class MovementKeyGrabber:
                 action = self._actions.get_nowait()
                 try:
                     if action[0] == "install":
-                        _, canonical_set, passthrough, route_all = action
+                        _, epoch, canonical_set, passthrough, route_all = action
+                        if epoch is None or epoch != self._check_heartbeat():
+                            continue
+                        if self._lost:
+                            self._lost = False
+                            print("[Input] GUI heartbeat restored, X11 routing rechecked", flush=True)
                         self._install_grabs_inline(canonical_set, passthrough, route_all)
                         self._notify_grabs_changed()
                     elif action[0] == "uninstall":
@@ -571,6 +621,7 @@ class MovementKeyGrabber:
 
     def _run_loop(self) -> None:
         while True:
+            self._check_heartbeat()
             if self._drain_actions():
                 break
             if self._stop.is_set():
