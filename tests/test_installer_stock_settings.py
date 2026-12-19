@@ -17,3 +17,12 @@ def test_stock_removal_rejects_bad_profiles_before_appending_the_fixed_subfolder
     assert body.count("Log(") == 1
     assert body.index("Exit;") < body.index(r"ConfigDir := Profile + '\.config\{#ConfigDirName}'")
     assert "DelTree(ConfigDir, True, True, True)" in body
+
+
+def test_a_refused_profile_warns_the_player_without_displaying_the_untrusted_path():
+    body = ISS.split("if not RcValidStockProfile(Profile) then", 1)[1].split("Exit;", 1)[0]
+    msg = body.split("if not UninstallSilent then", 1)[1]
+    assert "MsgBox(" in msg and "mbError, MB_OK" in msg
+    assert "were not removed" in msg
+    assert r"%USERPROFILE%\.config\{#ConfigDirName}" in msg
+    assert " + Profile" not in msg

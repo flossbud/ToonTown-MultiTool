@@ -1787,6 +1787,11 @@ begin
   if not RcValidStockProfile(Profile) then
   begin
     Log('[RollCall] invalid player profile, settings left in place');
+    if not UninstallSilent then
+      MsgBox('Your settings, accounts, and profiles were not removed.' + #13#10 +
+        'The uninstaller could not verify your Windows profile folder.' + #13#10 +
+        'The usual location is %USERPROFILE%\.config\{#ConfigDirName}.',
+        mbError, MB_OK);
     Exit;
   end;
   ConfigDir := Profile + '\.config\{#ConfigDirName}';
