@@ -110,6 +110,7 @@ class MovementKeyGrabber:
         self.authorized_epoch = None
         self._live_epoch = None
         self._lost = False
+        self._install_refusal = None
         self._actions: "_queue.Queue[tuple]" = _queue.Queue()
         self._grabbed: list[tuple[int, int]] = []
         self._keycode_to_name: dict[int, tuple[str, str]] = {}
@@ -228,6 +229,7 @@ class MovementKeyGrabber:
         self._beat = gui_heartbeat()
         self._live_epoch = self.authorized_epoch = self._beat.epoch
         self._lost = False
+        self._install_refusal = None
         self._on_key = on_key
         self._on_passthrough = on_passthrough
         self._should_consume = should_consume
@@ -569,8 +571,10 @@ class MovementKeyGrabber:
                 # Nobody can reinstall from the previous epoch. XRecord now
                 # marks new presses native in front and still feeds the other
                 # toons. The router itself is not suspended.
+                held = self._keyboard_grabbed or bool(self._grabbed)
                 self._uninstall_grabs_inline(emergency=True)
-                print("[Input] GUI heartbeat lost for 2 s, X11 keyboard released", flush=True)
+                status = "X11 keyboard released" if held else "no X11 keyboard grab was held"
+                print(f"[Input] GUI heartbeat lost for 2 s, {status}", flush=True)
                 self._notify_grabs_changed()
         return epoch
 
@@ -583,8 +587,15 @@ class MovementKeyGrabber:
                 try:
                     if action[0] == "install":
                         _, epoch, canonical_set, passthrough, route_all = action
-                        if epoch is None or epoch != self._check_heartbeat():
+                        live = self._check_heartbeat()
+                        if live is None or epoch != live:
+                            why = ("no live GUI heartbeat" if live is None else
+                                   "waiting for a fresh focus decision")
+                            if why != self._install_refusal:
+                                self._install_refusal = why
+                                print(f"[Input] X11 grab not taken, {why}", flush=True)
                             continue
+                        self._install_refusal = None
                         if self._lost:
                             self._lost = False
                             print("[Input] GUI heartbeat restored, X11 routing rechecked", flush=True)
