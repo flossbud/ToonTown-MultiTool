@@ -159,21 +159,38 @@ def test_epoch_changes_even_when_worker_did_not_see_the_gap(qapp):
     assert beat.epoch == 12.
 
 
-def test_refused_install_is_reported_once_until_a_fresh_decision(capsys):
+def test_startup_waits_quietly_for_the_first_beat_and_focus_decision(capsys):
     g = movement()
     for _ in range(3):
         g.install_grabs("wasd", route_all=True)
         run(g)
-    assert capsys.readouterr().out.count("X11 grab not taken, no live GUI heartbeat") == 1
+    g._beat.epoch = 10.
+    g.install_grabs("wasd", route_all=True)  # still waiting on the focus poll
+    run(g)
+    assert not g._root.grab_keyboard.called
+    assert "X11 grab not taken" not in capsys.readouterr().out
+    g.authorized_epoch = 10.
+    g.install_grabs("wasd", route_all=True)
+    run(g)
+    g._root.grab_keyboard.assert_called_once()
+
+
+def test_refused_install_is_reported_once_until_a_fresh_decision(capsys):
+    g = movement()
     g.authorized_epoch = g._beat.epoch = 10.
     g.install_grabs("wasd", route_all=True)
     run(g)
+    g._beat.epoch = None
+    for _ in range(3):
+        g.install_grabs("wasd", route_all=True)
+        run(g)
     g._beat.epoch = 20.
     for _ in range(3):
         g.install_grabs("wasd", route_all=True)
         run(g)
     lines = capsys.readouterr().out
     assert lines.count("X11 keyboard released") == 1
+    assert lines.count("X11 grab not taken, no live GUI heartbeat") == 1
     assert lines.count("X11 grab not taken, waiting for a fresh focus decision") == 1
 
 
