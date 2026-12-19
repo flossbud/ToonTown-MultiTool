@@ -439,8 +439,9 @@ class InputService(QObject):
         # Modifier keys physically down, from the hook's events in order:
         # what a key sent "as typed" carries.
         self._mods_down: set = set()
-        self._modifier_boundary = None
-        self._modifiers_away = False
+        # Publish (away, marker) together so the router cannot pair a
+        # previous marker with the return to a game.
+        self._modifier_boundary = (False, None)
         self._unmarked_said: set = set()
         # key -> the owner of that window at the keydown (_window_owner)
         self._focused_passthrough_owner: dict[str, object] = {}
@@ -1350,12 +1351,12 @@ class InputService(QObject):
         # The listener may have missed its release while another app had
         # focus, even if the entire trip happened between router passes.
         if not self._listed(window_id):
-            self._modifiers_away = True
+            self._modifier_boundary = (True, None)
             self._mods_down = set()
             self._prior_focus_presses.update(self._press_marks)
-        elif self._modifiers_away:
-            boundary = self._modifier_boundary = key_events.ModifierBoundary()
-            self._modifiers_away = False
+        elif self._modifier_boundary[0]:
+            boundary = key_events.ModifierBoundary()
+            self._modifier_boundary = (False, boundary)
             q = self.get_event_queue()
             if q is not None:
                 boundary.enqueue(q)
@@ -1363,8 +1364,8 @@ class InputService(QObject):
                 boundary.reached = True
 
     def _in_current_focus(self) -> bool:
-        boundary = self._modifier_boundary
-        return not self._modifiers_away and (boundary is None or boundary.reached)
+        away, boundary = self._modifier_boundary
+        return not away and (boundary is None or boundary.reached)
 
     def _typed_modifiers(self) -> list:
         """The modifier keys down now, as the hook's events say: what a key
@@ -3625,7 +3626,7 @@ class InputService(QObject):
         try:
             while self.running and (gen is None or gen == self._router_gen):
                 try:
-                    boundary = self._modifier_boundary
+                    _, boundary = self._modifier_boundary
                     if boundary and not boundary.reached and boundary.full and event_queue.empty():
                         boundary.reached = True
                     if not self.should_send_input():
