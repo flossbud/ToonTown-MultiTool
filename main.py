@@ -683,7 +683,6 @@ class MultiToonTool(QMainWindow):
                 grabber = self.multitoon_tab.input_service._key_grabber
                 if grabber is None or not hasattr(grabber, "set_hotkey_lookup"):
                     return
-                from services.global_hotkeys import make_event_lookup
                 # The lookup builds lazily ON the grabber's event thread from
                 # the grabber's OWN display (correct X connection discipline)
                 # and is invalidated on any bindings change. is_down is the
@@ -692,13 +691,10 @@ class MultiToonTool(QMainWindow):
                 state = {"lookup": None}
 
                 def lookup(keycode, kstate, is_down):
-                    if state["lookup"] is None:
-                        display = getattr(grabber, "_display", None)
-                        if display is None:
-                            return None
-                        state["lookup"] = make_event_lookup(
-                            display, self.settings_manager)
-                    return state["lookup"](keycode, kstate, is_down)
+                    compiled = state["lookup"]
+                    if compiled is None:
+                        compiled = state["lookup"] = grabber.make_hotkey_lookup(self.settings_manager)
+                    return compiled(keycode, kstate, is_down) if compiled else None
 
                 self.settings_manager.on_change(
                     lambda key, _v: state.update(lookup=None)

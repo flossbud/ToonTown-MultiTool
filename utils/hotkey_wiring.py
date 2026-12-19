@@ -177,7 +177,6 @@ class HotkeyWiring(QObject):
             grabber = self._input_service._key_grabber
             if grabber is None or not hasattr(grabber, "set_hotkey_lookup"):
                 return
-            from services.global_hotkeys import make_event_lookup
             # The lookup builds lazily ON the grabber's event thread from the
             # grabber's OWN display (X connection discipline) and is dropped
             # on any bindings change. is_down is the grabber's physical-state
@@ -187,12 +186,10 @@ class HotkeyWiring(QObject):
             settings = self._settings
 
             def lookup(keycode, kstate, is_down):
-                if state["lookup"] is None:
-                    display = getattr(grabber, "_display", None)
-                    if display is None:
-                        return None
-                    state["lookup"] = make_event_lookup(display, settings)
-                return state["lookup"](keycode, kstate, is_down)
+                compiled = state["lookup"]
+                if compiled is None:
+                    compiled = state["lookup"] = grabber.make_hotkey_lookup(settings)
+                return compiled(keycode, kstate, is_down) if compiled else None
 
             provider = self.global_hotkeys
             grabber.set_hotkey_lookup(

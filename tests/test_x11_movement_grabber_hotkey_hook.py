@@ -195,3 +195,22 @@ def test_autorepeat_release_does_not_clear_tracking():
     g._handle_event_route_all(_Ev(71, etype=X.KeyRelease))   # auto-repeat release
     g._handle_event_route_all(_Ev(71))                        # auto-repeat press
     assert dispatched == ["app.refresh"]
+
+
+def test_only_worker_can_build_chords_and_lookup_does_not_borrow_display(monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from utils import hotkey_actions
+
+    monkeypatch.setattr(hotkey_actions, "effective_bindings", lambda settings: {"app.refresh": "f5"})
+    g = MovementKeyGrabber()
+    g._display = MagicMock()
+    g._display.keysym_to_keycode.return_value = 71
+    g._thread = threading.current_thread()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        assert pool.submit(g.make_hotkey_lookup, None).result(2) is None
+    assert not g._display.mock_calls
+    lookup = g.make_hotkey_lookup(None)
+    g._display.reset_mock()
+    assert lookup(71, 0, lambda _: False) == "app.refresh"
+    assert not g._display.mock_calls

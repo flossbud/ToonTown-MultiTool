@@ -191,6 +191,13 @@ class MovementKeyGrabber:
                                 f"its mark is read, not known (key={keysym} withheld={withheld})")
         return withheld
 
+    def make_hotkey_lookup(self, settings):
+        """Resolve keycodes on the worker. Only the compiled table escapes."""
+        if threading.current_thread() is not self._thread or self._display is None:
+            return None
+        from services.global_hotkeys import make_event_lookup
+        return make_event_lookup(self._display, settings)
+
     def set_hotkey_lookup(self, lookup, dispatch_cb,
                           repeat_ok_ids: frozenset = frozenset()) -> None:
         """lookup(keycode:int, state:int, is_down) -> action_id|None, where
