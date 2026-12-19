@@ -173,3 +173,17 @@ def test_the_router_s_predicate_makes_no_read_of_its_own(monkeypatch):
     svc._watchdog_stop.set()
     svc._key_grabber = SimpleNamespace(should_suppress=lambda k: True)
     assert svc._suppress_predicate("w") is True
+
+
+@pytest.mark.parametrize("front", [BROWSER, GAME_A, GAME_B, 0])
+def test_unbound_letter_uses_one_foreground_read_for_press_and_repeats(hook, front):
+    hook.front["hwnd"] = front
+    hook.hk._clock = lambda: 1.0
+    for _ in range(3):
+        hook.hk._win32_event_filter(_WM_KEYDOWN, SimpleNamespace(vkCode=0x48))
+        hook.hk.on_global_key_press(_Key("h"))
+        hook.front["hwnd"] = GAME_A if front == BROWSER else BROWSER
+    assert hook.hk.listener.suppressed == 0
+    assert _queued(hook) == ([] if front == BROWSER else [
+        ("keydown", "h", False), ("keyrepeat", "h", False), ("keyrepeat", "h", False)])
+    assert hook.reads == [front]
