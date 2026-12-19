@@ -221,6 +221,7 @@ def test_launch_sweeps_bridge_for_prefix_before_spawning_proton(tmp_path, monkey
     )
 
     spawn_event = threading.Event()
+    spawn_thread = None
     sweeps_at_spawn = []
 
     class FakeProc:
@@ -229,6 +230,8 @@ def test_launch_sweeps_bridge_for_prefix_before_spawning_proton(tmp_path, monkey
             return 0
 
     def fake_host_popen(*args, **kwargs):
+        nonlocal spawn_thread
+        spawn_thread = threading.current_thread()
         sweeps_at_spawn.extend(sweeps)
         spawn_event.set()
         return FakeProc()
@@ -255,12 +258,15 @@ def test_launch_sweeps_bridge_for_prefix_before_spawning_proton(tmp_path, monkey
     )
 
     assert spawn_event.wait(timeout=2.0), "fake spawn never ran"
+    # The fake exits immediately. Keep this test's patch in place through
+    # the worker's post-exit sweep before inspecting the final list.
+    spawn_thread.join(timeout=2.0)
+    assert not spawn_thread.is_alive(), "launcher worker did not finish"
     assert sweeps_at_spawn == [str(prefix)], (
         f"sweep must run BEFORE host_popen; "
         f"sweeps_at_spawn={sweeps_at_spawn}, final sweeps={sweeps}"
     )
-    # And confirm exactly one sweep total (no duplicates).
-    assert sweeps == [str(prefix)], f"expected exactly one sweep, got {sweeps}"
+    assert sweeps == [str(prefix), str(prefix)], f"expected one sweep before and one after, got {sweeps}"
 
 
 def test_launch_tears_down_bridge_after_cc_exits(qapp, monkeypatch, tmp_path):
