@@ -38,8 +38,19 @@ def _serialized(method):
     """Keep the whole request, reply and flush on one thread at a time."""
     @wraps(method)
     def call(self, *args, **kwargs):
-        with self._display_lock:
-            return method(self, *args, **kwargs)
+        reason = None
+        try:
+            with self._display_lock:
+                self._depth += 1
+                try:
+                    return method(self, *args, **kwargs)
+                finally:
+                    self._depth -= 1
+                    if not self._depth:
+                        reason, self._pending_error = self._pending_error, None
+        finally:
+            if reason:
+                _report(reason)
     return call
 
 
@@ -75,6 +86,10 @@ class XlibBackend:
 
     def __init__(self):
         self._display_lock = threading.RLock()
+        self._depth = 0
+        self._pending_error = None
+        self._x_failed = False
+        self._awaiting_delivery = False
         self._display = None
         self._xres_failed = False
         # The modifier bit Num Lock sets, read from the server's modifier
@@ -84,8 +99,24 @@ class XlibBackend:
     @_serialized
     def connect(self):
         self._display = open_display()
+        self._display.set_error_handler(self._on_x_error)
+        self._x_failed = self._awaiting_delivery = False
         self._xres_failed = False
         self._num_lock_mask = None
+
+    def _on_x_error(self, exc, request):
+        # python-xlib would write an unsolicited protocol error to stderr
+        # while parsing a reply under our lock. Retain no X resources.
+        if not self._x_failed:
+            self._pending_error = _failure_reason("X11 rejected an input request", exc)
+        self._x_failed = True
+        self._awaiting_delivery = False
+
+    def _delivery_checked(self):
+        # Only a round trip after a send can confirm a clean delivery.
+        # Repeated failures interleaved with unrelated reads stay quiet.
+        if self._awaiting_delivery:
+            self._x_failed = self._awaiting_delivery = False
 
     def disconnect(self) -> None:
         _, reason = self._disconnect()
@@ -215,6 +246,7 @@ class XlibBackend:
             if not keycodes:
                 return None
             km = self._display.query_keymap()
+            self._delivery_checked()
             if not isinstance(km, (list, tuple)) or len(km) != 32:
                 return None
             for kc in keycodes:
@@ -296,6 +328,7 @@ class XlibBackend:
             self._num_lock_mask = self._read_num_lock_mask()
         try:
             mask = int(self._display.screen().root.query_pointer().mask)
+            self._delivery_checked()
         except Exception:
             return 0
         return mask & (X.LockMask | self._num_lock_mask)
@@ -317,6 +350,7 @@ class XlibBackend:
                      window=win, same_screen=1, child=X.NONE, root_x=0, root_y=0,
                      event_x=0, event_y=0, state=state | locks, detail=kc)
             win.send_event(ev, propagate=True)
+            self._awaiting_delivery = True
             self._display.flush()
             return True
         except error.BadWindow:
@@ -378,6 +412,7 @@ class XlibBackend:
             )
             win.send_event(ev, propagate=False,
                            event_mask=(mask if self._POINTER_MASKED else 0))
+            self._awaiting_delivery = True
             self._display.flush()
             return True
         except error.BadWindow:
@@ -414,3 +449,4 @@ class XlibBackend:
     def sync(self):
         if self._display:
             self._display.sync()
+            self._delivery_checked()
