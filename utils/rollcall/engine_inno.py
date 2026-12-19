@@ -1466,11 +1466,16 @@ class InnoEngine(Engine):
         if time.monotonic() - self._phase_started < STEP_DWELL_S:
             return
         all_users = self._uninstall_all_users
-        for path in self._m.shortcut_paths(self._flavor.app_name, all_users):
-            if path.lower().endswith(".lnk"):
-                self._m.remove_file(path)
-            else:
-                self._m.remove_dir_if_empty(path)
+        if self._elevated and not all_users:
+            # The player's shell folders can be redirected through HKCU.
+            # Inno already removed the shortcuts it installed.
+            self.log("skipping per-user shortcut cleanup while elevated")
+        else:
+            for path in self._m.shortcut_paths(self._flavor.app_name, all_users):
+                if path.lower().endswith(".lnk"):
+                    self._m.remove_file(path)
+                else:
+                    self._m.remove_dir_if_empty(path)
         self._emit(2, 1.0)
         self._emit(3, 0.0)
         self._set_phase("remove-cleanup")
