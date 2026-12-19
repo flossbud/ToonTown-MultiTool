@@ -212,7 +212,7 @@ class WindowManager(QObject):
         # When the poll loop last read the focus in full, the longest gap not
         # said yet and when the last such line was written, and the errors
         # the loop caught, counted by place (focus_watch_problem).
-        self._focus_read_at = 0.0
+        self._watch_started_at = self._focus_read_at = 0.0
         self._scan_started_at: float | None = None
         self._slow_focus_s = 0.0
         self._slow_focus_said_at: float | None = None
@@ -226,7 +226,10 @@ class WindowManager(QObject):
         if self.settings_manager:
             self.multitool_id = str(self.settings_manager.get("multitool_window_id", ""))
         self._running = True
-        self._focus_read_at = time.monotonic()
+        # Give the watchdog its initial grace without authorizing a grab
+        # from the previous watcher's cached window.
+        self._focus_read_at = 0.0
+        self._watch_started_at = time.monotonic()
         self._thread = threading.Thread(
             target=self._poll_loop, name="ttmt-focus-watch", daemon=True)
         self._thread.start()
@@ -243,14 +246,15 @@ class WindowManager(QObject):
             return None
         if not thread.is_alive():
             return "the focus watch has stopped"
-        silent = now - max(self._focus_read_at, since)
+        last = self._focus_read_at or self._watch_started_at
+        silent = now - max(last, since)
         scan = self._scan_started_at
-        if scan is not None and scan >= self._focus_read_at:
+        if scan is not None and scan >= last:
             if silent > self.FOCUS_SCAN_SILENT_S:
                 return f"the window scan has not finished for {now - scan:.1f} s"
             return None
         if silent > self.FOCUS_SILENT_S:
-            return f"the focus has not been read for {now - self._focus_read_at:.1f} s"
+            return f"the focus has not been read for {now - last:.1f} s"
         return None
 
     def enable_detection(self):
@@ -424,7 +428,7 @@ class WindowManager(QObject):
         say in the log when the gap since the last read was over FOCUS_SLOW_S
         (evidence for the FOCUS_SILENT_S bound from real machines; the window
         scan runs on this thread between two reads)."""
-        took = now - self._focus_read_at
+        took = now - (self._focus_read_at or self._watch_started_at)
         self._focus_read_at = now
         if took > self.FOCUS_SLOW_S and took > self._slow_focus_s:
             self._slow_focus_s = took
@@ -516,7 +520,7 @@ class WindowManager(QObject):
 
     def focus_read_since(self, when: float) -> bool:
         """A completed focus poll after GUI startup or recovery."""
-        return self._focus_read_at >= when
+        return self._focus_read_at > 0 and self._focus_read_at >= when
 
     def get_active_window(self):
         with self._lock:

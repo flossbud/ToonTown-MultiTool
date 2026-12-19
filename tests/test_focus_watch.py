@@ -254,3 +254,21 @@ def test_a_window_manager_without_the_watch_is_no_fault(qapp, services):
     wm.get_window_ids.return_value = []
     svc = _service(wm)
     assert svc._focus_watch_problem(time.monotonic()) is None
+
+
+def test_restarting_watcher_cannot_authorize_grabs_before_first_read(monkeypatch):
+    wm = WindowManager()
+    wm._watch_started_at = time.monotonic()
+    wm._focus_read(time.monotonic())
+    epoch = time.monotonic()
+    hold = threading.Event()
+    monkeypatch.setattr(wm, "_poll_loop", lambda: hold.wait(3))
+    wm.start()
+    try:
+        assert not wm.focus_read_since(epoch)
+        assert wm.focus_watch_problem(time.monotonic()) is None
+        wm._focus_read(time.monotonic())
+        assert wm.focus_read_since(epoch)
+    finally:
+        hold.set()
+        wm._thread.join(2)
