@@ -37,6 +37,7 @@ class XRecordCapture:
         self._ctx = None
         self._thread = None
         self._stopping = False
+        self._enabled = False
         self._running = False
 
     def is_running(self) -> bool:
@@ -46,10 +47,16 @@ class XRecordCapture:
         with self._lifecycle:
             if self._running:
                 return True
+            previous = self._thread
+        # Only a restart may wait, and never with the worker locked out of
+        # cleanup. Never replace either connection under a previous reader.
+        if previous is not None and previous is not threading.current_thread():
+            previous.join(timeout=0.25)
+        with self._lifecycle:
             if self._thread is not None:
-                # A dead-but-unstopped capture (thread died, consumer never
-                # called stop()) still holds X connections; reclaim first.
-                self.stop()
+                if not self._running:
+                    print("[XRecordCapture] previous capture still stopping, start refused")
+                return self._running
             try:
                 self._ctl = open_display()
                 self._data = open_display()
@@ -72,10 +79,6 @@ class XRecordCapture:
                 print(f"[XRecordCapture] start failed: {e}")
                 self._cleanup()
                 return False
-            # Publish the new thread BEFORE clearing _stopping: a zombie
-            # from the previous generation waking in between must see
-            # either _stopping=True (no died) or a foreign _thread
-            # (generation guard) — never both cleared.
             self._thread = threading.Thread(
                 target=self._run, name="click-sync-xrecord", daemon=True)
             self._stopping = False
@@ -86,47 +89,22 @@ class XRecordCapture:
             return True
 
     def stop(self):
-        """Idempotent. Disables the context from the control display (the
-        data display is blocked inside record_enable_context), joins the
-        thread, frees the context, closes both displays.
-
-        Safe to call from the capture thread itself (e.g. inside an
-        on_died callback): the self-join is skipped. A stop() issued
-        immediately after start() can race the enable and cost up to the
-        join timeout (self-healing). The forced data-display close is a
-        best-effort unblock; if the recv does not wake, a daemon zombie
-        may persist briefly, but both sockets are closed so no X client
-        slots leak."""
+        """Request shutdown without joining or closing a reader's socket."""
         with self._lifecycle:
-            if not self._running and self._thread is None:
-                return
             self._stopping = True
-            try:
-                if self._ctl is not None and self._ctx is not None:
-                    self._ctl.record_disable_context(self._ctx)
-                    self._ctl.flush()
-            except Exception:
-                pass
-            if (self._thread is not None
-                    and self._thread is not threading.current_thread()):
-                self._thread.join(timeout=3.0)
-                if self._thread.is_alive():
-                    # Forced fallback: closing the data connection should
-                    # unblock the recv inside record_enable_context.
-                    try:
-                        if self._data is not None:
-                            self._data.close()
-                    except Exception:
-                        pass
-                    self._thread.join(timeout=2.0)
-            self._thread = None
-            try:
-                if self._ctl is not None and self._ctx is not None:
-                    self._ctl.record_free_context(self._ctx)
-            except Exception:
-                pass
-            self._cleanup()
             self._running = False
+            if self._enabled:
+                self._disable()
+
+    def _disable(self):
+        # Only after StartOfData. Sending Disable earlier on the other
+        # connection can overtake Enable and leave the reader blocked.
+        self._enabled = False
+        try:
+            self._ctl.record_disable_context(self._ctx)
+            self._ctl.flush()
+        except Exception as e:
+            print(f"[XRecordCapture] disable failed: {type(e).__name__}")
 
     def _cleanup(self):
         for attr in ("_ctl", "_data"):
@@ -152,27 +130,40 @@ class XRecordCapture:
                 died = True
                 print(f"[XRecordCapture] capture thread died: {e}")
         finally:
-            # Generation guard: a zombie from a previous generation (a
-            # stop() timed out and gave up on us, then start() launched a
-            # new thread) must not touch the new generation's state — and
-            # must stay suppressed even if the new generation later stops
-            # (no `is None` escape hatch: production always publishes
-            # _thread via start(); tests calling _run() directly set it).
-            if self._thread is me:
-                self._running = False
-                if died and self._on_died is not None:
-                    try:
+            # Once disabled here, no caller can use the control socket
+            # again. Keep the generation published through close and on_died.
+            with self._lifecycle:
+                current = self._thread is me
+                if current:
+                    self._running = self._enabled = False
+                    died = died and not self._stopping
+            if current:
+                try:
+                    if self._ctl is not None and self._ctx is not None:
+                        self._ctl.record_free_context(self._ctx)
+                except Exception as e:
+                    print(f"[XRecordCapture] free failed: {type(e).__name__}")
+                self._cleanup()
+                try:
+                    if died and self._on_died is not None:
                         self._on_died()
-                    except Exception:
-                        pass
+                except Exception:
+                    pass
+                finally:
+                    with self._lifecycle:
+                        self._thread = None
 
     def _reply_callback(self, reply):
-        if self._stopping:
-            return
-        # Generation guard: this callback is shared; a zombie generation's
-        # stream must not dispatch events (or touch the new generation's
-        # _data) after a restart. Only the published thread may proceed.
         if self._thread is not threading.current_thread():
+            return
+        if reply.category == record.StartOfData:
+            with self._lifecycle:
+                if self._stopping:
+                    self._disable()
+                else:
+                    self._enabled = True
+            return
+        if self._stopping:
             return
         if reply.category != record.FromServer or reply.client_swapped:
             return

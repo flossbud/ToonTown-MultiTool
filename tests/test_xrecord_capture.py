@@ -169,7 +169,7 @@ def test_on_died_fires_only_on_unexpected_death():
 
 
 def test_zombie_thread_does_not_touch_new_generation_state():
-    # A thread stop() gave up on (forced-close timeout) finishing late must
+    # A foreign worker finishing late must
     # not clear the NEW capture generation's flags or fire on_died.
     died = []
     cap = XRecordCapture(lambda *a: None, on_died=lambda: died.append(1))
@@ -243,9 +243,7 @@ def test_start_lifecycle_and_clean_stream_end_fires_on_died(monkeypatch):
 
 
 def test_stop_from_on_died_is_safe_and_cleans_up():
-    # The natural consumer reaction to on_died is stop(); it runs ON the
-    # capture thread, so the self-join must be skipped and cleanup must
-    # still free the context and close both displays.
+    # A consumer can call stop() on the capture thread inside on_died.
     freed, closed = [], []
     cap = XRecordCapture(lambda *a: None)
     cap._on_died = lambda: cap.stop()
@@ -299,3 +297,72 @@ def test_motion_false_records_the_buttons_alone(monkeypatch):
     # The chat gate's clicks (services/chat_click_source.py): the server
     # sends no motion at all, not motion the callback throws away.
     assert _ranges(monkeypatch, motion=False) == (X.ButtonPress, X.ButtonRelease)
+
+
+def test_stop_before_enable_waits_for_server_on_worker_only(monkeypatch):
+    from unittest.mock import MagicMock
+    from utils import xrecord_capture as xc
+
+    ctl, data = MagicMock(), MagicMock()
+    allow_enable, disabled = threading.Event(), threading.Event()
+    closed = []
+    data.close.side_effect = lambda: closed.append(threading.current_thread())
+    ctl.record_disable_context.side_effect = lambda ctx: disabled.set()
+
+    def enable(ctx, cb):
+        allow_enable.wait(3)
+        cb(_reply(record.StartOfData))
+        disabled.wait(2)
+
+    data.record_enable_context.side_effect = enable
+    displays = iter((ctl, data))
+    monkeypatch.setattr(xc, "open_display", lambda: next(displays))
+    cap = xc.XRecordCapture(lambda *a: None)
+    assert cap.start()
+    worker = cap._thread
+    try:
+        cap.stop()
+        assert not cap.is_running()
+        assert not disabled.is_set() and not closed
+        assert not cap.start()  # previous worker cannot finish yet
+        assert cap._thread is worker
+    finally:
+        allow_enable.set()
+        worker.join(2)
+    assert disabled.is_set() and not worker.is_alive()
+    assert closed == [worker]
+    ctl.record_disable_context.assert_called_once()
+    ctl.record_free_context.assert_called_once()
+
+
+def test_immediate_stop_on_private_xvfb():
+    import shutil
+    import subprocess
+    import sys
+    from pathlib import Path
+    import pytest
+
+    if not shutil.which("xvfb-run") or not shutil.which("xauth"):
+        pytest.skip("private Xvfb unavailable")
+    subprocess.run(["xvfb-run", "-a", sys.executable, "-c", """
+import time
+from utils.x11_display import open_display
+from utils.xrecord_capture import XRecordCapture
+
+# A desktop always has other clients. Xvfb resets when its last one leaves.
+keeper = open_display()
+cap = XRecordCapture(lambda *args: None)
+workers, times = [], []
+for i in range(24):
+    assert cap.start(), i
+    workers.append(cap._thread)
+    start = time.monotonic()
+    cap.stop()
+    times.append(time.monotonic() - start)
+    assert times[-1] < .5, times
+for worker in workers:
+    worker.join(1)
+    assert not worker.is_alive()
+print(f"24 starts, 24 exits, longest stop {1000*max(times):.3f} ms")
+keeper.close()
+"""], check=True, cwd=Path(__file__).resolve().parents[1], timeout=25)
