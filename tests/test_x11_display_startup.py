@@ -14,6 +14,11 @@ STAMP = "[Input] X11 threading on before first Display"
 
 
 def test_no_direct_display_constructors_or_keyboard_connection_borrowers():
+    # A private Display belongs to its instance, even under getattr and
+    # through an alias such as g or service._key_grabber.
+    owners = {"utils/xlib_backend.py", "utils/x11_movement_grabber.py",
+              "services/global_hotkeys.py", "utils/overlay/x11_backend.py",
+              "utils/arrange/x11.py"}
     violations = []
     for path in [*ROOT.glob("*.py"), *(ROOT / "services").rglob("*.py"),
                  *(ROOT / "tabs").rglob("*.py"), *(ROOT / "utils").rglob("*.py")]:
@@ -27,8 +32,9 @@ def test_no_direct_display_constructors_or_keyboard_connection_borrowers():
                     or isinstance(n, ast.ImportFrom) and n.module == "Xlib.display"
                     and any(a.name == "Display" for a in n.names)
                     or isinstance(n, ast.Attribute) and n.attr == "_display"
-                    and ast.unparse(n.value).split(".")[-1] in {
-                        "_xlib", "backend", "_backend", "_click_sync_backend"}):
+                    and (path.relative_to(ROOT).as_posix() not in owners
+                         or not isinstance(n.value, ast.Name) or n.value.id != "self")
+                    or isinstance(n, ast.Constant) and n.value == "_display"):
                 violations.append(f"{path.relative_to(ROOT)}:{n.lineno}")
     assert not violations
 
