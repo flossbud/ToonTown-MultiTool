@@ -434,6 +434,8 @@ class InputService(QObject):
         # reading), kept and dropped with its mark: which window had a native
         # press when the X11 grab takes it (_take_over_native_presses).
         self._press_focus: dict[str, str] = {}
+        # Native presses whose releases could have been missed while away.
+        self._prior_focus_presses: set[str] = set()
         # Modifier keys physically down, from the hook's events in order:
         # what a key sent "as typed" carries.
         self._mods_down: set = set()
@@ -1340,6 +1342,7 @@ class InputService(QObject):
         if not self._listed(window_id):
             self._modifiers_away = True
             self._mods_down = set()
+            self._prior_focus_presses.update(self._press_marks)
         elif self._modifiers_away:
             boundary = self._modifier_boundary = key_events.ModifierBoundary()
             self._modifiers_away = False
@@ -1348,6 +1351,10 @@ class InputService(QObject):
                 boundary.enqueue(q)
             else:
                 boundary.reached = True
+
+    def _in_current_focus(self) -> bool:
+        boundary = self._modifier_boundary
+        return not self._modifiers_away and (boundary is None or boundary.reached)
 
     def _typed_modifiers(self) -> list:
         """The modifier keys down now, as the hook's events say: what a key
@@ -2183,7 +2190,11 @@ class InputService(QObject):
         for key in native:
             if self._press_focus.get(key) != active:
                 continue        # the window did not have it at its press
-            if self._key_phys_state(key) is False:
+            if key in self._prior_focus_presses:
+                # A release outside the games may never have reached us.
+                if not self._key_still_physically_down(key):
+                    continue
+            elif self._key_phys_state(key) is False:
                 continue        # released: its key-up is on its way
             action, out_key = self._toon_binding(game, set_idx, key)
             if action not in REPRESS_ACTIONS:
@@ -2319,6 +2330,7 @@ class InputService(QObject):
         # The router just discarded queued releases. This also covers an
         # editor taking focus and installations with no grabber signal.
         self._mods_down.clear()
+        self._prior_focus_presses.update(self._press_marks)
         if len(self.holds) > 0:
             enabled     = self.get_enabled_toons()
             assignments = self._get_assignments(enabled)
@@ -3719,9 +3731,7 @@ class InputService(QObject):
                             elif action == "keydown":
                                 # A late repeat is not a fresh modifier press.
                                 mods = self._mods_down
-                                boundary = self._modifier_boundary
-                                if (not self._modifiers_away and (not boundary or boundary.reached)
-                                        and self.should_send_input()):
+                                if self._in_current_focus() and self.should_send_input():
                                     mods.add(key)
                                 elif _ITRACE:
                                     _itrace("focus", "modifier down ignored outside current game focus")
@@ -3775,6 +3785,12 @@ class InputService(QObject):
                         if action == "keydown":
                             if fresh:
                                 self._press_marks[key] = withheld
+                                # The same FIFO boundary as typed modifiers:
+                                # a delayed down from before the return is old.
+                                if self._in_current_focus():
+                                    self._prior_focus_presses.discard(key)
+                                else:
+                                    self._prior_focus_presses.add(key)
                                 self._press_focus[key] = str(
                                     self.window_manager.get_active_window() or "")
 
@@ -4047,6 +4063,7 @@ class InputService(QObject):
     def _retire_press(self, key):
         self._press_marks.pop(key, None)
         self._press_focus.pop(key, None)
+        self._prior_focus_presses.discard(key)
 
     def _refuse_unmarked(self, item) -> None:
         """A queued item without the hook's decision for its press is not
