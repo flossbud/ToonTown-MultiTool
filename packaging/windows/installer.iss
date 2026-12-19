@@ -37,7 +37,7 @@
 ; the update window instead (the running app passes them; utils/rollcall/
 ; handoff.py), and /RCSHA256= is this Setup's checksum as the app checked it,
 ; passed to the window as --sha256. Only a separate desktop-test build
-; (/DRollcallTestArgs=1) understands /RCARGS. Never publish that build.
+; (/DRollcallTestArgs=1) understands /RCARGS or /RCTESTFAIL. Never publish it.
 ;
 ; Silent runs WITHOUT /RCPROGRESS are the legacy path (older apps update with
 ; /SILENT /SUPPRESSMSGBOXES /RELAUNCH=1, and admins deploy with /VERYSILENT):
@@ -278,8 +278,10 @@ var
   RcAppDir:            String;
   RcBackupDir:         String;
   RcInstallSucceeded:  Boolean;
+#if RollcallTestArgs == "1"
   RcTestFailAt:        Integer;
   RcTestFailNow:       Boolean;
+#endif
   RcSavedRegValid:     Boolean;
   RcSavedBuild:        Cardinal;
   RcSavedVersion:      String;
@@ -906,6 +908,7 @@ begin
       RaiseException('The install folder is in use; nothing was changed.');
     end;
     RcCheckpoint('copying');
+#if RollcallTestArgs == "1"
     if RcTestFailNow then
     begin
       RcTestFailNow := False;
@@ -913,6 +916,7 @@ begin
       RcLine('error test-failure');
       RaiseException('Simulated failure (/RCTESTFAIL) for a test run.');
     end;
+#endif
   end;
   Result := ExpandConstant('{app}');
 end;
@@ -935,8 +939,10 @@ var
 begin
   if (RcProgressFile = '') or (MaxProgress <= 0) then Exit;
   Permille := Round((CurProgress * 1.0) / MaxProgress * 1000);
+#if RollcallTestArgs == "1"
   if (RcTestFailAt >= 0) and (Permille >= RcTestFailAt) then
     RcTestFailNow := True;
+#endif
   if Permille >= RcLastPermille + 5 then
   begin
     RcLastPermille := Permille;
@@ -1243,12 +1249,12 @@ var
 begin
 #if RollcallTestArgs == "1"
   Log('[Setup] test arguments compiled in');
+  RcTestFailAt := StrToIntDef(RcParam('RCTESTFAIL'), -1);
 #endif
   RcRequestFile := RcParam('RCPROGRESS');
   RcProgressFile := RcRequestFile;
   RcStep := -1;
   RcLastPermille := -1000;
-  RcTestFailAt := StrToIntDef(RcParam('RCTESTFAIL'), -1);
   Log('[RollCall] {#BuildKind} {#MyAppVersion} build {#MyBuildNumber} flavor={#MyAppFlavor} rollcall={#RollcallState}' +
     ' silent=' + RcBool(WizardSilent) + ' admin-mode=' + RcBool(IsAdminInstallMode) +
     ' window-run=' + RcBool(RcProgressFile <> '') + ' elevated=' + RcBool(IsAdmin));

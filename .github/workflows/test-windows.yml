@@ -153,7 +153,7 @@ jobs:
           $target = "$env:RUNNER_TEMP\ttmt-install"
           $installLog = "$env:RUNNER_TEMP\install.log"
           $proc = Start-Process -FilePath $installer `
-            -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/DIR=$target", "/LOG=$installLog", "/TASKS=desktopicon", "/RCARGS=--auto" `
+            -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/DIR=$target", "/LOG=$installLog", "/TASKS=desktopicon", "/RCARGS=--auto", "/RCTESTFAIL=0" `
             -Wait -PassThru
           Write-Host "--- installer exit code: $($proc.ExitCode) ---"
           if (Test-Path $installLog) {
@@ -192,7 +192,7 @@ jobs:
           $logFile = "$env:RUNNER_TEMP\silent-update.log"
           $proc = Start-Process -FilePath $updater -Wait -PassThru -ArgumentList `
             "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=$target", "/LOG=$logFile", `
-            "/RCRUN=$runId", "/RCPROGRESS=$env:RUNNER_TEMP\update.txt", "/RCARGS=--auto"
+            "/RCRUN=$runId", "/RCPROGRESS=$env:RUNNER_TEMP\update.txt", "/RCARGS=--auto", "/RCTESTFAIL=0"
           $log = Get-Content $logFile -Raw
           if ($proc.ExitCode -ne 0 -or $log -notmatch '\[RollCall\] updater .*silent=yes .*window-run=yes' -or
               $log.Contains('[Setup] test arguments compiled in') -or $log.Contains('starting the glowup window') -or

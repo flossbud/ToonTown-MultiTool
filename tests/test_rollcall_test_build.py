@@ -42,6 +42,9 @@ def test_production_omits_the_test_argument_reader_and_stamp():
     default = re.sub(gated, "", code, flags=re.S)
     assert "RcParam('RCARGS')" not in default
     assert STAMP not in default
+    assert "RcTestFail" not in default and "RCTESTFAIL" not in default
+    assert code.count("RcParam('RCTESTFAIL')") == 1
+    assert "Simulated failure (/RCTESTFAIL)" in code
     assert '#define RollcallTestArgs "0"' in ISS
     assert code.count("RcParam('RCARGS')") == 1
     assert code.count(STAMP) == 2
@@ -55,6 +58,8 @@ def test_test_pair_is_local_to_the_desktop_job():
     assert "/DRollcallTestArgs=1" in ui
     assert STAMP in smoke and STAMP in ui
     assert "/RCARGS=--auto" in smoke and "windows-updater" in smoke
+    assert smoke.count("/RCTESTFAIL=0") == 2
+    assert "/RCPROGRESS=" in smoke
     assert "windows-zip" in ui and "windows-rollcall" in ui
     upload = ui.split("actions/upload-artifact@", 1)[1]
     assert "ROLLCALL_OUT" in upload and "*.exe" not in upload
