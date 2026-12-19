@@ -191,3 +191,129 @@ def test_click_sync_motion_and_disconnect_wait_for_mouse_connection():
     ops = [op for tid, op in display.calls]
     assert ops[-1] == "close"
     assert ("flush" in ops) == sent
+
+
+@pytest.fixture
+def diagnostics(monkeypatch):
+    """A second thread must be able to acquire the lock during the print."""
+    backend = xlib_backend.XlibBackend()
+    backend._display = Display()
+    lines = []
+
+    def probe():
+        if not backend._display_lock.acquire(timeout=2):
+            return False
+        backend._display_lock.release()
+        return True
+
+    with ThreadPoolExecutor(max_workers=1) as peer:
+        def report(line, **kwargs):
+            assert peer.submit(probe).result(5), "logging under the Display lock"
+            lines.append(line)
+
+        monkeypatch.setattr(xlib_backend, "print", report, raising=False)
+        yield backend, lines
+
+
+@pytest.mark.parametrize("first", ["window_owner", "get_window_pid"])
+def test_xres_failure_logged_outside_the_outer_lock_once_until_recovery(
+        diagnostics, monkeypatch, first):
+    from utils import x11_discovery
+
+    backend, lines = diagnostics
+    result = None
+
+    def lookup(display, wid):
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(x11_discovery, "xres_client_pid", lookup)
+    assert backend.get_window_pid("1") is None
+    assert backend.window_owner("1") == 0
+    assert not lines  # no X-Resource or no host PID is normal
+    result = xlib_backend.error.BadValue(None, bytes([0, 2]) + bytes(30))
+    assert getattr(backend, first)("1") == (0 if first == "window_owner" else None)
+    assert backend.get_window_pid("2") is None
+    assert backend.window_owner("3") == 0
+    assert lines == ["[Input] Could not identify the window owner with XRes (BadValue, code 2)."]
+    result = 5150
+    assert backend.window_owner("1") == 5150
+    result = RuntimeError("private content")
+    assert backend.get_window_pid("1") is None
+    assert lines[1:] == ["[Input] Could not identify the window owner with XRes (RuntimeError)."]
+
+
+def test_failed_close_reports_once_after_releasing_the_lock(diagnostics):
+    backend, lines = diagnostics
+
+    def fail():
+        raise OSError(5, "private content")
+
+    backend._display.close = fail
+    assert backend.disconnect() is None
+    assert backend._display is None
+    assert lines == ["[Input] Could not close the X11 input connection (OSError, code 5)."]
+    assert backend.disconnect() is None
+    assert len(lines) == 1
+
+
+def test_failed_xres_does_not_block_the_key_up(diagnostics, monkeypatch):
+    from tests.test_input_keyup_owner import _hold_up
+    from utils import x11_discovery
+
+    backend, lines = diagnostics
+    svc = _service({})
+    svc._xlib = backend
+    monkeypatch.setattr(GameRegistry, "instance", lambda: SimpleNamespace(
+        get_game_for_window=lambda wid: "ttr"))
+    monkeypatch.setattr(x11_discovery, "xres_client_pid", lambda d, wid: 5150)
+    _hold_up(svc, ("1002",))
+
+    def fail(display, wid):
+        raise RuntimeError("private content")
+
+    monkeypatch.setattr(x11_discovery, "xres_client_pid", fail)
+    svc.release_all_keys()
+    assert [op for _, op in backend._display.calls].count("send") == 1
+    assert len(lines) == 1
+
+
+def test_unreadable_error_code_does_not_break_teardown(diagnostics):
+    backend, lines = diagnostics
+
+    class CloseError(Exception):
+        @property
+        def code(self):
+            raise AttributeError("no code")
+
+        @property
+        def errno(self):
+            raise ValueError("no number")
+
+    def fail():
+        raise CloseError("private content")
+
+    backend._display.close = fail
+    assert backend.disconnect() is None
+    assert backend._display is None
+    assert lines == ["[Input] Could not close the X11 input connection (CloseError)."]
+
+
+def test_xres_failure_is_shared_by_concurrent_readers(diagnostics, monkeypatch):
+    from utils import x11_discovery
+
+    backend, lines = diagnostics
+
+    def fail(display, wid):
+        raise RuntimeError("private content")
+
+    monkeypatch.setattr(x11_discovery, "xres_client_pid", fail)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        assert list(pool.map(backend.window_owner, map(str, range(20)))) == [0] * 20
+    assert len(lines) == 1
+    monkeypatch.setattr(xlib_backend, "open_display", Display)
+    backend.disconnect()
+    backend.connect()
+    assert backend.window_owner("1") == 0
+    assert len(lines) == 2

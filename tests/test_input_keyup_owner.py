@@ -209,8 +209,9 @@ def test_xlib_owner_of_a_destroyed_window_is_none():
 
 def test_xlib_owner_is_the_client_that_holds_the_id(monkeypatch):
     pytest.importorskip("Xlib.error")
+    from utils import x11_discovery
     from utils.xlib_backend import XlibBackend
     backend = XlibBackend()
     backend._display = MagicMock()
-    monkeypatch.setattr(backend, "get_window_pid", lambda wid: 5150)
+    monkeypatch.setattr(x11_discovery, "xres_client_pid", lambda d, wid: 5150)
     assert backend.window_owner("4194306") == 5150
