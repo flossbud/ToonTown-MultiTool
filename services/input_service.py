@@ -2029,9 +2029,8 @@ class InputService(QObject):
 
         plan_release computes the same key-up targets without sending, so a
         drain can resolve the session and prepare its backends before locking.
-        Otherwise returns the list of (window_id, keysym) pairs actually delivered, so
-        keydown callers can record them on the hold (HeldKey.sends) and the
-        keyup can release exactly what the keydown pressed.
+        Down calls record each pair on the hold at delivery. Direct calls
+        without a press use the same transaction as the router.
         """
         sent: list[tuple[str, str]] = []
         # _fsm_draining: the FSM applies its capture transition BEFORE the
@@ -2044,6 +2043,10 @@ class InputService(QObject):
             return sent
         if self.keymap_manager is None:
             return sent
+        if action == "keydown" and press is None:
+            press = self.holds.get(key) or self._begin_hold(key, HoldKind.MOVEMENT, time.monotonic())
+            if press is None:
+                return sent
 
         from utils.game_registry import GameRegistry
 
@@ -2077,7 +2080,7 @@ class InputService(QObject):
                         if not self._press_window(press, win, keysym):
                             continue
                     elif not plan_release:
-                        self._send_via_backend(action, win, keysym)
+                        self._send_via_backend("keyup", win, keysym)
                     sent.append((win, keysym))
                     if self.logging_enabled and action == "keydown" and key != canonical:
                         self.input_log.emit(
@@ -2120,7 +2123,7 @@ class InputService(QObject):
                         if not self._press_window(press, win, keysym):
                             continue
                     elif not plan_release:
-                        self._send_via_backend(action, win, keysym)
+                        self._send_via_backend("keyup", win, keysym)
                     sent.append((win, keysym))
                     if self.logging_enabled and action == "keydown" and key != outbound:
                         self.input_log.emit(
@@ -2216,9 +2219,7 @@ class InputService(QObject):
                 entry = self.holds.get(key)
                 if entry is None or entry.pressed_at != pressed_at:
                     continue
-                self._send_via_backend("keydown", win, keysym)
-                self.holds.add_send(key, (win, keysym), self._window_owner(win))
-                if self.logging_enabled:
+                if self._press_window(entry, win, keysym) and self.logging_enabled:
                     self.input_log.emit(f"[Input] '{key}' pressed again in {win}: it lost "
                                         "the focus while the key was held")
 
@@ -2403,19 +2404,20 @@ class InputService(QObject):
                 elif self._press_withheld(entry.key):
                     want = self._resolve_keysym(out_key)
             had = [(str(w), ks) for w, ks in entry.sends if str(w) == wid]
-            owners = dict(entry.owners)
             for w, ks in had:
                 if ks == want:
                     continue
-                if self._owner_changed(w, owners.get(w, 0)):
-                    self._say_not_released(entry.key, w)
-                else:
-                    self._send_via_backend("keyup", w, ks)
-                self.holds.remove_send(entry.key, (w, ks))
+                routes = self._prepare_routes([w])
+                with hold_delivery(self._hold_lock, routes):
+                    # A drain can take this release while we prepare it.
+                    current = self.holds.get(entry.key)
+                    if (current is None or current.kind != entry.kind or current.pressed_at != entry.pressed_at
+                            or (w, ks) not in (current.sends or ())):
+                        continue
+                    self._dispatch_keyup_for_entry(current, enabled, assignments, [(w, ks)])
+                    self.holds.remove_send(entry.key, (w, ks))
                 said.append(f"'{entry.key}' up ({ks})")
-            if want and (wid, want) not in had:
-                self._send_via_backend("keydown", wid, want)
-                self.holds.add_send(entry.key, (wid, want), self._window_owner(wid))
+            if want and (wid, want) not in had and self._press_window(entry, wid, want):
                 said.append(f"'{entry.key}' down ({want})")
         if said:
             print(f"[Input] held keys decided again for {wid} (a seat from its name, or "
@@ -2665,12 +2667,14 @@ class InputService(QObject):
             return
         for on, win in zip(enabled, self.window_manager.get_window_ids()):
             if on and win != active:
-                if press is None:
-                    self._send_via_backend(action, win, keysym)
-                else:
+                if action == "keyup":
+                    self._send_via_backend("keyup", win, keysym)
+                elif press is not None:
                     self._press_window(press, win, keysym)
 
     def _send_action_keydown_to_bg(self, key, enabled, assignments, *, press=None):
+        if press is None:
+            press = self._begin_hold(key, HoldKind.ACTION, time.monotonic())
         self._send_modifier_to_bg("keydown", key, enabled, assignments, press=press)
 
     def _send_action_keyup_to_bg(self, key, enabled, assignments):
@@ -2972,9 +2976,10 @@ class InputService(QObject):
                     # background window, so it goes down there now and its
                     # key-up releases it. A bound one is a game control and
                     # goes by its action below. (Without softmods: as before.)
-                    if self.holds.acquire(key, HoldKind.MODIFIER, now):
+                    press = self._begin_hold(key, HoldKind.MODIFIER, now)
+                    if press is not None:
                         self.bg_typing_held.discard(key)
-                        self._send_modifier_to_bg("keydown", key, enabled, assignments)
+                        self._send_modifier_to_bg("keydown", key, enabled, assignments, press=press)
                     continue
             targets, focus_out = set(), None
             for i, on in enumerate(enabled):
@@ -2989,18 +2994,18 @@ class InputService(QObject):
                     targets.add(window_ids[i])
                 elif out and out != key:
                     focus_out = self._resolve_keysym(out)
-            if (not targets and not focus_out) \
-                    or not self.holds.acquire(key, HoldKind.MOVEMENT, now):
+            if not targets and not focus_out:
+                continue
+            press = self._begin_hold(key, HoldKind.MOVEMENT, now)
+            if press is None:
                 continue
             # No longer a letter in a line: its key-up releases the hold.
             self.bg_typing_held.discard(key)
             self._line_typed.pop(key, None)
-            sent = list(self._send_logical_action_km("keydown", key, enabled, assignments,
-                                                     only_windows=targets))
+            self._send_logical_action_km("keydown", key, enabled, assignments,
+                                         only_windows=targets, press=press)
             if focus_out:
-                self._send_via_backend("keydown", active, focus_out)
-                sent.append((active, focus_out))
-            self._record_sends(key, sent, active)
+                self._press_window(press, active, focus_out)
             if self.logging_enabled:
                 self.input_log.emit(f"[Input] '{key}' pressed for the background toons: "
                                     "it was held when the chat capture was demoted")

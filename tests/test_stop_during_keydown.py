@@ -207,3 +207,137 @@ def test_only_the_prepared_wine_send_holds_the_lock(monkeypatch):
     svc.set_routing_suspended(True)
     assert calls == [("prepare", 1, False), ("down", 1, True),
                      ("prepare", 1, False), ("up", 1, True)]
+
+
+@pytest.mark.parametrize("path,key,target", [
+    ("focus", "Up", "w1"),
+    ("seat", "Up", "w3"),
+    ("seat-up", "Up", "w3"),
+    ("demote", "Up", "w2"),
+    ("demote", "w", "w1"),   # translated for the focused toon too
+    ("demote", "Control_L", "w2"),
+])
+def test_stop_pairs_a_send_that_changes_an_existing_hold(monkeypatch, path, key, target):
+    from dataclasses import replace
+    from functools import partial
+
+    sets = [1] * 3 if key == "w" else R.SET0
+    svc, sent, _ = R.T._svc(monkeypatch, assignments=sets)
+    monkeypatch.setattr(svc, "_window_owner", lambda _: 42)
+    if path == "demote":
+        svc._fsm_seen_down.add(key)
+        svc._chat_fsm.config = replace(svc._chat_fsm.config, soft_mods_nowhere=True)
+        monkeypatch.setattr(svc, "_key_phys_state", lambda k: True)
+        change = partial(svc._press_held_after_demote, R.ON, sets)
+    else:
+        R._press(svc, key, True)
+        if path == "seat-up":
+            svc.get_enabled_toons = lambda: [True, True, False]
+        else:
+            assert svc.holds.remove_send(key, (target, "Up"))
+        if path == "focus":
+            entry = svc.holds.get(key)
+            svc._repress_ready.put((target, [(key, entry.pressed_at, "Up")]))
+            change = partial(svc._run_focus_moves, R.ON, sets, R.WINDOWS)
+        else:
+            change = partial(svc._redecide_holds_for, target)
+        sent.clear()
+
+    entered, resume, stopping = threading.Event(), threading.Event(), threading.Event()
+    send, release = svc._send_via_backend, svc.release_all_keys
+    action = "keyup" if path == "seat-up" else "keydown"
+
+    def block(kind, win, sym, modifiers=None):
+        if (kind, win) == (action, target) and not entered.is_set():
+            entered.set()
+            assert resume.wait(5)
+        send(kind, win, sym, modifiers)
+
+    def drain():
+        stopping.set()
+        release()
+
+    monkeypatch.setattr(svc, "_send_via_backend", block)
+    monkeypatch.setattr(svc, "release_all_keys", drain)
+    with ThreadPoolExecutor(2) as pool:
+        router = pool.submit(change)
+        try:
+            assert entered.wait(5), sent
+            gui = pool.submit(svc.set_routing_suspended, True)
+            assert stopping.wait(5)
+            finished, _ = wait([gui], timeout=.1)
+        finally:
+            resume.set()
+        router.result(5)
+        gui.result(5)
+    assert not finished, sent
+    svc._release_key(key, time.monotonic(), R.ON, sets, svc._movement_keys())
+    assert not svc.holds.contains(key)
+    actions = [a for a, w, _ in sent if w == target]
+    assert actions == (["keyup"] if path == "seat-up" else ["keydown", "keyup"])
+    if path == "demote" and target == "w2":
+        assert not any(w == "w3" for _, w, _ in sent)
+
+
+def test_sustained_keydowns_go_through_the_hold_transaction():
+    """Only the grab worker's direct pass-through follows native edges.
+    Taps pair in the same call. Focused typing has a separate paired record.
+    All other sustained downs must use _press_window or the grab takeover."""
+    import ast
+    import inspect
+    from services.input_service import InputService
+
+    tree = ast.parse(inspect.getsource(InputService))
+    errors = []
+    for method in tree.body[0].body:
+        if not isinstance(method, ast.FunctionDef):
+            continue
+        for call in ast.walk(method):
+            if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Attribute):
+                continue
+            name = call.func.attr
+            op = call.args[0] if call.args else None
+            action = op.value if isinstance(op, ast.Constant) else None
+            if name == "_send_via_backend" and action not in ("keyup", "key"):
+                if method.name not in {"_press_window", "_take_over_held", "_send_typed",
+                                       "_on_passthrough_key", "_send_instant_tap",
+                                       "send_keep_alive_to_window"}:
+                    errors.append((method.name, ast.unparse(call)))
+            if name == "_send_typed" and method.name not in {
+                    "_send_passthrough_to_focused", "_fsm_repeat"}:
+                errors.append((method.name, ast.unparse(call)))
+            if name == "send_keydown" and method.name != "_send_via_backend":
+                errors.append((method.name, ast.unparse(call)))
+    assert not errors
+
+
+def test_seat_release_cannot_consume_a_new_press_of_the_same_key(monkeypatch):
+    """A release prepared from a snapshot can lose to a drain and restart."""
+    svc, sent, _ = R.T._svc(monkeypatch)
+    monkeypatch.setattr(svc, "_window_owner", lambda _: 42)
+    R._press(svc, "Up", True)
+    entered, resume = threading.Event(), threading.Event()
+    binding = svc._toon_binding
+
+    def pause(*args):
+        if threading.current_thread().name.startswith("seat"):
+            entered.set()
+            assert resume.wait(5)
+            return None, None  # the new seat has no binding for Up
+        return binding(*args)
+
+    monkeypatch.setattr(svc, "_toon_binding", pause)
+    with ThreadPoolExecutor(1, thread_name_prefix="seat") as pool:
+        seat = pool.submit(svc._redecide_holds_for, "w3")
+        try:
+            assert entered.wait(5)
+            svc.set_routing_suspended(True)
+            svc.set_routing_suspended(False)
+            R._press(svc, "Up", True)
+        finally:
+            resume.set()
+        seat.result(5)
+    assert ("w3", "Up") in svc.holds.get("Up").sends
+    assert [a for a, w, _ in sent if w == "w3"] == ["keydown", "keyup", "keydown"]
+    svc._release_key("Up", time.monotonic(), R.ON, R.SET0, svc._movement_keys())
+    assert [a for a, w, _ in sent if w == "w3"] == ["keydown", "keyup"] * 2
