@@ -14,6 +14,10 @@ gui_gc.install()
 import pytest
 from PySide6.QtWidgets import QApplication
 
+if os.environ.get("TTMT_QOBJECT_TRACE") == "1":
+    from scripts import qt_thread_probe
+    qt_thread_probe.install()
+
 
 @pytest.hookimpl(hookwrapper=True, tryfirst=True)
 def pytest_runtest_protocol(item, nextitem):
