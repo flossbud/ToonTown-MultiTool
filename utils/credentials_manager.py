@@ -78,7 +78,6 @@ NOT_REMOVED_STILL_THERE = "it was still there after deleting"
 NOT_REMOVED_VAULT = "the vault is locked or damaged"
 NOT_REMOVED_COPIES = "a copy of the account list could not be cleaned up"
 NOT_CHECKED_COPIES = "copies of the account list could not be checked"
-UNREADABLE_V1 = "the old credentials.enc file could not be read"
 NOT_REMOVED_V1 = "the old credentials.enc file could not be updated"
 NOT_REMOVED_FILE = "the account list could not be saved"
 ACCOUNT_FILE_ERRORS = (NOT_CHECKED_COPIES, NOT_REMOVED_COPIES, NOT_REMOVED_FILE)
@@ -557,12 +556,17 @@ class CredentialsManager:
         is gone. (On a copy-on-write file system such as btrfs the zeros go
         to new blocks; the removal is what counts.)"""
         try:
-            if stat.S_ISREG(os.lstat(path).st_mode):
-                size = os.path.getsize(path)
+            info = os.lstat(path)
+            if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
                 with open(path, "r+b") as f:
-                    f.write(b"\x00" * size)
+                    f.write(b"\x00" * info.st_size)
                     f.flush()
                     os.fsync(f.fileno())
+        except OSError:
+            # Directory permissions may allow deletion even when opening
+            # or overwriting the file is forbidden.
+            pass
+        try:
             os.remove(path)
             return True
         except FileNotFoundError:
@@ -592,23 +596,16 @@ class CredentialsManager:
         if os.path.lexists(path) and self._shred(path):
             _dbg("[CredentialsManager] Removed credentials.enc.migrated (left by an older version).")
 
-    def _remove_v1_files(self) -> bool | None:
-        """Clear also removes unmigrated passwords. Preserve a nonempty
-        original we cannot read and report it for manual review."""
+    def _remove_v1_files(self) -> bool:
+        """Clear covers every legacy password, even if the file cannot be
+        decrypted. Only single-account removal needs to read the other rows."""
         config_dir = os.path.dirname(self._path)
         self._deferred_v1_migration = False
         removed = self._remove_v1_temp(config_dir)
-        if not self._shred(os.path.join(config_dir, "credentials.enc.migrated")):
-            removed = False
-        path = os.path.join(config_dir, "credentials.enc")
-        try:
-            if not self._v1_present(path):
-                return removed
-            self._read_v1(path)
-        except Exception as exc:
-            _dbg(f"[Credentials] v1 clear read failed: {type(exc).__name__}")
-            return None
-        return self._shred(path) and removed
+        for name in ("credentials.enc.migrated", "credentials.enc"):
+            if not self._shred(os.path.join(config_dir, name)):
+                removed = False
+        return removed
 
     def _password_is_stored(self, account_id: str, password: str) -> bool:
         """The password reads back from where it is kept between sessions
@@ -1993,9 +1990,8 @@ class CredentialsManager:
             report.note("", NOT_REMOVED_V1)
             return report
         try:
-            retired = self._remove_v1_files()
-            if not retired:
-                report.note("", UNREADABLE_V1 if retired is None else NOT_REMOVED_V1)
+            if not self._remove_v1_files():
+                report.note("", NOT_REMOVED_V1)
         finally:
             self._v1_lock.release()
         calls = _RemovalCalls(REMOVAL_TIMEOUT_S)
