@@ -338,3 +338,12 @@ def test_tooltip_description_tracks_updates_and_respects_explicit_copy(qapp, mar
     label.set_full_text(marker)
     assert iface.text(QAccessible.Text.Description) == "Read the address"
     _literal(label.toolTip(), marker)
+
+
+@pytest.mark.parametrize("words", ["/home/me/My  Folder/x", "  indented", "a\tb", "  line\n    & <b>  "])
+def test_tooltip_keeps_whitespace_in_both_rendering_and_readback(qapp, words):
+    from utils.widget_text import set_tooltip, tooltip_words
+    widget = QWidget()
+    set_tooltip(widget, words)
+    _literal(widget.toolTip(), words)
+    assert tooltip_words(widget) == words == widget.accessibleDescription()
