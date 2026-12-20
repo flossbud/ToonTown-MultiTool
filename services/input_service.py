@@ -1411,6 +1411,7 @@ class InputService(QObject):
         with it (X11: the event's state; macOS: its flags; Windows: the game
         reads its own key state, so a Shift it did not get natively is not
         carried)."""
+        checked_at = self._drain_count
         active = self._focused_ttr_window_for(key)
         if active is None:
             return
@@ -1420,13 +1421,19 @@ class InputService(QObject):
         if key in self._focused_passthrough_sent:
             self._release_focused_passthrough(key)
         keysym = self._resolve_keysym(key) or key
-        self._focused_passthrough_sent[key] = (active, keysym)
-        self._focused_passthrough_owner[key] = self._window_owner(active)
+        owner = self._window_owner(active)
         if _ITRACE:
             _itrace("focus_passthru",
                     f"keydown key={key} keysym={keysym} target={active}")
         try:
-            self._send_typed("keydown", active, keysym)
+            # The focused TTR window passes the ledger by definition.
+            with hold_delivery(self._hold_lock, {}):
+                if (self._routing_suspended or self._router_down()
+                        or self._drain_count != checked_at):
+                    return
+                self._send_typed("keydown", active, keysym)
+                self._focused_passthrough_sent[key] = (active, keysym)
+                self._focused_passthrough_owner[key] = owner
         except Exception as e:  # noqa: BLE001
             print(f"[InputService] focused passthrough keydown failed: {e}")
 
@@ -1434,8 +1441,9 @@ class InputService(QObject):
         """Release a previously-delivered focused passthrough key to the SAME
         (window, keysym) its keydown was sent to, regardless of current
         strict/active state. No-op if the key was not recorded as sent."""
-        target = self._focused_passthrough_sent.pop(key, None)
-        owner = self._focused_passthrough_owner.pop(key, 0)
+        with self._hold_lock:
+            target = self._focused_passthrough_sent.pop(key, None)
+            owner = self._focused_passthrough_owner.pop(key, 0)
         if target is None:
             return
         win, keysym = target
@@ -1453,7 +1461,10 @@ class InputService(QObject):
         """Release every recorded focused passthrough key (focus-away /
         toggle-off / shutdown). Independent of HeldKeyRegistry, since
         Return/Escape/printables never enter `holds`."""
-        for key in list(self._focused_passthrough_sent.keys()):
+        with self._hold_lock:
+            self._drain_count += 1
+            keys = list(self._focused_passthrough_sent)
+        for key in keys:
             self._release_focused_passthrough(key)
 
     # ------------------------------------------------------------------
@@ -1945,8 +1956,49 @@ class InputService(QObject):
 
     # ── Keymap-aware send methods ──────────────────────────────────────────
 
+    def _begin_hold(self, key, kind, now):
+        """A drain can arrive before the first send. An empty record then
+        owes no releases, even for a modifier or a non-movement action."""
+        focus = self.window_manager.get_active_window()
+        with self._hold_lock:
+            if self._routing_suspended or self._router_down() or not self.holds.acquire(key, kind, now):
+                return None
+            self.holds.record_sends(key, (), focus)
+            return self.holds.get(key)
+
+    def _press_window(self, press, win, keysym):
+        """One window per transaction. A drain between windows removes the
+        hold, so the remaining sends for this press are no longer eligible."""
+        ledger = self._ledger
+        for _ in range(3):
+            revision = ledger.revision if ledger is not None else None
+            blocked = ledger is not None and self._line_blocks("keydown", win)
+            routes = {} if blocked else self._prepare_routes([win])
+            owner = self._window_owner(win)
+            # The strip menu and focus slot can edit the ledger while
+            # delivery is being prepared. Recheck without calling the
+            # owner lookup or taking the chat gate under the hold lock.
+            with hold_delivery(self._hold_lock, routes, gate=self._gate_lock):
+                current = self.holds.get(press.key)
+                if (self._routing_suspended or self._router_down() or current is None
+                        or current.pressed_at != press.pressed_at or current.kind != press.kind):
+                    return False
+                if ledger is not None and ledger.revision != revision:
+                    continue
+                if not blocked:
+                    self._send_via_backend("keydown", win, keysym)
+                # As before, a line keeps the key-down out but lets its
+                # key-up through (including Shift around typed capitals).
+                self.holds.add_send(press.key, (win, keysym), owner)
+            if not blocked and ledger is not None:
+                self._note_typed_line("keydown", win, keysym)
+            return not blocked
+        if _ITRACE:
+            _itrace("send", f"target={win} skipped: chat lines changed three times")
+        return False
+
     def _send_logical_action_km(self, action, key, enabled, assignments,
-                                only_windows=None, skip_windows=None, *, plan_release=False):
+                                only_windows=None, skip_windows=None, *, plan_release=False, press=None):
         """Route a movement-class action to toons.
 
         only_windows / skip_windows (optional sets of window ids) restrict
@@ -2021,7 +2073,10 @@ class InputService(QObject):
                     continue
                 keysym = self._resolve_keysym(canonical)
                 if keysym:
-                    if not plan_release:
+                    if press is not None:
+                        if not self._press_window(press, win, keysym):
+                            continue
+                    elif not plan_release:
                         self._send_via_backend(action, win, keysym)
                     sent.append((win, keysym))
                     if self.logging_enabled and action == "keydown" and key != canonical:
@@ -2061,7 +2116,10 @@ class InputService(QObject):
                             )
                     continue
                 if keysym:
-                    if not plan_release:
+                    if press is not None:
+                        if not self._press_window(press, win, keysym):
+                            continue
+                    elif not plan_release:
                         self._send_via_backend(action, win, keysym)
                     sent.append((win, keysym))
                     if self.logging_enabled and action == "keydown" and key != outbound:
@@ -2508,10 +2566,11 @@ class InputService(QObject):
         if entry.kind is HoldKind.MOVEMENT:
             if self.global_chat_active and not self._fsm_draining:
                 return ()
-            if entry.sends is not None:
-                return entry.sends
-            return self._send_logical_action_km(
-                "keyup", entry.key, enabled, assignments, plan_release=True)
+            if entry.sends is None:
+                return self._send_logical_action_km(
+                    "keyup", entry.key, enabled, assignments, plan_release=True)
+        if entry.sends is not None:
+            return entry.sends
         active = self.window_manager.get_active_window()
         keysym = self._resolve_keysym(entry.key)
         if not keysym:
@@ -2587,7 +2646,8 @@ class InputService(QObject):
         Routes by HoldKind discriminator captured at acquire time, so chat
         state changes between keydown and keyup do not affect dispatch.
         """
-        entry = self.holds.release(key)
+        with self._hold_lock:
+            entry = self.holds.release(key)
         if entry is None:
             self.bg_typing_held.discard(key)
             return False
@@ -2598,32 +2658,20 @@ class InputService(QObject):
         self._dispatch_keyup_for_entry(entry, enabled, assignments)
         return key == "BackSpace" and entry.kind == HoldKind.MOVEMENT
 
-    def _send_modifier_to_bg(self, action, key, enabled, assignments):
-        active_window = self.window_manager.get_active_window()
+    def _send_modifier_to_bg(self, action, key, enabled, assignments, *, press=None):
+        active = self.window_manager.get_active_window()
         keysym = self._resolve_keysym(key)
         if not keysym:
             return
-        window_ids = self.window_manager.get_window_ids()
-        for i, is_enabled in enumerate(enabled):
-            if not is_enabled or i >= len(window_ids):
-                continue
-            win = window_ids[i]
-            if win != active_window:
-                self._send_via_backend(action, win, keysym)
+        for on, win in zip(enabled, self.window_manager.get_window_ids()):
+            if on and win != active:
+                if press is None:
+                    self._send_via_backend(action, win, keysym)
+                else:
+                    self._press_window(press, win, keysym)
 
-    def _send_action_keydown_to_bg(self, key, enabled, assignments):
-        """Send a sustained keydown for a non-movement action key to bg toons."""
-        keysym = self._resolve_keysym(key)
-        if not keysym:
-            return
-        active_window = self.window_manager.get_active_window()
-        window_ids = self.window_manager.get_window_ids()
-        for i, is_enabled in enumerate(enabled):
-            if not is_enabled or i >= len(window_ids):
-                continue
-            win = window_ids[i]
-            if win != active_window:
-                self._send_via_backend("keydown", win, keysym)
+    def _send_action_keydown_to_bg(self, key, enabled, assignments, *, press=None):
+        self._send_modifier_to_bg("keydown", key, enabled, assignments, press=press)
 
     def _send_action_keyup_to_bg(self, key, enabled, assignments):
         self._send_modifier_to_bg("keyup", key, enabled, assignments)
@@ -3295,17 +3343,17 @@ class InputService(QObject):
             self._deliver_as_typed(key)
 
         if dec.kind is KeyClass.MODIFIER:
-            if self.holds.acquire(key, HoldKind.MODIFIER, now):
-                self._send_modifier_to_bg("keydown", key, enabled, assignments)
+            press = self._begin_hold(key, HoldKind.MODIFIER, now)
+            if press is not None:
+                self._send_modifier_to_bg("keydown", key, enabled, assignments, press=press)
         elif dec.kind is KeyClass.MOVEMENT:
-            if self.holds.acquire(key, HoldKind.MOVEMENT, now):
+            press = self._begin_hold(key, HoldKind.MOVEMENT, now)
+            if press is not None:
                 if self.logging_enabled:
                     logical = self._resolve_logical_action(key)
                     extra = f" (action: {logical})" if logical else ""
                     self._log_key(key, "pressed", extra)
-                sent = self._send_logical_action_km(
-                    "keydown", key, enabled, assignments)
-                self._record_sends(key, sent, self.window_manager.get_active_window())
+                self._send_logical_action_km("keydown", key, enabled, assignments, press=press)
         elif dec.kind is KeyClass.TYPING:
             if key not in self.bg_typing_held:
                 self.bg_typing_held.add(key)
@@ -3340,9 +3388,10 @@ class InputService(QObject):
             # not reach _send_action_keydown_to_bg). CHORD_CLOSE mirroring
             # already ran in the transition applier. ACTION handled here:
             if dec.kind is KeyClass.ACTION:
-                if self.holds.acquire(key, HoldKind.ACTION, now):
+                press = self._begin_hold(key, HoldKind.ACTION, now)
+                if press is not None:
                     self._log_key(key, "pressed")
-                    self._send_action_keydown_to_bg(key, enabled, assignments)
+                    self._send_action_keydown_to_bg(key, enabled, assignments, press=press)
             elif key not in self.bg_typing_held:
                 self.bg_typing_held.add(key)
         return dec
@@ -3366,7 +3415,10 @@ class InputService(QObject):
         sent = self._focused_passthrough_sent.get(key)
         if sent is not None and key != "BackSpace" and _typeable(key):
             try:
-                self._send_typed("keydown", sent[0], sent[1])
+                with hold_delivery(self._hold_lock, {}):
+                    if (not self._routing_suspended and not self._router_down()
+                            and self._focused_passthrough_sent.get(key) is sent):
+                        self._send_typed("keydown", sent[0], sent[1])
             except Exception as e:  # noqa: BLE001
                 print(f"[InputService] focused passthrough repeat failed: {e}")
         how = self._line_typed.get(key)
@@ -3892,11 +3944,13 @@ class InputService(QObject):
                                 self._send_passthrough_to_focused(key)
 
                             if is_modifier:
-                                if self.holds.acquire(key, HoldKind.MODIFIER, now):
-                                    self._send_modifier_to_bg("keydown", key, enabled, assignments)
+                                press = self._begin_hold(key, HoldKind.MODIFIER, now)
+                                if press is not None:
+                                    self._send_modifier_to_bg("keydown", key, enabled, assignments, press=press)
 
                             elif is_movement:
-                                if self.holds.acquire(key, HoldKind.MOVEMENT, now):
+                                press = self._begin_hold(key, HoldKind.MOVEMENT, now)
+                                if press is not None:
                                     if self.logging_enabled:
                                         logical = self._resolve_logical_action(key)
                                         extra = f" (action: {logical})" if logical else ""
@@ -3913,10 +3967,8 @@ class InputService(QObject):
                                         # Stealth chat — suppress movement to bg toons
                                         self._chat_last_activity = now
                                     else:
-                                        sent = self._send_logical_action_km(
-                                            "keydown", key, enabled, assignments)
-                                        self._record_sends(
-                                            key, sent, self.window_manager.get_active_window())
+                                        self._send_logical_action_km(
+                                            "keydown", key, enabled, assignments, press=press)
                                         # When global chat is active, movement keys (including space)
                                         # are suppressed natively, so we must broadcast them via typing.
                                         if self.global_chat_active:
@@ -4025,9 +4077,10 @@ class InputService(QObject):
                                     # In-game non-printable key (Delete, F-keys, numpad, etc.)
                                     # Hold for as long as the user holds it so TTR's action-key
                                     # duration replicates on background toons.
-                                    if self.holds.acquire(key, HoldKind.ACTION, now):
+                                    press = self._begin_hold(key, HoldKind.ACTION, now)
+                                    if press is not None:
                                         self._log_key(key, "pressed")
-                                        self._send_action_keydown_to_bg(key, enabled, assignments)
+                                        self._send_action_keydown_to_bg(key, enabled, assignments, press=press)
 
                     # Flush keyups that have been buffered past the auto-repeat
                     # window. These look like real releases — no matching keydown
@@ -4551,7 +4604,12 @@ class InputService(QObject):
             ok = self._safe_run(["xdotool", action, "--window", win_id, keysym])
             if ok and action == "keydown" and checked_at is not None:
                 with self._hold_lock:
-                    drained = self._drain_count != checked_at
+                    # A drain of unrelated keys (e.g. focused typing)
+                    # must not stop a walk that still owns this send.
+                    pair = (win_id, keysym)
+                    drained = (self._drain_count != checked_at
+                               and pair not in self._focused_passthrough_sent.values()
+                               and not any(pair in (h.sends or ()) for h in self.holds.entries()))
                 if drained:
                     ok = self._safe_run(["xdotool", "keyup", "--window", win_id, keysym])
         except Exception as exc:

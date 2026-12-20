@@ -95,6 +95,9 @@ class ChatLedger:
     def __init__(self, on_change=None) -> None:
         self._lock = threading.Lock()
         self._entries: dict[str, LineEntry] = {}
+        # Publish with each mutation, before the unlocked notification.
+        # The sender can compare snapshots without taking a second lock.
+        self.revision = 0
         # Called with no argument, outside the lock, after the set of
         # windows with a line open changed (the strips' amber dot). The
         # receiver reads windows() itself: two threads' calls may cross.
@@ -134,6 +137,7 @@ class ChatLedger:
             entry = LineEntry(w, now, how, str(source) if source is not None else None,
                               bool(soft), int(owner or 0))
             self._entries[w] = entry
+            self.revision += 1
         self._changed()
         return entry
 
@@ -155,6 +159,7 @@ class ChatLedger:
         with self._lock:
             entry = self._entries.get(str(window))
             if entry is not None:
+                self.revision += 1
                 entry.soft = True
                 if entry.how == KEYBOARD:
                     entry.how = SOFT
@@ -162,6 +167,8 @@ class ChatLedger:
     def close(self, window) -> Optional[LineEntry]:
         with self._lock:
             entry = self._entries.pop(str(window), None)
+            if entry is not None:
+                self.revision += 1
         if entry is not None:
             self._changed()
         return entry
@@ -182,6 +189,8 @@ class ChatLedger:
             gone = [w for w, e in self._entries.items() if e.how == MIRROR and e.source == s]
             for w in gone:
                 del self._entries[w]
+            if gone:
+                self.revision += 1
         if gone:
             self._changed()
         return gone
@@ -193,6 +202,8 @@ class ChatLedger:
             gone = [e for w, e in self._entries.items() if w not in keep]
             for e in gone:
                 del self._entries[e.window]
+            if gone:
+                self.revision += 1
         if gone:
             self._changed()
         return gone
@@ -201,6 +212,8 @@ class ChatLedger:
         with self._lock:
             gone = list(self._entries.values())
             self._entries.clear()
+            if gone:
+                self.revision += 1
         if gone:
             self._changed()
         return gone

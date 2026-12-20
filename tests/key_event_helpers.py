@@ -73,3 +73,21 @@ def bind(svc):
     if isinstance(q, HookQueue):
         q.svc = svc
     return svc
+
+
+def record_chat_delivery(monkeypatch, svc):
+    """Record actual deliveries after the ledger, including a tap's modifiers."""
+    from types import SimpleNamespace
+    sent = []
+
+    def record(kind):
+        def send(win, key, modifiers=None):
+            sent.append((kind, win, key, modifiers))
+            return True
+        return send
+
+    monkeypatch.delattr(svc, "_send_via_backend")
+    monkeypatch.setattr(svc, "_apply_backend_setting", lambda: None)
+    svc._xlib = SimpleNamespace(send_keydown=record("keydown"), send_keyup=record("keyup"),
+                                send_key=record("key"))
+    return sent

@@ -5,7 +5,7 @@ only, collect notifications until the outermost operation has let it go.
 In particular, a backend reporting an error has already released its own
 lock but may still be inside the hold lock.
 """
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from threading import local
 
 _state = local()
@@ -25,12 +25,12 @@ def prepared_routes():
 
 
 @contextmanager
-def hold_delivery(lock, routes):
+def hold_delivery(lock, routes, *, gate=None):
     previous = prepared_routes()
     if previous is None:
         _state.pending = []
     try:
-        with lock:
+        with gate if gate is not None else nullcontext(), lock:
             _state.routes = routes
             try:
                 yield

@@ -19,7 +19,7 @@ import pytest
 
 from services import key_events
 
-from tests.key_event_helpers import HookQueue, bind
+from tests.key_event_helpers import HookQueue, bind, record_chat_delivery
 
 from services.chat_fsm import chord_types
 from services.hotkey_manager import HotkeyManager
@@ -177,19 +177,23 @@ def test_the_router_fires_it_when_no_line_is_open(monkeypatch):
 
 def test_the_router_types_it_into_an_open_line(monkeypatch):
     q = HookQueue()
-    svc, sent = _router(monkeypatch, q)
+    svc, _ = _router(monkeypatch, q)
+    sent = record_chat_delivery(monkeypatch, svc)
     fired = []
     _run(svc, q, [("keydown", "Return"), ("keyup", "Return"),
                   ("keydown", "Shift_L"),
                   ("hotkey", ("k", True, lambda: fired.append(1))),
                   ("keyup", "k"), ("keyup", "Shift_L")])
     assert fired == []
-    # typed in each background line, Shift held around it (a capital)
-    for win in ("w2", "w3"):
-        to_win = [(a, k) for a, w, k in sent if w == win]
-        i = to_win.index(("key", "k"))
-        assert ("keydown", "Shift_L") in to_win[:i]
-        assert ("keyup", "Shift_L") in to_win[i:]
+    # The ledger blocks a separate Shift down in an open line. Every
+    # delivered tap carries Shift itself. The release still passes.
+    assert sent == [(action, win, key, mods)
+                    for action, key, mods in [
+                        ("key", "Return", None),
+                        ("key", "k", ["shift"]),
+                        ("keyup", "Shift_L", None),
+                        ("key", "Escape", None)]
+                    for win in ("w2", "w3")]
 
 
 def test_the_cleanup_drain_still_fires_it(monkeypatch):

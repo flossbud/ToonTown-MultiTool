@@ -506,3 +506,36 @@ def test_wine_bin_for_pid_WINELOADER_not_executable_falls_through(monkeypatch):
     env = {"WINELOADER": "/path/that/does/not/exist/wine64"}
     result = wine_input_bridge._wine_bin_for_pid(99999, env)
     assert result == "/usr/bin/wine"
+
+
+def test_prepared_send_shares_one_half_second_across_socket_operations(monkeypatch):
+    from types import SimpleNamespace
+    bridge = wine_input_bridge.WineInputBridge("p", "wine", {})
+    bridge.port, bridge._token = 123, "test"
+    clock = [0.]
+    chunks = iter([b"OK ", b"1\n"])
+
+    class Socket:
+        def __enter__(self):
+            clock[0] += .2
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def settimeout(self, duration):
+            self.timeout = duration
+
+        def sendall(self, data):
+            clock[0] += .2
+
+        def recv(self, size):
+            clock[0] += min(.2, self.timeout)
+            if self.timeout < .2:
+                raise TimeoutError()
+            return next(chunks)
+
+    monkeypatch.setattr(wine_input_bridge, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(wine_input_bridge.socket, "create_connection", lambda *a, **kw: Socket())
+    assert not bridge.send_prepared("down", 1, "Up", 0)
+    assert clock[0] == .5

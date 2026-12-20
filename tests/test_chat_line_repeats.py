@@ -16,7 +16,7 @@ import time
 
 import pytest
 
-from tests.key_event_helpers import HookQueue, bind
+from tests.key_event_helpers import HookQueue, bind, record_chat_delivery
 
 
 def _router(monkeypatch, q):
@@ -100,14 +100,20 @@ def test_x11_repeats_come_as_a_release_and_a_press(monkeypatch):
 
 def test_a_capital_repeats_as_a_capital(monkeypatch):
     q = HookQueue()
-    svc, sent = _router(monkeypatch, q)
+    svc, _ = _router(monkeypatch, q)
+    sent = record_chat_delivery(monkeypatch, svc)
     _run(svc, q, OPEN + [("keydown", "Shift_L"), ("keydown", "x"),
                          ("keyrepeat", "x"), ("keyrepeat", "x"),
                          ("keyup", "x"), ("keyup", "Shift_L")])
-    to_w2 = [(a, k) for a, w, k in sent if w == "w2"]
-    i = to_w2.index(("keydown", "Shift_L"))
-    j = to_w2.index(("keyup", "Shift_L"))
-    assert [k for a, k in to_w2[i:j] if a == "key"] == ["x", "x", "x"]
+    # The ledger blocks a separate Shift down in an open line. Every
+    # delivered tap carries Shift itself. The release still passes.
+    assert sent == [(action, win, key, mods)
+                    for action, key, mods in [
+                        ("key", "Return", None),
+                        *([("key", "x", ["shift"])] * 3),
+                        ("keyup", "Shift_L", None),
+                        ("key", "Escape", None)]
+                    for win in ("w2", "w3")]
 
 
 def test_outside_a_line_a_letter_does_not_repeat_in_the_background(monkeypatch):
