@@ -104,6 +104,9 @@ jobs:
           if (Test-Path exe-err.txt) { Get-Content exe-err.txt }
           Write-Host "--- EXE exit code: $($proc.ExitCode) ---"
           if ($proc.ExitCode -ne 0) { throw "EXE --self-check failed ($($proc.ExitCode))" }
+          if (-not (Select-String -Path exe-out.txt -SimpleMatch '[Elevation] Windows install reader OK' -Quiet)) {
+            throw 'Missing Windows install reader check'
+          }
           if (-not (Select-String -Path exe-out.txt -SimpleMatch '[Startup] environment scrub complete' -Quiet)) {
             throw 'Missing frozen startup environment stamp'
           }
@@ -181,6 +184,9 @@ jobs:
           if (Test-Path exe-err.txt) { Get-Content exe-err.txt }
           Write-Host "--- EXE exit code: $($proc.ExitCode) ---"
           if ($proc.ExitCode -ne 0) { throw "Installed EXE --self-check failed ($($proc.ExitCode))" }
+          if (-not (Select-String -Path exe-out.txt -SimpleMatch '[Elevation] Windows install reader OK' -Quiet)) {
+            throw 'Missing Windows install reader check'
+          }
 
       - name: Silent uninstall
         shell: pwsh

@@ -53,3 +53,47 @@ def test_platform_only_modules_excludes_the_rollcall_windows_calls_off_windows()
     assert "utils.rollcall.winplat" in _platform_only_modules("linux")
     assert "utils.rollcall.winplat" in _platform_only_modules("darwin")
     assert "utils.rollcall.winplat" not in _platform_only_modules("win32")
+
+
+def test_frozen_windows_checks_the_reader_even_when_no_restart_would_be_offered(monkeypatch, capsys):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    import main
+    from utils.win32_install_protection import Object, WindowsFiles
+
+    program_files = r"C:\Program Files"
+    portable = r"D:\portable"
+    monkeypatch.setattr(main, "sys", SimpleNamespace(
+        platform="win32", frozen=True, executable=portable + r"\ToonTownMultiTool.exe",
+        stdout=sys.stdout, stderr=sys.stderr, argv=[]))
+    monkeypatch.setitem(sys.modules, "win32com.shell", SimpleNamespace(
+        shell=SimpleNamespace(SHGetFolderPath=lambda hwnd, folder, token, flags: program_files),
+        shellcon=SimpleNamespace(CSIDL_PROGRAM_FILES=38)))
+    monkeypatch.setenv("TTMT_SELF_CHECK", "1")
+    for name in ("_import_all_modules", "QApplication", "gui_gc", "SettingsManager",
+                 "apply_theme", "resolve_theme", "_main_window_class", "app_name"):
+        monkeypatch.setattr(main, name, Mock())
+
+    reads = []
+    failure = None
+
+    @contextmanager
+    def inspect(path):
+        reads.append(path)
+        if failure and path == failure:
+            raise ModuleNotFoundError("missing native dependency")
+        # A successful read of a user-owned portable folder is enough.
+        yield Object(path, 16, "S-1-5-21-1-2-3-1000", [])
+
+    monkeypatch.setattr(WindowsFiles, "inspect", staticmethod(inspect))
+    assert main._run_self_check() == 0
+    assert reads == ["C:\\", program_files, portable]
+    assert "[Elevation] Windows install reader OK" in capsys.readouterr().out
+
+    for failure in list(reads):
+        assert main._run_self_check() == 1
+        captured = capsys.readouterr()
+        assert "ModuleNotFoundError" in captured.err
+        assert "self-check OK" not in captured.out

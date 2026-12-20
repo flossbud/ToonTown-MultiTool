@@ -106,8 +106,8 @@ def _check_worker(launch, cancel, results):
     # Even errors become plain data before the GUI sees them.
     try:
         answer = elevation.restart_attempt(launch=launch, cancelled=cancel.is_set)
-    except Exception:
-        answer = elevation.RestartDecision(False, elevation.UNVERIFIED), False
+    except Exception as exc:
+        answer = elevation.RestartDecision.unverified(exc), False
     results.put(answer)
 
 
@@ -174,8 +174,8 @@ class RestartCheck:
         try:
             Thread(target=_check_worker, args=(launch, self._cancel, self._results),
                    daemon=True, name="install-check").start()
-        except RuntimeError:
-            self._finish(elevation.RestartDecision(False, elevation.UNVERIFIED), False)
+        except RuntimeError as exc:
+            self._finish(elevation.RestartDecision.unverified(exc), False)
             return
         self._timer.start()
 
