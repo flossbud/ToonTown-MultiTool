@@ -47,7 +47,7 @@ class ReleaseState(Enum):
 
 
 def _default_runner(args, timeout: float = _GIT_TIMEOUT) -> Tuple[int, str]:
-    if sys.platform == "win32":
+    if sys.platform == "win32" or getattr(sys, "frozen", False):
         # "git" is a bare name Windows looks up in the working folder and
         # PATH; not started there (the callers fall back to comparing versions).
         return (-1, "")
