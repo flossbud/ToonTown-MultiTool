@@ -95,7 +95,8 @@ def test_the_on_line_says_keys_are_named_and_where(load, tmp_path):
     trace = load()
     line = trace.on_line()
     assert line.startswith("[Input] key trace on:")
-    assert "by name" in line and str(tmp_path / "cfg" / "input-trace.log") in line
+    assert "the names of keys MultiTool sends to your games" in line
+    assert "game chat" in line and str(tmp_path / "cfg" / "input-trace.log") in line
 
 
 def test_the_start_says_so_in_the_log_and_the_logs_page():

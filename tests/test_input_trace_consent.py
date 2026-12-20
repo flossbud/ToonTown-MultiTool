@@ -76,8 +76,9 @@ def test_only_an_explicit_yes_enables_this_run(request_trace, capsys, answer):
     dialog = dialogs[0]
     assert dialog.title == "Key trace"
     assert dialog.fmt == Qt.TextFormat.PlainText
-    assert dialog.text == ("A key trace was requested for this run. It writes the keys "
-                           f"you press in your games, by name, to {t.path()}. Turn it on?")
+    assert dialog.text == ("A key trace was requested for this run. It can record the names of keys "
+                           "MultiTool sends to your games, including keys typed "
+                           f"in game chat. It writes to {t.path()}. Turn it on?")
     assert set(dialog.buttons) == {"Keep it off", "Turn it on"}
     assert dialog.default is dialog.escape is dialog.buttons["Keep it off"]
     yes = answer == "Turn it on"
