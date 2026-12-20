@@ -174,3 +174,97 @@ def test_focus_churn_abandons_only_that_target_after_three_reads(rig, monkeypatc
     assert svc._press_window(hold, "w3", "Up")
     svc._dispatch_keyup("Up", R.ON, R.SET0)
     assert sent == [("down", "w3", "Up"), ("up", "w3", "Up")]
+
+
+@pytest.mark.parametrize("repeat", [False, True])
+def test_other_line_does_not_swallow_focused_typing(monkeypatch, rig, repeat):
+    svc, wm, sent = rig
+    mark(svc, "h", True)
+    if repeat:
+        svc._send_passthrough_to_focused("h")
+    method = "_line_blocks" if repeat else "_window_owner"
+
+    def dispatch():
+        if repeat:
+            svc._fsm_repeat("h", R.ON, R.SET0, svc._movement_keys())
+        else:
+            svc._send_passthrough_to_focused("h")
+
+    interrupt(monkeypatch, svc, method, dispatch,
+              lambda: svc._ledger.open("w3", KEYBOARD, time.monotonic()))
+    svc._release_focused_passthrough("h")
+    svc._drain_focused_passthrough()
+    assert sent == [("down", "w1", "h")] * (2 if repeat else 1) + [("up", "w1", "h")]
+
+
+@pytest.mark.parametrize("path", ["native", "no hold", "restore"])
+def test_other_line_does_not_cancel_the_grab(monkeypatch, rig, path):
+    svc, wm, sent = rig
+    R._press(svc, "Up", path == "restore")
+    if path == "restore":
+        R._recover(svc, monkeypatch)
+        target, method = svc, "_owner_changed"
+    elif path == "no hold":
+        svc.release_all_keys()
+        target, method = svc.holds, "acquire"
+    else:
+        target, method = svc, "_key_phys_state"
+    sent.clear()
+    interrupt(monkeypatch, target, method, lambda: R._grant(svc),
+              lambda: svc._ledger.open("w3", KEYBOARD, time.monotonic()))
+    assert svc._press_marks["Up"]
+    svc._dispatch_keyup("Up", R.ON, R.SET0)
+    assert [s for s in sent if s[1] == "w1"] == [("down", "w1", "Up"), ("up", "w1", "Up")]
+
+
+def test_retry_does_not_replay_an_already_restored_press(monkeypatch, rig):
+    svc, wm, sent = rig
+    for key in ("Up", "Left"):
+        R._press(svc, key, True)
+    R._recover(svc, monkeypatch)
+    sent.clear()
+    check = svc._owner_changed
+
+    def open_other_line(*args):
+        if sent:
+            svc._ledger.open("w3", KEYBOARD, time.monotonic())
+        return check(*args)
+
+    monkeypatch.setattr(svc, "_owner_changed", open_other_line)
+    R._grant(svc)
+    assert sorted(sent) == [("down", "w1", "Left"), ("down", "w1", "Up")]
+
+
+@pytest.mark.parametrize("typed", [False, True])
+def test_three_ledger_changes_stop_the_retry_without_naming_the_key(monkeypatch, rig, typed):
+    from services import input_service
+    svc, wm, sent = rig
+    changes, logs = [], []
+    if typed:
+        mark(svc, "h", True)
+        method = "_line_blocks"
+    else:
+        R._press(svc, "Up", False)
+        method = "_key_phys_state"
+    read = getattr(svc, method)
+
+    def change(*args):
+        result = read(*args)
+        changes.append(1)
+        if len(changes) < 6:
+            if svc._ledger.is_open("w3"):
+                svc._ledger.close("w3")
+            else:
+                svc._ledger.open("w3", KEYBOARD, time.monotonic())
+        return result
+
+    sent.clear()
+    monkeypatch.setattr(input_service.input_trace, "ENABLED", True)
+    monkeypatch.setattr(input_service, "_itrace", lambda tag, line: logs.append(line))
+    monkeypatch.setattr(svc, method, change)
+    if typed:
+        svc._send_passthrough_to_focused("h")
+    else:
+        R._grant(svc)
+    assert len(changes) == 3 and not sent
+    assert logs.count("delivery skipped: chat lines changed three times") == 1
