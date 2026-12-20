@@ -134,17 +134,11 @@ def settings_url(perm: str) -> str:
 
 
 def open_settings(perm: str) -> None:
-    """Open the privacy pane via `open`; never raises. macOS only: elsewhere
-    "open" is a bare name the system looks up in folders other programs can
-    write to."""
-    import subprocess
+    """Open the privacy pane through Qt on the GUI thread, trying the
+    Privacy & Security root once if macOS declines the pane URL."""
     import sys
     if sys.platform != "darwin":
         return
-    try:
-        subprocess.Popen(["open", settings_url(perm)])
-    except Exception:
-        try:
-            subprocess.Popen(["open", SETTINGS_PRIVACY_ROOT])
-        except Exception:
-            pass
+    from utils.open_url import open_url
+    if not open_url(settings_url(perm)):
+        open_url(SETTINGS_PRIVACY_ROOT)
