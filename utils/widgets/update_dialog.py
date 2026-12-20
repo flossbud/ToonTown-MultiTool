@@ -10,6 +10,7 @@ view_notes opens the release URL in the browser; doesn't dismiss.
 from __future__ import annotations
 
 import re
+import sys
 import webbrowser
 
 from PySide6.QtCore import Signal
@@ -105,7 +106,11 @@ class UpdateDialog(QDialog):
     def _open_release_url(self) -> None:
         url = self._release.get("html_url")
         if web_link(url) and through_desktop_shell(url) is None:
-            webbrowser.open(url)
+            if sys.platform == "darwin":
+                from utils.open_url import open_url
+                open_url(url)
+            else:
+                webbrowser.open(url)
 
     def _on_update(self) -> None:
         self.update_now.emit()

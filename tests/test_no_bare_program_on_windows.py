@@ -48,7 +48,6 @@ REVIEWED = {
     ("utils/source_release_state.py", "git"): "not on Windows",
     ("utils/motion.py", "gsettings"): "platform.system() == 'Linux'",
     ("utils/motion.py", "kreadconfig5"): "platform.system() == 'Linux'",
-    ("utils/macos_permissions.py", "open"): "sys.platform == 'darwin'",
 }
 GATE_WORDS = ("sys.platform", "platform.system", "system ==", "in_flatpak")
 
