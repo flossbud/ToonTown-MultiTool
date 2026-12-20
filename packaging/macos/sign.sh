@@ -21,13 +21,10 @@ ID="${TTMT_CODESIGN_ID:--}"
 TS="${TTMT_CODESIGN_TIMESTAMP:---timestamp=none}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENT_FILE="${TTMT_ENTITLEMENTS:-$SCRIPT_DIR/entitlements.plist}"
-ENT_ARGS=()
-[ -f "$ENT_FILE" ] && ENT_ARGS=(--entitlements "$ENT_FILE")
+test -f "$ENT_FILE"
 
 sign_one() {
-  # ${ENT_ARGS[@]+"..."} expands to nothing when the array is empty; a bare
-  # "${ENT_ARGS[@]}" errors under `set -u` on macOS's bash 3.2 when unset.
-  codesign --force --options runtime "$TS" --sign "$ID" ${ENT_ARGS[@]+"${ENT_ARGS[@]}"} "$1"
+  codesign --force --options runtime "$TS" --sign "$ID" "$1"
 }
 
 # 1) Loose nested Mach-O (deepest first via reverse-depth sort), skipping files
@@ -53,7 +50,7 @@ find "$APP" -type d -name '*.framework' -print0 \
   | while IFS= read -r -d '' fw; do sign_one "$fw"; done
 
 # 4) The app bundle last.
-sign_one "$APP"
+codesign --force --options runtime "$TS" --sign "$ID" --entitlements "$ENT_FILE" "$APP"
 
 # Verify signatures (including nested). Loading-under-hardened-runtime is proven
 # by the packaged --self-check RUN (test-macos.yml), NOT by this verify.

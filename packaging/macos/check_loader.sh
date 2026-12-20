@@ -11,9 +11,9 @@ csrutil status || echo "::warning::Could not read System Integrity Protection st
 # fails this step, including on a runner that loads the hardened control.
 bad_signature=0
 check_signature() {
-    local binary=$1
-    echo "--- signature: $binary"
-    if ! codesign -d --verbose=4 "$binary" >"$probe/flags" 2>&1; then
+    local binary=$1 arch=$2 expected=$3
+    echo "--- signature: $binary ($arch)"
+    if ! codesign -d --verbose=4 -a "$arch" "$binary" >"$probe/flags" 2>&1; then
         bad_signature=1
     fi
     cat "$probe/flags"
@@ -23,13 +23,13 @@ check_signature() {
     fi
     # Recent codesign defaults to a human-readable dictionary. Older tools
     # write the plist to stdout with the legacy colon form.
-    if ! codesign -d --entitlements - --xml "$binary" >"$probe/entitlements" &&
-       ! codesign -d --entitlements :- "$binary" >"$probe/entitlements"; then
+    if ! codesign -d --entitlements - --xml -a "$arch" "$binary" >"$probe/entitlements" &&
+       ! codesign -d --entitlements :- -a "$arch" "$binary" >"$probe/entitlements"; then
         echo "::error::Cannot inspect entitlements on $binary"
         bad_signature=1
     elif [ -s "$probe/entitlements" ]; then
         cat "$probe/entitlements"
-        if ! python - "$probe/entitlements" <<'PY'
+        if ! python - "$probe/entitlements" "$expected" <<'PY'
 import plistlib
 import sys
 
@@ -39,6 +39,13 @@ with open(sys.argv[1], "rb") as entitlements:
         sys.exit("Expected an entitlement dictionary")
     if "com.apple.security.cs.allow-dyld-environment-variables" in values:
         sys.exit("Unexpected loader environment entitlement")
+expected = {}  # Hardened control with no entitlements.
+if sys.argv[2]:
+    with open(sys.argv[2], "rb") as policy:
+        expected = plistlib.load(policy)
+# Compare canonical plists so integer 1 cannot stand in for boolean true.
+if plistlib.dumps(values) != plistlib.dumps(expected):
+    sys.exit("Unexpected entitlements for this executable")
 PY
         then
             echo "::error::Unsafe or unreadable entitlements on $binary"
@@ -53,15 +60,46 @@ PY
 }
 
 echo "Main app and --ghost-renderer use the same executable"
-check_signature "$APP/Contents/MacOS/ToonTownMultiTool"
-find "$APP" -type f -name QtWebEngineProcess -print0 >"$probe/helpers"
-if [ ! -s "$probe/helpers" ]; then
-    echo "::error::QtWebEngineProcess missing from the signed app"
+script_dir=$(cd "$(dirname "$0")" && pwd)
+main_seen=0
+helper_seen=0
+# Scan by file type, including executables inside frameworks. A new
+# executable needs an explicit entitlement policy before it can ship.
+find "$APP" -type f -print0 >"$probe/files"
+while IFS= read -r -d '' binary; do
+    kind=$(LC_ALL=C file -b "$binary")
+    case "$kind" in
+        *Mach-O*executable*) ;;
+        *) continue ;;
+    esac
+    case "$binary" in
+        "$APP/Contents/MacOS/ToonTownMultiTool")
+            main_seen=1
+            policy="$script_dir/entitlements.plist" ;;
+        */QtWebEngineProcess.app/Contents/MacOS/QtWebEngineProcess)
+            helper_seen=1
+            policy="$script_dir/webengine-entitlements.plist" ;;
+        *)
+            echo "::error::No entitlement policy for $binary"
+            bad_signature=1
+            policy="" ;;
+    esac
+    # The build requires both slices. Also inspect any extra ones.
+    arches=$(lipo "$binary" -archs)
+    for required in x86_64 arm64; do
+        case " $arches " in
+            *" $required "*) ;;
+            *) echo "::error::Missing $required on $binary"; bad_signature=1 ;;
+        esac
+    done
+    for arch in $arches; do
+        check_signature "$binary" "$arch" "$policy"
+    done
+done <"$probe/files"
+if [ "$main_seen" != 1 ] || [ "$helper_seen" != 1 ]; then
+    echo "::error::Missing main executable or QtWebEngineProcess"
     bad_signature=1
 fi
-while IFS= read -r -d '' helper; do
-    check_signature "$helper"
-done <"$probe/helpers"
 
 clang -dynamiclib -x c -o "$probe/check.dylib" -DMARKER="\"$probe/loaded\"" - <<'C'
 #include <mach-o/dyld.h>
@@ -82,7 +120,7 @@ C
 echo 'int main(void) { return 0; }' | clang -x c -o "$probe/control" -
 cp "$probe/control" "$probe/hardened"
 codesign --force -s - --options runtime "$probe/hardened"
-check_signature "$probe/hardened"
+check_signature "$probe/hardened" "$(uname -m)" ""
 echo "--- plain control"
 DYLD_INSERT_LIBRARIES="$probe/check.dylib" "$probe/control"
 test -s "$probe/loaded" || { echo "::error::Loader control failed"; exit 1; }
