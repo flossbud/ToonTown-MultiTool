@@ -3071,7 +3071,7 @@ class MultitoonTab(QWidget):
                 # identity-check stale generations.
                 holder = []
                 cap = XRecordCapture(
-                    on_event,
+                    on_event, owner="Click Sync",
                     on_died=lambda: self.click_sync_service.notify_capture_died(
                         holder[0]))
                 holder.append(cap)

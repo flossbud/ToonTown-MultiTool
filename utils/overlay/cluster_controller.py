@@ -3664,8 +3664,9 @@ class ClusterOverlayController:
                 from utils.win32_mouse_capture import Win32MouseCapture
                 factory = Win32MouseCapture
             elif sys.platform.startswith("linux"):
+                from functools import partial
                 from utils.xrecord_capture import XRecordCapture
-                factory = XRecordCapture
+                factory = partial(XRecordCapture, owner="radial menu")
             elif sys.platform == "darwin":
                 # Same contract again: listen-only CGEventTap, gated on the
                 # Input Monitoring TCC grant (start() returns False without

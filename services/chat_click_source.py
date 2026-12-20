@@ -112,7 +112,7 @@ def platform_capture_factory():
     if sys.platform.startswith("linux"):
         def x11(on_event, on_died):
             from utils.xrecord_capture import XRecordCapture
-            return XRecordCapture(on_event, on_died=on_died, motion=False)
+            return XRecordCapture(on_event, on_died=on_died, motion=False, owner="chat click")
         return x11
     if sys.platform == "darwin":
         def mac(on_event, on_died):
