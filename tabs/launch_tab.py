@@ -2150,6 +2150,18 @@ class LaunchTab(QWidget):
             self.grandstand.close_sheet()
         self.discard_login_edits.emit(account_id)
 
+    def _detach_login(self, account_id: str, slot: AccountSlot) -> None:
+        """Retire the worker so even a queued token cannot restore the login.
+        Disconnecting a launcher leaves the game process alone."""
+        self._one_time_logins.discard(account_id)
+        if slot.worker is not None:
+            self._disconnect_worker_signals(slot.worker)
+            slot.worker.cancel()
+            slot.worker = None
+        if slot.launcher is not None:
+            self._disconnect_launcher_signals(slot.launcher)
+            slot.launcher = None
+
     def clear_all_credentials(self, on_done=None):
         """Settings' "Clear stored credentials": every saved password and
         Corporate Clash launcher token is deleted; the accounts stay where
@@ -2174,14 +2186,7 @@ class LaunchTab(QWidget):
                 if slot.launcher is not None and slot.launcher.is_running():
                     continue
                 if str(slot.state) in _SIGNING_IN_STATES:
-                    self._one_time_logins.discard(account_id)
-                    if slot.worker is not None:
-                        self._disconnect_worker_signals(slot.worker)
-                        slot.worker.cancel()
-                        slot.worker = None
-                    if slot.launcher is not None:
-                        self._disconnect_launcher_signals(slot.launcher)
-                        slot.launcher = None
+                    self._detach_login(account_id, slot)
                     self._update_status(game, account_id, LoginState.IDLE, "")
                 elif slot.state == LoginState.FAILED:
                     # The failure was this login's; the next try asks afresh.
@@ -2253,8 +2258,8 @@ class LaunchTab(QWidget):
     def delete_account_confirmed(self, game: str, account_id: str) -> bool:
         """Remove an account the user has already confirmed removing (this
         tab's own dialog, or the Accounts sheet's question). Its login goes
-        first: when some of it could not be removed the account stays as it
-        is (its game and sign-in included) and the window says why. True
+        first. Cancel its sign-in even if only a list entry remains.
+        A running game is left alone. The window explains any failure. True
         when the account went; False when it was not there or stayed."""
         global_idx = self._global_index_of(account_id)
         if global_idx is None:
@@ -2265,6 +2270,15 @@ class LaunchTab(QWidget):
         report = self.cred_manager.delete_account(global_idx)
         if report is None:
             return False
+        slot = self._slots[game].get(account_id)
+        if slot is not None:
+            if report.complete:
+                self._detach_login(account_id, slot)
+                self._discard_loader(game, account_id)
+            elif (report.account_only_remains and str(slot.state) in _SIGNING_IN_STATES
+                  and not (slot.launcher is not None and slot.launcher.is_running())):
+                self._detach_login(account_id, slot)
+                self._update_status(game, account_id, LoginState.IDLE, "")
         self._discard_login_edits(account_id)
 
         def _revoked(failed, report=report, name=name):
@@ -2279,26 +2293,6 @@ class LaunchTab(QWidget):
                 self._render_current_view(game)
                 self.refresh_theme()
             return False
-
-        # Cancel any active worker/launcher and drop a pending loading timer.
-        slot = self._slots[game].get(account_id)
-        if slot is not None:
-            if slot.worker:
-                self._disconnect_worker_signals(slot.worker)
-                slot.worker.cancel()
-                slot.worker = None
-            if slot.launcher:
-                self._disconnect_launcher_signals(slot.launcher)
-                try:
-                    slot.launcher.kill()
-                except Exception as exc:  # noqa: BLE001
-                    self.log(f"[Launch] kill on delete failed: {exc!r}")
-                slot.launcher = None
-            if slot.loading_timer is not None:
-                slot.loading_timer.stop()
-                slot.loading_timer.deleteLater()
-                slot.loading_timer = None
-            self._loading_remove(game, account_id)
 
         self._reconcile_slots()
         party = getattr(self, "_party", None)

@@ -221,7 +221,7 @@ def test_delete_active_account_tears_down(qapp):
     lt.ConfirmDialog = _AcceptDialog
     tab._on_delete("ttr", "a")
     assert cancelled == [1], "worker.cancel() must be called on delete"
-    assert killed == [1], "launcher.kill() must be called on delete"
+    assert not killed, "removing a login must leave a running game alone"
     assert stopped == [1], "loading_timer must be stopped on delete"
     assert tab._loading["ttr"] == [], "loading queue entry must be removed on delete"
     assert "a" not in tab._slots["ttr"], "slot must be removed after delete"
