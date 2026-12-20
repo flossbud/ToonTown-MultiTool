@@ -31,7 +31,7 @@ sign_one() {
 }
 
 # 1) Loose nested Mach-O (deepest first via reverse-depth sort), skipping files
-#    inside .framework bundles (those are signed as bundles in step 2).
+#    inside .framework bundles (those are signed as bundles in step 3).
 find "$APP" -type f -print0 \
   | while IFS= read -r -d '' f; do
       case "$f" in *.framework/*) continue ;; esac
@@ -40,11 +40,19 @@ find "$APP" -type f -print0 \
   | awk 'BEGIN{RS="\0";ORS="\0"} {print length($0)"\t"$0}' | sort -rn | cut -f2- \
   | while IFS= read -r -d '' f; do sign_one "$f"; done
 
-# 2) Framework bundles (sign the bundle, not its internal Mach-O).
+# 2) WebEngine is a separate process inside QtWebEngineCore. Sign its app
+#    explicitly before sealing the enclosing framework.
+find "$APP" -type d -name 'QtWebEngineProcess.app' -print0 \
+  | while IFS= read -r -d '' helper; do
+      codesign --force --options runtime "$TS" --sign "$ID" \
+        --entitlements "$SCRIPT_DIR/webengine-entitlements.plist" "$helper"
+    done
+
+# 3) Framework bundles.
 find "$APP" -type d -name '*.framework' -print0 \
   | while IFS= read -r -d '' fw; do sign_one "$fw"; done
 
-# 3) The app bundle last.
+# 4) The app bundle last.
 sign_one "$APP"
 
 # Verify signatures (including nested). Loading-under-hardened-runtime is proven
