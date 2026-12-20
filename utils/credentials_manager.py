@@ -423,10 +423,16 @@ class CredentialsManager:
         except FileNotFoundError:
             return False
         if stat.S_ISLNK(info.st_mode):
-            # A linked source can be migrated. Never unlink it as empty.
+            try:
+                os.stat(path)
+            except FileNotFoundError:
+                return False
             return True
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        if not stat.S_ISREG(info.st_mode):
             raise OSError("Unsafe legacy file")
+        if info.st_nlink != 1:
+            # Like a symlink, allow migration but never unlink as empty.
+            return True
         with open(path, "rb") as source:
             while chunk := source.read(65536):
                 if any(chunk):
@@ -443,14 +449,17 @@ class CredentialsManager:
         Keep the original namespace and an empty slot for stable row ids."""
         if sys.platform != "linux":
             return True
+        # Only v1 moves use UUIDv5. Other rows never need the file or lock.
+        try:
+            if uuid.UUID(account_id).version != 5:
+                return True
+        except (ValueError, AttributeError, TypeError):
+            return True
         path = os.path.join(os.path.dirname(self._path), "credentials.enc")
         if not self._v1_lock.acquire(blocking=False):
             return False
         try:
             if not self._v1_present(path):
-                return True
-            # Only v1 moves use UUIDv5.
-            if uuid.UUID(account_id).version != 5:
                 return True
             from cryptography.fernet import InvalidToken
             try:
