@@ -253,14 +253,8 @@ class MacOSCredentialVault:
             self._persist()
 
     def clear_token(self, account_id: str) -> None:
-        """Remove the account's CC launcher-token entry entirely."""
-        if not account_id:
-            return
-        with self._lock:
-            self._ensure_loaded_for_write()
-            if account_id in self._data["cc_tokens"]:
-                del self._data["cc_tokens"][account_id]
-                self._persist()
+        """Mark the token absent so a legacy Keychain copy cannot return."""
+        self.set_token(account_id, None)
 
     # ── Load-state guards ───────────────────────────────────────────────────
 

@@ -348,3 +348,25 @@ def test_passwordless_clash_account_can_still_migrate_its_token(monkeypatch, tmp
     assert cm.run_probe()
     assert ("get", keyring_service(), "cc-1") not in backend.calls
     assert cm._macos_vault.get_token("cc-1") == "token"
+
+
+@pytest.mark.parametrize("current", [None, "current-token"])
+def test_clear_blocks_old_clash_token_migration_after_restart(monkeypatch, tmp_path, current):
+    backend = _RecordingBackend()
+    _mock_gate(monkeypatch, BiometricResult.SUCCESS)
+    cm = _make_cm(monkeypatch, tmp_path, backend=backend)
+    cm.add_account("", "clash", "", game="cc")
+    aid = cm.get_accounts_metadata()[0].id
+    if current:
+        cm.set_launcher_token(aid, current)
+    backend.store[(cc_token_service(), aid)] = "old-token"
+    assert cm.clear_passwords().complete
+    backend.calls.clear()
+
+    again = _make_cm(monkeypatch, tmp_path, backend=backend)
+    assert again.run_probe()
+    assert again.get_launcher_token(aid) == ""
+    assert ("get", cc_token_service(), aid) not in backend.calls
+    assert again._macos_vault.has_token(aid)
+    again.set_launcher_token(aid, "new-token")
+    assert again.get_launcher_token(aid) == "new-token"
