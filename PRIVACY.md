@@ -98,7 +98,7 @@ Keys observed this way are re-sent to your background game windows through local
 
 **What is watched, and when.**
 
-On **Linux and Windows** the hook exists only while a game window or the MultiTool itself is focused. Switch to your browser, and the hook is removed. It cannot observe what you type into another application, because it is not installed while that application is in front.
+On **Linux and Windows** the hook exists only while a game window or the MultiTool itself is focused. Switch to your browser, and the hook is removed, so it cannot observe what you type there. Windows has one exception: if you leave the game while still holding down a key the app had taken over, the hook stays until you let go of that key, for at most 30 seconds. Without it, the held key would start typing in the window you switched to. During that time the hook also sees other keys you press; it lets them through untouched and sends them to no toon.
 
 On **macOS** the event tap stays installed for as long as any game window is open, even while you are working in another application. Removing and reinstalling the tap on every focus change stalls typing across the whole system for a moment, which is the worse behavior. While you are outside the game, every keystroke passes through the tap untouched: nothing is recorded, nothing is stored, nothing is acted on, and the app's suppression list is emptied so it cannot swallow a key meant for another program. The tap is removed when the last game window closes. The one exception is the opt-in keystroke trace described above: while it is on, a key you press outside the game can leave a line with its time and no key name.
 
@@ -185,7 +185,7 @@ The macOS build is ad-hoc signed and has not been notarized by Apple, which is w
 
 ## Update checks
 
-When "Check for updates at startup" is enabled in Settings, or when you click "Check now", the app makes one HTTPS request to `api.github.com/repos/flossbud/ToonTown-MultiTool/releases` to read the public releases list. No user data, machine ID, or telemetry is sent. The only identifying value is a `User-Agent` header in the form `ToonTownMultiTool/<version>`. The result is cached for six hours.
+When "Check for updates at startup" is enabled in Settings, or when you click "Check now", the app reads the public releases list from `api.github.com/repos/flossbud/ToonTown-MultiTool/releases` over HTTPS. That is usually one request. There can be more: if a downloaded Windows update is waiting to be installed, the app reads that release again when it starts, even if update checks at startup are off; and when you run the app from source, the startup check can make up to four more requests to the same GitHub project to find out which commit a release was made from. No user data, machine ID, or telemetry is sent. The only identifying value is a `User-Agent` header in the form `ToonTownMultiTool/<version>`. The result is kept for six hours, and startup checks in that time use it instead of asking again, unless it says that an update is available.
 
 If you choose to install an update, the app downloads that release's installer from GitHub's public release asset hosting. For the AppImage and the Arch packages the app opens your browser or your package manager instead of downloading anything itself.
 
