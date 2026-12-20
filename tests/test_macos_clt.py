@@ -1,13 +1,9 @@
 """Tests for utils.macos_clt: CLT detection that never executes /usr/bin/python3."""
 
-import sys
+import os
+import subprocess
 
 import pytest
-
-pytestmark = pytest.mark.skipif(
-    sys.platform != "darwin", reason="CLT detection is macOS-only"
-)
-
 
 def test_clt_state_shape(monkeypatch):
     from utils import macos_clt
@@ -20,6 +16,7 @@ def test_clt_state_shape(monkeypatch):
     ok, reason, py = macos_clt.clt_state()
     assert ok is True and reason is None and py.endswith("/usr/bin/python3")
 
+    monkeypatch.setattr(macos_clt, "_path_executable", lambda p: False)
     # no developer dir -> not available, with a reason, NEVER runs python3
     monkeypatch.setattr(macos_clt, "_xcode_select_p", lambda: None)
     ok, reason, py = macos_clt.clt_state()
@@ -75,6 +72,7 @@ def test_xcode_select_p_subprocess_contract(monkeypatch):
     assert macos_clt._xcode_select_p() == "/Library/Developer/CommandLineTools"
     assert calls["argv"] == ["/usr/bin/xcode-select", "-p"]  # absolute path, list (no shell)
     assert calls["kw"].get("timeout") == 5
+    assert calls["kw"]["env"] == {"PATH": "/usr/bin:/bin"}
     assert calls["kw"].get("shell") is None                  # never shell=True
 
     monkeypatch.setattr(macos_clt.subprocess, "run", lambda *a, **k: _R(1, ""))
@@ -101,6 +99,7 @@ def test_open_clt_installer_invokes_xcode_select_install(monkeypatch):
     monkeypatch.setattr(macos_clt.subprocess, "Popen", fake_popen)
     assert macos_clt.open_clt_installer() is True
     assert calls["argv"] == ["/usr/bin/xcode-select", "--install"]  # absolute, list (no shell)
+    assert calls["kw"]["env"] == {"PATH": "/usr/bin:/bin"}
     assert calls["kw"].get("shell") is None                         # never shell=True
 
     def boom(*a, **k):
@@ -108,3 +107,33 @@ def test_open_clt_installer_invokes_xcode_select_install(monkeypatch):
 
     monkeypatch.setattr(macos_clt.subprocess, "Popen", boom)
     assert macos_clt.open_clt_installer() is False                  # exception -> False
+
+
+def test_default_clt_precedes_any_active_developer_selection(monkeypatch):
+    from utils import macos_clt
+    monkeypatch.setattr(macos_clt, "_xcode_select_p", lambda: pytest.fail("queried Xcode"))
+    monkeypatch.setattr(macos_clt, "_path_executable", lambda _: True)
+    assert macos_clt.clt_state() == (
+        True, None, "/Library/Developer/CommandLineTools/usr/bin/python3")
+
+
+def test_helper_cannot_be_chosen_by_inherited_developer_dir(monkeypatch, tmp_path):
+    from utils import macos_clt as clt, macos_inject_remote as remote
+
+    monkeypatch.setenv("DEVELOPER_DIR", "/user/override")
+    monkeypatch.setattr(clt, "_path_executable", lambda p: not p.startswith(clt.CLT_DEFAULT_DIR))
+    monkeypatch.setattr(remote, "_helper_log_path", lambda: str(tmp_path / "log"))
+    selected = []
+
+    def query(args, **kwargs):
+        env = kwargs.get("env", os.environ)
+        return subprocess.CompletedProcess(args, 0, env.get("DEVELOPER_DIR", "/Applications/Xcode"))
+
+    def launch(args, **kwargs):
+        selected.append(args[0])
+        raise OSError("fake interpreter")
+
+    monkeypatch.setattr(subprocess, "run", query)
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    remote._RemoteDelivery().shutdown()
+    assert selected == ["/Applications/Xcode/usr/bin/python3"]
