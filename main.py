@@ -2592,15 +2592,15 @@ def _report_damaged_settings(window):
         return
     from utils.widgets.launchpad import popups
     title = "Some saved data couldn't be loaded"
-    detail = ("Before saving changes, MultiTool keeps a copy of each affected file "
+    copy_note = ("Before saving changes, MultiTool keeps a copy of each affected file "
               "in your settings folder with .damaged added to its name. "
               "If the copy fails, changes to that file won't be saved.")
     if popups.can_ask(window):
-        body = [popups.P.text(line) for line in lines] + [popups.P.fine(detail)]
+        body = [popups.P.text(line) for line in lines] + [popups.P.fine(copy_note)]
         popups.when_free(window, lambda: popups.notice(window, title, body))
     else:
         from PySide6.QtWidgets import QMessageBox
-        QMessageBox.warning(window, title, qt_text("\n".join(lines) + "\n\n" + detail))
+        QMessageBox.warning(window, title, qt_text("\n".join(lines) + "\n\n" + copy_note))
 
 
 def _offer_macos_permissions_at_startup(window, fallback_settings) -> str:
