@@ -330,24 +330,37 @@ def test_blocked_copy_cancels_clash_sign_in_and_ignores_a_late_token(stage, dial
 
 
 @pytest.mark.parametrize("window", ["classic", "stage"])
-def test_missing_keyring_cannot_confirm_a_saved_login_is_gone(window, request, dialogs, monkeypatch):
+@pytest.mark.parametrize("action", ["delete", "clear", "forget"])
+def test_missing_keyring_cannot_confirm_a_saved_login_is_gone(window, action, request, dialogs, monkeypatch):
     from keyring.errors import NoKeyringError
 
     win = request.getfixturevalue(window)
     aid = add(win, "ttr", "one")
-    block_copy(win)
+    tab = win.launch_tab
 
     def offline(service, user):
         raise NoKeyringError("service offline")
 
-    monkeypatch.setattr(win.keyring, "delete_password", offline)
-    monkeypatch.setattr(win.keyring, "get_password", offline)
-    assert not win.launch_tab.delete_account_confirmed("ttr", aid)
-    settle_until(lambda: len(dialogs[1]) == 1)
-    assert saved(win, aid)
-    notice = dialogs[1][0]
-    assert "no saved login" not in notice
-    assert "accounts.json.damaged.7" in notice and "delete it again" in notice
+    with monkeypatch.context() as patch:
+        patch.setattr(win.keyring, "delete_password", offline)
+        patch.setattr(win.keyring, "get_password", offline)
+        if action == "delete":
+            assert not tab.delete_account_confirmed("ttr", aid)
+        elif action == "forget":
+            assert not tab.sheet_update_account(aid, password="")
+        elif window == "stage":
+            win._on_clear_credentials()
+        else:
+            win.on_clear_credentials_requested()
+        settle_until(lambda: len(dialogs[1]) == 1)
+        assert saved(win, aid) and tab._global_index_of(aid) is not None
+        notice = dialogs[1][0]
+        assert "no saved login" not in notice
+        assert "keyring service" in notice and "try again" in notice
+
+    # A retry can still reach the old entry by its original id.
+    assert tab.delete_account_confirmed("ttr", aid)
+    assert not saved(win, aid)
 
 
 @pytest.mark.parametrize("action", ["delete", "forget", "clear"])

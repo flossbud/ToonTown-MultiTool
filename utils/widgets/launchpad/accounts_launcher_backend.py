@@ -180,8 +180,6 @@ class LauncherAccountsBackend(AccountsBackend):
                 account_id, username=username, password=password or None)
         else:
             ok = self._tab.sheet_update_account(account_id, username=username, password="")
-            if ok and info.game == "cc":
-                self._creds.clear_launcher_token(account_id)
         self._wrote(account_id)
         return bool(ok)
 
@@ -191,9 +189,6 @@ class LauncherAccountsBackend(AccountsBackend):
             return
         if not self._tab.sheet_update_account(account_id, password=""):
             return
-        if info.game == "cc":
-            self._creds.clear_launcher_token(account_id)
-        self._creds.drop_session_password(account_id)
         self._wrote(account_id)
 
     def set_label(self, account_id, label):
