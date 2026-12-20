@@ -14,6 +14,49 @@ from utils.game_start import _Win32Api
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _unsafe_shell_calls(code):
+    # The implicit import can happen inside pythoncom, with no reference
+    # to the generated client in our own source.
+    tree = ast.parse(code)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names = [n.name for n in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            names = [f"{node.module}.{n.name}" for n in node.names]
+        elif isinstance(node, ast.Attribute):
+            names = [node.attr]
+        elif isinstance(node, ast.Name):
+            names = [node.id]
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            names = [node.value]
+        else:
+            continue
+        if any(name.startswith("win32com.client") or name.split(".")[-1] in
+               ("Invoke", "VT_VARIANT") for name in names):
+            yield node.lineno
+    # VT_VARIANT is 12, including an array or by-reference parameter.
+    for method in ast.walk(tree):
+        if isinstance(method, ast.FunctionDef) and method.name == "shell_open":
+            for node in ast.walk(method):
+                if (isinstance(node, ast.Constant) and isinstance(node.value, int)
+                        and node.value & 0xFFF == 12):
+                    yield node.lineno
+
+
+@pytest.mark.parametrize("operation", [
+    "shell.Invoke(5, 0, 1, True, target)",
+    "invoke = shell.Invoke",
+    "getattr(shell, 'Invoke')(5, 0, 1, True, target)",
+    "argument = (pythoncom.VT_VARIANT, 1)",
+    "from pythoncom import VT_VARIANT as parameter",
+    "shell.InvokeTypes(5, 0, 1, result, ((12, 1),), target)",
+    "shell.InvokeTypes(5, 0, 1, result, ((0x400c, 2),), target)",
+])
+def test_source_guard_refuses_implicit_client_loading(operation):
+    source = "def shell_open(self, target):\n    " + operation
+    assert list(_unsafe_shell_calls(source))
+
+
 def test_no_generated_com_client_in_the_app():
     paths = [ROOT / "main.py", ROOT / "rollcall_main.py"]
     for folder in ("utils", "services", "tabs", "packaging"):
@@ -21,19 +64,9 @@ def test_no_generated_com_client_in_the_app():
     violations = []
     for path in paths:
         code = path.read_text(encoding="utf-8")
-        if "win32com" not in code:
+        if not any(word in code for word in ("win32com", "Invoke", "VT_VARIANT", "shell_open")):
             continue
-        for node in ast.walk(ast.parse(code)):
-            if isinstance(node, ast.Import):
-                names = [n.name for n in node.names]
-            elif isinstance(node, ast.ImportFrom):
-                names = [f"{node.module}.{n.name}" for n in node.names]
-            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-                names = [node.value]
-            else:
-                continue
-            if any(name.startswith("win32com.client") for name in names):
-                violations.append((path.name, node.lineno))
+        violations.extend((path.name, line) for line in _unsafe_shell_calls(code))
     assert not violations
 
 
