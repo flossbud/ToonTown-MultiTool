@@ -277,7 +277,8 @@ def _keep_headless_heartbeats(monkeypatch, join_workers):
 
     monkeypatch.setattr(MovementKeyGrabber, "prepare", track)
     yield
-    join_workers(beats, threads)
+    if threads:
+        join_workers(beats, threads)
 
 
 @pytest.fixture(autouse=True)
