@@ -184,11 +184,11 @@ def trace(tag: str, msg: str) -> None:
                 # Check the opened file every time, even through a link
                 # whose target changed after the first write.
                 info = os.fstat(fd)
-                if stat.S_ISREG(info.st_mode):
-                    if info.st_uid != os.getuid():
-                        raise PermissionError
-                    if stat.S_IMODE(info.st_mode) != 0o600:
-                        os.fchmod(fd, 0o600)
+                regular = stat.S_ISREG(info.st_mode)
+                if (regular or stat.S_ISFIFO(info.st_mode)) and info.st_uid != os.getuid():
+                    raise PermissionError
+                if regular and stat.S_IMODE(info.st_mode) != 0o600:
+                    os.fchmod(fd, 0o600)
             _made_private = True
             os.write(fd, line.encode("utf-8", "replace"))
         finally:
