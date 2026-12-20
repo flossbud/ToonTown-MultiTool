@@ -303,8 +303,7 @@ def test_sustained_keydowns_go_through_the_hold_transaction():
                                        "_on_passthrough_key", "_send_instant_tap",
                                        "send_keep_alive_to_window"}:
                     errors.append((method.name, ast.unparse(call)))
-            if name == "_send_typed" and method.name not in {
-                    "_send_passthrough_to_focused", "_fsm_repeat"}:
+            if name == "_send_typed" and method.name != "_commit_typed_down":
                 errors.append((method.name, ast.unparse(call)))
             if name == "send_keydown" and method.name != "_send_via_backend":
                 errors.append((method.name, ast.unparse(call)))
