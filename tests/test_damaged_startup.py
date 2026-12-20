@@ -194,3 +194,20 @@ def test_missing_original_needs_no_copy_and_later_saves_still_work(stores, monke
     assert manager.add_account("B", "b", "")
     assert [a["username"] for a in json.loads(path.read_bytes())] == ["a", "b"]
     assert not list(stores.glob("*.damaged*"))
+
+
+@pytest.mark.parametrize("bad_id", [5, 0, True, ["broken"], {"bad": "id"}, None])
+def test_non_text_account_ids_are_counted_and_never_reach_the_store(stores, monkeypatch, bad_id):
+    good = {"id": "kept", "username": "name"}
+    path = stores / "accounts.json"
+    original = json.dumps([{"id": bad_id}, good]).encode()
+    path.write_bytes(original)
+    manager = CredentialsManager()
+    seen = []
+    monkeypatch.setattr(manager, "_get_password", lambda key: seen.append(key) or "")
+    assert [account.id for account in manager.get_accounts()] == ["kept"]
+    assert seen == ["kept"]
+    assert manager.recovery.skipped == 1
+    manager._save()
+    assert json.loads(path.read_bytes()) == [good]
+    assert (stores / "accounts.json.damaged").read_bytes() == original

@@ -417,7 +417,8 @@ class CredentialsManager:
 
     def _load(self):
         accounts = self.recovery.load(list)
-        self._accounts = [a for a in accounts if isinstance(a, dict)]
+        self._accounts = [a for a in accounts
+                          if isinstance(a, dict) and isinstance(a.get("id", ""), str)]
         self.recovery.skipped_entries(len(accounts) - len(self._accounts))
 
     def _save(self):
