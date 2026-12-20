@@ -23,6 +23,7 @@ def test_self_check_exits_zero():
         f"--self-check failed (exit {result.returncode})\n"
         f"STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
     )
+    assert "[GC] collector on the GUI thread: 1/10/300 s, no freeze" in result.stdout
 
 
 def test_platform_only_modules_excludes_linux_only_modules_off_linux():

@@ -537,7 +537,10 @@ def run_ghost_renderer() -> int:
     until stdin EOF or a Q message."""
     from PySide6.QtWidgets import QApplication
 
+    from utils import gui_gc
+
     app = QApplication(sys.argv)
+    gui_gc.install(app)
     app.setQuitOnLastWindowClosed(False)   # gloves hide/show constantly
     _set_accessory_policy()
     core = GhostRendererCore()

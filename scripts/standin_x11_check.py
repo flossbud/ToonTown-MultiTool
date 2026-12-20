@@ -166,6 +166,8 @@ def role_app() -> int:
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication
 
+    from utils import gui_gc
+    gui_gc.install()
     app = QApplication([sys.argv[0]])
     from standin_api import install_render_stub, role_api
     install_render_stub()       # the render cache downloads through the check's stub
@@ -303,6 +305,7 @@ def role_app() -> int:
     timer.timeout.connect(run_command)
     timer.start(20)
     print("APP UP", flush=True)
+    gui_gc.install(app, freeze=True)
     app.exec()
     return 0
 
@@ -1490,6 +1493,7 @@ def main() -> int:
         app = XApp([sys.executable, os.path.abspath(__file__), "--role", "app"], app_env,
                    os.path.join(logs, "app.log"))
         app.expect("APP UP", limit=90)
+        c.info("collector", app.expect("[GC] collector on the GUI thread", limit=30))
         keysets = next((ln for ln in app.all if ln.startswith("APP KEYSETS")), "")
         c.info("the app's keysets", keysets[len("APP KEYSETS "):][:400])
         run = Run(c, x, app, display, args)
