@@ -145,3 +145,26 @@ def test_key_data_is_formatted_only_by_the_game_send_trace():
                 if fields & sensitive:
                     errors.append((path, call.lineno, sorted(fields & sensitive)))
     assert not errors
+
+
+def test_input_callback_errors_report_class_without_lookup_values(capsys):
+    from services.chat_ledger import ChatLedger
+    from services.input_service import InputService
+    from utils.hotkey_wiring import HotkeyWiring
+    from utils.macos_movement_grabber import MacOSMovementKeyGrabber
+    from utils.win32_movement_grabber import Win32MovementKeyGrabber
+
+    def fail(*_):
+        raise KeyError("private lookup value")
+
+    for grabber in (MacOSMovementKeyGrabber(), Win32MovementKeyGrabber()):
+        grabber._on_grabs_changed = fail
+        grabber._notify_grabs_changed(None)
+    ChatLedger(on_change=fail).open("game", "keyboard", 1.0)
+    HotkeyWiring.stop(SimpleNamespace(hotkey_manager=SimpleNamespace(stop=fail), global_hotkeys=None))
+    svc = SimpleNamespace(_redecide=fail, release_all_keys=fail)
+    InputService.recheck_focused(svc)
+    InputService._on_chord_capture_edge(svc, True)
+    out = capsys.readouterr().out
+    assert "private lookup value" not in out
+    assert out.count("KeyError") == 6

@@ -739,7 +739,7 @@ class InputService(QObject):
         try:
             self._redecide("the key router is down")
         except Exception as e:  # noqa: BLE001
-            print(f"[InputService] letting the key grabs go failed: {e}")
+            print(f"[InputService] letting the key grabs go failed: {type(e).__name__}")
         self._discard_queued_keys()
         self.router_failed.emit(reason)
 
@@ -1270,7 +1270,7 @@ class InputService(QObject):
         except Exception as e:  # noqa: BLE001
             # This runs inside settings_manager's change-callback loop; never let
             # a reseed failure propagate and break other listeners.
-            print(f"[InputService] grabber reseed on toggle failed: {e}")
+            print(f"[InputService] grabber reseed on toggle failed: {type(e).__name__}")
 
     def recheck_focused(self) -> None:
         """Decide the focused window's grabs again (a toon went on or off
@@ -1280,7 +1280,7 @@ class InputService(QObject):
         try:
             self._redecide("toon changed")
         except Exception as e:  # noqa: BLE001
-            print(f"[InputService] routing recheck failed: {e}")
+            print(f"[InputService] routing recheck failed: {type(e).__name__}")
 
     def reroute_after(self, change) -> None:
         """A toon's routing is about to change (it goes on or off passthru):
@@ -1332,7 +1332,7 @@ class InputService(QObject):
         try:
             self._on_active_window_changed_for_grabber(seed or "")
         except Exception as e:  # noqa: BLE001
-            print(f"[InputService] grabber reseed on suspend change failed: {e}")
+            print(f"[InputService] grabber reseed on suspend change failed: {type(e).__name__}")
 
     def _on_passthrough_key(self, action: str, keysym: str) -> None:
         """Hand a non-grabbed key that arrived during an active grab back to the
@@ -4745,7 +4745,7 @@ class InputService(QObject):
         try:
             self.release_all_keys()
         except Exception as e:  # noqa: BLE001 - capture must start regardless
-            print(f"[InputService] chord-capture drain error: {e}")
+            print(f"[InputService] chord-capture drain error: {type(e).__name__}")
         _itrace("capture", "chord-capture holiday BEGIN (release_all)")
 
     def release_all_keys(self):

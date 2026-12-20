@@ -119,7 +119,7 @@ class MacOSMovementKeyGrabber:
             # change path that drives install/uninstall (mirrors the X11 grabber,
             # which shields its on_grabs_changed call too). Log for diagnostics
             # rather than swallowing silently.
-            print(f"[macos_movement_grabber] on_grabs_changed raised: {e}")
+            print(f"[macos_movement_grabber] on_grabs_changed raised: {type(e).__name__}")
 
     def should_suppress(self, keysym: str) -> bool:
         # Snapshot the grab set once. should_suppress runs on the pynput tap
