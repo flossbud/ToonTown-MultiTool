@@ -480,3 +480,18 @@ def test_capture_diagnostics_allow_another_thread_to_take_the_lifecycle_lock(mon
         assert not cap.start()
     assert len(messages) == 5
     assert all(free for _, free in messages), messages
+
+
+def test_failed_transition_still_reports_after_unlock(monkeypatch):
+    import pytest
+    from utils import xrecord_capture as xc
+
+    cap = XRecordCapture(lambda *a: None)
+    logs = []
+    monkeypatch.setattr(xc, "print", lambda line: logs.append((line, cap._lifecycle._is_owned())),
+                        raising=False)
+    with pytest.raises(RuntimeError, match="unavailable"):
+        with cap._transition() as report:
+            report("capture stopped")
+            raise RuntimeError("unavailable")
+    assert logs == [("[XRecordCapture] capture stopped", False)]
