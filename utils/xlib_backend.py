@@ -19,6 +19,7 @@ from Xlib import X, XK, error
 from Xlib.protocol import event as xevent
 
 from utils.x11_display import open_display
+from utils.hold_delivery import after_delivery
 
 
 # Map xdotool-style modifier names to X modifier masks
@@ -68,10 +69,14 @@ def _failure_reason(operation: str, exc: Exception) -> str:
 
 def _report(reason: str | None) -> None:
     if reason:
-        try:
-            print(f"[Input] {reason}", flush=True)
-        except (OSError, ValueError):
-            pass  # A closed output stream must not affect a release or teardown.
+        after_delivery(_write_report, reason)
+
+
+def _write_report(reason: str) -> None:
+    try:
+        print(f"[Input] {reason}", flush=True)
+    except (OSError, ValueError):
+        pass  # A closed output stream must not affect a release or teardown.
 
 
 class XlibBackend:
