@@ -308,3 +308,21 @@ def test_the_notice_and_logs_say_only_what_was_verified(
     else:
         assert "login was removed" not in body and "no saved login" in body
         assert "accounts.json.damaged.7" in body
+
+
+def test_blocked_copy_cancels_clash_sign_in_and_ignores_a_late_token(stage, dialogs):
+    from services.ttr_login_service import LoginState
+
+    tab = stage.launch_tab
+    aid = add(stage, "cc", "clash")
+    block_copy(stage)
+    worker, _ = tab._make_launchers("cc", aid)
+    tab._update_status("cc", aid, LoginState.LOGGING_IN, "Signing in")
+
+    assert not tab.delete_account_confirmed("cc", aid)
+    settle_until(lambda: len(dialogs[1]) == 1)
+    # A token already queued on the GUI thread can still arrive after disconnect.
+    tab._on_token_obtained("cc", aid, worker, "late-token")
+    assert not any(key[1] == aid for key in stage.keyring.store)
+    slot = tab._slots["cc"][aid]
+    assert slot.worker is None and slot.state == LoginState.IDLE
