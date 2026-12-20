@@ -56,6 +56,7 @@ def test_bottles_availability_uses_bottles_cli_first(monkeypatch):
 @pytest.mark.skipif(sys.platform == "win32", reason="Linux only")
 def test_bottles_availability_falls_back_to_flatpak(monkeypatch):
     """When bottles-cli is absent but flatpak reports the app, availability is True."""
+    monkeypatch.setattr(sys, "platform", "linux")
     calls = []
 
     def fake_exists(name):
@@ -123,6 +124,7 @@ def test_faugus_availability_true_when_faugus_run_on_path(monkeypatch):
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Linux only")
 def test_faugus_availability_falls_back_to_flatpak_info(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
     def fake_exists(name):
         return name == "flatpak"
 
@@ -147,6 +149,7 @@ def test_faugus_availability_falls_back_to_flatpak_info(monkeypatch):
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Linux only")
 def test_faugus_availability_filesystem_fallback(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(
         "services.wine_runtimes._host_command_exists", lambda n: False
     )
@@ -167,3 +170,25 @@ def test_faugus_availability_false_when_nothing_present(tmp_path, monkeypatch):
     monkeypatch.setattr("os.path.expanduser",
                         lambda p: p.replace("~", str(home)))
     assert is_launcher_available("faugus") is False
+
+
+@pytest.mark.parametrize("launcher,command", [
+    ("wine", "wine"), ("lutris", "wine"), ("bottles", "bottles-cli"),
+    ("faugus", "faugus-run"),
+])
+@pytest.mark.parametrize("present", [False, True])
+def test_darwin_checks_runtime_in_process_only(monkeypatch, launcher, command, present):
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr("utils.host_spawn.host_check_output",
+                        lambda *a, **kw: pytest.fail("which started"))
+    monkeypatch.setattr("utils.host_spawn.host_run",
+                        lambda *a, **kw: pytest.fail("flatpak started"))
+    lookups = []
+
+    def which(name):
+        lookups.append(name)
+        return "/path/" + name if present or name == "flatpak" else None
+
+    monkeypatch.setattr("shutil.which", which)
+    assert is_launcher_available(launcher) is present
+    assert lookups == [command]

@@ -950,12 +950,14 @@ _LAUNCHER_PRIORITY = ["bottles", "lutris", "faugus", "steam-proton", "wine", "na
 
 
 def _host_command_exists(name: str) -> bool:
-    """True if `which <name>` succeeds on the host system.
+    """Check the host PATH for a runtime command.
 
     Routes through utils.host_spawn so that when TTMT itself runs inside a
     Flatpak sandbox, this queries the host PATH (via flatpak-spawn --host)
     rather than the sandbox PATH.
     """
+    if sys.platform == "darwin":
+        return shutil.which(name) is not None
     from utils.host_spawn import host_check_output
     try:
         out = host_check_output(["which", name], timeout=2)
@@ -984,6 +986,8 @@ def is_launcher_available(launcher: str) -> bool:
         if _host_command_exists("bottles-cli"):
             print("[wine_runtimes] is_launcher_available: bottles -> bottles-cli on PATH: True")
             return True
+        if sys.platform == "darwin":
+            return False  # No Flatpak runtime or Flatpak install on macOS.
         print("[wine_runtimes] is_launcher_available: bottles -> bottles-cli not on PATH, "
               "falling back to flatpak probe")
         if not _host_command_exists("flatpak"):
@@ -1070,6 +1074,8 @@ def is_launcher_available(launcher: str) -> bool:
         if _host_command_exists("faugus-run"):
             print("[wine_runtimes] is_launcher_available: faugus -> faugus-run on PATH: True")
             return True
+        if sys.platform == "darwin":
+            return False  # No Flatpak runtime or Flatpak install on macOS.
         if not _host_command_exists("flatpak"):
             print("[wine_runtimes] is_launcher_available: faugus -> no faugus-run, "
                   "no flatpak; trying filesystem evidence")
