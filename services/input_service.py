@@ -1471,25 +1471,35 @@ class InputService(QObject):
         """Never redirect a typed press to a new focus. A dropped repeat
         leaves the original release owed to the original window."""
         win, keysym = target
-        if self._line_blocks("keydown", win) or str(self.window_manager.get_active_window()) != win:
-            return
         repeat = checked_at is None
-        with hold_delivery(self._hold_lock, {}, gate=self._gate_lock):
-            if self._routing_suspended or self._router_down():
+        for _ in range(3):
+            if self._line_blocks("keydown", win) or str(self.window_manager.get_active_window()) != win:
                 return
-            if repeat:
-                if (self._focused_passthrough_sent.get(key) is not target
-                        or self._focused_passthrough_focus.get(key) is not stamp[0]):
+            with hold_delivery(self._hold_lock, {}, gate=self._gate_lock):
+                if self._routing_suspended or self._router_down():
                     return
-            elif self._drain_count != checked_at:
+                if repeat:
+                    if (self._focused_passthrough_sent.get(key) is not target
+                            or self._focused_passthrough_focus.get(key) is not stamp[0]):
+                        return
+                elif self._drain_count != checked_at:
+                    return
+                current = self._delivery_stamp()
+                if current[0] is not stamp[0]:
+                    return
+                if current != stamp:
+                    # The ledger covers all games. Recheck this one outside
+                    # both locks, keeping the original focus and drain.
+                    stamp = current
+                    continue
+                self._send_typed("keydown", win, keysym)
+                if not repeat:
+                    self._focused_passthrough_sent[key] = target
+                    self._focused_passthrough_owner[key] = owner
+                    self._focused_passthrough_focus[key] = stamp[0]
                 return
-            if stamp != self._delivery_stamp():
-                return
-            self._send_typed("keydown", win, keysym)
-            if not repeat:
-                self._focused_passthrough_sent[key] = target
-                self._focused_passthrough_owner[key] = owner
-                self._focused_passthrough_focus[key] = stamp[0]
+        if input_trace.ENABLED:
+            _itrace("send", "delivery skipped: chat lines changed three times")
 
     def _release_focused_passthrough(self, key: str) -> None:
         """Release a previously-delivered focused passthrough key to the SAME
@@ -2326,19 +2336,33 @@ class InputService(QObject):
                 bindings = {key: self._toon_binding("ttr", set_idx, key)
                             for key in self._press_marks.copy()}
         said = []
-        with hold_delivery(self._hold_lock, {}):
-            if (self._routing_suspended or self._router_down() or not self._ttr_grabs_active
-                    or self._delivery_stamp() != stamp):
-                return
-            native = [key for key, withheld in self._press_marks.items() if not withheld]
-            if bindings and not self._line_open():
-                self._take_over_held(active, native, bindings, recovery, said, stamp)
-            # A current grant takes over even one-shot keys we must not
-            # fire again. An obsolete one owns only sends already committed.
-            if self._delivery_stamp() == stamp:
-                for key in native:
-                    if key in self._press_marks:
-                        self._press_marks[key] = True
+        restored = set()
+        for attempt in range(3):
+            # The ledger can change during a physical-key or owner read.
+            # Check the focused line again outside the hold lock before
+            # retrying. Its gate may still be catching up with the ledger.
+            if attempt and self._ledger is not None and self._ledger.is_open(active):
+                break
+            with hold_delivery(self._hold_lock, {}):
+                if self._routing_suspended or self._router_down() or not self._ttr_grabs_active:
+                    break
+                if self._delivery_stamp() == stamp:
+                    native = [key for key, withheld in self._press_marks.items() if not withheld]
+                    if bindings and not self._line_open():
+                        self._take_over_held(active, native, bindings, recovery, said, stamp, restored)
+                    # Only a current grant consumes the remaining native marks.
+                    if self._delivery_stamp() == stamp:
+                        for key in native:
+                            if key in self._press_marks:
+                                self._press_marks[key] = True
+                        break
+                current = self._delivery_stamp()
+                if current[0] is not stamp[0]:
+                    break
+                stamp = current
+        else:
+            if input_trace.ENABLED:
+                _itrace("send", "delivery skipped: chat lines changed three times")
         if said:
             line = (f"[Input] held keys pressed again in {active}: the keyboard grab took "
                     f"them from it ({len(said)})")
@@ -2346,7 +2370,7 @@ class InputService(QObject):
             if self.logging_enabled:
                 self.input_log.emit(line)
 
-    def _take_over_held(self, active, native, bindings, recovery, said, stamp):
+    def _take_over_held(self, active, native, bindings, recovery, said, stamp, restored):
         """Only the focused TTR window qualifies for the ledger exemption.
         Physical and owner reads can outlast its turn in front."""
         now = time.monotonic()
@@ -2356,7 +2380,7 @@ class InputService(QObject):
             # A repeat in the gap can read native. Use the hold's actual
             # sends, independent of that mark. Background toons kept theirs.
             restore = [entry.key for entry in self.holds.entries()
-                       if entry.pressed_at < recovery
+                       if entry.key not in restored and entry.pressed_at < recovery
                        and any(str(w) == active for w, _ in entry.sends or ())]
         for key in dict.fromkeys([*native, *restore]):
             if self._press_focus.get(key) != active:
@@ -2396,6 +2420,8 @@ class InputService(QObject):
                     self.holds.release(key)  # undo only our provisional hold
                 return
             self._send_via_backend("keydown", active, keysym)
+            if key in restore:
+                restored.add(key)
             if key in native:
                 self._press_marks[key] = True
             if entry is None:
