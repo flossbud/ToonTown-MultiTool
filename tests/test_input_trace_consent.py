@@ -119,3 +119,16 @@ def test_start_asks_after_qt_and_before_the_stamp():
     src = (Path(__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8")
     assert (src.rindex("app = QApplication(sys.argv)") < src.index("_input_trace.confirm_on_start()")
             < src.index("print(_input_trace.on_line())"))
+
+
+@pytest.mark.parametrize("platform", ["darwin", "win32", "linux"])
+@pytest.mark.parametrize("value", ["0", "false", "OFF", " No ", "", "  "])
+def test_a_negative_request_is_the_same_as_unset(request_trace, monkeypatch, value, platform):
+    dialogs, _, target = request_trace
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setenv("TTMT_INPUT_TRACE", value)
+    t = importlib.reload(input_trace)
+    assert not t.REQUESTED and not t.IGNORED and not t.ENABLED
+    t.confirm_on_start()
+    t.trace("test", "disabled")
+    assert not dialogs and not target.exists()
