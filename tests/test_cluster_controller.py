@@ -1994,6 +1994,44 @@ class _StubDismissCapture:
         return self.started > self.stopped
 
 
+@pytest.mark.parametrize("order", ["queued", "late"])
+def test_a_press_for_the_last_wheel_cannot_close_the_new_one(qapp, monkeypatch, order):
+    """A callback can finish before stop but be queued to Qt, or it can
+    finish after the next wheel has opened. Both belong to the old wheel."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    caps = []
+
+    def factory(cb):
+        caps.append(_StubDismissCapture(cb))
+        return caps[-1]
+
+    _patch_radial(monkeypatch)
+    ctrl, *_ = _make(anchor=(1000, 700), dismiss_capture_factory=factory)
+    ctrl.enter()
+    try:
+        with ThreadPoolExecutor(1) as worker:
+            def outside(index):
+                worker.submit(caps[index].on_event, "press", 50, 50, 0, 0).result(timeout=5)
+
+            ctrl.open_radial_menu()
+            if order == "queued":
+                outside(0)
+                assert ctrl.is_radial_open
+            ctrl.close_radial_menu()
+            current = ctrl.open_radial_menu()
+            assert caps[0].stopped == 1 and caps[1].is_running()
+            if order == "late":
+                outside(0)
+            qapp.processEvents()
+            assert ctrl.is_radial_open and current.begin_closes == 0
+            outside(1)
+            qapp.processEvents()
+            assert not ctrl.is_radial_open and current.begin_closes == 1
+    finally:
+        ctrl.leave()
+
+
 def test_click_off_dismisses_ring_with_flyback(qapp, monkeypatch):
     """A global press OFF the ring's chrome dismisses through the ANIMATED path
     (menu._begin_close -> fly-back -> close_requested -> close). Presses ON a

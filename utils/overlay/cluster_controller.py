@@ -234,6 +234,7 @@ class ClusterOverlayController:
         self._dismiss_capture_factory = dismiss_capture_factory
         self._radial_dismiss_capture = None
         self._press_bridge = None
+        self._radial_press_token = None
 
         # Portable Settings panel. A SEPARATE click-accepting source-cleared
         # top-level (PanelSurface) hosting an arbitrary CALLER-PROVIDED widget (the
@@ -3682,22 +3683,24 @@ class ClusterOverlayController:
                 from PySide6.QtCore import QObject, Signal
 
                 class _PressBridge(QObject):
-                    pressed = Signal(int, int)
+                    pressed = Signal(object, int, int)
 
                 self._press_bridge = _PressBridge()
                 # Connected on the GUI thread: emits from the capture thread are
                 # QUEUED onto it (the on_ghost_event marshalling pattern).
-                self._press_bridge.pressed.connect(self._on_radial_global_press)
+                self._press_bridge.pressed.connect(self._deliver_radial_press)
             bridge = self._press_bridge
+            token = object()
 
             def _on_event(kind, root_x, root_y, _state, _time):
                 # Capture thread: filter cheap, marshal presses only.
                 if kind == "press":
-                    bridge.pressed.emit(int(root_x), int(root_y))
+                    bridge.pressed.emit(token, int(root_x), int(root_y))
 
             capture = factory(_on_event)
             if capture.start():
                 self._radial_dismiss_capture = capture
+                self._radial_press_token = token
         except Exception:
             from utils.overlay.backend import overlay_trace
             import traceback
@@ -3706,6 +3709,7 @@ class ClusterOverlayController:
             self._radial_dismiss_capture = None
 
     def _stop_radial_dismiss_capture(self) -> None:
+        self._radial_press_token = None
         capture = self._radial_dismiss_capture
         self._radial_dismiss_capture = None
         if capture is not None:
@@ -3713,6 +3717,12 @@ class ClusterOverlayController:
                 capture.stop()
             except Exception:
                 pass
+
+    def _deliver_radial_press(self, token, x, y) -> None:
+        # Check on the GUI thread. A press already queued when the wheel
+        # closed must not dismiss the next wheel through the shared bridge.
+        if token is self._radial_press_token:
+            self._on_radial_global_press(x, y)
 
     def _on_radial_global_press(self, x, y) -> None:
         """A GLOBAL device press while the ring is open (GUI thread; queued from
