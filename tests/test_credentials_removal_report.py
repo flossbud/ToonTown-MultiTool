@@ -292,3 +292,50 @@ def test_clear_reports_confirmed_and_uncertain_removals_separately(ring, monkeyp
     assert "still saved" in lines[0]
     assert "could not be confirmed" in lines[1] and "still saved" not in lines[1]
     assert any("1 still stored" in line and "could not be confirmed" in line for line in debug)
+
+
+@pytest.mark.parametrize("action", ["clear", "delete", "forget"])
+def test_offline_keyring_keeps_a_token_only_login_retryable(ring, action):
+    from keyring.errors import NoKeyringError
+    cm = _manager()
+    cm.add_account("", "clash", "", game="cc")
+    aid = _ids(cm)[0]
+    cm.set_launcher_token(aid, "old-token")
+    cm = _manager(probe_ok=False)
+    ring.broken = NoKeyringError("offline")
+    if action == "clear":
+        report = cm.clear_passwords()
+    elif action == "forget":
+        report = cm.forget_login(0)
+    else:
+        report = cm.delete_account(0)
+    assert report.no_keyring and not report.complete
+    assert _ids(cm) == [aid]
+    ring.broken = None
+    assert cm.delete_account(0).complete and not _left(ring, [aid])
+
+
+@pytest.mark.parametrize("probe_ok", [True, False])
+def test_memory_only_accounts_remain_removable_offline_even_after_restart(ring, probe_ok):
+    from keyring.errors import NoKeyringError
+    ring.broken = NoKeyringError("offline")
+    cm = _manager(probe_ok=probe_ok)
+    cm.add_account("", "ttr", "volatile")
+    cm.add_account("", "clash", "", game="cc")
+    cm = _manager(probe_ok=False)
+    assert cm.clear_passwords().complete
+    assert cm.delete_account(0).complete and cm.delete_account(0).complete
+
+
+def test_clear_names_only_accounts_that_could_have_used_the_missing_service(ring):
+    from keyring.errors import NoKeyringError
+    cm = _manager()
+    cm.add_account("", "saved", "pw")
+    cm.add_account("", "empty", "", game="cc")
+    cm.add_account("", "token", "", game="cc")
+    saved, empty, token = _ids(cm)
+    cm.set_launcher_token(token, "token")
+    ring.broken = NoKeyringError("offline")
+    report = cm.clear_passwords()
+    assert set(report.not_removed) == {saved, token}
+    assert cm.delete_account(1).complete and empty not in _ids(cm)

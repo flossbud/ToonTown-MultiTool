@@ -52,6 +52,9 @@ LOGIN_FAILED_KEY = "login_failed"
 # walk through every other keyring backend, which only exists to recover a
 # password some other backend saved. Removed when a password is saved.
 NO_SAVED_PASSWORD_KEY = "no_saved_password"
+# Passwordless Clash accounts can still have a launcher token. Older rows
+# lack this marker, so the keyring must confirm their token removal.
+NO_SAVED_TOKEN_KEY = "no_saved_token"
 LOGIN_FAILED_REASON_KEY = "login_failed_reason"
 _LOGIN_FAILED_REASON_MAX = 300
 
@@ -71,6 +74,7 @@ _MACOS_MIGRATION_TIMEOUT = 30.0
 REMOVAL_TIMEOUT_S = 45.0
 
 # Why a login could not be removed, as the window says it ("<name>: <why>.").
+NOT_REMOVED_NO_SERVICE = "no keyring service is available"
 NOT_REMOVED_NO_ANSWER = "the keyring did not answer"
 NOT_REMOVED_UNREACHABLE = "the keyring could not be reached"
 NOT_REMOVED_UNCONFIRMED = "the keyring could not read back the login"
@@ -94,9 +98,9 @@ class RemovalReport:
     copies       recovery copies updated, deleted and failures (delete only).
     unread       ids whose launcher token could not be read before it was
                  removed: it is gone from this computer but cannot be revoked.
-    no_keyring   no keyring service answered during delete. An earlier
+    no_keyring   no keyring service answered during removal. An earlier
                  session may still have stored a login.
-    account_id   the deleted account's id (delete_account only).
+    account_id   the affected account id for Delete or Forget.
     """
 
     def __init__(self):
@@ -292,6 +296,7 @@ class CredentialsManager:
         # used and never written to the keyring (hold_password_for_session).
         self._session_only: set[str] = set()
         self._use_keyring = True
+        self._keyring_missing = False
         self._probe_complete = False
         self._legacy_fallback_deleted = False
         self._deferred_v1_migration = False
@@ -723,6 +728,7 @@ class CredentialsManager:
             return False
         self._wake_kwallet_if_relevant(timeout)
         self._use_keyring = True
+        self._keyring_missing = False
         self._probe_complete = True
         self._primary_backend_name = self._detect_primary_backend_name()
         _dbg(f"[Credentials] Probe complete: primary_backend={self._primary_backend_name}")
@@ -1032,6 +1038,8 @@ class CredentialsManager:
                  f"{type(e).__name__}: {e}")
             if func is keyring.delete_password:
                 return False, None
+            from keyring.errors import NoKeyringError
+            self._keyring_missing = isinstance(e, NoKeyringError)
             self._use_keyring = False
             self._probe_complete = True
             _dbg(
@@ -1239,6 +1247,12 @@ class CredentialsManager:
         if not token:
             self.clear_launcher_token(account_id)
             return
+        # A failed or timed-out write may still reach the wallet. Retire
+        # the known-empty marker before attempting it.
+        entry = self._entry(account_id)
+        known_empty = entry and self._use_keyring and entry.pop(NO_SAVED_TOKEN_KEY, None)
+        if known_empty:
+            self._save()
         # A fresh token means CC just accepted this account's credentials.
         self.set_login_failed(account_id, False)
         if self._macos_vault is not None:
@@ -1252,6 +1266,9 @@ class CredentialsManager:
                 keyring.set_password, cc_token_service(), account_id, token, timeout=1.5
             )
             if not ok:
+                if known_empty and self._keyring_missing:
+                    entry[NO_SAVED_TOKEN_KEY] = True
+                    self._save()
                 _dbg(f"[CredentialsManager] set_launcher_token({account_id[:8]}) failed: keyring call did not complete")
         except Exception as e:
             _dbg(f"[CredentialsManager] set_launcher_token({account_id[:8]}) failed: {type(e).__name__}: {e}")
@@ -1638,6 +1655,7 @@ class CredentialsManager:
 
         account_id = str(uuid.uuid4())
 
+        memory_only = not self._use_keyring and self._macos_vault is None
         if not self._set_password(account_id, password):
             return False
 
@@ -1650,8 +1668,10 @@ class CredentialsManager:
             "username": username,
             "game": game,
         }
-        if not password:
+        if not password or memory_only or self._keyring_missing:
             entry[NO_SAVED_PASSWORD_KEY] = True
+        if game == "cc":
+            entry[NO_SAVED_TOKEN_KEY] = True
         self._accounts.append(entry)
         self._save()
         self._emit_change()
@@ -1705,11 +1725,12 @@ class CredentialsManager:
                 a["username"] = username
             if password is not None:
                 account_id = a.get("id")
+                can_save = self._use_keyring or self._macos_vault is not None
                 if account_id:
                     self._set_password(account_id, password)
-                if password:
+                if password and can_save and not self._keyring_missing:
                     a.pop(NO_SAVED_PASSWORD_KEY, None)
-                else:
+                if not password:
                     a[NO_SAVED_PASSWORD_KEY] = True
 
             self._save()
@@ -1737,16 +1758,7 @@ class CredentialsManager:
         if not (0 <= index < len(self._accounts)):
             return None
         a = self._accounts[index]
-        report = RemovalReport()
-        report.account_id = a.get("id") or ""
-        retired = self._remove_v1_login(report.account_id)
-        report.unreadable_v1 = retired is None
-        if retired is False:
-            report.note(report.account_id, NOT_REMOVED_V1)
-            return report
-        calls = _RemovalCalls(REMOVAL_TIMEOUT_S)
-        self._remove_login(calls, a, report)
-        report.no_keyring = calls.no_keyring
+        report = self._retire_login(a)
         if not report.complete:
             _dbg(f"[Credentials] delete: {report.failure_log()}")
             return report
@@ -1773,6 +1785,25 @@ class CredentialsManager:
 
     # ── Removing a login (clear and delete) ────────────────────────────────
 
+    def forget_login(self, index: int) -> RemovalReport:
+        """Check both stores, including a Clash token, and keep the row."""
+        report = self._retire_login(self._accounts[index])
+        if report.complete:
+            self._save()
+        return report
+
+    def _retire_login(self, a: dict) -> RemovalReport:
+        report = RemovalReport()
+        report.account_id = a.get("id") or ""
+        retired = self._remove_v1_login(report.account_id)
+        report.unreadable_v1 = retired is None
+        if retired is False:
+            report.note(report.account_id, NOT_REMOVED_V1)
+            return report
+        calls = _RemovalCalls(REMOVAL_TIMEOUT_S)
+        self._remove_login(calls, a, report)
+        return report
+
     def _remove_login(self, calls: _RemovalCalls, a: dict, report: RemovalReport) -> None:
         """Remove one account's password (and launcher token), from memory,
         the keyring or vault, and the macOS kill switch's vault copy. Each
@@ -1784,10 +1815,23 @@ class CredentialsManager:
         with self._fallback_lock:
             self._session_only.discard(account_id)
             self._fallback_passwords.pop(account_id, None)
-        if a.get("game", "ttr") == "cc":
+        # Clear shares the timeout budget across the list. A missing
+        # service, however, is significant only for the entry just tried.
+        clash = a.get("game", "ttr") == "cc"
+        if clash:
+            calls.no_keyring = False
             self._remove_token(calls, account_id, report)
+            report.no_keyring |= calls.no_keyring
+            if calls.no_keyring and a.get(NO_SAVED_TOKEN_KEY) is not True:
+                report.note(account_id, NOT_REMOVED_NO_SERVICE)
+        calls.no_keyring = False
         report.note(account_id, self._remove_password(calls, account_id))
+        report.no_keyring |= calls.no_keyring
+        if calls.no_keyring and a.get(NO_SAVED_PASSWORD_KEY) is not True:
+            report.note(account_id, NOT_REMOVED_NO_SERVICE)
         if account_id not in report.not_removed:
+            if clash:
+                a[NO_SAVED_TOKEN_KEY] = True
             # Known to have none: no backend walk can bring an old copy back.
             a[NO_SAVED_PASSWORD_KEY] = True
             a.pop(LOGIN_FAILED_KEY, None)

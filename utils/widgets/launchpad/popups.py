@@ -135,11 +135,15 @@ def removal_lines(still_saved, not_revoked, *, again: str, vault: bool,
     `not_revoked`: names whose Corporate Clash sign-out was not confirmed.
     The last line is what to do, when there is anything to do."""
     from utils.credentials_manager import (ACCOUNT_FILE_ERRORS, LINKED_V1, NOT_REMOVED_FILE,
-                                           NOT_REMOVED_STILL_THERE, NOT_REMOVED_V1)
+                                           NOT_REMOVED_NO_SERVICE, NOT_REMOVED_STILL_THERE,
+                                           NOT_REMOVED_V1)
     lines = []
     file_error = False
     for name, why in still_saved:
-        if why == LINKED_V1:
+        if why == NOT_REMOVED_NO_SERVICE:
+            lines.append(f"MultiTool couldn’t check whether a password or launcher token "
+                         f"saved earlier for {name} is still there.")
+        elif why == LINKED_V1:
             lines.append("Another copy of the old password file exists. It may still contain "
                          "passwords. Delete that copy by hand if you no longer need it.")
         elif why == NOT_REMOVED_V1:
@@ -161,6 +165,8 @@ def removal_lines(still_saved, not_revoked, *, again: str, vault: bool,
     if file_error:
         confirmed = "" if no_keyring else "This account has no saved login. "
         lines.append(f"{confirmed}Check access to the settings folder and {again}.")
+    elif any(why == NOT_REMOVED_NO_SERVICE for _, why in still_saved):
+        lines.append("No keyring service is available. Start the service and try again.")
     elif any(why not in (NOT_REMOVED_V1, LINKED_V1) for _, why in still_saved):
         lines.append((UNLOCK_VAULT if vault else UNLOCK_KEYRING).format(again=again))
     return lines
@@ -184,8 +190,16 @@ def unreadable_v1(parent: QWidget) -> None:
         QMessageBox.warning(parent, title, LEGACY_FILE_UNREADABLE)
 
 
-def not_forgotten(parent: QWidget | None) -> None:
-    notice(parent, "Login was not removed", [P.text(LEGACY_FILE_RETRY)])
+def not_forgotten(parent: QWidget | None, reason: str) -> None:
+    from utils.credentials_manager import NOT_REMOVED_VAULT
+    title = "Login was not removed"
+    lines = removal_lines([("this account", reason)], [], again="try again",
+                          vault=reason == NOT_REMOVED_VAULT)
+    if can_ask(parent):
+        notice(parent, title, [P.text(line) for line in lines])
+    else:
+        from PySide6.QtWidgets import QMessageBox
+        QMessageBox.warning(parent, title, "\n".join(lines))
 
 
 def not_cleared(parent: QWidget | None, still_saved, not_revoked, *, vault: bool = False) -> None:
