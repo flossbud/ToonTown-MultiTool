@@ -401,8 +401,8 @@ def toplevel_ancestor(wid: str) -> str | None:
 
 def get_active_window_id() -> str | None:
     """Read ``_NET_ACTIVE_WINDOW`` from the root window. Returns the active
-    window ID as a decimal string, or None on Wayland-only sessions / when
-    the property is missing.
+    window ID as a decimal string. Zero means no active window, just like
+    an absent property or an unavailable display.
     """
     d = _open_display()
     if d is None:
@@ -413,7 +413,8 @@ def get_active_window_id() -> str | None:
         from Xlib import X  # type: ignore
         prop = root.get_full_property(atom, X.AnyPropertyType)
         if prop and prop.value:
-            return str(int(prop.value[0]))
+            wid = int(prop.value[0])
+            return str(wid) if wid else None
     except Exception:
         return None
     return None
