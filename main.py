@@ -13,6 +13,10 @@ for _ttmt_stream in ("stdout", "stderr"):
         setattr(sys, _ttmt_stream, open(os.devnull, "w", encoding="utf-8"))
 del _ttmt_stream
 
+if __name__ == "__main__":
+    from utils.startup_environment import scrub_startup_environment
+    scrub_startup_environment()
+
 # Windows: when this is the copy relaunched as administrator, check that the
 # copy before it started it (which also tells that copy it may quit), then
 # restore the variables it forwarded (an elevated process starts with a fresh
@@ -2676,7 +2680,17 @@ if __name__ == "__main__":
         _self_check_exit(_run_self_check_web())
 
     if "--self-check" in sys.argv:
-        _self_check_exit(_run_self_check())
+        # A protected start has already discarded inherited test switches.
+        # Keep the smoke window's settings apart from the player's profile.
+        import tempfile
+        import shutil
+        _check_dir = tempfile.mkdtemp(prefix="ttmt-self-check-")
+        try:
+            os.environ["TTMT_CONFIG_DIR"] = _check_dir
+            _result = _run_self_check()
+        finally:
+            shutil.rmtree(_check_dir, ignore_errors=True)
+        _self_check_exit(_result)
 
     if "--apply-installer-config" in sys.argv:
         # Invoked by the Windows Inno Setup installer's [Run] section to

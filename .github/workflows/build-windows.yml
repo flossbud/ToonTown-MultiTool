@@ -71,9 +71,13 @@ jobs:
           $exe = (Resolve-Path "dist\rollcall\rollcall.exe").Path
           $log = Join-Path $env:TEMP 'ttmt-rollcall.log'
           Remove-Item $log -ErrorAction SilentlyContinue
-          $p = Start-Process -FilePath $exe -ArgumentList '--self-check', '--shots', "$env:RUNNER_TEMP\rollcall-self-check" -PassThru
+          $p = Start-Process -FilePath $exe -ArgumentList '--self-check', '--shots', "$env:RUNNER_TEMP\rollcall-self-check" -PassThru `
+            -RedirectStandardOutput rollcall-startup.txt
           $null = $p.Handle
           if (-not $p.WaitForExit(120000)) { throw 'rollcall --self-check hung' }
+          if (-not (Select-String -Path rollcall-startup.txt -SimpleMatch '[Startup] environment scrub complete' -Quiet)) {
+            throw 'Missing Roll Call startup environment stamp'
+          }
           if (Test-Path $log) { Get-Content $log }
           $size = (Get-ChildItem dist\rollcall -Recurse -File | Measure-Object Length -Sum).Sum
           $files = (Get-ChildItem dist\rollcall -Recurse -File).Count

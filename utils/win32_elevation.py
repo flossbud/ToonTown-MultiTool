@@ -20,7 +20,7 @@ ELEVATION_RESTART_FLAG = "--elevation-restart=uipi"
 # name or a debug switch: the elevated copy's key hook sees keys a normal
 # program cannot, and it must not write them where a normal program said.
 ENV_FORWARD_FLAG = "--elevation-env"
-ENV_FORWARDED = ("TTMT_CONFIG_DIR", "TTMT_UI_SCALE", "TTMT_NEXT_UI", "TTMT_GRANDSTAND")
+ENV_FORWARDED = ("TTMT_UI_SCALE", "TTMT_NEXT_UI", "TTMT_GRANDSTAND")
 _ENV_PARAM_MAX_CHARS = 8000
 
 # The process that started the elevated copy, so the copy can tell its

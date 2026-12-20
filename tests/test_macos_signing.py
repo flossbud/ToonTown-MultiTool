@@ -26,7 +26,7 @@ def test_packaged_self_check_runs_on_the_verified_signed_app():
     run = 'TTMT_NO_VENV_REEXEC=1 "$APP/Contents/MacOS/ToonTownMultiTool" --self-check'
     assert (commands.index('APP=$(ls -d /tmp/ttmt_dmg/*.app | head -1)')
             < commands.index('codesign --verify --deep --strict --verbose=2 "$APP"')
-            < commands.index(run) < commands.index(run + "-web"))
+            < commands.index(run + ' > "$DIAG/startup.txt"') < commands.index(run + "-web"))
     probe = commands.index('bash packaging/macos/check_loader.sh "$APP"')
     assert commands.index(run + "-web") < probe < commands.index("exit $code")
 

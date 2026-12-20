@@ -105,8 +105,13 @@ jobs:
           DIAG="$RUNNER_TEMP/selfcheck-diag"; mkdir -p "$DIAG"
           export XDG_CACHE_HOME="$RUNNER_TEMP/cache"; mkdir -p "$XDG_CACHE_HOME"
           set +e
-          TTMT_NO_VENV_REEXEC=1 "$APP/Contents/MacOS/ToonTownMultiTool" --self-check
+          TTMT_NO_VENV_REEXEC=1 "$APP/Contents/MacOS/ToonTownMultiTool" --self-check > "$DIAG/startup.txt"
           code=$?
+          cat "$DIAG/startup.txt"
+          if ! grep -Fq '[Startup] environment scrub complete' "$DIAG/startup.txt"; then
+            echo "::error::Missing packaged startup environment stamp"
+            code=1
+          fi
           # The web panels' browser engine: its helper app has to start in the
           # merged, signed bundle and render a page. No window is shown.
           if [ $code -eq 0 ]; then
