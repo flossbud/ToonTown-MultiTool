@@ -109,8 +109,10 @@ class Registry:
 
 
 @pytest.fixture(params=["linux", "darwin", "win32"])
-def rig(request, monkeypatch, tmp_path, qapp):
+def rig(request, monkeypatch, tmp_path, qapp, keep_worker_owners):
     rig = _build_rig(request.param, monkeypatch, tmp_path, FakeGrabber())
+    # Listener cleanup still holds the bound hotkey callbacks after stop.
+    keep_worker_owners(hk_mod, rig.hm)
     yield rig
     rig.hm._stop_listener()
 
@@ -483,7 +485,7 @@ class _HeldKeyboard:
 
 
 @pytest.fixture
-def x11_rig(monkeypatch, tmp_path, qapp):
+def x11_rig(monkeypatch, tmp_path, qapp, keep_worker_owners):
     pytest.importorskip("Xlib")
     from unittest.mock import MagicMock
     from utils import x11_movement_grabber as grabber_mod
@@ -498,6 +500,8 @@ def x11_rig(monkeypatch, tmp_path, qapp):
     rig = _build_rig("linux", monkeypatch, tmp_path, None)
     rig.keyboard = keyboard
     rig.display = d
+    # Listener cleanup still holds the bound hotkey callbacks after stop.
+    keep_worker_owners(hk_mod, rig.hm)
     yield rig
     rig.hm._stop_listener()
     rig.svc._key_grabber.stop()

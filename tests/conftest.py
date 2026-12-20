@@ -31,7 +31,10 @@ def _take_qt_errors():
             break
         _qt_counts[kind] += 1
         lines.append(line)
-    return "".join(lines)
+    if not lines:
+        return ""
+    return ("A late worker event may belong to an earlier test. "
+            "Check the thread and stack below.\n" + "".join(lines))
 
 
 @pytest.hookimpl(hookwrapper=True, tryfirst=True)
@@ -93,13 +96,11 @@ def join_workers(request):
 
 
 @pytest.fixture
-def service_job(monkeypatch, join_workers):
-    """Mirror LaunchTab parenting and outlive the worker's target cleanup."""
+def keep_worker_owners(monkeypatch, join_workers):
+    """Track threads in a service module without changing threading globally."""
     import threading
-    from PySide6.QtCore import QObject
 
-    owner = QObject()
-    threads = []
+    owners, threads = [], []
 
     class JobThreads:
         def Thread(self, *args, **kwargs):
@@ -112,14 +113,27 @@ def service_job(monkeypatch, join_workers):
 
     factory = JobThreads()
 
-    def make(cls, **kwargs):
-        module = sys.modules[cls.__module__]
+    def track(module, owner):
+        owners.append(owner)
         if module.threading is not factory:
             monkeypatch.setattr(module, "threading", factory)
+
+    yield track
+    join_workers(owners, threads)
+
+
+@pytest.fixture
+def service_job(keep_worker_owners):
+    """Mirror LaunchTab parenting and outlive the worker's target cleanup."""
+    from PySide6.QtCore import QObject
+
+    owner = QObject()
+
+    def make(cls, **kwargs):
+        keep_worker_owners(sys.modules[cls.__module__], owner)
         return cls(owner, **kwargs)
 
-    yield make
-    join_workers(owner, threads)
+    return make
 
 
 @pytest.fixture(autouse=True)
@@ -236,6 +250,34 @@ def _shutdown_multitoon_input_services():
             pass
     for _ in range(5):
         app.processEvents()
+
+
+@pytest.fixture(autouse=True)
+def _keep_headless_heartbeats(monkeypatch, join_workers):
+    """A failed display open can outlive prepare() and the input service.
+
+    The app owns its heartbeat. Without a Qt application each grabber has
+    its own, so keep that reference on the test thread through target exit.
+    """
+    if not sys.platform.startswith("linux") or QApplication.instance() is not None:
+        yield
+        return
+    from utils.x11_movement_grabber import MovementKeyGrabber
+
+    beats, threads = [], []
+    prepare = MovementKeyGrabber.prepare
+
+    def track(grabber, *args, **kwargs):
+        try:
+            return prepare(grabber, *args, **kwargs)
+        finally:
+            if grabber._thread is not None and QApplication.instance() is None:
+                beats.append(grabber._beat)
+                threads.append(grabber._thread)
+
+    monkeypatch.setattr(MovementKeyGrabber, "prepare", track)
+    yield
+    join_workers(beats, threads)
 
 
 @pytest.fixture(autouse=True)

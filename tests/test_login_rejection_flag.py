@@ -173,28 +173,28 @@ def test_record_tolerates_managers_without_the_api(qapp):
     LaunchTab._record_login_rejected(tab, "acct-1", True)    # no raise
 
 
-def test_ttr_reason_is_the_banner(qapp, monkeypatch):
+def test_ttr_reason_is_the_banner(service_job, qapp, monkeypatch):
     from services.ttr_login_service import TTRLoginWorker
     monkeypatch.setattr("requests.post", lambda *a, **kw: _resp(
         {"success": "false", "banner": "Servers are closed."}))
-    w = TTRLoginWorker()
+    w = service_job(TTRLoginWorker)
     _run_and_wait_failure(w, lambda: w.login("user", "pw"))
     assert w.rejection_reason == "Servers are closed."
 
 
-def test_ttr_no_banner_means_no_reason(qapp, monkeypatch):
+def test_ttr_no_banner_means_no_reason(service_job, qapp, monkeypatch):
     from services.ttr_login_service import TTRLoginWorker
     monkeypatch.setattr("requests.post", lambda *a, **kw: _resp({"success": "false"}))
-    w = TTRLoginWorker()
+    w = service_job(TTRLoginWorker)
     _run_and_wait_failure(w, lambda: w.login("user", "pw"))
     assert w.credentials_rejected is True and w.rejection_reason is None
 
 
-def test_cc_reason_is_the_message(qapp, monkeypatch):
+def test_cc_reason_is_the_message(service_job, qapp, monkeypatch):
     from services.cc_login_service import CCLoginWorker
     monkeypatch.setattr("requests.post", lambda *a, **kw: _resp(
         {"status": False, "bad_token": True, "message": "Token invalid"}, 401))
-    w = CCLoginWorker()
+    w = service_job(CCLoginWorker)
     _run_and_wait_failure(w, lambda: w.login_with_token("tok"))
     assert w.rejection_reason == "Token invalid"
 
