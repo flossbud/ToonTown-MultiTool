@@ -42,10 +42,11 @@ def test_value_flag_drops_space_separated_path_value():
     assert "--debug" in params
 
 
+from tests.test_protected_restart import machine  # noqa: F401
 from utils import win32_elevation
 
 
-def test_relaunch_success_quits_only_after_spawn(monkeypatch):
+def test_relaunch_success_quits_only_after_spawn(machine, monkeypatch):
     monkeypatch.setattr(win32_elevation.sys, "platform", "win32")
     order = []
     monkeypatch.setattr(win32_elevation, "_shell_execute_runas",
@@ -56,7 +57,7 @@ def test_relaunch_success_quits_only_after_spawn(monkeypatch):
     assert order == ["spawn", "shutdown"]   # quit only AFTER successful spawn
 
 
-def test_relaunch_cancel_leaves_app_running(monkeypatch):
+def test_relaunch_cancel_leaves_app_running(machine, monkeypatch):
     monkeypatch.setattr(win32_elevation.sys, "platform", "win32")
     called = []
     monkeypatch.setattr(win32_elevation, "_shell_execute_runas",
@@ -67,7 +68,7 @@ def test_relaunch_cancel_leaves_app_running(monkeypatch):
     assert called == []                     # nothing torn down on cancel
 
 
-def test_relaunch_passes_filtered_params_with_flag(monkeypatch):
+def test_relaunch_passes_filtered_params_with_flag(machine, monkeypatch):
     monkeypatch.setattr(win32_elevation.sys, "platform", "win32")
     captured = {}
     def fake(file, params, cwd):
@@ -86,7 +87,7 @@ def test_relaunch_noop_off_windows(monkeypatch):
     assert win32_elevation.relaunch_elevated(argv=["--debug"]) is False
 
 
-def test_flush_settings_called_before_spawn(monkeypatch):
+def test_flush_settings_called_before_spawn(machine, monkeypatch):
     monkeypatch.setattr(win32_elevation.sys, "platform", "win32")
     order = []
     monkeypatch.setattr(win32_elevation, "_shell_execute_runas",
@@ -121,7 +122,7 @@ def test_nothing_at_start_asks_for_administrator():
 def test_an_unelevated_administrator_starts_as_it_is_and_is_asked_only_for_a_game():
     d = _decide()
     assert d.state == win32_elevation.NOT_ELEVATED
-    assert d.stamp() == "[Elevation] not elevated (asks when a game runs as administrator)"
+    assert d.stamp() == "[Elevation] not elevated (administrator with a limited token)"
 
 
 def test_started_as_administrator():
@@ -216,7 +217,7 @@ def test_the_start_never_asks(monkeypatch):
     (LOW, LIMITED, False),       # sandboxed
     (None, LIMITED, False),      # unreadable
 ])
-def test_who_can_restart_as_administrator(monkeypatch, integrity, etype, can):
+def test_who_can_restart_as_administrator(machine, monkeypatch, integrity, etype, can):
     import sys
     from utils import win32_integrity
     monkeypatch.setattr(sys, "platform", "win32")
@@ -291,7 +292,7 @@ def test_stale_forwarded_env_is_not_passed_on_twice():
     assert params == ["--debug", ELEVATION_RESTART_FLAG]
 
 
-def test_the_restart_carries_the_environment(monkeypatch):
+def test_the_restart_carries_the_environment(machine, monkeypatch):
     captured = {}
     monkeypatch.setattr(win32_elevation.sys, "platform", "win32")
     monkeypatch.setattr(win32_elevation, "_shell_execute_runas",

@@ -10,6 +10,7 @@ import pathlib
 
 import pytest
 
+from tests.test_protected_restart import machine  # noqa: F401
 from utils import win32_elevation as E
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -145,7 +146,7 @@ def test_main_checks_first_and_hands_the_answer_in():
 
 # ── the predecessor waits until it has been looked at ─────────────────────
 
-def test_the_predecessor_waits_for_the_check_before_it_quits(monkeypatch):
+def test_the_predecessor_waits_for_the_check_before_it_quits(machine, monkeypatch):
     steps = []
     monkeypatch.setattr(E.sys, "platform", "win32")
     monkeypatch.setattr(E, "_handover_event", lambda: steps.append("event") or "EV")
@@ -157,7 +158,7 @@ def test_the_predecessor_waits_for_the_check_before_it_quits(monkeypatch):
     assert steps == ["event", "runas", ("wait", "EV", 5000), "quit"]
 
 
-def test_a_refused_restart_does_not_wait(monkeypatch):
+def test_a_refused_restart_does_not_wait(machine, monkeypatch):
     steps = []
     monkeypatch.setattr(E.sys, "platform", "win32")
     monkeypatch.setattr(E, "_handover_event", lambda: "EV")
