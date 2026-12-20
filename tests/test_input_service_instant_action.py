@@ -150,7 +150,7 @@ def test_each_tap_leaves_a_trace_line(monkeypatch):
     svc, _sent, _ = _svc(monkeypatch, instant=[False, True, False])
     svc._send_logical_action_km("keydown", "Delete", [True] * 3, [0] * 3)
     taps = [m for t, m in lines if t == "instant"]
-    assert taps == ["tap target=w2 key=Delete keysym=Delete gap_ms=0"]
+    assert taps == ["tap target=w2 gap_ms=0"]
 
 
 # ── the run loop: one physical press = one tap ──────────────────────────────

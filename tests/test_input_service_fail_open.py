@@ -154,7 +154,8 @@ def test_a_pass_that_raises_releases_every_held_key_and_goes_on(started, capsys)
     assert not svc._router_down()
     out = capsys.readouterr().out
     assert out.count("caught RuntimeError") == 1
-    assert "an unforeseen fault" in out
+    assert "test_input_service_fail_open.py:" in out
+    assert "an unforeseen fault" not in out  # exception text may include the key
 
 
 def test_the_same_fault_is_reported_once(started, capsys):
