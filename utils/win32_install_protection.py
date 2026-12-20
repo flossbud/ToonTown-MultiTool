@@ -147,9 +147,10 @@ class WindowsFiles:
     def inspect(path):
         import win32file
         import win32security as security
-        # READ_CONTROL and FILE_READ_ATTRIBUTES, share reads and writes but
-        # never deletes. Open the reparse point itself, including directories.
-        handle = win32file.CreateFile(path, 0x20080, 3, None, 3, 0x02200000, None)
+        # READ_CONTROL and FILE_READ_ATTRIBUTES alone do not enforce sharing.
+        # Include FILE_READ_DATA (FILE_LIST_DIRECTORY for folders) so omitting
+        # FILE_SHARE_DELETE pins each object against renames and deletion.
+        handle = win32file.CreateFile(path, 0x20081, 3, None, 3, 0x02200000, None)
         try:
             facts = win32file.GetFileInformationByHandle(handle)
             if not facts[0] & _DIRECTORY and facts[7] != 1:
