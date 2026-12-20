@@ -139,16 +139,12 @@ def test_a_partial_file_larger_than_the_asset_is_not_trusted(tmp_path):
 
 
 def test_cancelling_stops_and_keeps_what_arrived(tmp_path):
-    calls = {"n": 0}
-
-    def cancelled():
-        calls["n"] += 1
-        return calls["n"] > 1
-
+    progress = []
     path, reason = dl.fetch(_asset(), out_dir=str(tmp_path), session=_Server(),
-                            cancelled=cancelled)
+                            on_progress=lambda n, total: progress.append(n),
+                            cancelled=lambda: bool(progress))
     assert path is None and reason == dl.REASON_CANCELLED
-    assert (tmp_path / "Setup.exe.part").exists()
+    assert (tmp_path / "Setup.exe.part").read_bytes() == DATA[:progress[0]]
 
 
 def test_size_alone_never_decides(tmp_path):
@@ -196,3 +192,117 @@ def test_the_downloader_reports_a_failure(qapp, tmp_path, monkeypatch):
         qapp.processEvents()
         time.sleep(0.01)
     assert finished == [] and failed == [dl.REASON_NETWORK]
+
+
+@pytest.mark.parametrize("stall", ["request", "stream", "checksum", "rename"])
+def test_quit_keeps_only_the_prefix_and_a_new_downloader_resumes(
+        qapp, tmp_path, monkeypatch, stall):
+    import threading
+    import time
+    from PySide6.QtTest import QTest
+
+    entered, release = threading.Event(), threading.Event()
+    workers, events, hashed = [], [], []
+    data = DATA * 12  # more than one checksum block
+    asset = _asset(data)
+    partial, final = tmp_path / "Setup.exe.part", tmp_path / "Setup.exe"
+    prefix = data[:37]  # smaller than a buffered writer's internal buffer
+    if stall == "request":
+        partial.write_bytes(prefix)
+
+    def block(stage):
+        if stage == stall:
+            workers.append(threading.current_thread())
+            entered.set()
+            release.wait(8)
+
+    class Slow(_Response):
+        def iter_content(self, chunk_size):
+            yield prefix
+            block("stream")
+            yield data[len(prefix):]
+
+    def get(*args, **kwargs):
+        block("request")  # response ignores Range and would truncate the file
+        return Slow(200, data)
+
+    original_hash = hashlib.sha256
+
+    class Digest:
+        def __init__(self):
+            self.sha = original_hash()
+
+        def update(self, chunk):
+            hashed.append(len(chunk))
+            self.sha.update(chunk)
+            if len(hashed) == 1:
+                block("checksum")
+
+        def hexdigest(self):
+            result = self.sha.hexdigest()
+            block("rename")  # the complete checksum is about to be returned
+            return result
+
+    downloader = dl.UpdateDownloader(out_dir=str(tmp_path))
+    downloader.progress.connect(lambda *a: events.append("progress"))
+    downloader.finished.connect(lambda *a: events.append("finished"))
+    downloader.failed.connect(lambda *a: events.append("failed"))
+    with monkeypatch.context() as patch:
+        patch.setattr(requests, "get", get)
+        patch.setattr(dl.hashlib, "sha256", Digest)
+        assert downloader.start(asset)
+        try:
+            assert entered.wait(3)
+            start = time.monotonic()
+            downloader.shutdown()
+            elapsed = time.monotonic() - start
+            on_quit = partial.read_bytes() if partial.exists() else None
+        finally:
+            release.set()
+            for worker in workers:
+                worker.join(timeout=3)
+                assert worker.daemon and not worker.is_alive()
+            qapp.processEvents()
+    assert elapsed < 1
+    expected = prefix if stall in ("request", "stream") else data
+    assert on_quit == expected
+    assert partial.read_bytes() == expected and not final.exists()
+    if stall == "checksum":
+        assert len(hashed) == 1
+    elif stall != "rename":
+        assert not hashed
+    assert not events and not downloader.is_running()
+    assert not downloader.start(asset)
+
+    server = _Server(data=data)
+    monkeypatch.setattr(requests, "get", server.get)
+    resumed = dl.UpdateDownloader(out_dir=str(tmp_path))
+    resumed.finished.connect(events.append)
+    resumed.failed.connect(events.append)
+    assert resumed.start(asset)
+    deadline = time.monotonic() + 5
+    while not events and time.monotonic() < deadline:
+        QTest.qWait(10)
+    assert server.requests == [{"Range": f"bytes={len(expected)}-"}]
+    assert events == [str(final)]
+    assert not partial.exists()
+    assert final.read_bytes() == data and dl.file_matches(str(final), asset)
+
+
+def test_short_write_keeps_a_contiguous_prefix_for_resume(tmp_path, monkeypatch):
+    def short_write(path, mode, **kwargs):
+        fh = open(path, mode, **kwargs)
+        if mode == "wb":
+            write = fh.write
+            fh.write = lambda chunk: write(chunk[:17])
+        return fh
+
+    with monkeypatch.context() as patch:
+        patch.setattr(dl, "open", short_write, raising=False)
+        assert dl.fetch(_asset(), out_dir=str(tmp_path), session=_Server()) == (
+            None, dl.REASON_DISK)
+    assert (tmp_path / "Setup.exe.part").read_bytes() == DATA[:17]
+    server = _Server()
+    path, reason = dl.fetch(_asset(), out_dir=str(tmp_path), session=server)
+    assert server.requests == [{"Range": "bytes=17-"}]
+    assert reason == "" and dl.file_matches(path, _asset())
