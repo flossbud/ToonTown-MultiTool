@@ -16,7 +16,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from services.input_service import InputService
-from tests.key_event_helpers import mark
+from tests.key_event_helpers import mark, press_logical
 from utils import logical_actions
 
 
@@ -115,7 +115,7 @@ class TestTtrPerToonRouting:
             focus_window_id="100",
             assignments=[0, 1],  # CC1 default WASD, TTR2 arrows
         )
-        svc._send_logical_action_km("keydown", "Up", [True, True], [0, 1])
+        press_logical(svc, "Up", [True, True], [0, 1])
         assert ("keydown", "200", "w") in sent
 
     def test_ttr_focused_default_press_routes_arrows_ttr_bg_via_legacy_fallback(self, monkeypatch):
@@ -129,7 +129,7 @@ class TestTtrPerToonRouting:
             focus_window_id="100",
             assignments=[0, 1],  # TTR1 default, TTR2 arrows
         )
-        svc._send_logical_action_km("keydown", "w", [True, True], [0, 1])
+        press_logical(svc, "w", [True, True], [0, 1])
         sent_for_bg = [c for c in sent if c[1] == "200"]
         assert sent_for_bg == []
 
@@ -143,7 +143,7 @@ class TestTtrPerToonRouting:
             focus_window_id="100",
             assignments=[0, 0],
         )
-        svc._send_logical_action_km("keydown", "w", [True, True], [0, 0])
+        press_logical(svc, "w", [True, True], [0, 0])
         assert ("keydown", "200", "w") in sent
 
     def test_ttr_focused_arrow_press_routes_arrows_ttr_bg_via_per_toon(self, monkeypatch):
@@ -156,7 +156,7 @@ class TestTtrPerToonRouting:
             focus_window_id="100",
             assignments=[0, 1],
         )
-        svc._send_logical_action_km("keydown", "Up", [True, True], [0, 1])
+        press_logical(svc, "Up", [True, True], [0, 1])
         assert ("keydown", "200", "w") in sent
 
     def test_cc_focused_wasd_press_does_not_route_to_ttr_arrows_bg(self, monkeypatch):
@@ -169,7 +169,7 @@ class TestTtrPerToonRouting:
             focus_window_id="100",
             assignments=[0, 1],
         )
-        svc._send_logical_action_km("keydown", "w", [True, True], [0, 1])
+        press_logical(svc, "w", [True, True], [0, 1])
         assert ("keydown", "200", "w") not in sent
         sent_for_ttr2 = [c for c in sent if c[1] == "200"]
         assert sent_for_ttr2 == []
@@ -184,7 +184,7 @@ class TestTtrPerToonRouting:
             focus_window_id="100",
             assignments=[0, 0],
         )
-        svc._send_logical_action_km("keydown", "w", [True, True], [0, 0])
+        press_logical(svc, "w", [True, True], [0, 0])
         sent_for_focused = [c for c in sent if c[1] == "100"]
         assert sent_for_focused == []
 
@@ -199,7 +199,7 @@ class TestTtrPerToonRouting:
             focus_window_id="100",
             assignments=[0, 1],  # TTR2 on arrows
         )
-        svc._send_logical_action_km("keydown", "Up", [True, True], [0, 1])
+        press_logical(svc, "Up", [True, True], [0, 1])
         # If the fix is wrong and uses set_idx, this would send "Up".
         # The correct behavior is to send "w" (TTR's default forward).
         assert ("keydown", "200", "w") in sent
@@ -235,7 +235,7 @@ def test_focused_ttr_toon_synthesizes_even_when_key_equals_outbound(monkeypatch)
     enabled = svc.get_enabled_toons()
     assignments = svc._get_assignments(enabled)
     mark(svc, "w", True)                    # route_all withheld the press
-    svc._send_logical_action_km("keydown", "w", enabled, assignments)
+    press_logical(svc, "w", enabled, assignments)
     focused = str(svc.window_manager.get_window_ids()[0])
     assert any(win == focused and keysym == "w" for _, win, keysym in sent)
 
@@ -310,7 +310,7 @@ class TestNonMovementFallback:
             focus_window_id="100",
             assignments=[0, 1],
         )
-        svc._send_logical_action_km("keydown", "space", [True, True], [0, 1])
+        press_logical(svc, "space", [True, True], [0, 1])
         assert ("keydown", "200", "space") in sent
 
     def test_movement_key_does_not_fall_back(self, monkeypatch):
@@ -324,7 +324,7 @@ class TestNonMovementFallback:
             focus_window_id="100",
             assignments=[0, 1],
         )
-        svc._send_logical_action_km("keydown", "w", [True, True], [0, 1])
+        press_logical(svc, "w", [True, True], [0, 1])
         # TTR2 should NOT receive anything (W is movement, fallback denied).
         sent_for_ttr = [s for s in sent if s[1] == "200"]
         assert sent_for_ttr == []
@@ -338,7 +338,7 @@ class TestNonMovementFallback:
             focus_window_id="100",
             assignments=[0, 0],
         )
-        svc._send_logical_action_km("keydown", "space", [True, True], [0, 0])
+        press_logical(svc, "space", [True, True], [0, 0])
         assert ("keydown", "200", "space") in sent
 
     def test_sprint_falls_back_for_arrows_set_cc(self, monkeypatch):
@@ -351,7 +351,7 @@ class TestNonMovementFallback:
             focus_window_id="100",
             assignments=[0, 1],
         )
-        svc._send_logical_action_km("keydown", "Shift_L", [True, True], [0, 1])
+        press_logical(svc, "Shift_L", [True, True], [0, 1])
         assert ("keydown", "200", "Shift_L") in sent
 
 
@@ -420,7 +420,7 @@ class TestNonMovementRebind:
             focus_window_id="100",
             assignments=[0, 1],
         )
-        svc._send_logical_action_km("keydown", "space", [True, True], [0, 1])
+        press_logical(svc, "space", [True, True], [0, 1])
         assert all(s[1] != "200" for s in sent), sent
 
     def test_rebound_key_routes_to_its_toon_with_set0_outbound(self, monkeypatch):
@@ -432,7 +432,7 @@ class TestNonMovementRebind:
             focus_window_id="100",
             assignments=[0, 1],
         )
-        svc._send_logical_action_km("keydown", "Control_R", [True, True], [0, 1])
+        press_logical(svc, "Control_R", [True, True], [0, 1])
         assert ("keydown", "200", "space") in sent
         assert all(s[1] != "100" for s in sent), sent
 
@@ -450,7 +450,7 @@ class TestNonMovementRebind:
             assignments=[0, 1],
             ttr_sets=ttr_sets,
         )
-        svc._send_logical_action_km("keydown", "space", [True, True], [0, 1])
+        press_logical(svc, "space", [True, True], [0, 1])
         assert ("keydown", "200", "space") in sent
 
     def test_rebound_set_focused_strict_does_not_self_jump(self, monkeypatch):
@@ -464,7 +464,7 @@ class TestNonMovementRebind:
             assignments=[0, 1],
         )
         svc._strict_ttr_active = lambda: True
-        svc._send_logical_action_km("keydown", "space", [True, True], [0, 1])
+        press_logical(svc, "space", [True, True], [0, 1])
         assert all(s[1] != "200" for s in sent), sent
         assert ("keydown", "100", "space") in sent
 
@@ -480,7 +480,7 @@ class TestNonMovementRebind:
         )
         svc._strict_ttr_active = lambda: True
         mark(svc, "Control_R", True)        # strict withheld the press
-        svc._send_logical_action_km("keydown", "Control_R", [True, True], [0, 1])
+        press_logical(svc, "Control_R", [True, True], [0, 1])
         assert ("keydown", "200", "space") in sent
 
 
@@ -604,7 +604,7 @@ class TestMovementKeyupReleasesRecordedSends:
         """The movement-keydown site's shape: acquire, dispatch, record."""
         from utils.held_key_registry import HoldKind
         assert svc.holds.acquire(key, HoldKind.MOVEMENT, 0.0)
-        sent = svc._send_logical_action_km("keydown", key, enabled, assignments)
+        sent = press_logical(svc, key, enabled, assignments)
         svc.holds.record_sends(key, sent)
 
     def test_keyup_after_keyset_switch_releases_recorded_outbound(self, monkeypatch):

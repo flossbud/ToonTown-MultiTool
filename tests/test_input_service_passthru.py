@@ -5,6 +5,7 @@ theirs from there, and nothing is routed to it from anywhere else.
 Run: TTMT_NO_VENV_REEXEC=1 QT_QPA_PLATFORM=offscreen pytest tests/test_input_service_passthru.py
 """
 from services.input_service import STRICT_TTR_SEPARATION
+from tests.key_event_helpers import press_logical
 from tests.test_ttr_strict_separation import (_FakeGrabber, _capture_sends, _make_service,
                                               _two_ttr_toons)
 
@@ -35,7 +36,7 @@ def test_the_other_toons_still_move_from_its_window(monkeypatch, tmp_path):
     _passthru(svc, [False, True, False, False])
     sends = _capture_sends(svc)
     svc._ttr_grabs_active = False                 # no grabs while it is focused
-    svc._send_logical_action_km("keydown", "Up", [True, False], [0, 1])
+    press_logical(svc, "Up", [True, False], [0, 1])
     assert ("keydown", "ttr-1", "Up") in sends
     assert not any(w == "ttr-2" for (_, w, _) in sends)
 
@@ -44,7 +45,7 @@ def test_from_another_window_nothing_reaches_a_passthru_toon(monkeypatch, tmp_pa
     svc, _ = _two_ttr_toons(monkeypatch, tmp_path, "ttr-1")
     _passthru(svc, [False, True, False, False])
     sends = _capture_sends(svc)
-    svc._send_logical_action_km("keydown", "w", [True, False], [0, 1])    # ttr-2's keys
+    press_logical(svc, "w", [True, False], [0, 1])    # ttr-2's keys
     assert not any(w == "ttr-2" for (_, w, _) in sends)
 
 

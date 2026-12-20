@@ -8,7 +8,7 @@ import pytest
 from unittest.mock import MagicMock
 
 from services.input_service import STRICT_TTR_SEPARATION
-from tests.key_event_helpers import HookQueue, bind, mark, stand_in_hook
+from tests.key_event_helpers import HookQueue, bind, mark, stand_in_hook, press_logical
 
 
 def _make_service(monkeypatch, tmp_path, active_wid="100", windows=None,
@@ -175,7 +175,7 @@ def test_ttr_strict_focused_mismatched_key_synthesizes_to_focused(monkeypatch, t
     'Up' to the focused window (strict ON). Toon1 (arrows set 0) ignores 'w'."""
     svc, km = _two_ttr_toons(monkeypatch, tmp_path, "ttr-2")
     sends = _capture_sends(svc)
-    svc._send_logical_action_km("keydown", "w", [True, True], [0, 1])
+    press_logical(svc, "w", [True, True], [0, 1])
     assert ("keydown", "ttr-2", "Up") in sends
     assert not any(w == "ttr-1" for (_, w, _) in sends)
 
@@ -188,7 +188,7 @@ def test_ttr_strict_focused_canonical_key_synthesizes_when_strict_active(monkeyp
     key==outbound skip no longer applies when strict is active."""
     svc, km = _two_ttr_toons(monkeypatch, tmp_path, "ttr-1")
     sends = _capture_sends(svc)
-    svc._send_logical_action_km("keydown", "Up", [True, True], [0, 1])
+    press_logical(svc, "Up", [True, True], [0, 1])
     assert ("keydown", "ttr-1", "Up") in sends
 
 
@@ -198,7 +198,7 @@ def test_ttr_strict_off_skips_focused_unconditionally(monkeypatch, tmp_path):
     svc, km = _two_ttr_toons(monkeypatch, tmp_path, "ttr-2",
                              settings={STRICT_TTR_SEPARATION: False})
     sends = _capture_sends(svc)
-    svc._send_logical_action_km("keydown", "w", [True, True], [0, 1])
+    press_logical(svc, "w", [True, True], [0, 1])
     assert not any(w == "ttr-2" for (_, w, _) in sends)
 
 
@@ -208,7 +208,7 @@ def test_ttr_background_window_still_forwards(monkeypatch, tmp_path):
     background Toon2."""
     svc, km = _two_ttr_toons(monkeypatch, tmp_path, "ttr-1")
     sends = _capture_sends(svc)
-    svc._send_logical_action_km("keydown", "w", [True, True], [0, 1])
+    press_logical(svc, "w", [True, True], [0, 1])
     assert ("keydown", "ttr-2", "Up") in sends
 
 
@@ -220,7 +220,7 @@ def test_ttr_grabs_inactive_falls_back_to_skip(monkeypatch, tmp_path):
     svc, km = _two_ttr_toons(monkeypatch, tmp_path, "ttr-2")
     sends = _capture_sends(svc)
     svc._ttr_grabs_active = False  # grabs not installed for this focus
-    svc._send_logical_action_km("keydown", "w", [True, True], [0, 1])
+    press_logical(svc, "w", [True, True], [0, 1])
     assert not any(w == "ttr-2" for (_, w, _) in sends)
 
 

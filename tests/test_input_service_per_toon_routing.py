@@ -12,6 +12,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from tests.key_event_helpers import press_logical
+
 from services.input_service import InputService
 from utils import logical_actions
 
@@ -106,14 +108,14 @@ def cc_setup(monkeypatch):
 def test_press_w_with_toon1_focused_skips_foreground_and_does_not_route_to_toon2(cc_setup):
     """User presses w. Toon 1 (focused, WASD set, canonical=w): skip (OS handles). Toon 2 (arrows set): w not bound → no route."""
     svc, sent = cc_setup
-    svc._send_logical_action_km("keydown", "w", [True, True], [1, 2])
+    press_logical(svc, "w", [True, True], [1, 2])
     assert sent == []
 
 
 def test_press_up_with_toon1_focused_routes_to_toon2_with_canonical_w(cc_setup):
     """User presses Up. Toon 1 (focused, WASD set): Up not bound → no route. Toon 2 (arrows set, Up=forward): send canonical w."""
     svc, sent = cc_setup
-    svc._send_logical_action_km("keydown", "Up", [True, True], [1, 2])
+    press_logical(svc, "Up", [True, True], [1, 2])
     assert sent == [("keydown", "w2", "w")]
 
 
@@ -123,7 +125,7 @@ def test_press_up_with_toon2_focused_routes_canonical_w_to_focused_toon2(cc_setu
     Toon 1 (background, WASD set): Up not bound → no route."""
     svc, sent = cc_setup
     svc.window_manager._active = "w2"
-    svc._send_logical_action_km("keydown", "Up", [True, True], [1, 2])
+    press_logical(svc, "Up", [True, True], [1, 2])
     assert sent == [("keydown", "w2", "w")]
 
 
@@ -131,7 +133,7 @@ def test_press_w_with_toon2_focused_routes_to_toon1(cc_setup):
     """Toon 2 focused (arrows set, w not bound) → no route. Toon 1 background (WASD, w=forward): canonical=w. Send w to toon 1."""
     svc, sent = cc_setup
     svc.window_manager._active = "w2"
-    svc._send_logical_action_km("keydown", "w", [True, True], [1, 2])
+    press_logical(svc, "w", [True, True], [1, 2])
     assert sent == [("keydown", "w1", "w")]
 
 
@@ -140,7 +142,7 @@ def test_both_toons_with_wasd_set_press_w_routes_only_to_background(cc_setup):
     Foreground (toon 1, w=canonical): skip. Background (toon 2): canonical=w → send w."""
     svc, sent = cc_setup
     svc.get_keymap_assignments = lambda: [1, 1]
-    svc._send_logical_action_km("keydown", "w", [True, True], [1, 1])
+    press_logical(svc, "w", [True, True], [1, 1])
     assert sent == [("keydown", "w2", "w")]
 
 
@@ -149,7 +151,7 @@ def test_non_movement_action_uses_cc_default_binding_as_canonical(cc_setup):
     Press space with toon 1 focused. Toon 2 (set 2) binds space=jump → canonical (CC Default jump) = space.
     Foreground: space == canonical → skip. Background: send space."""
     svc, sent = cc_setup
-    svc._send_logical_action_km("keydown", "space", [True, True], [1, 2])
+    press_logical(svc, "space", [True, True], [1, 2])
     assert sent == [("keydown", "w2", "space")]
 
 
@@ -194,15 +196,15 @@ def test_ttr_routing_per_toon_strict_same_game(monkeypatch):
     monkeypatch.setattr(svc, "_foreground_game", lambda: "ttr")
 
     # TTR2's arrows set doesn't bind W; same-game strict rule skips it.
-    svc._send_logical_action_km("keydown", "w", [True, True], [0, 1])
+    press_logical(svc, "w", [True, True], [0, 1])
     assert sent == []
 
 
 def test_global_chat_active_suppresses_all_routing(cc_setup):
     svc, sent = cc_setup
     svc.global_chat_active = True
-    svc._send_logical_action_km("keydown", "w", [True, True], [1, 2])
-    svc._send_logical_action_km("keydown", "Up", [True, True], [1, 2])
+    press_logical(svc, "w", [True, True], [1, 2])
+    press_logical(svc, "Up", [True, True], [1, 2])
     assert sent == []
 
 
@@ -252,9 +254,7 @@ class TestHybridRoutingMixed:
             focus_window_id="100",
             assignments=[0, 0],  # TTR1 set 0 (arrows), CC2 set 0 (WASD)
         )
-        svc._send_logical_action_km(
-            "keydown", "Up", [True, True], [0, 0]
-        )
+        press_logical(svc, "Up", [True, True], [0, 0])
         assert sent == []
 
     def test_cc_focused_other_keyset_press_skips_cc_strict(self, monkeypatch):
@@ -269,9 +269,7 @@ class TestHybridRoutingMixed:
             focus_window_id="100",
             assignments=[0, 1],  # CC1 WASD, CC2 arrows
         )
-        svc._send_logical_action_km(
-            "keydown", "w", [True, True], [0, 1]
-        )
+        press_logical(svc, "w", [True, True], [0, 1])
         sent_for_cc2 = [s for s in sent if s[1] == "200"]
         assert sent_for_cc2 == []
 
@@ -286,9 +284,7 @@ class TestHybridRoutingMixed:
             focus_window_id="100",
             assignments=[0, 1],
         )
-        svc._send_logical_action_km(
-            "keydown", "Up", [True, True], [0, 1]
-        )
+        press_logical(svc, "Up", [True, True], [0, 1])
         assert ("keydown", "200", "w") in sent
         assert not any(s for s in sent if s[1] == "100")
 
@@ -304,9 +300,7 @@ class TestHybridRoutingMixed:
             focus_window_id="100",
             assignments=[0, 1, 0],  # TTR1 arrows, TTR2 WASD, CC3 WASD
         )
-        svc._send_logical_action_km(
-            "keydown", "Up", [True, True, True], [0, 1, 0]
-        )
+        press_logical(svc, "Up", [True, True, True], [0, 1, 0])
         assert ("keydown", "200", "w") not in sent  # TTR2 strict-skipped (WASD doesn't bind Up)
         assert ("keydown", "300", "w") not in sent  # CC3 strict-skipped (WASD doesn't bind Up)
 
@@ -321,9 +315,7 @@ class TestHybridRoutingMixed:
             focus_window_id="200",
             assignments=[0, 0],  # TTR1 arrows (set 0), CC2 WASD (set 0)
         )
-        svc._send_logical_action_km(
-            "keydown", "w", [True, True], [0, 0]
-        )
+        press_logical(svc, "w", [True, True], [0, 0])
         assert sent == []
 
     def test_ttr_focused_arrow_press_routes_arrows_cc_via_per_toon(self, monkeypatch):
@@ -337,7 +329,5 @@ class TestHybridRoutingMixed:
             focus_window_id="100",
             assignments=[0, 1],  # TTR1 arrows (set 0), CC2 arrows (set 1)
         )
-        svc._send_logical_action_km(
-            "keydown", "Up", [True, True], [0, 1]
-        )
+        press_logical(svc, "Up", [True, True], [0, 1])
         assert ("keydown", "200", "w") in sent
