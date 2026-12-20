@@ -7,8 +7,19 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # a machine with no display (it only ever passed after a file that set it).
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from utils import gui_gc
+
+gui_gc.install()
+
 import pytest
 from PySide6.QtWidgets import QApplication
+
+
+@pytest.hookimpl(hookwrapper=True, tryfirst=True)
+def pytest_runtest_protocol(item, nextitem):
+    # After fixture teardown and reporting, on the thread owning Qt.
+    yield
+    gui_gc.collect()
 
 
 @pytest.fixture(autouse=True)

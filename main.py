@@ -64,6 +64,12 @@ from utils.venv_reexec import reexec_into_venv
 reexec_into_venv(__file__)
 del reexec_into_venv
 
+# Both window paths, frozen helpers and self-checks enter here before any
+# worker (including the startup probe) can trigger cyclic collection.
+from utils import gui_gc
+if __name__ == "__main__":
+    gui_gc.install()
+
 # Do this before opening any connection, including in startup probes.
 from utils.x11_display import enable_x11_threads
 enable_x11_threads()
@@ -2203,6 +2209,7 @@ def _run_self_check() -> int:
         QApplication.setApplicationName(app_name())
         QApplication.setOrganizationName("flossbud")
         app = QApplication(sys.argv)
+        gui_gc.install(app)
         settings = SettingsManager()
         apply_theme(app, resolve_theme(settings))
         window = _main_window_class()()
@@ -2281,6 +2288,7 @@ def _run_self_check_web() -> int:
         os.environ["TTMT_SELF_CHECK"] = "1"
         os.environ["TTMT_CONFIG_DIR"] = tmp
         app = QApplication(sys.argv)
+        gui_gc.install(app)
         from PySide6.QtCore import QUrl
         from utils.webpanels import state as S
         from utils.webpanels.engine_qt import create_engine
@@ -2784,6 +2792,7 @@ if __name__ == "__main__":
     settings = SettingsManager()
     apply_theme(app, resolve_theme(settings))
     window = _main_window_class()()
+    gui_gc.install(app, freeze=True)
     if _guard is not None:
         _guard.on_show(lambda: _show_for_another_start(window))
         _guard.on_quit(lambda: _quit_for_the_installer(window))
