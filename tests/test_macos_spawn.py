@@ -15,7 +15,7 @@ class Call:
     def __call__(self, *args):
         self.api.calls.append(self.name)
         if self.api.failure == self.name:
-            return 22
+            return self.api.number
         if self.name == "posix_spawnattr_init":
             args[0]._obj.value = 29
         if self.name == "responsibility_spawnattrs_setdisclaim":
@@ -30,6 +30,7 @@ class Library:
     def __init__(self, failure=None):
         self.calls = []
         self.failure = failure
+        self.number = 22
 
     def __getattr__(self, name):
         if name == "responsibility_spawnattrs_setdisclaim" and self.failure == "symbol":
@@ -176,3 +177,29 @@ def test_method_stamp_only_reports_the_separate_start_if_the_symbol_resolves(mon
     assert m.method_line() == m.UNAVAILABLE
     monkeypatch.setattr(m.c, "CDLL", lambda _: Library())
     assert m.method_line() == m.METHOD
+
+
+@pytest.mark.parametrize("step,number", [
+    ("posix_spawn", 2), ("posix_spawn", 13), ("posix_spawn", 86),
+    ("posix_spawn_file_actions_addchdir_np", 2), ("posix_spawnattr_setflags", 22),
+    ("responsibility_spawnattrs_setdisclaim", 22), ("symbol", None),
+])
+def test_mac_failure_identifies_only_the_step_and_number(monkeypatch, capsys, step, number):
+    from utils import game_start as g
+    lib = Library(step)
+    monkeypatch.setattr(m.c, "CDLL", lambda _: lib)
+    monkeypatch.setattr(m.sys, "platform", "darwin")
+    monkeypatch.setattr(lib, "number", number, raising=False)
+    with pytest.raises(g.GameStartRefused) as caught:
+        g.start_game(["/private/fake-engine"], cwd="/private/work",
+                     env={"TT_PLAYCOOKIE": "secret"})
+    log = capsys.readouterr().out
+    if step in ("symbol", "responsibility_spawnattrs_setdisclaim"):
+        assert "this macOS does not offer" in caught.value.reason
+    else:
+        assert "the game could not be started" in caught.value.reason
+        assert "this macOS" not in log
+    if number is not None:
+        assert f"{step} errno={number}" in log
+    assert "official launcher" in caught.value.reason
+    assert not any(s in log for s in ("fake-engine", "private/work", "secret", "TT_PLAYCOOKIE"))
