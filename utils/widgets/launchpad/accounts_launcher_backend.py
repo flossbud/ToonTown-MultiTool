@@ -185,11 +185,10 @@ class LauncherAccountsBackend(AccountsBackend):
 
     def forget_login(self, account_id):
         info = self.account(account_id)
-        if info is None:
-            return
-        if not self._tab.sheet_update_account(account_id, password=""):
-            return
+        if info is None or not self._tab.sheet_update_account(account_id, password=""):
+            return False
         self._wrote(account_id)
+        return True
 
     def set_label(self, account_id, label):
         self._tab.sheet_update_account(account_id, label=label)

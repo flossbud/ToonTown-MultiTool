@@ -339,3 +339,87 @@ def test_clear_names_only_accounts_that_could_have_used_the_missing_service(ring
     report = cm.clear_passwords()
     assert set(report.not_removed) == {saved, token}
     assert cm.delete_account(1).complete and empty not in _ids(cm)
+
+
+def test_failed_empty_write_does_not_hide_an_old_password(ring):
+    from keyring.errors import NoKeyringError, PasswordSetError
+
+    cm = _manager()
+    cm.add_account("", "clash", "original", game="cc")
+    aid = _ids(cm)[0]
+    ring.broken = PasswordSetError("failed")
+    cm.update_account(0, password="")
+    ring.broken = NoKeyringError("offline")
+    assert not _manager(probe_ok=False).delete_account(0).complete
+    assert ring.store[cmod.keyring_service(), aid] == "original"
+
+
+@pytest.mark.parametrize("action", ["delete_account", "forget_login"])
+def test_only_a_missing_service_can_be_overridden(ring, action):
+    from keyring.errors import NoKeyringError
+
+    cm = _manager()
+    cm.add_account("", "one", "saved")
+    aid = _ids(cm)[0]
+    ring.broken = NoKeyringError("offline")
+    assert getattr(cm, action)(0).needs_confirmation
+    ring.broken = RuntimeError("locked")
+    refused = getattr(cm, action)(0, allow_missing_keyring=True)
+    assert not refused.complete and not refused.needs_confirmation
+    ring.broken = None
+    ring.delete_does_nothing = True
+    left = getattr(cm, action)(0, allow_missing_keyring=True)
+    assert not left.complete and not left.needs_confirmation
+    assert _ids(cm) == [aid]
+
+
+def test_one_refused_entry_rules_out_anyway_for_clash(ring, monkeypatch):
+    from keyring.errors import NoKeyringError
+
+    cm = _manager()
+    cm.add_account("", "one", "saved", game="cc")
+    cm.set_launcher_token(_ids(cm)[0], "token")
+
+    def blocked(service, account):
+        if service == cmod.cc_token_service():
+            raise NoKeyringError("offline")
+        raise RuntimeError("refused")
+
+    monkeypatch.setattr(ring, "get_password", blocked)
+    monkeypatch.setattr(ring, "delete_password", blocked)
+    report = cm.delete_account(0)
+    assert not report.complete and not report.needs_confirmation
+    assert cmod.NOT_REMOVED_NO_SERVICE not in report.not_removed.values()
+
+
+def test_confirmation_cannot_override_a_later_refusal(ring, monkeypatch):
+    from keyring.errors import NoKeyringError
+
+    cm = _manager()
+    cm.add_account("", "one", "saved")
+    ring.broken = NoKeyringError("offline")
+    assert cm.delete_account(0).needs_confirmation
+
+    def refused(*args):
+        raise RuntimeError("wallet locked")
+
+    monkeypatch.setattr(ring, "delete_password", refused)
+    assert not cm.delete_account(0, allow_missing_keyring=True).complete
+    assert cm.count() == 1
+
+
+def test_unmarked_older_accounts_can_leave_without_ever_having_a_wallet(ring):
+    from keyring.errors import NoKeyringError
+
+    ring.broken = NoKeyringError("offline")
+    cm = _manager(probe_ok=False)
+    cm.add_account("", "one", "typed", game="cc")
+    cm._accounts[0].pop(cmod.NO_SAVED_PASSWORD_KEY)
+    cm._accounts[0].pop(cmod.NO_SAVED_TOKEN_KEY)
+    cm._save()
+
+    for _ in range(3):
+        cm = _manager(probe_ok=False)
+        assert cm.delete_account(0).needs_confirmation
+    assert cm.delete_account(0, allow_missing_keyring=True).complete
+    assert _manager(probe_ok=False).count() == 0 and not ring.store

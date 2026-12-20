@@ -1559,6 +1559,23 @@ class LaunchTab(QWidget):
             self.refresh_theme()
         return added[-1] if added else None
 
+    def _remove_with_keyring_choice(self, account_id: str, game: str, *, forget: bool):
+        from utils.widgets.launchpad import popups
+        index = self._global_index_of(account_id)
+        if index is None:
+            return None
+        remove = self.cred_manager.forget_login if forget else self.cred_manager.delete_account
+        report = remove(index)
+        if report is None or not report.needs_confirmation:
+            return report
+        if not popups.confirm_missing_keyring(self.window(), forget=forget, clash=game == "cc"):
+            return None
+        # A modal event loop can reorder or remove rows. Never act by stale index.
+        index = self._global_index_of(account_id)
+        if index is None:
+            return None
+        return remove(index, allow_missing_keyring=True)
+
     def sheet_update_account(self, account_id: str, *, label: str | None = None,
                              username: str | None = None,
                              password: str | None = None) -> bool:
@@ -1569,7 +1586,9 @@ class LaunchTab(QWidget):
         if global_idx is None or game is None:
             return False
         if password == "":
-            report = self.cred_manager.forget_login(global_idx)
+            report = self._remove_with_keyring_choice(account_id, game, forget=True)
+            if report is None:
+                return False
             if report.unreadable_v1:
                 self._warn_unreadable_v1()
             if not report.complete:
@@ -1577,6 +1596,14 @@ class LaunchTab(QWidget):
                 win = self.window()
                 why = report.not_removed[account_id]
                 popups.when_free(win, lambda: popups.not_forgotten(win, why))
+                return False
+            slot = self._slots[game].get(account_id)
+            if (slot is not None and str(slot.state) in _SIGNING_IN_STATES
+                    and not (slot.launcher is not None and slot.launcher.is_running())):
+                self._detach_login(account_id, slot)
+                self._update_status(game, account_id, LoginState.IDLE, "")
+            global_idx = self._global_index_of(account_id)
+            if global_idx is None:
                 return False
             password = None
         if any(value is not None for value in (label, username, password)):
@@ -2279,7 +2306,7 @@ class LaunchTab(QWidget):
         acct = self.cred_manager.get_account_metadata(global_idx)
         name = self._account_name(acct) if acct is not None else "An account"
 
-        report = self.cred_manager.delete_account(global_idx)
+        report = self._remove_with_keyring_choice(account_id, game, forget=False)
         if report is None:
             return False
         if report.complete:

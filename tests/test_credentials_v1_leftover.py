@@ -395,7 +395,7 @@ def test_temporary_v1_read_failure_keeps_login_for_retry(unfinished, action, mon
 def test_unrelated_account_never_needs_the_legacy_file(unfinished, monkeypatch, action):
     cm, _ = unfinished
     cm.add_account("", "new", "secret")
-    monkeypatch.setattr(cm, "_v1_present", lambda path: pytest.fail("checked unrelated file"))
+    monkeypatch.setattr(cm, "_v1_present", lambda *a, **kw: pytest.fail("checked unrelated file"))
     assert getattr(cm, action)(cm.count() - 1).complete
 
 
@@ -467,3 +467,27 @@ def test_replaced_v1_temp_is_neither_published_nor_removed(unfinished, monkeypat
     assert not cm.delete_account(0).complete
     assert path.read_bytes() == original
     assert temp.read_bytes() == b"another writer"
+
+
+@pytest.mark.parametrize("action", ["delete_account", "forget_login"])
+def test_missing_service_decision_precedes_any_v1_or_memory_change(
+        unfinished, ring, action, monkeypatch):
+    from keyring.errors import NoKeyringError
+
+    cm, path = unfinished
+    aid = cm.get_accounts_metadata()[0].id
+    before = path.read_bytes()
+    cm.hold_password_for_session(aid, "temporary")
+
+    def offline(*args):
+        raise NoKeyringError("offline")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ring, "get_password", offline)
+        patch.setattr(ring, "delete_password", offline)
+        assert getattr(cm, action)(0).needs_confirmation
+        assert path.read_bytes() == before and cm.has_session_password(aid)
+        assert getattr(cm, action)(0, allow_missing_keyring=True).complete
+        assert not cm.has_session_password(aid)
+        assert cm._read_v1(path)[2][0] is None
+    assert (aid in {a.id for a in _restart().get_accounts_metadata()}) == (action == "forget_login")

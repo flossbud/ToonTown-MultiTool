@@ -68,7 +68,7 @@ class AccountsBackend(QObject):
         is removed and the account asks at launch."""
         raise NotImplementedError
 
-    def forget_login(self, account_id: str) -> None:
+    def forget_login(self, account_id: str) -> bool:
         raise NotImplementedError
 
     def set_label(self, account_id: str, label: str) -> None:
@@ -224,6 +224,7 @@ class FakeAccountsBackend(AccountsBackend):
     def forget_login(self, account_id):
         self.calls.append(("forget_login", account_id))
         self._replace(account_id, login=LOGIN_NONE, failed_reason=None)
+        return True
 
     def set_label(self, account_id, label):
         self.calls.append(("set_label", account_id, label))

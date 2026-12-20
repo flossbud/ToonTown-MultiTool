@@ -1347,8 +1347,8 @@ class ToonAccountsSheet(tk.SheetFrame):
             return
 
         def remove(aid=account_id, game=info.game) -> None:
-            if self._open is not None and self._open[1] == aid:
-                self._drop_editor()
+            # The backend may still ask about a missing keyring. Keep the
+            # editor until removal invalidates it or refresh loses its row.
             row = self.row(aid)
             if row is None:
                 self._backend.remove_account(aid)
@@ -1389,8 +1389,7 @@ class ToonAccountsSheet(tk.SheetFrame):
         if self._open is None or self._draft is not None:
             return
         self._confirm_forget = False
-        self._backend.forget_login(self._open[1])
-        if self._editor is not None:
+        if self._backend.forget_login(self._open[1]) and self._editor is not None:
             self._editor.password.setText("")
             self._editor.password.setPlaceholderText("")
         self._refresh_foot()
