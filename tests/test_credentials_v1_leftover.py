@@ -371,20 +371,15 @@ def test_rewrite_never_follows_an_existing_temp_link(unfinished):
 
 
 @pytest.mark.parametrize("action", ["delete", "forget"])
-@pytest.mark.parametrize("failure", ["hard-link", "read-error"])
-def test_temporary_v1_read_failure_keeps_login_for_retry(unfinished, action, failure, monkeypatch):
-    cm, path = unfinished
-    backup = path.with_name("backup")
+def test_temporary_v1_read_failure_keeps_login_for_retry(unfinished, action, monkeypatch):
+    cm, _ = unfinished
     aid = cm.get_accounts_metadata()[0].id
 
     def unavailable(*args):
         raise PermissionError
 
     with monkeypatch.context() as patch:
-        if failure == "hard-link":
-            os.link(path, backup)
-        else:
-            patch.setattr(cm, "_read_v1", unavailable)
+        patch.setattr(cm, "_read_v1", unavailable)
         if action == "delete":
             report = cm.delete_account(0)
             assert not report.complete and not report.unreadable_v1
@@ -392,18 +387,45 @@ def test_temporary_v1_read_failure_keeps_login_for_retry(unfinished, action, fai
             assert cm.update_account(0, password="") is False
         assert cm.get_accounts_metadata()[0].id == aid
         assert cm._get_password(aid) == "first"
-    if backup.exists():
-        backup.unlink()
     assert cm.delete_account(0).complete
     assert aid not in {a.id for a in _restart().get_accounts_metadata()}
 
 
-def test_symlink_moves_legacy_logins_without_overwriting_the_target(ring, tmp_path):
+@pytest.mark.parametrize("action", ["delete_account", "forget_login"])
+def test_unrelated_account_never_needs_the_legacy_file(unfinished, monkeypatch, action):
+    cm, _ = unfinished
+    cm.add_account("", "new", "secret")
+    monkeypatch.setattr(cm, "_v1_present", lambda path: pytest.fail("checked unrelated file"))
+    assert getattr(cm, action)(cm.count() - 1).complete
+
+
+def test_dangling_legacy_symlink_cannot_restore_a_login(unfinished):
+    cm, path = unfinished
+    path.unlink()
+    path.symlink_to(path.with_name("missing"))
+    assert cm.delete_account(0).complete
+    assert path.is_symlink()
+
+
+@pytest.mark.parametrize("link", [os.link, os.symlink])
+def test_empty_linked_legacy_file_is_left_alone(tmp_path, link):
+    from utils.credentials_manager import CredentialsManager
+
+    source = tmp_path / "saved"
+    source.touch()
+    path = tmp_path / "credentials.enc"
+    link(source, path)
+    assert CredentialsManager._v1_present(path)
+    assert path.samefile(source)
+
+
+@pytest.mark.parametrize("link", [os.link, os.symlink])
+def test_link_moves_legacy_logins_without_overwriting_the_target(ring, tmp_path, link):
     target = tmp_path / "old"
     original = _v1_blob([{"username": "one", "password": "secret"}])
     target.write_bytes(original)
     path = tmp_path / "credentials.enc"
-    path.symlink_to(target)
+    link(target, path)
 
     again = _restart()
     assert [a.password for a in again.get_accounts()] == ["secret"]
