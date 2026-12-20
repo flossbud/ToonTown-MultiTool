@@ -392,6 +392,8 @@ class CredentialsManager:
         )
         key = base64.urlsafe_b64encode(kdf.derive(material))
         cipher = Fernet(key)
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            raise OSError("Legacy file must resolve to a regular file")
         with open(path, "rb") as f:
             encrypted = f.read()
         data = json.loads(cipher.decrypt(encrypted))
@@ -414,6 +416,9 @@ class CredentialsManager:
             info = os.lstat(path)
         except FileNotFoundError:
             return False
+        if stat.S_ISLNK(info.st_mode):
+            # A linked source can be migrated. Never unlink it as empty.
+            return True
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise OSError("Unsafe legacy file")
         with open(path, "rb") as source:
@@ -436,14 +441,17 @@ class CredentialsManager:
         if not self._v1_lock.acquire(blocking=False):
             return False
         try:
+            if not self._v1_present(path):
+                return True
+            # Only v1 moves use UUIDv5.
+            if uuid.UUID(account_id).version != 5:
+                return True
+            from cryptography.fernet import InvalidToken
             try:
-                if not self._v1_present(path):
-                    return True
-                # Only v1 moves use UUIDv5.
-                if uuid.UUID(account_id).version != 5:
-                    return True
                 cipher, source, rows = self._read_v1(path)
-            except Exception as exc:
+            except (InvalidToken, ValueError, TypeError, AttributeError, KeyError, RecursionError) as exc:
+                # Only an undecodable file can be left for manual removal.
+                # An I/O failure could let this login migrate again later.
                 _dbg(f"[Credentials] v1 read failed: {type(exc).__name__}")
                 return None
             for index, row in enumerate(rows):
@@ -454,7 +462,7 @@ class CredentialsManager:
                         out.write(cipher.encrypt(data))
                     break
             return True
-        except Exception as exc:  # rewrite failed
+        except Exception as exc:  # read or rewrite failed
             _dbg(f"[Credentials] v1 removal failed: {type(exc).__name__}")
             return False
         finally:

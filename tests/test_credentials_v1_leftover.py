@@ -368,3 +368,43 @@ def test_rewrite_never_follows_an_existing_temp_link(unfinished):
     assert target.read_bytes() == b"untouched"
     assert cm.clear_passwords().complete
     assert target.read_bytes() == b"untouched" and not temp.is_symlink()
+
+
+@pytest.mark.parametrize("action", ["delete", "forget"])
+@pytest.mark.parametrize("failure", ["hard-link", "read-error"])
+def test_temporary_v1_read_failure_keeps_login_for_retry(unfinished, action, failure, monkeypatch):
+    cm, path = unfinished
+    backup = path.with_name("backup")
+    aid = cm.get_accounts_metadata()[0].id
+
+    def unavailable(*args):
+        raise PermissionError
+
+    with monkeypatch.context() as patch:
+        if failure == "hard-link":
+            os.link(path, backup)
+        else:
+            patch.setattr(cm, "_read_v1", unavailable)
+        if action == "delete":
+            report = cm.delete_account(0)
+            assert not report.complete and not report.unreadable_v1
+        else:
+            assert cm.update_account(0, password="") is False
+        assert cm.get_accounts_metadata()[0].id == aid
+        assert cm._get_password(aid) == "first"
+    if backup.exists():
+        backup.unlink()
+    assert cm.delete_account(0).complete
+    assert aid not in {a.id for a in _restart().get_accounts_metadata()}
+
+
+def test_symlink_moves_legacy_logins_without_overwriting_the_target(ring, tmp_path):
+    target = tmp_path / "old"
+    original = _v1_blob([{"username": "one", "password": "secret"}])
+    target.write_bytes(original)
+    path = tmp_path / "credentials.enc"
+    path.symlink_to(target)
+
+    again = _restart()
+    assert [a.password for a in again.get_accounts()] == ["secret"]
+    assert target.read_bytes() == original and not path.is_symlink()
