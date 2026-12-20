@@ -168,6 +168,9 @@ def role_app() -> int:
 
     from utils import gui_gc
     gui_gc.install()
+    if os.environ.get("TTMT_QOBJECT_TRACE") == "1":
+        import qt_thread_probe
+        qt_thread_probe.install()
     app = QApplication([sys.argv[0]])
     from standin_api import install_render_stub, role_api
     install_render_stub()       # the render cache downloads through the check's stub
