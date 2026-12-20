@@ -15,6 +15,14 @@ _warned_threads: set[str] = set()
 _refused = False
 
 
+def _report(message, *, file=None):
+    # A closed terminal or full log disk cannot suspend the collector.
+    try:
+        print(message, file=file, flush=True)
+    except (OSError, ValueError):
+        pass
+
+
 def _on_gui() -> bool:
     # The process main thread constructs QApplication, including in the tests.
     return threading.get_ident() == threading.main_thread().ident
@@ -25,7 +33,7 @@ def _observe(phase, info):
         name = threading.current_thread().name
         if name not in _warned_threads:
             _warned_threads.add(name)
-            print(f"[GC] off-GUI collection on {name}", file=sys.stderr, flush=True)
+            _report(f"[GC] off-GUI collection on {name}", file=sys.stderr)
 
 
 def collect(generation=2):
@@ -34,8 +42,7 @@ def collect(generation=2):
     if not _on_gui():
         if not _refused:
             _refused = True
-            print("[GC] refused a collection outside the GUI thread",
-                  file=sys.stderr, flush=True)
+            _report("[GC] refused a collection outside the GUI thread", file=sys.stderr)
         return None
     return gc.collect(generation)
 
@@ -69,20 +76,22 @@ def install(app=None, *, freeze=False):
         if freeze:
             # Stop first in case a finalizer enters a nested event loop.
             timer.stop()
-            found = collect()
-            if found is None:
-                return
-            print(f"[GC] prime collected {found}, gc.garbage={len(gc.garbage)}", flush=True)
-            gc.freeze()
             freeze = False
-            print(f"{stamp}, frozen {gc.get_freeze_count()} objects", flush=True)
-            timer.start(1000)
+            try:
+                found = collect()
+                if found is None:
+                    return
+                _report(f"[GC] prime collected {found}, gc.garbage={len(gc.garbage)}")
+                gc.freeze()
+                _report(f"{stamp}, frozen {gc.get_freeze_count()} objects")
+            finally:
+                timer.start(1000)
             return
         ticks += 1
         collect(2 if ticks % 300 == 0 else 1 if ticks % 10 == 0 else 0)
 
     timer.timeout.connect(tick)
     if not freeze:
-        print(f"{stamp}, no freeze", flush=True)
+        _report(f"{stamp}, no freeze")
     timer.start(0 if freeze else 1000)
     return timer
