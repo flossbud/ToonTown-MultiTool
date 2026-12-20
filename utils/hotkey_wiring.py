@@ -201,7 +201,7 @@ class HotkeyWiring(QObject):
         except Exception as e:  # noqa: BLE001
             if not self._grabber_wire_error_logged:
                 self._grabber_wire_error_logged = True
-                print(f"[GlobalHotkeys] route_all interop wiring failed: {e}")
+                print(f"[GlobalHotkeys] route_all interop wiring failed: {type(e).__name__}")
 
     def stop(self) -> None:
         for label, target in (("global_hotkeys", self.global_hotkeys),
@@ -211,4 +211,4 @@ class HotkeyWiring(QObject):
             try:
                 target.stop()
             except Exception as e:  # noqa: BLE001
-                print(f"[HotkeyWiring] {label} stop error: {e}")
+                print(f"[HotkeyWiring] {label} stop error: {type(e).__name__}")

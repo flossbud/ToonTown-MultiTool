@@ -244,7 +244,7 @@ class Win32Backend:
             # Not sent, whatever the reason: the caller treats a False like
             # a window that is gone, as for _post_mouse.
             from utils.hold_delivery import after_delivery
-            after_delivery(print, f"[Win32Backend] PostMessage failed: {e}")
+            after_delivery(print, f"[Win32Backend] PostMessage failed: {type(e).__name__}")
             return False
 
     def send_keydown(self, win_id_str: str, keysym_str: str, state: int = 0,

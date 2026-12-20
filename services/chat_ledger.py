@@ -113,7 +113,7 @@ class ChatLedger:
             try:
                 self._on_change()
             except Exception as e:  # noqa: BLE001
-                print(f"[ChatLedger] change listener failed: {e}")
+                print(f"[ChatLedger] change listener failed: {type(e).__name__}")
 
     def windows(self) -> frozenset:
         """The windows with a line open."""

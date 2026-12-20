@@ -709,7 +709,7 @@ class MultiToonTool(QMainWindow):
             except Exception as e:                    # noqa: BLE001
                 if not self._grabber_wire_error_logged:
                     self._grabber_wire_error_logged = True
-                    print(f"[GlobalHotkeys] route_all interop wiring failed: {e}")
+                    print(f"[GlobalHotkeys] route_all interop wiring failed: {type(e).__name__}")
 
         _wire_grabber_hotkeys()
         if self.global_hotkeys is not None:

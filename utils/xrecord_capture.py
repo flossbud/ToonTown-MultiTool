@@ -161,7 +161,7 @@ class XRecordCapture:
         except Exception as e:
             if not self._stopping:
                 died = True
-                print(f"[XRecordCapture] capture thread died: {e}")
+                print(f"[XRecordCapture] capture thread died: {type(e).__name__}")
         finally:
             # Once disabled here, no caller can use the control socket
             # again. Keep the generation published through close and on_died.
