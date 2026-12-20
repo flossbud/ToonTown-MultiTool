@@ -229,7 +229,7 @@ class NoticeStrip(tk.ToonWidget):
         p.end()
 
 
-from utils.elevation_offer import BANNER_TEXT as ADMIN_TEXT, RESTART  # noqa: E402
+from utils.elevation_offer import BANNER_TEXT as ADMIN_TEXT, RESTART, banner_text  # noqa: E402
 
 
 class AdminNoticeStrip(NoticeStrip):
@@ -248,6 +248,11 @@ class AdminNoticeStrip(NoticeStrip):
 
     def set_restart_enabled(self, enabled: bool) -> None:
         self.set_action_enabled(enabled)
+
+    def set_decision(self, decision):
+        words = banner_text(decision)
+        self.set_text(words, words)
+        self.set_restart_shown(decision.eligible)
 
     def set_restart_shown(self, shown: bool) -> None:
         """No restart key for an account that cannot restart as itself."""

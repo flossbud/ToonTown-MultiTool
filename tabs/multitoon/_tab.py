@@ -1530,7 +1530,7 @@ class MultitoonTab(QWidget):
         self.input_service.chat_state_changed.connect(self._on_chat_state_changed)
         self.input_service.input_log.connect(self._on_input_log)
         from utils import elevation_offer
-        self._elevation_offers = elevation_offer.Offers()
+        self._elevation_offers = elevation_offer.RestartCheck(self)
         self.input_service.elevated_games_changed.connect(self._on_elevated_games)
         self.click_sync_service = None
         self._click_sync_backend = None
@@ -2273,37 +2273,26 @@ class MultitoonTab(QWidget):
         """The games that run above us changed: the popup for each one not
         offered yet (utils/elevation_offer.py). This tab connects before its
         service starts, so nothing is said before it listens."""
-        for game in self._elevation_offers.new(games):
-            self._on_elevated_game(game)
+        self._elevation_offers.changed(games)
 
-    def _on_elevated_game(self, details: dict) -> None:
-        """A listed game runs as administrator (once per game window): the
-        popup (utils/elevation_offer.py), and on the player's word the
-        restart as administrator."""
+    def _on_elevated_game(self, details: dict, *, explain=False) -> None:
         from utils import elevation_offer
         sm = self.input_service.settings_manager
-        if sm is not None and not elevation_offer.popup_wanted(sm):
+        if not explain and sm is not None and not elevation_offer.popup_wanted(sm):
             return
         from utils.widgets.uipi_elevation_dialog import UipiElevationDialog
-        dlg = UipiElevationDialog(can_restart=elevation_offer.can_restart(),
-                                  parent=self.window())
+        decision = self._elevation_offers.decision
+        if decision is None:
+            return
+        dlg = UipiElevationDialog(can_restart=decision.eligible, parent=self.window(),
+                                  line=elevation_offer.message(decision))
         self._uipi_dialog = dlg
         dlg.restart_as_admin.connect(self._do_elevated_restart)
         dlg.exec()
 
     def _do_elevated_restart(self) -> None:
-        """Relaunch TTMT elevated. On UAC cancel (relaunch returns False) the
-        app keeps running; the banner's restart key stays for a later try."""
-        from utils import win32_elevation
         sm = self.input_service.settings_manager
-        # Flush settings to disk before spawning the elevated child. SettingsManager
-        # persists via save(); set() already saves synchronously, so this is belt
-        # and suspenders against any buffered state.
-        flush = getattr(sm, "save", None) if sm is not None else None
-        win32_elevation.relaunch_elevated(
-            flush_settings=flush,
-            on_success_shutdown=self._shutdown_for_relaunch,
-        )
+        self._elevation_offers.restart(getattr(sm, "save", None), self._shutdown_for_relaunch)
 
     def _shutdown_for_relaunch(self) -> None:
         try:
@@ -4322,6 +4311,7 @@ class MultitoonTab(QWidget):
             print(msg)
 
     def shutdown(self):
+        self._elevation_offers.shutdown()
         self._stop_keep_alive()
         self.refresh_timer.stop()
         self._toon_fetch_timer.stop()

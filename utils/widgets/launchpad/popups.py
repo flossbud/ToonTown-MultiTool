@@ -355,7 +355,7 @@ def confirm_quit_game(parent: QWidget | None) -> tuple[bool, bool]:
 
 
 # ── The window's own ────────────────────────────────────────────────────
-def uipi_elevation(parent: QWidget | None, can_restart: bool = True) -> str:
+def uipi_elevation(parent: QWidget | None, can_restart: bool = True, *, line=None) -> str:
     """A game runs as administrator (utils/elevation_offer.py). Returns
     "restart" (restart MultiTool as administrator) or "" (not now / OK).
     An account that cannot restart as itself gets OK only."""
@@ -365,7 +365,7 @@ def uipi_elevation(parent: QWidget | None, can_restart: bool = True) -> str:
                 tk.PopupKey(offer.RESTART, "restart", "primary")]
     else:
         keys = [tk.PopupKey(offer.OK, "", default=True)]
-    return tk.ask(parent, offer.TITLE, [P.text(offer.LINE)], keys)
+    return tk.ask(parent, offer.TITLE, [P.text(line or offer.LINE)], keys) or ""
 
 
 def confirm_install_update(parent: QWidget | None, tag: str) -> bool:

@@ -554,7 +554,7 @@ def _asked(monkeypatch, window=None, answers=("",)):
     shown = []
     answers = list(answers)
 
-    def ask(parent, can_restart):
+    def ask(parent, can_restart, *, line=None):
         shown.append(can_restart)
         assert window is None or parent is window
         return answers[min(len(shown), len(answers)) - 1]
@@ -569,13 +569,15 @@ def test_an_elevated_game_gets_the_popup_once_per_window_and_process(window, mon
     the popup asks once per game window and process, and Restart restarts.
     A stored "don't ask again" from an earlier version still means none."""
     shown = _asked(monkeypatch, window, answers=("", "restart"))
-    monkeypatch.setattr("utils.elevation_offer.can_restart", lambda: False)
+    from utils import win32_elevation as elevation
+    monkeypatch.setattr(elevation, "immediate_refusal", lambda:
+                        elevation.RestartDecision(True, "verified"))
     restarts = []
     monkeypatch.setattr(window, "_restart_elevated_from_prompt", lambda: restarts.append(1))
     service = window.session.input_service
     game = {"window_id": "2", "pid": 4242}
     service.elevated_games_changed.emit([game])
-    assert shown == [False] and restarts == []
+    assert shown == [True] and restarts == []
     service.elevated_games_changed.emit([game])
     assert len(shown) == 1                           # once per window and process
     service.elevated_games_changed.emit([{"window_id": "2", "pid": 5151}])
@@ -594,11 +596,14 @@ def test_a_game_above_us_before_the_window_is_built_is_offered(isolated, monkeyp
     from services.input_service import InputService
     game = {"window_id": "77", "pid": 4242}
     monkeypatch.setattr(InputService, "elevated_game_details", lambda self: [dict(game)])
-    shown = _asked(monkeypatch)
+    from utils import win32_elevation as elevation
+    monkeypatch.setattr(elevation, "immediate_refusal", lambda:
+                        elevation.RestartDecision(False, "not installed"))
+    shown = _asked(monkeypatch, answers=("restart",))
     from utils.launchpad_window import LaunchpadWindow
     w = LaunchpadWindow()
     try:
-        assert len(shown) == 1
+        assert shown == [False] and not w._elevation_offers.busy
         w.session.input_service.elevated_games_changed.emit([dict(game)])
         assert len(shown) == 1                       # the same game: not again
     finally:
@@ -610,7 +615,9 @@ def test_the_strip_and_the_card_line_follow_the_games_above_us(window, monkeypat
     real = elevation_offer.banner_shows
     monkeypatch.setattr("utils.elevation_offer.banner_shows",
                         lambda _win, _el, dismissed, games: real(True, False, dismissed, games))
-    monkeypatch.setattr("utils.elevation_offer.can_restart", lambda: True)
+    from utils import win32_elevation as elevation
+    monkeypatch.setattr(elevation, "immediate_refusal", lambda:
+                        elevation.RestartDecision(True, "verified"))
     _asked(monkeypatch)
     lines = []
     monkeypatch.setattr(window.launch_tab, "set_elevated_windows", lines.append)
@@ -1217,3 +1224,34 @@ def test_the_update_sheet_waits_behind_a_question(window, qapp, monkeypatch):
     assert shown == [1]
     window._on_update_sheet_requested(True)          # nothing up: at once
     assert shown == [1, 1]
+
+
+def test_a_changed_all_users_install_refuses_the_popup_restart(window, monkeypatch):
+    from tests.test_protected_restart import EXE, PARENT, AUTH, Machine
+    from tests.test_restart_offer import wait_until
+    from utils import elevation_offer, win32_elevation as elevation
+    from utils.widgets.launchpad import popups
+    machine = Machine()
+    monkeypatch.setattr(elevation, "immediate_refusal", lambda: None)
+    monkeypatch.setattr(elevation, "_install_reader", lambda: machine)
+    monkeypatch.setattr(elevation.sys, "executable", EXE)
+    monkeypatch.setattr(elevation, "_shell_execute_runas",
+                        lambda *a: pytest.fail("refused install reached runas"))
+    monkeypatch.setattr(elevation_offer, "banner_shows", lambda *args: True)
+    monkeypatch.setattr(popups, "when_free", lambda _w, fn: fn())
+    asked = []
+
+    def question(parent, can_restart, *, line):
+        asked.append((can_restart, line))
+        if can_restart:
+            machine.permissions[PARENT] = [(0, 0, 64, AUTH)]
+            return "restart"
+        return ""
+
+    monkeypatch.setattr(popups, "uipi_elevation", question)
+    window.session.input_service.elevated_games_changed.emit([{"window_id": "4", "pid": 321}])
+    wait_until(lambda: len(asked) == 2)
+    assert [yes for yes, _ in asked] == [True, False]
+    assert "reinstall MultiTool for all users" in asked[-1][1]
+    assert window.admin_notice_banner.action_key.isHidden()
+    assert not machine.opened

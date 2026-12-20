@@ -12,7 +12,7 @@ from PySide6.QtGui import QColor, QFontMetrics
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QPushButton
 
 from utils.widget_text import plain_label, set_tooltip
-from utils.elevation_offer import BANNER_TEXT, RESTART
+from utils.elevation_offer import BANNER_TEXT, RESTART, banner_text
 from utils.icon_factory import make_x_icon
 
 _GRADIENT = (
@@ -35,6 +35,7 @@ class AdminNoticeBanner(QFrame):
         layout.setSpacing(8)
 
         self._label = plain_label("")
+        self._text = BANNER_TEXT
         self._label.setObjectName("admin_notice_banner_label")
         self._label.setTextInteractionFlags(Qt.NoTextInteraction)
         set_tooltip(self._label, BANNER_TEXT)
@@ -70,6 +71,12 @@ class AdminNoticeBanner(QFrame):
         """No restart key for an account that cannot restart as itself."""
         self._restart_btn.setVisible(bool(shown))
 
+    def set_decision(self, decision):
+        self._text = banner_text(decision)
+        set_tooltip(self._label, self._text)
+        self.set_restart_shown(decision.eligible)
+        self._refresh_label()
+
     def _refresh_label(self) -> None:
         # Always elide so the long text can never overflow a narrow window. At a
         # not-yet-laid-out width (<=12px) elidedText returns nothing; resizeEvent
@@ -77,7 +84,7 @@ class AdminNoticeBanner(QFrame):
         # available via the label tooltip.
         fm = QFontMetrics(self._label.font())
         avail = max(0, self._label.width() - 12)
-        self._label.setText(fm.elidedText(BANNER_TEXT, Qt.ElideRight, avail))
+        self._label.setText(fm.elidedText(self._text, Qt.ElideRight, avail))
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

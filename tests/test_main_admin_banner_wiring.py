@@ -1,6 +1,8 @@
 """The classic window's administrator banner (utils/elevation_offer.py):
 shown only while a listed game runs above us, never on a plain start."""
 import pytest
+from PySide6.QtTest import QTest
+from utils import win32_elevation as elevation
 from PySide6.QtWidgets import QApplication
 
 
@@ -24,7 +26,8 @@ def _make_window(monkeypatch, tmp_path, *, can_restart=True, settings=None):
     real = elevation_offer.banner_shows
     monkeypatch.setattr("utils.elevation_offer.banner_shows",
                         lambda _win, _el, dismissed, games: real(True, False, dismissed, games))
-    monkeypatch.setattr("utils.elevation_offer.can_restart", lambda: can_restart)
+    monkeypatch.setattr(elevation, "immediate_refusal", lambda:
+                        elevation.RestartDecision(can_restart, "test installation"))
     # The classic tab's popup (tests/test_multitoon_uipi_wiring.py) would
     # run a modal dialog here.
     monkeypatch.setattr("tabs.multitoon._tab.MultitoonTab._on_elevated_game",
@@ -68,31 +71,27 @@ def test_an_account_that_cannot_restart_gets_no_restart_key(qapp, monkeypatch, t
         w.close()
 
 
-def test_restart_calls_relaunch_and_reenables_on_cancel(qapp, monkeypatch, tmp_path):
-    calls = []
-    monkeypatch.setattr("utils.win32_elevation.relaunch_elevated",
-                        lambda **kw: calls.append(kw) or False)   # simulate UAC cancel
+@pytest.mark.parametrize("started", [False, True])
+def test_restart_calls_relaunch_and_reenables_only_on_cancel(qapp, monkeypatch, tmp_path, started):
     w = _make_window(monkeypatch, tmp_path)
     try:
+        calls = []
+        def checked(*, launch, cancelled):
+            calls.append(launch)
+            return elevation.RestartDecision(True, "verified"), started
         _games(w, ["2"])
+        monkeypatch.setattr(elevation, "immediate_refusal", lambda: None)
+        monkeypatch.setattr(elevation, "restart_attempt", checked)
+        monkeypatch.setattr(w, "_shutdown_and_quit", lambda: calls.append("quit"))
         w.admin_notice_banner.restart_as_admin.emit()
-        assert len(calls) == 1
-        assert w.admin_notice_banner._restart_btn.isEnabled()     # re-enabled on cancel
-        assert not w.admin_notice_banner.isHidden()               # banner stays
-    finally:
-        w.close()
-
-
-def test_restart_success_does_not_reenable_button(qapp, monkeypatch, tmp_path):
-    calls = []
-    monkeypatch.setattr("utils.win32_elevation.relaunch_elevated",
-                        lambda **kw: calls.append(kw) or True)   # simulate success
-    w = _make_window(monkeypatch, tmp_path)
-    try:
-        _games(w, ["2"])
-        w.admin_notice_banner.restart_as_admin.emit()
-        assert calls[0].get("on_success_shutdown") == w._shutdown_and_quit
-        assert not w.admin_notice_banner._restart_btn.isEnabled()  # success -> stays disabled
+        assert not w.admin_notice_banner._restart_btn.isEnabled()
+        for _ in range(200):
+            if not w._elevation_offers.busy:
+                break
+            QTest.qWait(10)
+        assert calls == ([True, "quit"] if started else [True])
+        assert w.admin_notice_banner._restart_btn.isEnabled() is not started
+        assert not w.admin_notice_banner.isHidden()
     finally:
         w.close()
 
@@ -122,5 +121,36 @@ def test_admin_banner_ordered_after_update_banner(qapp, monkeypatch, tmp_path):
         ui = layout.indexOf(w.update_banner)
         ai = layout.indexOf(w.admin_notice_banner)
         assert ui != -1 and ai != -1 and ai == ui + 1   # admin banner just below update banner
+    finally:
+        w.close()
+
+
+def test_recheck_revokes_the_banner_and_explains_changed_rights(qapp, monkeypatch, tmp_path):
+    from tests.test_protected_restart import APP, EXE, DLL, USERS, Machine
+    from tests.test_restart_offer import wait_until
+    from utils.widget_text import tooltip_words
+
+    w = _make_window(monkeypatch, tmp_path)
+    machine = Machine()
+    monkeypatch.setattr(elevation, "immediate_refusal", lambda: None)
+    monkeypatch.setattr(elevation, "_install_reader", lambda: machine)
+    monkeypatch.setattr(elevation.sys, "executable", EXE)
+    monkeypatch.setattr(elevation, "_shell_execute_runas",
+                        lambda *a: pytest.fail("refused install reached runas"))
+    prompts = []
+    monkeypatch.setattr(w.multitoon_tab, "_on_elevated_game",
+                        lambda _, explain=False: prompts.append(explain))
+    try:
+        _games(w, ["2"])
+        wait_until(lambda: prompts == [False])
+        assert w.admin_notice_banner._restart_btn.isVisibleTo(w.admin_notice_banner)
+        machine.permissions[DLL] = [(0, 0, 2, USERS)]
+        w.admin_notice_banner.restart_as_admin.emit()
+        wait_until(lambda: len(prompts) == 2)
+        assert prompts == [False, True]
+        assert w.admin_notice_banner._restart_btn.isHidden()
+        notice = tooltip_words(w.admin_notice_banner._label)
+        assert "reinstall MultiTool for all users" in notice and APP not in notice
+        assert not machine.opened
     finally:
         w.close()
