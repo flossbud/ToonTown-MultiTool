@@ -11,9 +11,11 @@
     carry the SAME Team ID as the main executable. Ad-hoc signing sets no Team
     ID, so the loader rejects the Python framework ("different Team IDs"). This
     entitlement turns that check off so the inside-out ad-hoc signature loads.
-    A program running as the player with write access inside the bundle can
-    still replace a library. Closing that gap requires a Developer ID signing
-    decision and re-enabling library validation for the signed bundle.
+    With that check disabled a program that can change libraries inside a
+    player-writable bundle can replace one. Ad hoc signatures give no
+    publisher identity. A Developer ID and library validation would narrow
+    that exposure. They cannot prevent replacement of the whole app in a
+    writable location. The separate WebEngine helper has its own policy.
 
     Keep the existing executable-memory exception for the Python runtime.
     The packaged app must start without dynamic linker environment overrides.
