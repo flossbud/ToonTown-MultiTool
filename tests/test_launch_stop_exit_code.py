@@ -87,8 +87,8 @@ def test_kill_marks_the_stop_and_only_a_running_game(qapp, make):
     assert launcher.stopped_by_request() is True
 
 
-def test_a_new_launch_forgets_the_last_stop(qapp, tmp_path):
-    launcher = TTRLauncher()
+def test_a_new_launch_forgets_the_last_stop(service_job, qapp, tmp_path):
+    launcher = service_job(TTRLauncher)
     launcher._game_process = _Running(1)
     launcher.kill()
     failed = []

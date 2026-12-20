@@ -62,7 +62,7 @@ class Connection:
 
 
 @pytest.fixture(params=["movement", "hotkeys"])
-def worker(monkeypatch, request):
+def worker(monkeypatch, request, join_workers):
     display = Connection()
     if request.param == "movement":
         module = x11_movement_grabber
@@ -76,10 +76,15 @@ def worker(monkeypatch, request):
     try:
         yield obj, start, display
     finally:
+        thread = obj._thread
         display.leave.set()
         obj.stop()
+        # Display.close can precede Thread.run deleting its bound target.
+        if thread is not None:
+            join_workers(obj, (thread,))
         if not display.closed.is_set():
-            assert display.closed.wait(5)
+            assert thread is None
+            display.close()
 
 
 def test_open_to_close_on_one_worker(worker):

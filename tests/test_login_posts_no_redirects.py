@@ -45,11 +45,11 @@ def _redirect(calls):
     return post
 
 
-def test_the_ttr_password_post_does_not_follow_a_redirect(qapp, monkeypatch):
+def test_the_ttr_password_post_does_not_follow_a_redirect(service_job, qapp, monkeypatch):
     from services.ttr_login_service import TTRLoginWorker
     calls, failed, ok = [], [], []
     monkeypatch.setattr("requests.post", _redirect(calls))
-    worker = TTRLoginWorker()
+    worker = service_job(TTRLoginWorker)
     worker.login_failed.connect(failed.append)
     worker.login_success.connect(lambda *a: ok.append(a))
     worker.login("someone", "SENTINEL-password")
@@ -59,11 +59,11 @@ def test_the_ttr_password_post_does_not_follow_a_redirect(qapp, monkeypatch):
     assert worker.credentials_rejected is False
 
 
-def test_the_ttr_two_factor_post_does_not_follow_a_redirect(qapp, monkeypatch):
+def test_the_ttr_two_factor_post_does_not_follow_a_redirect(service_job, qapp, monkeypatch):
     from services.ttr_login_service import TTRLoginWorker
     calls, failed = [], []
     monkeypatch.setattr("requests.post", _redirect(calls))
-    worker = TTRLoginWorker()
+    worker = service_job(TTRLoginWorker)
     worker._response_token = "pending"
     worker.login_failed.connect(failed.append)
     worker.submit_2fa("123456")
@@ -72,11 +72,11 @@ def test_the_ttr_two_factor_post_does_not_follow_a_redirect(qapp, monkeypatch):
     assert failed == ["Invalid response from login server. (HTTP 307)"]
 
 
-def test_the_clash_register_post_does_not_follow_a_redirect(qapp, monkeypatch):
+def test_the_clash_register_post_does_not_follow_a_redirect(service_job, qapp, monkeypatch):
     from services.cc_login_service import CCLoginWorker
     calls, failed, tokens = [], [], []
     monkeypatch.setattr("requests.post", _redirect(calls))
-    worker = CCLoginWorker()
+    worker = service_job(CCLoginWorker)
     worker.login_failed.connect(failed.append)
     worker.launcher_token_obtained.connect(tokens.append)
     worker.register_and_login("someone@example.com", "SENTINEL-password")
@@ -94,7 +94,7 @@ def test_a_launcher_token_is_not_in_an_account_s_repr():
 
 
 @pytest.mark.parametrize("status", [307, 308])
-def test_queue_token_does_not_follow_redirects(qapp, monkeypatch, status):
+def test_queue_token_does_not_follow_redirects(service_job, qapp, monkeypatch, status):
     from services import ttr_login_service as login
     calls, failed, ok = [], [], []
 
@@ -103,7 +103,7 @@ def test_queue_token_does_not_follow_redirects(qapp, monkeypatch, status):
         resp.status_code = status
         return resp
 
-    worker = login.TTRLoginWorker()
+    worker = service_job(login.TTRLoginWorker)
     worker._state = login.LoginState.QUEUED
     worker._queue_token = "queue-marker"
     worker.login_failed.connect(failed.append)

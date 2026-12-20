@@ -29,7 +29,7 @@ def _make_nested(data_dir):
     return binary
 
 
-def test_darwin_launch_spawns_nested_bundle_binary(tmp_path, monkeypatch):
+def test_darwin_launch_spawns_nested_bundle_binary(service_job, tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "platform", "darwin")
     _qapp()
     data_dir = tmp_path / "Toontown Rewritten"
@@ -49,7 +49,7 @@ def test_darwin_launch_spawns_nested_bundle_binary(tmp_path, monkeypatch):
 
     monkeypatch.setattr(ttr_launcher, "start_game", fake_host_popen)
 
-    launcher = ttr_launcher.TTRLauncher()
+    launcher = service_job(ttr_launcher.TTRLauncher)
     # A cookie no path can contain by chance: a two-letter one was found in
     # the macOS runner's temp folder name and failed the last assert.
     cookie = "play-cookie-7f3a91d2-not-a-path-part"

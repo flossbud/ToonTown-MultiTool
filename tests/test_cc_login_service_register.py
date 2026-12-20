@@ -40,7 +40,7 @@ def _wait(predicate, timeout=2.0):
     return False
 
 
-def test_register_success_emits_launcher_token_then_login_success(qapp, monkeypatch):
+def test_register_success_emits_launcher_token_then_login_success(service_job, qapp, monkeypatch):
     from services.cc_login_service import CCLoginWorker
 
     call_log = []
@@ -62,7 +62,7 @@ def test_register_success_emits_launcher_token_then_login_success(qapp, monkeypa
     monkeypatch.setattr(CCLoginWorker, "_fetch_gameserver",
                         lambda self, t: "gs.example:1")
 
-    worker = CCLoginWorker()
+    worker = service_job(CCLoginWorker)
     # Record into ONE shared list so order is verifiable.
     events = []
     worker.launcher_token_obtained.connect(lambda t: events.append(("token", t)))
@@ -80,7 +80,7 @@ def test_register_success_emits_launcher_token_then_login_success(qapp, monkeypa
     assert "login" in call_log[1]
 
 
-def test_register_failure_emits_login_failed_with_api_message(qapp, monkeypatch):
+def test_register_failure_emits_login_failed_with_api_message(service_job, qapp, monkeypatch):
     from services.cc_login_service import CCLoginWorker
     resp = _Resp()
     resp.status_code = 200
@@ -88,7 +88,7 @@ def test_register_failure_emits_login_failed_with_api_message(qapp, monkeypatch)
         "status": False, "message": "Invalid username or password.",
     }
     monkeypatch.setattr("requests.post", lambda *a, **kw: resp)
-    worker = CCLoginWorker()
+    worker = service_job(CCLoginWorker)
     failures = []
     worker.login_failed.connect(failures.append)
     worker.register_and_login("bad@e.com", "wrong")
@@ -96,7 +96,7 @@ def test_register_failure_emits_login_failed_with_api_message(qapp, monkeypatch)
     assert "Invalid username or password" in failures[0]
 
 
-def test_register_passes_friendly_username_password_to_api(qapp, monkeypatch):
+def test_register_passes_friendly_username_password_to_api(service_job, qapp, monkeypatch):
     from services.cc_login_service import CCLoginWorker, CC_REGISTER_URL
     captured = {}
     def fake_post(url, **kw):
@@ -109,7 +109,7 @@ def test_register_passes_friendly_username_password_to_api(qapp, monkeypatch):
     monkeypatch.setattr(CCLoginWorker, "_fetch_gameserver",
                         lambda self, t: "gs:1")
     monkeypatch.setattr("socket.gethostname", lambda: "myhost")
-    worker = CCLoginWorker()
+    worker = service_job(CCLoginWorker)
     worker.register_and_login("u@e.com", "pw", label="Main")
     assert _wait(lambda: any(c[0] == CC_REGISTER_URL for c in captured.get("calls", [])))
     register_call = next(c for c in captured["calls"] if c[0] == CC_REGISTER_URL)
@@ -119,7 +119,7 @@ def test_register_passes_friendly_username_password_to_api(qapp, monkeypatch):
     assert body["friendly"] == "ToontownMultiTool (myhost) - Main"
 
 
-def test_register_2fa_hint_in_message_routes_to_need_2fa(qapp, monkeypatch):
+def test_register_2fa_hint_in_message_routes_to_need_2fa(service_job, qapp, monkeypatch):
     """Defensive: if CC's response message contains '2fa', surface that
     verbatim via login_failed so the user knows where to look."""
     from services.cc_login_service import CCLoginWorker
@@ -128,7 +128,7 @@ def test_register_2fa_hint_in_message_routes_to_need_2fa(qapp, monkeypatch):
     resp.json.return_value = {
         "status": False, "message": "2FA required for this account."}
     monkeypatch.setattr("requests.post", lambda *a, **kw: resp)
-    worker = CCLoginWorker()
+    worker = service_job(CCLoginWorker)
     failures = []
     worker.login_failed.connect(failures.append)
     worker.register_and_login("u@e.com", "pw")
@@ -136,7 +136,7 @@ def test_register_2fa_hint_in_message_routes_to_need_2fa(qapp, monkeypatch):
     assert "2FA required for this account." in failures[0]
 
 
-def test_register_status_true_but_no_token_emits_failure(qapp, monkeypatch):
+def test_register_status_true_but_no_token_emits_failure(service_job, qapp, monkeypatch):
     """Defensive: if /register returns status:true with an empty/missing
     token, surface a clear failure message rather than emitting an empty
     launcher_token_obtained and then chaining into /login with garbage."""
@@ -145,7 +145,7 @@ def test_register_status_true_but_no_token_emits_failure(qapp, monkeypatch):
     resp.status_code = 200
     resp.json.return_value = {"status": True}  # no token field
     monkeypatch.setattr("requests.post", lambda *a, **kw: resp)
-    worker = CCLoginWorker()
+    worker = service_job(CCLoginWorker)
 
     failures = []
     tokens = []
