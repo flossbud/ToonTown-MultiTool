@@ -30,6 +30,7 @@ else:
     _kwallet_jeepney = None
 
 from utils.models import AccountCredential
+from utils.settings_recovery import SettingsRecovery
 
 # Total storage cap across BOTH games. The launch tab enforces a per-game
 # ceiling of 16 (MAX_PER_GAME); with two games that is up to 32 accounts total.
@@ -239,6 +240,7 @@ class CredentialsManager:
         os.makedirs(config_dir, exist_ok=True)
         os.chmod(config_dir, 0o700)
         self._path = os.path.join(config_dir, "accounts.json")
+        self.recovery = SettingsRecovery(self._path)
         self._fallback_path = os.path.join(config_dir, "passwords_fallback.json")
         self._accounts: list[dict] = []
         self._fallback_passwords: dict[str, tuple[str, float]] = {}  # id -> (password, timestamp)
@@ -411,18 +413,13 @@ class CredentialsManager:
             _dbg(f"[CredentialsManager] Failed to migrate v1 credentials: {type(e).__name__}")
 
     def _load(self):
-        if not os.path.exists(self._path):
-            self._accounts = []
-            return
-        try:
-            with open(self._path, "r") as f:
-                self._accounts = json.load(f)
-        except (json.JSONDecodeError, OSError) as e:
-            _dbg(f"[CredentialsManager] Failed to load accounts: {e}")
-            self._accounts = []
+        accounts = self.recovery.load(list)
+        self._accounts = [a for a in accounts if isinstance(a, dict)]
+        self.recovery.skipped_entries(len(accounts) - len(self._accounts))
 
     def _save(self):
         try:
+            self.recovery.before_save()
             with open(self._path, "w") as f:
                 json.dump(self._accounts, f, indent=4)
             # Restrict file permissions

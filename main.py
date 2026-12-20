@@ -74,16 +74,6 @@ if __name__ == "__main__":
 from utils.x11_display import enable_x11_threads
 enable_x11_threads()
 
-# Diagnostic: trace every Xlib.display.Display open/close so we can
-# attribute the X11 client-slot leak (see
-# docs/handoff-pynput-x11-client-leak-bug.md) to a specific creation
-# site. No-op unless TTMT_TRACE_XLIB=1 is set; installed before any
-# Xlib import so the wrap catches every call.
-if os.environ.get("TTMT_TRACE_XLIB") == "1":
-    from utils._xlib_display_tracer import install as _install_xlib_tracer
-    _install_xlib_tracer()
-    del _install_xlib_tracer
-
 # The newest Python the app is known to run on: every dependency in
 # requirements.txt installs on it and self-check passes. PySide6's abi3
 # wheels still carry a Requires-Python cap (6.11 stops below 3.15; 6.12 is
@@ -2593,6 +2583,26 @@ def _leave_install_folder(platform: str = sys.platform,
         return False
 
 
+def _report_damaged_settings(window):
+    """Show one warning for all affected files after the main window opens."""
+    owner = window.session if hasattr(window, "session") else window.multitoon_tab
+    stores = (window.launch_tab.cred_manager, window.profile_manager, owner.customizations)
+    lines = [line for store in stores if (line := store.recovery.take_notice())]
+    if not lines:
+        return
+    from utils.widgets.launchpad import popups
+    title = "Some saved data couldn't be loaded"
+    detail = ("Before saving changes, MultiTool keeps a copy of each affected file "
+              "in your settings folder with .damaged added to its name. "
+              "If the copy fails, changes to that file won't be saved.")
+    if popups.can_ask(window):
+        body = [popups.P.text(line) for line in lines] + [popups.P.fine(detail)]
+        popups.when_free(window, lambda: popups.notice(window, title, body))
+    else:
+        from PySide6.QtWidgets import QMessageBox
+        QMessageBox.warning(window, title, qt_text("\n".join(lines) + "\n\n" + detail))
+
+
 def _offer_macos_permissions_at_startup(window, fallback_settings) -> str:
     """The macOS permissions question at start-up: on the first run, or any
     later run while a required grant is still missing (it nags until
@@ -2841,6 +2851,7 @@ if __name__ == "__main__":
             print(f"[ToonRenders] startup sweep failed: {exc}")
     QTimer.singleShot(2000, _warm_render_cache)
     QTimer.singleShot(0, window._maybe_notify_float_startup_recovered)
+    QTimer.singleShot(0, lambda: _report_damaged_settings(window))
     _lock_cc_prefs_silently()
     # macOS first-run permission onboarding. Fired POST-show (so --self-check,
     # which exits before this block and never shows the window, never triggers
