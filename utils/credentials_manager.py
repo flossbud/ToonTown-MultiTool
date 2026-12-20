@@ -321,6 +321,7 @@ class CredentialsManager:
             self._init_macos_vault()
 
         self._cleanup_legacy_fallback_file()
+        self._remove_v1_temp(config_dir)
         self._remove_v1_leftover(config_dir)
 
         self._migrate_from_v1(config_dir)
@@ -450,7 +451,7 @@ class CredentialsManager:
                 if row is not None and str(uuid.uuid5(source, str(index))) == account_id:
                     rows[index] = None
                     data = json.dumps({"source": str(source), "rows": rows}).encode()
-                    with atomic_account_file(path) as out:
+                    with atomic_account_file(path, fixed_temp=True) as out:
                         out.write(cipher.encrypt(data))
                     break
             return True
@@ -570,6 +571,19 @@ class CredentialsManager:
             _dbg(f"[CredentialsManager] could not remove {os.path.basename(path)}: {type(e).__name__}")
             return False
 
+    @staticmethod
+    def _remove_v1_temp(config_dir: str) -> bool:
+        """An interrupted rewrite always leaves the original intact. Unlink
+        the temporary name without opening or overwriting a link target."""
+        try:
+            os.unlink(os.path.join(config_dir, "credentials.enc.tmp"))
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            _dbg(f"[Credentials] cannot remove credentials.enc.tmp: {type(exc).__name__}")
+            return False
+        return True
+
     def _remove_v1_leftover(self, config_dir: str) -> None:
         """credentials.enc.migrated: what older versions left after the v1
         migration (renamed, not removed). Its accounts are in the keyring
@@ -583,7 +597,9 @@ class CredentialsManager:
         original we cannot read and report it for manual review."""
         config_dir = os.path.dirname(self._path)
         self._deferred_v1_migration = False
-        removed = self._shred(os.path.join(config_dir, "credentials.enc.migrated"))
+        removed = self._remove_v1_temp(config_dir)
+        if not self._shred(os.path.join(config_dir, "credentials.enc.migrated")):
+            removed = False
         path = os.path.join(config_dir, "credentials.enc")
         try:
             if not self._v1_present(path):

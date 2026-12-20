@@ -295,3 +295,53 @@ def test_clear_preserves_a_nonempty_unreadable_original(unfinished):
     path.write_bytes(b"truncated")
     assert not cm.clear_passwords().complete
     assert path.read_bytes() == b"truncated"
+
+
+def test_v1_rewrite_uses_private_fixed_temp(unfinished, monkeypatch):
+    import stat
+    cm, path = unfinished
+    temp = path.with_name("credentials.enc.tmp")
+    replace = os.replace
+    seen = []
+
+    def inspect(src, dst):
+        if os.fspath(dst) == str(path):
+            seen.append((os.fspath(src), stat.S_IMODE(os.stat(src).st_mode)))
+        return replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", inspect)
+    assert cm.delete_account(0).complete
+    assert seen == [(str(temp), 0o600)]
+    assert not temp.exists()
+
+
+@pytest.mark.parametrize("action", ["startup", "clear"])
+def test_old_v1_temporary_file_is_cleaned(ring, tmp_path, action):
+    from utils.credentials_manager import CredentialsManager
+    cm = CredentialsManager()
+    temp = tmp_path / "credentials.enc.tmp"
+    temp.write_bytes(_v1_blob([{"password": "other"}]))
+    if action == "startup":
+        CredentialsManager()
+    else:
+        assert cm.clear_passwords().complete
+    assert not temp.exists()
+
+
+def test_clear_cannot_report_success_with_a_blocked_temporary_file(ring, tmp_path):
+    from utils.credentials_manager import CredentialsManager
+    cm = CredentialsManager()
+    (tmp_path / "credentials.enc.tmp").mkdir()
+    assert not cm.clear_passwords().complete
+
+
+def test_rewrite_never_follows_an_existing_temp_link(unfinished):
+    cm, path = unfinished
+    temp = path.with_name("credentials.enc.tmp")
+    target = path.with_name("unrelated")
+    target.write_bytes(b"untouched")
+    temp.symlink_to(target)
+    assert not cm.delete_account(0).complete
+    assert target.read_bytes() == b"untouched"
+    assert cm.clear_passwords().complete
+    assert target.read_bytes() == b"untouched" and not temp.is_symlink()
