@@ -56,3 +56,22 @@ def test_git_fallback_uses_repo_root_cwd(monkeypatch, tmp_path):
     # review clones have other names. The contract is "the module's own
     # repo root", whatever it is called.
     assert seen["cwd"] == build_info._REPO_ROOT
+
+
+def test_frozen_without_embedded_metadata_is_never_a_checkout(monkeypatch):
+    import utils
+    monkeypatch.delattr(utils, "_build_info", raising=False)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: pytest.fail("git started"))
+    assert build_info.is_source_run() is False
+    assert (build_info.build_number(), build_info.build_sha(), build_info.build_date()) == (
+        0, "unknown", "")
+
+
+def test_frozen_release_probe_refuses_git_even_if_called_directly(monkeypatch):
+    from utils import source_release_state
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: pytest.fail("git started"))
+    assert source_release_state._default_runner(["rev-parse", "HEAD"]) == (-1, "")

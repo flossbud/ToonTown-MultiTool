@@ -29,7 +29,10 @@ def _load() -> dict:
         }
         return _cached
     except ImportError:
-        pass
+        # A locally frozen app may lack CI metadata. Never query Git from it.
+        if getattr(sys, "frozen", False):
+            _cached = {"number": 0, "sha": "unknown", "date": "", "source": False}
+            return _cached
 
     number = 0
     sha = "unknown"
