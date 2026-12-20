@@ -6,6 +6,7 @@ hook withheld its press (services/key_events). Say it in the test.
     mark(svc, "w", True)                     a press a test drives directly
 """
 import queue
+import time
 
 from services import key_events
 
@@ -25,6 +26,15 @@ def mark(svc, key, withheld=True):
     _send_logical_action_km) carries the hook's decision as a queued one
     would."""
     svc._press_marks[key] = bool(withheld)
+
+
+def press_logical(svc, key, enabled, assignments, **kwargs):
+    """Drive keymap delivery with a real press, as the router does."""
+    from utils.held_key_registry import HoldKind
+    press = svc.holds.get(key) or svc._begin_hold(key, HoldKind.MOVEMENT, time.monotonic())
+    if press is None:  # Stop all
+        return []
+    return svc._send_logical_action_km("keydown", key, enabled, assignments, press=press, **kwargs)
 
 
 def stand_in_hook(svc, key) -> bool:

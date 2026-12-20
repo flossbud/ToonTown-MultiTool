@@ -2094,9 +2094,11 @@ class InputService(QObject):
 
         plan_release computes the same key-up targets without sending, so a
         drain can resolve the session and prepare its backends before locking.
-        Down calls record each pair on the hold at delivery. Direct calls
-        without a press use the same transaction as the router.
+        The caller begins a press before delivery. Each down call records
+        its pairs on that hold and never creates a second one.
         """
+        if action == "keydown" and press is None:
+            raise AssertionError("logical keydown requires a press")
         sent: list[tuple[str, str]] = []
         # _fsm_draining: the FSM applies its capture transition BEFORE the
         # entry drain runs (the pure module cannot defer its own state), so
@@ -2108,10 +2110,6 @@ class InputService(QObject):
             return sent
         if self.keymap_manager is None:
             return sent
-        if action == "keydown" and press is None:
-            press = self.holds.get(key) or self._begin_hold(key, HoldKind.MOVEMENT, time.monotonic())
-            if press is None:
-                return sent
 
         from utils.game_registry import GameRegistry
 
@@ -2764,7 +2762,7 @@ class InputService(QObject):
 
     def _send_action_keydown_to_bg(self, key, enabled, assignments, *, press=None):
         if press is None:
-            press = self._begin_hold(key, HoldKind.ACTION, time.monotonic())
+            raise AssertionError("background keydown requires a press")
         self._send_modifier_to_bg("keydown", key, enabled, assignments, press=press)
 
     def _send_action_keyup_to_bg(self, key, enabled, assignments):

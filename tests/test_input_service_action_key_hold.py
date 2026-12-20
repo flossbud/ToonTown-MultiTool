@@ -4,6 +4,7 @@ from unittest.mock import MagicMock
 
 from services.input_service import InputService
 from tests.key_event_helpers import HookQueue, bind
+from utils.held_key_registry import HoldKind
 
 
 class _FakeWindowManager:
@@ -60,7 +61,8 @@ def _drive(svc, q, events, settle=0.05):
 def test_action_keydown_helper_dispatches_to_bg_only():
     svc, _ = _make_service(active_window="1001", window_ids=["1001", "1002"])
 
-    svc._send_action_keydown_to_bg("Delete", enabled=[True, True], assignments=[0, 0])
+    press = svc._begin_hold("Delete", HoldKind.ACTION, time.monotonic())
+    svc._send_action_keydown_to_bg("Delete", enabled=[True, True], assignments=[0, 0], press=press)
 
     # Focused window 1001 must NOT receive (real keyboard handles it).
     # Background window 1002 must receive exactly one keydown for "Delete".

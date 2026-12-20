@@ -16,7 +16,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from services.input_service import InputService
-from tests.key_event_helpers import HookQueue, bind
+from tests.key_event_helpers import HookQueue, bind, press_logical
 from utils import logical_actions
 
 
@@ -134,7 +134,7 @@ def test_perform_action_routes_to_bg_ttr_using_set0_binding(monkeypatch):
         window_ids=["w1", "w2"], active_window="w1",
         assignments=[0, 0], registry_mapping={"w1": "ttr", "w2": "ttr"},
     )
-    svc._send_logical_action_km("keydown", "Delete", [True, True], [0, 0])
+    press_logical(svc, "Delete", [True, True], [0, 0])
     assert sent == [("keydown", "w2", "Delete")]
 
 
@@ -166,7 +166,7 @@ def test_perform_action_alternate_set_rebinds_input_but_outbound_stays_set0(monk
         window_ids=["w1", "w2"], active_window="w1",
         assignments=[1, 1], registry_mapping={"w1": "ttr", "w2": "ttr"},
     )
-    svc._send_logical_action_km("keydown", "u", [True, True], [1, 1])
+    press_logical(svc, "u", [True, True], [1, 1])
     assert sent == [("keydown", "w2", "Delete")]
 
 
@@ -191,7 +191,7 @@ def test_perform_action_alternate_set_empty_falls_back_to_set0(monkeypatch):
         window_ids=["w1", "w2"], active_window="w1",
         assignments=[0, 1], registry_mapping={"w1": "ttr", "w2": "ttr"},
     )
-    svc._send_logical_action_km("keydown", "Delete", [True, True], [0, 1])
+    press_logical(svc, "Delete", [True, True], [0, 1])
     assert sent == [("keydown", "w2", "Delete")]
 
 
@@ -212,7 +212,7 @@ def test_perform_action_global_chat_active_suppresses_all_routing(monkeypatch):
         assignments=[0, 0], registry_mapping={"w1": "ttr", "w2": "ttr"},
     )
     svc.global_chat_active = True
-    svc._send_logical_action_km("keydown", "Delete", [True, True], [0, 0])
+    press_logical(svc, "Delete", [True, True], [0, 0])
     assert sent == []
 
 

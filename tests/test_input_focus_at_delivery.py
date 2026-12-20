@@ -268,3 +268,16 @@ def test_three_ledger_changes_stop_the_retry_without_naming_the_key(monkeypatch,
         R._grant(svc)
     assert len(changes) == 3 and not sent
     assert logs.count("delivery skipped: chat lines changed three times") == 1
+
+
+@pytest.mark.parametrize("action", [False, True])
+def test_delivery_cannot_create_a_hold_for_a_missing_press(rig, action):
+    svc, _, sent = rig
+    with pytest.raises(AssertionError, match="requires a press"):
+        if action:
+            svc._send_action_keydown_to_bg("Up", R.ON, R.SET0)
+        else:
+            svc._send_logical_action_km("keydown", "Up", R.ON, R.SET0)
+    assert not svc.holds.contains("Up") and not sent
+    R._press(svc, "Up", True)
+    assert ("down", "w1", "Up") in sent

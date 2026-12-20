@@ -15,7 +15,7 @@ import pytest
 
 import services.input_service as input_service
 from services.input_service import INSTANT_ACTION_TAP_GAP_S, InputService
-from tests.key_event_helpers import HookQueue, bind, mark
+from tests.key_event_helpers import HookQueue, bind, mark, press_logical
 from tests.test_input_service_perform_action_routing import (
     _FakeKeymap, _FakeRegistry, _FakeWindowManager,
 )
@@ -79,7 +79,7 @@ def test_the_gap_is_zero_by_default():
 
 def test_the_instant_toon_gets_one_tap_and_the_other_a_held_keydown(monkeypatch):
     svc, sent, _ = _svc(monkeypatch, instant=[False, True, False])
-    delivered = svc._send_logical_action_km("keydown", "Delete", [True] * 3, [0] * 3)
+    delivered = press_logical(svc, "Delete", [True] * 3, [0] * 3)
     assert sent == [("key", "w2", "Delete"), ("keydown", "w3", "Delete")]
     # Only the plain toon is recorded for the hold; the tap leaves nothing.
     assert delivered == [("w3", "Delete")]
@@ -89,11 +89,11 @@ def test_the_keyset_translation_is_honoured(monkeypatch):
     """The tap is the toon's own outbound Perform Action key: a toon on set 1
     acts on "u", and gets the game's default binding (Delete) as its tap."""
     svc, sent, _ = _svc(monkeypatch, assignments=[0, 1, 0], instant=[False, True, True])
-    svc._send_logical_action_km("keydown", "u", [True] * 3, [0, 1, 0])
+    press_logical(svc, "u", [True] * 3, [0, 1, 0])
     assert sent == [("key", "w2", "Delete")]
     sent.clear()
     # Delete is not set 1's action key: w2 gets nothing, w3 (set 0) taps.
-    svc._send_logical_action_km("keydown", "Delete", [True] * 3, [0, 1, 0])
+    press_logical(svc, "Delete", [True] * 3, [0, 1, 0])
     assert sent == [("key", "w3", "Delete")]
 
 
@@ -101,7 +101,7 @@ def test_every_other_key_is_untouched(monkeypatch):
     svc, sent, _ = _svc(monkeypatch, instant=[True, True, True])
     for key in ("Up", "space", "g", "t", "Alt_L", "Shift_L"):
         sent.clear()
-        svc._send_logical_action_km("keydown", key, [True] * 3, [0] * 3)
+        press_logical(svc, key, [True] * 3, [0] * 3)
         assert sent and all(a == "keydown" for a, _w, _k in sent), key
 
 
@@ -109,7 +109,7 @@ def test_without_the_flags_wired_nobody_taps(monkeypatch):
     """The classic window's InputService is built without it."""
     svc, sent, _ = _svc(monkeypatch, wire=False)
     assert svc.get_instant_action is None
-    svc._send_logical_action_km("keydown", "Delete", [True] * 3, [0] * 3)
+    press_logical(svc, "Delete", [True] * 3, [0] * 3)
     assert sent == [("keydown", "w2", "Delete"), ("keydown", "w3", "Delete")]
 
 
@@ -117,7 +117,7 @@ def test_without_the_flags_wired_nobody_taps(monkeypatch):
 def test_unreadable_flags_mean_no_tap(monkeypatch, bad):
     svc, sent, _ = _svc(monkeypatch)
     svc.get_instant_action = bad
-    svc._send_logical_action_km("keydown", "Delete", [True] * 3, [0] * 3)
+    press_logical(svc, "Delete", [True] * 3, [0] * 3)
     assert ("keydown", "w3", "Delete") in sent
     assert not any(a == "key" for a, _w, _k in sent if _w == "w3")
 
@@ -126,7 +126,7 @@ def test_a_corporate_clash_toon_never_taps(monkeypatch):
     """Perform Action is TTR's; a CC toon has no binding to tap."""
     svc, sent, _ = _svc(monkeypatch, instant=[False, True, False],
                         games={"w2": "cc"})
-    svc._send_logical_action_km("keydown", "Delete", [True] * 3, [0] * 3)
+    press_logical(svc, "Delete", [True] * 3, [0] * 3)
     assert sent == [("keydown", "w3", "Delete")]
 
 
@@ -138,7 +138,7 @@ def test_a_gap_sends_keydown_then_keyup_that_far_apart(monkeypatch):
     monkeypatch.setattr(svc, "_send_via_backend",
                         lambda a, w, k, m=None: (stamps.append(time.monotonic()),
                                                  record(a, w, k)))
-    svc._send_logical_action_km("keydown", "Delete", [True] * 3, [0] * 3)
+    press_logical(svc, "Delete", [True] * 3, [0] * 3)
     assert sent[:2] == [("keydown", "w2", "Delete"), ("keyup", "w2", "Delete")]
     assert stamps[1] - stamps[0] >= 0.03
 
@@ -148,7 +148,7 @@ def test_each_tap_leaves_a_trace_line(monkeypatch):
     monkeypatch.setattr(input_service.input_trace, "ENABLED", True)
     monkeypatch.setattr(input_service, "_itrace", lambda tag, msg: lines.append((tag, msg)))
     svc, _sent, _ = _svc(monkeypatch, instant=[False, True, False])
-    svc._send_logical_action_km("keydown", "Delete", [True] * 3, [0] * 3)
+    press_logical(svc, "Delete", [True] * 3, [0] * 3)
     taps = [m for t, m in lines if t == "instant"]
     assert taps == ["tap target=w2 gap_ms=0"]
 
@@ -224,7 +224,7 @@ def test_a_drain_sends_the_instant_toon_nothing(monkeypatch):
     now = time.monotonic()
     assert svc.holds.acquire("Delete", HoldKind.MOVEMENT, now)
     svc.holds.record_sends(
-        "Delete", svc._send_logical_action_km("keydown", "Delete", [True] * 3, [0] * 3))
+        "Delete", press_logical(svc, "Delete", [True] * 3, [0] * 3))
     sent.clear()
     svc._drain_all_held([True] * 3, [0] * 3)
     assert sent == [("keyup", "w3", "Delete")]
@@ -241,7 +241,7 @@ def test_a_keyup_without_a_record_sends_the_instant_toon_nothing(monkeypatch):
 def test_nothing_is_sent_while_chat_is_open(monkeypatch):
     svc, sent, _ = _svc(monkeypatch, instant=[True, True, True])
     svc.global_chat_active = True
-    svc._send_logical_action_km("keydown", "Delete", [True] * 3, [0] * 3)
+    press_logical(svc, "Delete", [True] * 3, [0] * 3)
     assert sent == []
 
 
@@ -250,7 +250,7 @@ def test_nothing_is_sent_while_routing_is_suspended(monkeypatch):
     contract with its callers): no hold, and no tap either."""
     svc, sent, _ = _svc(monkeypatch, instant=[True, True, True], enabled=[False] * 3)
     svc.set_routing_suspended(True)
-    svc._send_logical_action_km("keydown", "Delete", [False] * 3, [0] * 3)
+    press_logical(svc, "Delete", [False] * 3, [0] * 3)
     assert sent == []
 
 
@@ -266,7 +266,7 @@ def test_uipi_blocked_target_is_treated_like_a_normal_press(monkeypatch, instant
                                           else Capability.OK)
     offered = []
     svc.elevated_games_changed.connect(offered.append)
-    svc._send_logical_action_km("keydown", "Delete", [True] * 3, [0] * 3)
+    press_logical(svc, "Delete", [True] * 3, [0] * 3)
     svc._send_logical_action_km("keyup", "Delete", [True] * 3, [0] * 3)
     assert ("key", "w2", "Delete") in sent or ("keydown", "w2", "Delete") in sent
     assert offered == [] and svc.elevated_game_details() == []
@@ -280,7 +280,7 @@ def test_under_strict_separation_the_focused_toon_taps_too(monkeypatch):
     svc, sent, _ = _svc(monkeypatch, instant=[True, False, False])
     monkeypatch.setattr(svc, "_strict_ttr_active", lambda: True)
     mark(svc, "Delete", True)               # the hook withheld the press
-    svc._send_logical_action_km("keydown", "Delete", [True] * 3, [0] * 3)
+    press_logical(svc, "Delete", [True] * 3, [0] * 3)
     assert sent[0] == ("key", "w1", "Delete")
 
 
@@ -289,7 +289,7 @@ def test_without_strict_separation_the_focused_toon_gets_nothing_from_us(monkeyp
     neither a tap nor a hold (it cannot shorten the player's hold)."""
     svc, sent, _ = _svc(monkeypatch, instant=[True, False, False])
     monkeypatch.setattr(svc, "_strict_ttr_active", lambda: False)
-    svc._send_logical_action_km("keydown", "Delete", [True] * 3, [0] * 3)
+    press_logical(svc, "Delete", [True] * 3, [0] * 3)
     assert [w for _a, w, _k in sent] == ["w2", "w3"]
 
 
@@ -299,5 +299,5 @@ def test_a_key_the_grab_lets_through_is_not_tapped_on_the_focused_toon(monkeypat
     svc, sent, _ = _svc(monkeypatch, instant=[True, False, False])
     monkeypatch.setattr(svc, "_strict_ttr_active", lambda: True)
     mark(svc, "Delete", False)              # the window got it natively
-    svc._send_logical_action_km("keydown", "Delete", [True] * 3, [0] * 3)
+    press_logical(svc, "Delete", [True] * 3, [0] * 3)
     assert "w1" not in [w for _a, w, _k in sent]

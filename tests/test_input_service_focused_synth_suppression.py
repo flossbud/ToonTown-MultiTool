@@ -21,6 +21,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from tests.key_event_helpers import press_logical
+
 from services.input_service import InputService
 
 
@@ -103,7 +105,7 @@ def test_unsuppressed_action_key_not_synthesized_to_focused(monkeypatch):
     # natively, so it must NOT be re-synthesized (that is the double).
     grabber = _Grabber(needs_focused_passthrough=False, suppressed=_MOVEMENT)
     svc, sends = _make_svc(monkeypatch, grabber)
-    svc._send_logical_action_km("keydown", "space", [True, True], [0, 0])
+    press_logical(svc, "space", [True, True], [0, 0])
     assert _focused(sends, "100") == []          # no double on the focused toon
 
 
@@ -111,7 +113,7 @@ def test_suppressed_movement_key_still_synthesized_to_focused(monkeypatch):
     # w=forward IS suppressed natively -> the synth is its only delivery; keep it.
     grabber = _Grabber(needs_focused_passthrough=False, suppressed=_MOVEMENT)
     svc, sends = _make_svc(monkeypatch, grabber)
-    svc._send_logical_action_km("keydown", "w", [True, True], [0, 0])
+    press_logical(svc, "w", [True, True], [0, 0])
     assert _focused(sends, "100") == [("keydown", "100", "w")]
 
 
@@ -129,7 +131,7 @@ def test_background_toon_forwarding_unchanged_for_unsuppressed_key(monkeypatch):
     # The fix only affects the FOCUSED toon; background toons still get the key.
     grabber = _Grabber(needs_focused_passthrough=False, suppressed=_MOVEMENT)
     svc, sends = _make_svc(monkeypatch, grabber)
-    svc._send_logical_action_km("keydown", "space", [True, True], [0, 0])
+    press_logical(svc, "space", [True, True], [0, 0])
     assert _focused(sends, "200") == [("keydown", "200", "space")]
 
 
@@ -140,5 +142,5 @@ def test_full_grab_grabber_still_synthesizes_unsuppressed_key_to_focused(monkeyp
     # remains required for all keys (no should_suppress consulted).
     grabber = _Grabber(needs_focused_passthrough=True)  # full grab
     svc, sends = _make_svc(monkeypatch, grabber)
-    svc._send_logical_action_km("keydown", "space", [True, True], [0, 0])
+    press_logical(svc, "space", [True, True], [0, 0])
     assert _focused(sends, "100") == [("keydown", "100", "space")]

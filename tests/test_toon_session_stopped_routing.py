@@ -18,7 +18,7 @@ from types import SimpleNamespace
 import pytest
 
 from tests.toon_session_harness import Rig
-from tests.key_event_helpers import mark, put, stand_in_hook
+from tests.key_event_helpers import mark, put, stand_in_hook, press_logical
 
 
 class RecordingGrabber:
@@ -95,8 +95,7 @@ def press_forward(rig):
     enabled = service.get_enabled_toons()
     del rig.sent[:]
     mark(service, key, stand_in_hook(service, key))   # the hook's decision
-    service._send_logical_action_km(
-        "keydown", key, enabled, service._get_assignments(enabled))
+    press_logical(service, key, enabled, service._get_assignments(enabled))
     return list(rig.sent)
 
 

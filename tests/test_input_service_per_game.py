@@ -9,6 +9,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from tests.key_event_helpers import press_logical
+
 
 def _make_service(monkeypatch, tmp_path, active_wid="100", windows=None):
     """Construct an InputService bound to a stub WindowManager and stub registry."""
@@ -120,10 +122,10 @@ class TestSendLogicalActionKm:
                                                    toon0_game="ttr", toon1_game="cc",
                                                    fg_game="ttr")
         enabled = [True, True]
-        svc._send_logical_action_km("keydown", "Up", enabled, [0, 0])
+        press_logical(svc, "Up", enabled, [0, 0])
         assert {(s[0], s[1], s[2]) for s in sent} == {("keydown", "bg-0", "Up")}
         sent.clear()
-        svc._send_logical_action_km("keydown", "w", enabled, [0, 0])
+        press_logical(svc, "w", enabled, [0, 0])
         assert {(s[0], s[1], s[2]) for s in sent} == {("keydown", "bg-1", "w")}
 
     def test_press_action_key_routes_per_toons_own_set(self, monkeypatch, tmp_path):
@@ -135,7 +137,7 @@ class TestSendLogicalActionKm:
                                                    toon0_game="ttr", toon1_game="cc",
                                                    fg_game="cc")
         enabled = [True, True]
-        svc._send_logical_action_km("keydown", "Shift_L", enabled, [0, 0])
+        press_logical(svc, "Shift_L", enabled, [0, 0])
         sent_wids = {s[1] for s in sent}
         assert "bg-0" in sent_wids  # TTR: Shift_L=map under its default set
         assert "bg-1" in sent_wids  # CC:  Shift_L=sprint under its default set
@@ -143,7 +145,7 @@ class TestSendLogicalActionKm:
     def test_press_unknown_key_no_send(self, monkeypatch, tmp_path):
         svc, km, sent = self._setup_with_two_toons(monkeypatch, tmp_path,
                                                    fg_game="ttr")
-        svc._send_logical_action_km("keydown", "j", [True, True], [0, 0])
+        press_logical(svc, "j", [True, True], [0, 0])
         assert sent == []
 
     def test_a_toon_on_another_set_gets_the_games_own_key(self, monkeypatch, tmp_path):
@@ -155,17 +157,17 @@ class TestSendLogicalActionKm:
                                                    fg_game="ttr")
         km.add_set("ttr", name="WASD")
         km.update_set_key("ttr", 1, "forward", "w")
-        svc._send_logical_action_km("keydown", "w", [True, True], [0, 1])
+        press_logical(svc, "w", [True, True], [0, 1])
         assert {(s[1], s[2]) for s in sent} == {("bg-1", "Up")}
         sent.clear()
-        svc._send_logical_action_km("keydown", "Up", [True, True], [0, 1])
+        press_logical(svc, "Up", [True, True], [0, 1])
         assert {(s[1], s[2]) for s in sent} == {("bg-0", "Up")}
 
     def test_chat_active_suppresses_movement(self, monkeypatch, tmp_path):
         svc, km, sent = self._setup_with_two_toons(monkeypatch, tmp_path,
                                                    fg_game="ttr")
         svc.global_chat_active = True
-        svc._send_logical_action_km("keydown", "w", [True, True], [0, 0])
+        press_logical(svc, "w", [True, True], [0, 0])
         assert sent == []
 
     def test_unclassified_window_falls_back_to_ttr(self, monkeypatch, tmp_path):
@@ -174,7 +176,7 @@ class TestSendLogicalActionKm:
                                                    fg_game="ttr")
         # Toon 0's window is unclassified; should still receive input as if
         # TTR (forward = Up under TTR's arrow default).
-        svc._send_logical_action_km("keydown", "Up", [True, True], [0, 0])
+        press_logical(svc, "Up", [True, True], [0, 0])
         sent_wids = {s[1] for s in sent}
         assert "bg-0" in sent_wids
         assert "bg-1" in sent_wids
