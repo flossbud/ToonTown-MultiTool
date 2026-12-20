@@ -347,3 +347,25 @@ def test_missing_keyring_cannot_confirm_a_saved_login_is_gone(window, request, d
     notice = dialogs[1][0]
     assert "no saved login" not in notice
     assert "accounts.json.damaged.7" in notice and "delete it again" in notice
+
+
+@pytest.mark.parametrize("action", ["delete", "forget", "clear"])
+def test_legacy_file_failure_leaves_a_retry_notice(stage, dialogs, monkeypatch, action):
+    tab = stage.launch_tab
+    cmgr = tab.cred_manager
+    aid = add(stage, "ttr", "one")
+    monkeypatch.setattr(cmgr, "_remove_v1_login", lambda uid: False)
+    monkeypatch.setattr(cmgr, "_remove_v1_files", lambda: False)
+    if action == "delete":
+        assert not tab.delete_account_confirmed("ttr", aid)
+    elif action == "forget":
+        stage.accounts_backend.forget_login(aid)
+    else:
+        stage._on_clear_credentials()
+    settle_until(lambda: len(dialogs[1]) == 1)
+    body = dialogs[1][0]
+    assert "credentials.enc" in body and "settings folder" in body
+    assert "no saved login" not in body and "Unlock your keyring" not in body
+    assert tab._global_index_of(aid) is not None
+    if action != "clear":
+        assert saved(stage, aid)

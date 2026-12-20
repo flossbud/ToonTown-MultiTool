@@ -19,7 +19,7 @@ import threading
 from collections.abc import Callable
 from datetime import datetime
 import sys
-from utils.account_recovery import CopyCleanup, write_accounts
+from utils.account_recovery import CopyCleanup, atomic_account_file, write_accounts
 from utils.native_keyring import NATIVE_STORE, keyring
 from utils import worker_output
 
@@ -78,6 +78,7 @@ NOT_REMOVED_STILL_THERE = "it was still there after deleting"
 NOT_REMOVED_VAULT = "the vault is locked or damaged"
 NOT_REMOVED_COPIES = "a copy of the account list could not be cleaned up"
 NOT_CHECKED_COPIES = "copies of the account list could not be checked"
+NOT_REMOVED_V1 = "the old credentials.enc file could not be updated"
 NOT_REMOVED_FILE = "the account list could not be saved"
 ACCOUNT_FILE_ERRORS = (NOT_CHECKED_COPIES, NOT_REMOVED_COPIES, NOT_REMOVED_FILE)
 
@@ -88,6 +89,7 @@ class RemovalReport:
     tokens       account id -> the Corporate Clash launcher token that was
                  stored for it and is now removed, for /revoke_self.
     not_removed  account id -> why removal failed or could not be confirmed.
+                 An empty id denotes the legacy file as a whole on Clear.
     copies       recovery copies updated, deleted and failures (delete only).
     unread       ids whose launcher token could not be read before it was
                  removed: it is gone from this computer but cannot be revoked.
@@ -127,7 +129,7 @@ class RemovalReport:
                 state = "{} still stored"
             else:
                 state = "removal could not be confirmed for {}"
-            groups.setdefault(state, []).append(f"{account_id[:8]}: {why}")
+            groups.setdefault(state, []).append(f"{account_id[:8]}: {why}" if account_id else why)
         return "; ".join(f"{state.format(len(entries))} ({'; '.join(entries)})"
                          for state, entries in groups.items())
 
@@ -293,6 +295,9 @@ class CredentialsManager:
         self._deferred_v1_migration = False
         self._primary_backend_name = None
         self._move_lock = threading.Lock()
+        # A delete, Forget or Clear must never race a migration using an
+        # earlier snapshot of credentials.enc. Never wait on the GUI thread.
+        self._v1_lock = threading.Lock()
         self._closing = threading.Event()
         self._change_callbacks: list[Callable[[], None]] = []  # subscribers fired on add/delete/clear_passwords
 
@@ -342,6 +347,98 @@ class CredentialsManager:
 
     # ── Persistence ────────────────────────────────────────────────────────
 
+    @staticmethod
+    def _read_v1(path):
+        import base64
+        from cryptography.fernet import Fernet
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+
+        # Recreate get_machine_key logic inline for migration
+        machine_id = ""
+        for candidate in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
+            try:
+                with open(candidate, "r") as f:
+                    machine_id = f.read().strip()
+                    break
+            except FileNotFoundError:
+                continue
+        if not machine_id:
+            machine_id = os.uname().nodename
+            try:
+                with open("/proc/sys/kernel/random/boot_id", "r") as f:
+                    machine_id += f.read().strip()
+            except FileNotFoundError:
+                pass
+
+        uid = str(os.getuid())
+        material = f"{machine_id}:{uid}".encode()
+
+        # NOTE: The v1 key comes from /etc/machine-id (readable by every
+        # user) and the uid, with a static salt: anyone who can read the
+        # file can open it. So the file must not outlive the migration:
+        # once every password reads back from the keyring and
+        # accounts.json holds the accounts, it is overwritten and removed
+        # (a credentials.enc.migrated an older version left is removed at
+        # start, and by Clear). v2 stores passwords in the OS keyring with
+        # no file-based encryption at all.
+        kdf = PBKDF2HMAC(
+            algorithm=hashes.SHA256(),
+            length=32,
+            salt=b"toontown-multitool-v1-cred-salt",
+            iterations=480_000,
+        )
+        key = base64.urlsafe_b64encode(kdf.derive(material))
+        cipher = Fernet(key)
+        with open(path, "rb") as f:
+            encrypted = f.read()
+        data = json.loads(cipher.decrypt(encrypted))
+        # The original ciphertext's namespace and row number determine the
+        # wallet slot, even for duplicates or a write interrupted before save.
+        if isinstance(data, list):
+            source = uuid.uuid5(uuid.NAMESPACE_OID, encrypted.decode("ascii"))
+            rows = data
+        else:
+            source, rows = uuid.UUID(data["source"]), data["rows"]
+        if not isinstance(rows, list) or not all(row is None or isinstance(row, dict) for row in rows):
+            raise ValueError("Invalid v1 account list")
+        return cipher, source, rows
+
+    def _remove_v1_login(self, account_id: str) -> bool:
+        """Retire a published row before deleting its account or forgetting it.
+        Re-encryption changes the ciphertext. Keep the original namespace and
+        leave an empty slot so every surviving row keeps its original id."""
+        if sys.platform != "linux":
+            return True
+        path = os.path.join(os.path.dirname(self._path), "credentials.enc")
+        if not self._v1_lock.acquire(blocking=False):
+            return False
+        try:
+            try:
+                info = os.lstat(path)
+            except FileNotFoundError:
+                return True
+            # Only v1 moves use UUIDv5. A broken file must not prevent
+            # removal of an unrelated account added by the current app.
+            if uuid.UUID(account_id).version != 5:
+                return True
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                return False
+            cipher, source, rows = self._read_v1(path)
+            for index, row in enumerate(rows):
+                if row is not None and str(uuid.uuid5(source, str(index))) == account_id:
+                    rows[index] = None
+                    data = json.dumps({"source": str(source), "rows": rows}).encode()
+                    with atomic_account_file(path) as out:
+                        out.write(cipher.encrypt(data))
+                    break
+            return True
+        except Exception as exc:  # unreadable, malformed or unwritable
+            _dbg(f"[Credentials] v1 removal failed: {type(exc).__name__}")
+            return False
+        finally:
+            self._v1_lock.release()
+
     def _migrate_from_v1(self, config_dir):
         old_path = os.path.join(config_dir, "credentials.enc")
         if not os.path.exists(old_path):
@@ -362,62 +459,14 @@ class CredentialsManager:
             return
 
         _dbg("[CredentialsManager] Migrating credentials from v1 to keyring...")
-        
+
         try:
-            import base64
-            from cryptography.fernet import Fernet
-            from cryptography.hazmat.primitives import hashes
-            from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
-            
-            # Recreate get_machine_key logic inline for migration
-            machine_id = ""
-            for path in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
-                try:
-                    with open(path, "r") as f:
-                        machine_id = f.read().strip()
-                        break
-                except FileNotFoundError:
-                    continue
-            if not machine_id:
-                machine_id = os.uname().nodename
-                try:
-                    with open("/proc/sys/kernel/random/boot_id", "r") as f:
-                        machine_id += f.read().strip()
-                except FileNotFoundError:
-                    pass
-
-            uid = str(os.getuid())
-            material = f"{machine_id}:{uid}".encode()
-
-            # NOTE: The v1 key comes from /etc/machine-id (readable by every
-            # user) and the uid, with a static salt: anyone who can read the
-            # file can open it. So the file must not outlive the migration:
-            # once every password reads back from the keyring and
-            # accounts.json holds the accounts, it is overwritten and removed
-            # (a credentials.enc.migrated an older version left is removed at
-            # start, and by Clear). v2 stores passwords in the OS keyring with
-            # no file-based encryption at all.
-            kdf = PBKDF2HMAC(
-                algorithm=hashes.SHA256(),
-                length=32,
-                salt=b"toontown-multitool-v1-cred-salt",
-                iterations=480_000,
-            )
-            key = base64.urlsafe_b64encode(kdf.derive(material))
-            
-            fernet = Fernet(key)
-            with open(old_path, "rb") as f:
-                encrypted = f.read()
-            decrypted = fernet.decrypt(encrypted)
-            old_accounts = json.loads(decrypted.decode())
-            
-            # A retry of this exact file must reuse each keyring slot, even
-            # if quit interrupted the move between the write and the save.
-            # Index by source row, since labels and usernames can repeat.
-            source = uuid.uuid5(uuid.NAMESPACE_OID, encrypted.decode("ascii"))
+            _, source, old_accounts = self._read_v1(old_path)
             ids = []
             saved = {a.get("id") for a in self._accounts}
             for index, acc in enumerate(old_accounts):
+                if acc is None:  # a login removed before migration finished
+                    continue
                 account_id = str(uuid.uuid5(source, str(index)))
                 ids.append(account_id)
                 if account_id in saved:
@@ -437,7 +486,7 @@ class CredentialsManager:
                 _dbg("[CredentialsManager] Migration successful, but the v1 file could not be removed.")
 
             self._deferred_v1_migration = False
-            
+
         except Exception as e:
             _dbg(f"[CredentialsManager] Failed to migrate v1 credentials: {type(e).__name__}")
 
@@ -513,16 +562,20 @@ class CredentialsManager:
         if os.path.lexists(path) and self._shred(path):
             _dbg("[CredentialsManager] Removed credentials.enc.migrated (left by an older version).")
 
-    def _remove_v1_files(self) -> None:
+    def _remove_v1_files(self) -> bool:
         """Clear: the v1 password file goes too, migrated or not (one whose
         migration never ran holds saved passwords as well). A file that cannot
         be removed is logged, and the next start tries again."""
         config_dir = os.path.dirname(self._path)
+        removed = True
         for name in ("credentials.enc.migrated", "credentials.enc"):
             path = os.path.join(config_dir, name)
-            if os.path.lexists(path) and self._shred(path):
-                _dbg(f"[Credentials] clear: removed {name}")
+            # _shred accepts a missing file but reports e.g. a permission
+            # denial that an existence check would mistake for absence.
+            if not self._shred(path):
+                removed = False
         self._deferred_v1_migration = False
+        return removed
 
     def _password_is_stored(self, account_id: str, password: str) -> bool:
         """The password reads back from where it is kept between sessions
@@ -635,9 +688,13 @@ class CredentialsManager:
         return True
 
     def run_deferred_v1_migration(self):
-        if (self._deferred_v1_migration and self.keyring_available
-                and not self._closing.is_set()):
-            self._migrate_from_v1(os.path.dirname(self._path))
+        if not self._deferred_v1_migration or not self._v1_lock.acquire(blocking=False):
+            return
+        try:
+            if self._deferred_v1_migration and self.keyring_available and not self._closing.is_set():
+                self._migrate_from_v1(os.path.dirname(self._path))
+        finally:
+            self._v1_lock.release()
 
     def finish_moves(self):
         """Stop between logins. Only an active move gets up to two seconds.
@@ -1557,7 +1614,8 @@ class CredentialsManager:
         self._emit_change()
         return True
 
-    def update_account(self, index: int, label: str = None, username: str = None, password: str = None):
+    def update_account(self, index: int, label: str = None, username: str = None,
+                       password: str = None) -> bool:
         """Update specific fields of an account.
 
         password=None: do not touch the stored password.
@@ -1566,10 +1624,15 @@ class CredentialsManager:
                      discard the one-time registration password after the
                      launcher token has been obtained.
         password=<str>: overwrite the stored password with the given value.
+
+        Return False if the row is missing or a v1 copy blocks Forget.
         """
         if 0 <= index < len(self._accounts):
             a = self._accounts[index]
             game = a.get("game", "ttr")
+
+            if password == "" and not self._remove_v1_login(a.get("id")):
+                return False
 
             # Detect CC-credential mutations that invalidate any stored token.
             # An empty password ("") is treated as "no change for token
@@ -1608,10 +1671,12 @@ class CredentialsManager:
                 account_id = a.get("id")
                 if account_id:
                     self.clear_launcher_token(account_id)
+            return True
+        return False
 
     def delete_account(self, index: int) -> RemovalReport | None:
-        """Delete the account at ``index``: its password and launcher token
-        first, each read back, then the account itself.
+        """Retire any v1 copy, remove and check the password and launcher
+        token, then delete the account at ``index``.
 
         The account leaves the list only when nothing of its login is left
         and its entry is gone from the account file and recovery copies.
@@ -1627,6 +1692,9 @@ class CredentialsManager:
         a = self._accounts[index]
         report = RemovalReport()
         report.account_id = a.get("id") or ""
+        if not self._remove_v1_login(report.account_id):
+            report.note(report.account_id, NOT_REMOVED_V1)
+            return report
         calls = _RemovalCalls(REMOVAL_TIMEOUT_S)
         self._remove_login(calls, a, report)
         report.no_keyring = calls.no_keyring
@@ -1882,13 +1950,20 @@ class CredentialsManager:
         the caller can fire a best-effort ``/revoke_self`` for each.
         """
         report = RemovalReport()
+        if not self._v1_lock.acquire(blocking=False):
+            report.note("", NOT_REMOVED_V1)
+            return report
+        try:
+            if not self._remove_v1_files():
+                report.note("", NOT_REMOVED_V1)
+        finally:
+            self._v1_lock.release()
         calls = _RemovalCalls(REMOVAL_TIMEOUT_S)
         for a in self._accounts:
             account_id = a.get("id")
             if not account_id:
                 continue
             self._remove_login(calls, a, report)
-        self._remove_v1_files()
         self._save()
         self._emit_change()
         _dbg(f"[Credentials] clear: {len(self._accounts)} accounts, "

@@ -1568,8 +1568,13 @@ class LaunchTab(QWidget):
         game = self.game_of_account(account_id)
         if global_idx is None or game is None:
             return False
-        self.cred_manager.update_account(
+        updated = self.cred_manager.update_account(
             global_idx, label=label, username=username, password=password)
+        if updated is False:
+            from utils.widgets.launchpad import popups
+            win = self.window()
+            popups.when_free(win, lambda: popups.not_forgotten(win))
+            return False
         self._reconcile_slots()
         self._render_current_view(game)
         self.refresh_theme()

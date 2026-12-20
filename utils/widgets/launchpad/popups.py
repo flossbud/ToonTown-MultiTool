@@ -121,6 +121,8 @@ def confirm_clear_credentials(parent: QWidget | None) -> bool:
 # What a clear or a delete could not do (CredentialsManager.RemovalReport).
 NOT_CLEARED_TITLE = "Not everything was cleared"
 UNLOCK_KEYRING = "Unlock your keyring and {again}."
+LEGACY_FILE_RETRY = ("MultiTool couldn’t update credentials.enc in your settings folder. "
+                     "Check access to that file and try again once the login check finishes.")
 UNLOCK_VAULT = "Unlock MultiTool and {again}."
 
 
@@ -129,11 +131,14 @@ def removal_lines(still_saved, not_revoked, *, again: str, vault: bool,
     """`still_saved`: (name, why) per account whose entry or login remains;
     `not_revoked`: names whose Corporate Clash sign-out was not confirmed.
     The last line is what to do, when there is anything to do."""
-    from utils.credentials_manager import ACCOUNT_FILE_ERRORS, NOT_REMOVED_FILE, NOT_REMOVED_STILL_THERE
+    from utils.credentials_manager import (ACCOUNT_FILE_ERRORS, NOT_REMOVED_FILE,
+                                           NOT_REMOVED_STILL_THERE, NOT_REMOVED_V1)
     lines = []
     file_error = False
     for name, why in still_saved:
-        if why in ACCOUNT_FILE_ERRORS:
+        if why == NOT_REMOVED_V1:
+            lines.append(LEGACY_FILE_RETRY)
+        elif why in ACCOUNT_FILE_ERRORS:
             file_error = True
             lines.append(f"{name} is still in your list: {why}.")
             if why == NOT_REMOVED_FILE:
@@ -150,7 +155,7 @@ def removal_lines(still_saved, not_revoked, *, again: str, vault: bool,
     if file_error:
         confirmed = "" if no_keyring else "This account has no saved login. "
         lines.append(f"{confirmed}Check access to the settings folder and {again}.")
-    elif still_saved:
+    elif any(why != NOT_REMOVED_V1 for _, why in still_saved):
         lines.append((UNLOCK_VAULT if vault else UNLOCK_KEYRING).format(again=again))
     return lines
 
@@ -162,6 +167,10 @@ def removal_body(still_saved, not_revoked, *, again: str, vault: bool,
     if still_saved:
         return [P.text(line) for line in lines[:-1]] + [P.fine(lines[-1])]
     return [P.text(line) for line in lines]
+
+
+def not_forgotten(parent: QWidget | None) -> None:
+    notice(parent, "Login was not removed", [P.text(LEGACY_FILE_RETRY)])
 
 
 def not_cleared(parent: QWidget | None, still_saved, not_revoked, *, vault: bool = False) -> None:
