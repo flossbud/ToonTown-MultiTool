@@ -174,6 +174,15 @@ def host_visible_xauthority() -> str | None:
         return None
 
 
+def _check_env_records(env):
+    # NUL separates records on the host. Reject the entire launch, even
+    # if a bad field would otherwise be filtered out. Never echo secrets.
+    for key, value in env.items():
+        for field in (key, value):
+            if (b"\0" in field if isinstance(field, bytes) else "\0" in str(field)):
+                raise ValueError("The launch environment contains a NUL character.")
+
+
 def _build_forwarded_env(env, forward_xauthority: bool) -> dict:
     """Return the {KEY: VALUE} subset of `env` that should reach the host child.
 
@@ -186,6 +195,7 @@ def _build_forwarded_env(env, forward_xauthority: bool) -> dict:
     forwarded = {}
     if env is None:
         return forwarded
+    _check_env_records(env)
     if forward_xauthority:
         xauthority = host_visible_xauthority()
         if xauthority:
@@ -210,6 +220,7 @@ def _env_block_memfd(forwarded_env: dict) -> int:
     tokens) never appear on the host command line in /proc/<pid>/cmdline.
     The caller owns the returned fd and must close it after the spawn.
     """
+    _check_env_records(forwarded_env)
     block = b"".join(
         f"{k}={v}".encode("utf-8") + b"\0" for k, v in forwarded_env.items()
     )

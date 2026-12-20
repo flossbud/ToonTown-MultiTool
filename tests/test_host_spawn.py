@@ -263,3 +263,23 @@ def test_build_forwarded_env_forward_xauthority_uses_host_copy(monkeypatch):
     )
     assert result["XAUTHORITY"] == "/home/test/cache/Xauthority"
     assert result["DISPLAY"] == ":0"
+
+
+@pytest.mark.parametrize("bad", [
+    {"MARKER\0name": "value"},
+    {"TTR_PLAYCOOKIE": "MARKER\0extra"},
+    {"LD_LIBRARY_PATH": "/app/MARKER\0extra"},
+    {"XAUTHORITY": "MARKER\0old"},
+    {"TT_PLAYCOOKIE": b"MARKER\0extra"},
+])
+def test_nul_refuses_the_host_launch_before_filtering_or_opening_an_fd(monkeypatch, bad):
+    monkeypatch.setattr(host_spawn, "in_flatpak", lambda: True)
+    monkeypatch.setattr(host_spawn.shutil, "which", lambda _: "/usr/bin/flatpak-spawn")
+    monkeypatch.setattr(host_spawn, "host_visible_xauthority", lambda: "/tmp/valid")
+    monkeypatch.setattr(os, "memfd_create", lambda *a: pytest.fail("opened fd"), raising=False)
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: pytest.fail("started child"))
+    for send in (lambda: host_spawn.host_popen(["/game"], env=bad, forward_xauthority=True),
+                 lambda: host_spawn._env_block_memfd(bad)):
+        with pytest.raises(ValueError, match="NUL") as raised:
+            send()
+        assert "MARKER" not in str(raised.value)
