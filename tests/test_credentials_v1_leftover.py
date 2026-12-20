@@ -427,3 +427,21 @@ def test_clear_warns_about_the_other_copy_without_overwriting_it(unfinished, nam
                                     again="clear again", vault=False))
     assert "another copy" in notice.lower() and "old password file" in notice
     assert "Unlock your keyring" not in notice and str(backup) not in notice
+
+
+def test_replaced_v1_temp_is_neither_published_nor_removed(unfinished, monkeypatch):
+    cm, path = unfinished
+    original = path.read_bytes()
+    temp = path.with_name("credentials.enc.tmp")
+    sync = os.fsync
+
+    def swap(fd):
+        sync(fd)
+        if temp.exists():
+            temp.unlink()
+            temp.write_bytes(b"another writer")
+
+    monkeypatch.setattr(os, "fsync", swap)
+    assert not cm.delete_account(0).complete
+    assert path.read_bytes() == original
+    assert temp.read_bytes() == b"another writer"
