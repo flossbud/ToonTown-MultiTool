@@ -1,5 +1,6 @@
 import sys
 import os
+from queue import Empty, SimpleQueue
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # Qt's offscreen platform unless the run asks for another. A file that makes
@@ -14,9 +15,54 @@ gui_gc.install()
 import pytest
 from PySide6.QtWidgets import QApplication
 
-if os.environ.get("TTMT_QOBJECT_TRACE") == "1":
-    from scripts import qt_thread_probe
-    qt_thread_probe.install()
+from scripts import qt_thread_probe
+
+_qt_events = SimpleQueue() if os.environ.get("TTMT_QOBJECT_CHECK") == "1" else None
+_qt_counts = {"finalize": 0, "connect": 0, "signal": 0}
+qt_thread_probe.install(events=_qt_events)
+
+
+def _take_qt_errors():
+    lines = []
+    if _qt_events is not None:
+        while True:
+            try:
+                kind, line = _qt_events.get_nowait()
+            except Empty:
+                break
+            _qt_counts[kind] += 1
+            lines.append(line)
+    return "".join(lines)
+
+
+@pytest.hookimpl(hookwrapper=True, tryfirst=True)
+def pytest_runtest_makereport(item, call):
+    outcome = yield
+    errors = _take_qt_errors()
+    if errors:
+        report = outcome.get_result()
+        if report.failed:
+            report.sections.append(("Qt worker violations", errors))
+        else:
+            report.outcome = "failed"
+            report.longrepr = errors
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_sessionfinish(session, exitstatus):
+    # Include finalizers after the last teardown report. The event belongs
+    # to the observed phase, which may differ from where the worker started.
+    if _qt_events is None:
+        return
+    late = _take_qt_errors()
+    terminal = session.config.pluginmanager.get_plugin("terminalreporter")
+    if terminal:
+        if late:
+            terminal.write_line(late)
+        terminal.write_line("[QtThreads] " + " ".join(
+            f"{kind}={count}" for kind, count in _qt_counts.items()))
+    if any(_qt_counts.values()) and not exitstatus:
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 
 @pytest.hookimpl(hookwrapper=True, tryfirst=True)
