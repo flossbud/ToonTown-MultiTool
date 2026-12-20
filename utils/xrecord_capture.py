@@ -50,10 +50,12 @@ class XRecordCapture:
     def _transition(self):
         """Decide under the lifecycle lock, then write any diagnostics."""
         lines = []
-        with self._lifecycle:
-            yield lines.append
-        for line in lines:
-            print(f"[XRecordCapture] {line}")
+        try:
+            with self._lifecycle:
+                yield lines.append
+        finally:
+            for line in lines:
+                print(f"[XRecordCapture] {line}")
 
     def start(self) -> bool:
         with self._lifecycle:
