@@ -1,11 +1,23 @@
 """Remove an account by its stable id from all damaged account lists."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 import json
 import os
 import stat
 import tempfile
+
+
+class _OpenTempName:
+    """Check ownership when replace or cleanup resolves the shared name."""
+
+    def __init__(self, file):
+        self.file = file
+
+    def __fspath__(self):
+        if not os.path.samestat(os.fstat(self.file.fileno()), os.lstat(self.file.name)):
+            raise FileNotFoundError("Another writer replaced the temporary file")
+        return self.file.name
 
 
 @contextmanager
@@ -18,15 +30,19 @@ def atomic_account_file(path, *, fixed_temp=False):
     else:
         temp = tempfile.NamedTemporaryFile(mode="wb", delete=False,
                                           dir=os.path.dirname(path), suffix=".tmp")
-    try:
-        with temp as out:
+    with temp as out:
+        source = _OpenTempName(out) if fixed_temp else temp.name
+        try:
             yield out
             out.flush()
             os.fsync(out.fileno())
-        os.replace(temp.name, path)
-    except BaseException:
-        os.unlink(temp.name)
-        raise
+            if not fixed_temp:  # Windows needs the ordinary list file closed.
+                out.close()
+            os.replace(source, path)
+        except BaseException:
+            with suppress(FileNotFoundError):
+                os.unlink(source)
+            raise
 
 
 def write_accounts(path, accounts):
