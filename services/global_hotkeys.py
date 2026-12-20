@@ -184,6 +184,16 @@ class X11GlobalHotkeys(GlobalHotkeyProvider):
             return False
         if self._thread is not None:
             return self._running and self._opened
+        # A timed-out open can outlive the caller and leave Thread.run
+        # holding the last reference. Keep native deletion on the GUI.
+        from PySide6.QtCore import QCoreApplication, QThread
+        app = QCoreApplication.instance()
+        if app is not None:
+            if app.thread() != QThread.currentThread() or self.thread() != app.thread():
+                raise RuntimeError("Start X11 hotkeys on the GUI thread")
+            if self.parent() is None:
+                self.setParent(app)
+            print(f"[GlobalHotkeys] X11 provider owner={type(self.parent()).__name__}")
         self._beat = gui_heartbeat()
         self._running = True
         self._thread = threading.Thread(
