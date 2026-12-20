@@ -63,7 +63,7 @@ def test_clt_row_missing_offers_install(qapp, monkeypatch):
 
 
 def test_clt_probe_is_ttl_cached_not_per_refresh(qapp, monkeypatch):
-    """clt_state() forks xcode-select; the 1s refresh timer must not re-fork every
+    """The 1s refresh timer need not check for the interpreter on every
     tick. A second refresh inside the TTL window reuses the cached result."""
     from utils.widgets import macos_permissions_dialog as dlg_mod
     from utils.widgets.macos_permissions_dialog import MacOSPermissionsDialog
