@@ -2276,6 +2276,12 @@ class LaunchTab(QWidget):
         report = self.cred_manager.delete_account(global_idx)
         if report is None:
             return False
+        if report.complete:
+            # A running window still belongs to the session. Only retire
+            # its link to this account before any later capture can arrive.
+            self._toon_bridge.clear_account(game, account_id)
+            self._recent_toons.remove_account(account_id)
+            self._recent_launches.remove_account(account_id)
         if report.unreadable_v1:
             self._warn_unreadable_v1()
         slot = self._slots[game].get(account_id)

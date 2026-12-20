@@ -129,6 +129,13 @@ class RecentToonsStore:
         return toons[0]
 
     # writes
+    def remove_account(self, account_id: str) -> None:
+        """Remove both the captured history and the primary toon selection."""
+        doc = self._doc()
+        if account_id in doc["accounts"]:
+            del doc["accounts"][account_id]
+            self._write(doc)
+
     def set_primary(self, account_id: str, toon_name: str) -> None:
         doc = self._doc()
         acct = doc.setdefault("accounts", {}).get(account_id)

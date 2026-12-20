@@ -103,6 +103,7 @@ class StubInputService(QObject):
 class StubClickSyncService(QObject):
     """Slot membership with the real service's eviction rule and nothing else."""
 
+    ghost_pointer_event = Signal(object)
     slot_states_changed = Signal(object)
     service_error = Signal(str)
 
