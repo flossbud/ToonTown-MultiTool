@@ -36,7 +36,8 @@ def _runs_as_administrator() -> bool:
         return True
 
 
-REQUESTED = bool(os.environ.get("TTMT_INPUT_TRACE")) and not any(
+_switch = os.environ.get("TTMT_INPUT_TRACE", "").strip().casefold()
+REQUESTED = _switch not in {"", "0", "false", "off", "no"} and not any(
     arg.startswith("--self-check") for arg in sys.argv[1:])
 IGNORED = REQUESTED and _runs_as_administrator()
 _pending = REQUESTED and sys.platform == "darwin"
