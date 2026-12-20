@@ -194,7 +194,7 @@ class MovementKeyGrabber:
             since = time.monotonic() - self._grab_changed_at
             if since < self.MARK_UNSURE_S:
                 _itrace("grab", f"grab changed {since * 1000:.0f} ms before this press: "
-                                f"its mark is read, not known (key={keysym} withheld={withheld})")
+                                f"its mark is read, not known (withheld={withheld})")
         return withheld
 
     def make_hotkey_lookup(self, settings):
@@ -573,7 +573,7 @@ class MovementKeyGrabber:
         try:
             cb(self._current_canonical)
         except Exception as e:  # noqa: BLE001
-            print(f"[x11_movement_grabber] on_grabs_changed raised: {e}")
+            print(f"[x11_movement_grabber] on_grabs_changed raised: {type(e).__name__}")
 
     def _check_heartbeat(self):
         epoch = self._beat.epoch
@@ -626,7 +626,7 @@ class MovementKeyGrabber:
                     elif action[0] == "shutdown":
                         return True
                 except Exception as e:  # noqa: BLE001
-                    print(f"[x11_movement_grabber] action {action[0]!r} raised: {e}")
+                    print(f"[x11_movement_grabber] action {action[0]!r} raised: {type(e).__name__}")
         except _queue.Empty:
             pass
         return False
@@ -673,11 +673,8 @@ class MovementKeyGrabber:
                 continue
 
             if _ITRACE:
-                _ent = self._keycode_to_name.get(event.detail)
-                _itrace("grab", f"EVENT {'PRESS' if event.type == X.KeyPress else 'RELEASE'} "
-                                f"kc={event.detail} kind={_ent[0] if _ent else None} "
-                                f"ks={_ent[1] if _ent else None} canon={self._current_canonical} "
-                                f"xtime={event.time}")
+                kind = "PRESS" if event.type == X.KeyPress else "RELEASE"
+                _itrace("grab", f"EVENT {kind}")
 
             if self._route_all:
                 self._handle_event_route_all(event)
@@ -706,7 +703,7 @@ class MovementKeyGrabber:
                 # held, this release is an auto-repeat artifact -> drop it.
                 _down = self._key_physically_down(event.detail)
                 if _ITRACE:
-                    _itrace("grab", f"RELEASE kc={event.detail} query_keymap_down={_down} "
+                    _itrace("grab", f"RELEASE query_keymap_down={_down} "
                                     f"(guard {'DROPS' if _down else 'passes'})")
                 if _down:
                     try:
@@ -761,7 +758,7 @@ class MovementKeyGrabber:
             try:
                 consume = bool(self._should_consume(keysym_name))
             except Exception as e:  # noqa: BLE001
-                print(f"[x11_movement_grabber] should_consume raised: {e}")
+                print(f"[x11_movement_grabber] should_consume raised: {type(e).__name__}")
                 consume = False
 
         mode = X.AsyncKeyboard if consume else X.ReplayKeyboard
@@ -773,18 +770,12 @@ class MovementKeyGrabber:
 
         action = "keydown" if event.type == X.KeyPress else "keyup"
         if _ITRACE:
-            _cb = ("on_key" if (consume and self._on_key is not None)
-                   else ("on_passthrough" if (kind == "passthrough" and keysym_name
-                                              and self._on_passthrough is not None)
-                         else "none"))
-            _itrace("grab", f"HANDLE kc={event.detail} kind={kind} ks={keysym_name} "
-                            f"action={action} consume={consume} "
-                            f"allow={'Async' if consume else 'Replay'} cb={_cb}")
+            _itrace("grab", f"HANDLE action={action} consume={consume}")
         if consume and self._on_key is not None:
             try:
                 self._on_key(action, keysym_name)
             except Exception as e:  # noqa: BLE001
-                print(f"[x11_movement_grabber] on_key raised: {e}")
+                print(f"[x11_movement_grabber] on_key raised: {type(e).__name__}")
         elif kind == "passthrough" and keysym_name and self._on_passthrough is not None:
             # Passthrough keys are not in a passive grab. They reach the
             # grabber only because the active grab activated by a grabbed
@@ -797,7 +788,7 @@ class MovementKeyGrabber:
             try:
                 self._on_passthrough(action, keysym_name)
             except Exception as e:  # noqa: BLE001
-                print(f"[x11_movement_grabber] on_passthrough raised: {e}")
+                print(f"[x11_movement_grabber] on_passthrough raised: {type(e).__name__}")
 
     def _handle_event_route_all(self, event) -> None:
         """route_all (one persistent XGrabKeyboard): EVERY key is redirected here

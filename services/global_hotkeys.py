@@ -259,7 +259,7 @@ class X11GlobalHotkeys(GlobalHotkeyProvider):
                 if self._wake_r in r:
                     os.read(self._wake_r, 64)
         except Exception as e:                        # noqa: BLE001
-            print(f"[GlobalHotkeys] event loop died: {e}")
+            print(f"[GlobalHotkeys] event loop died: {type(e).__name__}")
         finally:
             self._running = False
             self._teardown()
@@ -505,7 +505,7 @@ class X11GlobalHotkeys(GlobalHotkeyProvider):
             for action_id in matched:
                 self.action_triggered.emit(action_id)
         except Exception as e:                    # noqa: BLE001
-            print(f"[GlobalHotkeys] event handler error: {e}")
+            print(f"[GlobalHotkeys] event handler error: {type(e).__name__}")
 
     def _key_physically_down(self, keycode: int) -> bool:
         """query_keymap physical-state check (x11_movement_grabber's proven

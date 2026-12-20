@@ -599,11 +599,11 @@ class HotkeyManager(QObject):
                     self._withheld_released.emit()
         except Exception as e:  # noqa: BLE001
             if _ITRACE:
-                _itrace("hk_filter", f"error msg={msg} err={e}")
+                _itrace("hk_filter", f"error msg={msg} err={type(e).__name__}")
             return True
         if do_suppress and listener is not None:
             if _ITRACE:
-                _itrace("hk_filter", f"suppress msg={msg} keysym={keysym}")
+                _itrace("hk_filter", f"suppress msg={msg}")
             # Raises SuppressException (NOT an error we catch) → OS-level suppress.
             listener.suppress_event()
         return True
@@ -724,7 +724,7 @@ class HotkeyManager(QObject):
                 if keysym in self._suppressed_down:
                     self._suppressed_down.discard(keysym)
                     if _ITRACE:
-                        _itrace("hk_intercept", f"suppress keyup (paired) keysym={keysym}")
+                        _itrace("hk_intercept", "suppress keyup (paired)")
                     return None
                 return event
             # KeyDown. Autorepeats inherit the initial down's decision; only a
@@ -745,7 +745,7 @@ class HotkeyManager(QObject):
             if decided is not None and decided[0] is event:
                 if decided[1]:
                     if _ITRACE:
-                        _itrace("hk_intercept", f"suppress keysym={keysym}")
+                        _itrace("hk_intercept", "suppress")
                     return None
                 return event
             # Fresh native down supersedes any stale pairing entry (a
@@ -753,11 +753,11 @@ class HotkeyManager(QObject):
             # this hold's future release).
             self._suppressed_down.discard(keysym)
             if _ITRACE:
-                _itrace("hk_intercept", f"pass (no decision for this event) keysym={keysym}")
+                _itrace("hk_intercept", "pass (no decision for this event)")
             return event
         except Exception as e:  # noqa: BLE001
             if _ITRACE:
-                _itrace("hk_intercept", f"error keysym-path err={e}")
+                _itrace("hk_intercept", f"error keysym-path err={type(e).__name__}")
             return event
 
     def _wrap_darwin_messages(self, listener) -> None:
@@ -835,7 +835,7 @@ class HotkeyManager(QObject):
             return withheld
         except Exception as e:  # noqa: BLE001
             if _ITRACE:
-                _itrace("hk_intercept", f"error deciding err={e}")
+                _itrace("hk_intercept", f"error deciding err={type(e).__name__}")
             return False
 
     def _undecide_press(self) -> None:
@@ -854,7 +854,7 @@ class HotkeyManager(QObject):
         if withheld and keysym:
             self._suppressed_down.discard(keysym)
         if _ITRACE:
-            _itrace("hk_intercept", f"undecided (not queued) keysym={keysym}")
+            _itrace("hk_intercept", "undecided (not queued)")
 
     def _darwin_fresh_decision(self, keysym) -> bool:
         # Chord-capture holiday: a recording capture widget must SEE the
@@ -1011,14 +1011,13 @@ class HotkeyManager(QObject):
         # Even though we stop the listener, double check capturing rules
         if not self.window_manager.should_capture_input():
             if _ITRACE:
-                _itrace("hk_press", f"DROP keydown (should_capture=False) raw={key!r} "
-                                    f"active={self.window_manager.active_window_id!r}")
+                _itrace("hk_press", "DROP keydown (should_capture=False)")
             return None
         if sys.platform == "win32" and self._win_press_elsewhere:
             # The hook read another program in front at this key's press: its
             # key alone, whatever the poll still says.
             if _ITRACE:
-                _itrace("hk_press", f"DROP keydown (another program in front) raw={key!r}")
+                _itrace("hk_press", "DROP keydown (another program in front)")
             return None
         # Chord-capture holiday: the pressed keys belong to the recording
         # capture widget - no hotkey consult (re-recording a bound chord must
@@ -1027,7 +1026,7 @@ class HotkeyManager(QObject):
         # the capture began still drains downstream.
         if chord_capture_state.is_active():
             if _ITRACE:
-                _itrace("hk_press", f"DROP keydown (chord capture) raw={key!r}")
+                _itrace("hk_press", "DROP keydown (chord capture)")
             return None
 
         normalized = None
@@ -1086,7 +1085,7 @@ class HotkeyManager(QObject):
                     action_id = self._hotkey_hook(mods, frozenset({hook_key}))
                 if action_id is not None:
                     if _ITRACE:
-                        _itrace("hk_press", f"HOTKEY {action_id} ({hook_key})")
+                        _itrace("hk_press", "HOTKEY")
                     fire = self._fire_hotkeys
                     if not fire and self._hotkey_tap_fallback:
                         # Provider mode: fire ONLY what the provider can
@@ -1102,7 +1101,7 @@ class HotkeyManager(QObject):
                     # Typed into a text field of ours: a letter there, no hotkey.
                     typed_here = self._typed_into_ours(mods, chord_keys)
                     if typed_here and _ITRACE:
-                        _itrace("hk_press", f"HOTKEY {action_id} ({hook_key}) NOT FIRED: "
+                        _itrace("hk_press", "HOTKEY NOT FIRED: "
                                             "typed into a text field of ours")
                     if fire and not foreign and self._hotkey_to_router(mods, chord_keys):
                         # A typeable chord: whether it is a hotkey or a letter
@@ -1149,13 +1148,12 @@ class HotkeyManager(QObject):
                     key_events.put_key(self.key_event_queue, kind, normalized, withheld,
                                        timeout=0.05)
                     keep = True
-                    if _ITRACE and normalized in ("Return", "Escape"):
-                        _itrace("hk_press", f"ENQUEUE keydown {normalized} "
-                                            f"active={self.window_manager.active_window_id!r}")
+                    if _ITRACE:
+                        _itrace("hk_press", "ENQUEUE keydown")
                 except queue.Full:
                     print("[HotkeyManager] Warning: key event queue full after timeout, dropping keydown event.")
         except Exception as e:
-            print(f"[HotkeyManager] Keydown handler error: {e}")
+            print(f"[HotkeyManager] Keydown handler error: {type(e).__name__}")
         finally:
             if decided and not keep:
                 self._undecide_press()
@@ -1208,13 +1206,12 @@ class HotkeyManager(QObject):
                 try:
                     key_events.put_key(self.key_event_queue, "keyup", normalized,
                                        self._release_mark(normalized), timeout=0.05)
-                    if _ITRACE and normalized in ("Return", "Escape"):
-                        _itrace("hk_release", f"ENQUEUE keyup {normalized} (no capture gate) "
-                                              f"active={self.window_manager.active_window_id!r}")
+                    if _ITRACE:
+                        _itrace("hk_release", "ENQUEUE keyup")
                 except queue.Full:
                     print("[HotkeyManager] Warning: key event queue full after timeout, dropping keyup event.")
         except Exception as e:
-            print(f"[HotkeyManager] Keyup handler error: {e}")
+            print(f"[HotkeyManager] Keyup handler error: {type(e).__name__}")
 
         # See on_global_key_press: never return False from a pynput callback
         # (it stops the listener). Suppression is the platform layer's job.

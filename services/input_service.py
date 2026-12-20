@@ -795,10 +795,12 @@ class InputService(QObject):
         if seen:
             return
         where = f"{os.path.basename(place[1])}:{place[2]}"
-        text = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+        # Exception messages and source lines can contain the input itself.
+        text = "".join(f"  {os.path.basename(f.filename)}:{f.lineno} in {f.name}\n"
+                       for f in frames)
         print(f"[Input] caught {type(exc).__name__} at {where} "
               f"(reported once per place):\n{text}", end="", flush=True)
-        self.input_log.emit(f"[Input] caught {type(exc).__name__} at {where}: {exc}; "
+        self.input_log.emit(f"[Input] caught {type(exc).__name__} at {where}; "
                             "the keys go on")
 
     def _release_after_error(self) -> None:
@@ -1255,7 +1257,7 @@ class InputService(QObject):
             self._strict_drain_active = True
             self.release_all_keys()
         except Exception as e:  # noqa: BLE001
-            print(f"[InputService] release_all_keys on toggle failed: {e}")
+            print(f"[InputService] release_all_keys on toggle failed: {type(e).__name__}")
         finally:
             self._strict_drain_active = False
         try:
@@ -1290,7 +1292,7 @@ class InputService(QObject):
             self._strict_drain_active = True
             self.release_all_keys()
         except Exception as e:  # noqa: BLE001
-            print(f"[InputService] release_all_keys before a reroute failed: {e}")
+            print(f"[InputService] release_all_keys before a reroute failed: {type(e).__name__}")
         finally:
             self._strict_drain_active = False
         change()
@@ -1319,7 +1321,7 @@ class InputService(QObject):
                 self._strict_drain_active = True
                 self.release_all_keys()
             except Exception as e:  # noqa: BLE001
-                print(f"[InputService] release_all_keys on suspend failed: {e}")
+                print(f"[InputService] release_all_keys on suspend failed: {type(e).__name__}")
             finally:
                 self._strict_drain_active = False
         try:
@@ -1352,16 +1354,16 @@ class InputService(QObject):
             return
         if game == "ttr" and not (self._strict_ttr_enabled() and self._ttr_strict_supported()):
             if _ITRACE:
-                _itrace("passthru", f"action={action} keysym={keysym} active={active} "
+                _itrace("passthru", f"action={action} active={active} "
                                     f"game={game} -> SKIP (ttr strict off/unsupported)")
             return
         if _ITRACE:
-            _itrace("passthru", f"action={action} keysym={keysym} active={active} "
+            _itrace("passthru", f"action={action} active={active} "
                                 f"game={game} -> send")
         try:
             self._send_via_backend(action, str(active), keysym)
         except Exception as e:  # noqa: BLE001
-            print(f"[InputService] passthrough send failed: {e}")
+            print(f"[InputService] passthrough send failed: {type(e).__name__}")
 
     def _press_withheld(self, key) -> bool:
         """The hook's decision for the press of ``key`` now down: True when
@@ -1458,11 +1460,11 @@ class InputService(QObject):
         owner = self._window_owner(active)
         if _ITRACE:
             _itrace("focus_passthru",
-                    f"keydown key={key} keysym={keysym} target={active}")
+                    f"keydown target={active}")
         try:
             self._commit_typed_down(key, (active, keysym), stamp, checked_at, owner)
         except Exception as e:  # noqa: BLE001
-            print(f"[InputService] focused passthrough keydown failed: {e}")
+            print(f"[InputService] focused passthrough keydown failed: {type(e).__name__}")
 
     def _commit_typed_down(self, key, target, stamp, checked_at=None, owner=None):
         """Never redirect a typed press to a new focus. A dropped repeat
@@ -1503,11 +1505,11 @@ class InputService(QObject):
             self._say_not_released(key, win)
             return
         if _ITRACE:
-            _itrace("focus_passthru", f"keyup key={key} keysym={keysym} target={win}")
+            _itrace("focus_passthru", f"keyup target={win}")
         try:
             self._send_via_backend("keyup", win, keysym)
         except Exception as e:  # noqa: BLE001
-            print(f"[InputService] focused passthrough keyup failed: {e}")
+            print(f"[InputService] focused passthrough keyup failed: {type(e).__name__}")
 
     def _drain_focused_passthrough(self) -> None:
         """Release every recorded focused passthrough key (focus-away /
@@ -1564,7 +1566,7 @@ class InputService(QObject):
         try:
             self._send_via_backend("key", active, "BackSpace")
         except Exception as e:  # noqa: BLE001
-            print(f"[InputService] focused passthrough BackSpace failed: {e}")
+            print(f"[InputService] focused passthrough tap failed: {type(e).__name__}")
 
     def _should_consume_grabbed_key(self, keysym: str) -> bool:
         """Decide per-event whether to suppress the grabbed key from the
@@ -2136,8 +2138,7 @@ class InputService(QObject):
                     sent.append((win, keysym))
                     if self.logging_enabled and action == "keydown" and key != canonical:
                         self.input_log.emit(
-                            f"[Input] '{key}' -> '{canonical}' "
-                            f"(cc action: {toon_action}, set {set_idx + 1})"
+                            f"[Input] mapped keydown (cc set {set_idx + 1})"
                         )
             else:
                 outbound = out_key
@@ -2166,8 +2167,7 @@ class InputService(QObject):
                         self._send_instant_tap(win, keysym, key)
                         if self.logging_enabled and key != outbound:
                             self.input_log.emit(
-                                f"[Input] '{key}' -> '{outbound}' tap "
-                                f"(instant action, {toon_game} set {set_idx + 1})"
+                                f"[Input] mapped tap ({toon_game} set {set_idx + 1})"
                             )
                     continue
                 if keysym:
@@ -2179,8 +2179,7 @@ class InputService(QObject):
                     sent.append((win, keysym))
                     if self.logging_enabled and action == "keydown" and key != outbound:
                         self.input_log.emit(
-                            f"[Input] '{key}' -> '{outbound}' "
-                            f"(action: {toon_action}, {toon_game} set {set_idx + 1})"
+                            f"[Input] mapped keydown ({toon_game} set {set_idx + 1})"
                         )
         return sent
 
@@ -2239,7 +2238,7 @@ class InputService(QObject):
         if focus_gate.focus_left(win):
             if _ITRACE:
                 _itrace("focus_move", f"gate open win={win} after "
-                        f"{(time.monotonic() - t0) * 1000:.1f}ms keys={[k for k, _, _ in items]}")
+                        f"{(time.monotonic() - t0) * 1000:.1f}ms held={len(items)}")
             self._repress_ready.put((win, items))
         else:
             print(f"[InputService] {win} lost the focus but its loss was not seen within "
@@ -2272,7 +2271,7 @@ class InputService(QObject):
                 if entry is None or entry.pressed_at != pressed_at:
                     continue
                 if self._press_window(entry, win, keysym) and self.logging_enabled:
-                    self.input_log.emit(f"[Input] '{key}' pressed again in {win}: it lost "
+                    self.input_log.emit(f"[Input] key pressed again in {win}: it lost "
                                         "the focus while the key was held")
 
     # ── the X11 grab taken while keys are held ──────────────────────────
@@ -2341,7 +2340,7 @@ class InputService(QObject):
                         self._press_marks[key] = True
         if said:
             line = (f"[Input] held keys pressed again in {active}: the keyboard grab took "
-                    f"them from it ({', '.join(said)})")
+                    f"them from it ({len(said)})")
             print(line, flush=True)
             if self.logging_enabled:
                 self.input_log.emit(line)
@@ -2404,7 +2403,7 @@ class InputService(QObject):
                 self._record_sends(key, [(active, keysym)], active)
             elif key not in restore:
                 self.holds.add_send(key, (active, keysym), self._window_owner(active))
-            said.append(f"'{key}' ({keysym})")
+            said.append("down")
 
     # ── a seat that came from a toon's name while keys are held ─────────
 
@@ -2480,9 +2479,9 @@ class InputService(QObject):
                         continue
                     self._dispatch_keyup_for_entry(current, enabled, assignments, [(w, ks)])
                     self.holds.remove_send(entry.key, (w, ks))
-                said.append(f"'{entry.key}' up ({ks})")
+                said.append("up")
             if want and (wid, want) not in had and self._press_window(entry, wid, want):
-                said.append(f"'{entry.key}' down ({want})")
+                said.append("down")
         if said:
             print(f"[Input] held keys decided again for {wid} (a seat from its name, or "
                   f"its wait for one over): {', '.join(said)}", flush=True)
@@ -2616,7 +2615,7 @@ class InputService(QObject):
         INSTANT_ACTION_TAP_GAP_S apart)."""
         gap = INSTANT_ACTION_TAP_GAP_S
         if _ITRACE:
-            _itrace("instant", f"tap target={win} key={key} keysym={keysym} "
+            _itrace("instant", f"tap target={win} "
                                f"gap_ms={gap * 1000:g}")
         if gap > 0:
             self._send_via_backend("keydown", win, keysym)
@@ -2697,10 +2696,10 @@ class InputService(QObject):
 
     def _say_not_released(self, key, win) -> None:
         if _ITRACE:
-            _itrace("send", f"keyup key={key} target={win} SKIPPED: the window is gone "
+            _itrace("send", f"keyup target={win} SKIPPED: the window is gone "
                             "or has a new owner")
         if self.logging_enabled:
-            self.input_log.emit(f"[Input] '{key}' released: no key-up to {win}, "
+            self.input_log.emit(f"[Input] key released: no key-up to {win}, "
                                 "the window is gone or another game's now")
 
     def _dispatch_keyup(self, key, enabled, assignments) -> bool:
@@ -2720,7 +2719,7 @@ class InputService(QObject):
         # MOVEMENT and ACTION log the release; MODIFIER does not (matches
         # pre-refactor behavior).
         if entry.kind in (HoldKind.MOVEMENT, HoldKind.ACTION):
-            self._log_key(key, "released")
+            self._log_key("released")
         self._dispatch_keyup_for_entry(entry, enabled, assignments)
         return key == "BackSpace" and entry.kind == HoldKind.MOVEMENT
 
@@ -2954,7 +2953,7 @@ class InputService(QObject):
         _capture_states = (ChatState.CAPTURE, ChatState.CAPTURE_SOFT)
         for tr in transitions:
             if _ITRACE:
-                _itrace("fsm", f"{tr.old.name}->{tr.new.name} cause={tr.cause}")
+                _itrace("fsm", f"{tr.old.name}->{tr.new.name}")
             entering = tr.new in _capture_states and tr.old not in _capture_states
             leaving = tr.old in _capture_states and tr.new not in _capture_states
             if entering:
@@ -2969,7 +2968,7 @@ class InputService(QObject):
                     self._fsm_draining = True
                     self._drain_all_held(enabled, assignments)
                 except Exception as e:  # noqa: BLE001
-                    print(f"[InputService] fsm capture-entry drain failed: {e}")
+                    print(f"[InputService] fsm capture-entry drain failed: {type(e).__name__}")
                 finally:
                     self._fsm_draining = False
                     self._strict_drain_active = False
@@ -3071,7 +3070,7 @@ class InputService(QObject):
             if focus_out:
                 self._press_window(press, active, focus_out)
             if self.logging_enabled:
-                self.input_log.emit(f"[Input] '{key}' pressed for the background toons: "
+                self.input_log.emit(f"[Input] key pressed for the background toons: "
                                     "it was held when the chat capture was demoted")
 
     def _fsm_close_lines(self, gate, key: str) -> None:
@@ -3103,8 +3102,8 @@ class InputService(QObject):
                 try:
                     self._send_via_backend("key", win, close)
                 except Exception as e:  # noqa: BLE001
-                    print(f"[InputService] fsm bg-chat close to {win} failed: {e}")
-                self._said_line(win, f"closed with {close}")
+                    print(f"[InputService] fsm bg-chat close to {win} failed: {type(e).__name__}")
+                self._said_line(win, "closed")
 
     def _fsm_mirror_open(self, open_key, enabled, assignments, movement_keys,
                          window_ids) -> None:
@@ -3179,7 +3178,7 @@ class InputService(QObject):
         if self._ledger.open(self._gate_window, SOFT if soft else KEYBOARD,
                              time.monotonic(), soft=soft,
                              owner=self._window_owner(self._gate_window)) is not None:
-            self._said_line(self._gate_window, f"open ({tr.cause})")
+            self._said_line(self._gate_window, "open")
 
     def _ledger_current(self, window, entry) -> bool:
         """False (and the entry dropped) when another process has the window
@@ -3251,7 +3250,7 @@ class InputService(QObject):
             return
         if _ITRACE:
             _itrace("fsm", f"gate follows the focus to {active}: "
-                           f"{[(t.new.name, t.cause) for t in trs]}")
+                           f"{[t.new.name for t in trs]}")
         enabled = self.get_enabled_toons()
         self._fsm_apply_transitions(trs, enabled, self._get_assignments(enabled))
 
@@ -3310,7 +3309,7 @@ class InputService(QObject):
         except Exception:  # noqa: BLE001
             return
         if ledger.open(w, TYPED, time.monotonic(), owner=self._window_owner(w)) is not None:
-            self._said_line(w, f"open (the letter {keysym!r} opened it: chat by typing)")
+            self._said_line(w, "open (chat by typing)")
 
     # ── the player's word on a line (the strip's menu, the hotkey) ────────────
 
@@ -3384,7 +3383,7 @@ class InputService(QObject):
                 try:
                     self._send_via_backend("key", win, "Escape")
                 except Exception as e:  # noqa: BLE001
-                    print(f"[InputService] closing the chat line in {win} failed: {e}")
+                    print(f"[InputService] closing the chat line in {win} failed: {type(e).__name__}")
 
     def _fsm_handle_keydown(self, key, now, enabled, assignments,
                             movement_keys, window_ids):
@@ -3402,8 +3401,7 @@ class InputService(QObject):
                                             pressed_key=key)
         if _ITRACE and dec.kind in (KeyClass.CHORD_OPEN, KeyClass.CHORD_SEND,
                                     KeyClass.CHORD_CLOSE, KeyClass.ESCAPE_CLEAR):
-            _itrace("fsm", f"key={key} verdict={dec.kind.name} "
-                           f"state={self._chat_fsm.state.name}")
+            _itrace("fsm", f"keydown state={self._chat_fsm.state.name}")
 
         # The focused game: a press the hook withheld from it reaches it by
         # the path FOCUSED_DELIVERY names for this verdict (ROUTER: in the
@@ -3419,9 +3417,7 @@ class InputService(QObject):
             press = self._begin_hold(key, HoldKind.MOVEMENT, now)
             if press is not None:
                 if self.logging_enabled:
-                    logical = self._resolve_logical_action(key)
-                    extra = f" (action: {logical})" if logical else ""
-                    self._log_key(key, "pressed", extra)
+                    self._log_key("pressed")
                 self._send_logical_action_km("keydown", key, enabled, assignments, press=press)
         elif dec.kind is KeyClass.TYPING:
             if key not in self.bg_typing_held:
@@ -3437,12 +3433,12 @@ class InputService(QObject):
                 # so the release sends none (re-translated, a BackSpace bound
                 # to Perform Action sent every toon a key-up with no key-down).
                 self._record_sends(key, [], self.window_manager.get_active_window())
-                self._log_key(key, "pressed")
+                self._log_key("pressed")
                 self._send_backspace_to_background(enabled, assignments)
                 if self.global_chat_active:
                     self._line_typed[key] = "edit"
         elif dec.kind is KeyClass.CHORD_OPEN:
-            self._log_key(key, "pressed")
+            self._log_key("pressed")
             self._fsm_mirror_open(dec.open_key or key, enabled, assignments,
                                   movement_keys, window_ids)
         elif dec.kind is KeyClass.SUPPRESS:
@@ -3459,7 +3455,7 @@ class InputService(QObject):
             if dec.kind is KeyClass.ACTION:
                 press = self._begin_hold(key, HoldKind.ACTION, now)
                 if press is not None:
-                    self._log_key(key, "pressed")
+                    self._log_key("pressed")
                     self._send_action_keydown_to_bg(key, enabled, assignments, press=press)
             elif key not in self.bg_typing_held:
                 self.bg_typing_held.add(key)
@@ -3487,7 +3483,7 @@ class InputService(QObject):
             try:
                 self._commit_typed_down(key, sent, stamp)
             except Exception as e:  # noqa: BLE001
-                print(f"[InputService] focused passthrough repeat failed: {e}")
+                print(f"[InputService] focused passthrough repeat failed: {type(e).__name__}")
         how = self._line_typed.get(key)
         if how is None or not self.global_chat_active:
             return
@@ -3776,7 +3772,7 @@ class InputService(QObject):
             try:
                 _ctx = self._fsm_ctx(frozenset())
                 stamp = (f"[chat] ChatFSM ACTIVE v3 (bound modifiers route per-toon; client modifier twins) "
-                         f"open_chords={_ctx.open_chords} mode_b={_ctx.mode_b}")
+                         f"open_chords={len(_ctx.open_chords)} mode_b={_ctx.mode_b}")
             except Exception:
                 stamp = "[chat] ChatFSM ACTIVE v3 (bound modifiers route per-toon; client modifier twins)"
             _itrace("chat", stamp)
@@ -3820,12 +3816,11 @@ class InputService(QObject):
                                     f"qsize={event_queue.qsize()} chat={self.global_chat_active} "
                                     f"intent={self._intended_ttr_strict} phantom={self._phantom_active}")
                         cleanup_was_active = True
-                        drained = []
+                        discard_count = 0
                         while not event_queue.empty():
                             try:
                                 item = key_events.take(event_queue)
-                                if _ITRACE:
-                                    drained.append(item)
+                                discard_count += 1
                                 if item[0] == "hotkey" and not self._line_open():
                                     # Not a letter in a line: the hotkey still
                                     # fires (the key went where the focus was).
@@ -3834,8 +3829,8 @@ class InputService(QObject):
                                         fire()
                             except queue.Empty:
                                 break
-                        if _ITRACE and drained:
-                            _itrace("cleanup", f"discarded {len(drained)} queued events: {drained}")
+                        if _ITRACE and discard_count:
+                            _itrace("cleanup", f"discarded {discard_count} queued events")
                         self._focus_left_the_games()
                         pending_keyups.clear()
                         bs_press_time  = None
@@ -3940,8 +3935,8 @@ class InputService(QObject):
                         # real release and goes out at once, never held.
                         if action == "keydown" and key in pending_keyups:
                             del pending_keyups[key]
-                            if _ITRACE and key in ("Return", "Escape"):
-                                _itrace("chat", f"keydown {key} DEDUPED (treated as autorepeat)")
+                            if _ITRACE:
+                                _itrace("chat", "keydown DEDUPED (treated as autorepeat)")
                             if self._fsm_enabled:
                                 self._fsm_repeat(key, enabled, assignments, movement_keys)
                             continue
@@ -3951,7 +3946,7 @@ class InputService(QObject):
                                 continue
                             phys = self._key_phys_state(key)
                             if _ITRACE:
-                                _itrace("flush", f"keyup key={key} phys_on_drain={phys} "
+                                _itrace("flush", f"keyup phys_on_drain={phys} "
                                                  f"-> {'dispatch' if phys is False else 'hold'}")
                             if phys is False:
                                 # The key is up: a real release. Send it now.
@@ -4019,14 +4014,12 @@ class InputService(QObject):
                                 press = self._begin_hold(key, HoldKind.MOVEMENT, now)
                                 if press is not None:
                                     if self.logging_enabled:
-                                        logical = self._resolve_logical_action(key)
-                                        extra = f" (action: {logical})" if logical else ""
-                                        self._log_key(key, "pressed", extra)
+                                        self._log_key("pressed")
                                     if _ITRACE:
                                         _route = ("phantom-suppress" if self._phantom_active
                                                   else "typing-broadcast" if self.global_chat_active
                                                   else "movement-route")
-                                        _itrace("movement", f"keydown key={key} route={_route} "
+                                        _itrace("movement", f"keydown route={_route} "
                                                 f"active={self.window_manager.get_active_window()} "
                                                 f"chat={self.global_chat_active} phantom={self._phantom_active} "
                                                 f"strict_active={self._strict_ttr_active()}")
@@ -4044,7 +4037,7 @@ class InputService(QObject):
 
                             elif key == "BackSpace":
                                 if self.holds.acquire(key, HoldKind.MOVEMENT, now):
-                                    self._log_key(key, "pressed")
+                                    self._log_key("pressed")
                                     bs_press_time  = now
                                     bs_last_repeat = 0.0
                                     if self._phantom_active:
@@ -4056,9 +4049,9 @@ class InputService(QObject):
                             elif key == "Return":
                                 if key not in self.bg_typing_held:
                                     self.bg_typing_held.add(key)
-                                    self._log_key(key, "pressed")
+                                    self._log_key("pressed")
                                     if _ITRACE:
-                                        _itrace("chat", f"Return dispatch phantom={self._phantom_active} "
+                                        _itrace("chat", f"chat chord dispatch phantom={self._phantom_active} "
                                                         f"chat={self.global_chat_active}")
                                     if self._phantom_active:
                                         # Whisper send detected — don't toggle chat on bg toons
@@ -4083,9 +4076,9 @@ class InputService(QObject):
                             elif key == "Escape":
                                 if key not in self.bg_typing_held:
                                     self.bg_typing_held.add(key)
-                                    self._log_key(key, "pressed")
+                                    self._log_key("pressed")
                                     if _ITRACE:
-                                        _itrace("chat", f"Escape dispatch phantom={self._phantom_active} "
+                                        _itrace("chat", f"chat chord dispatch phantom={self._phantom_active} "
                                                         f"chat={self.global_chat_active}")
                                     was_chatting = self.global_chat_active
                                     self._set_chat_active(False, cause="escape")
@@ -4131,7 +4124,7 @@ class InputService(QObject):
                                                     self._strict_drain_active = True
                                                     self._drain_all_held(enabled, assignments)
                                                 except Exception as _e:  # noqa: BLE001
-                                                    print(f"[InputService] phantom-open drain failed: {_e}")
+                                                    print(f"[InputService] phantom-open drain failed: {type(_e).__name__}")
                                                 finally:
                                                     self._strict_drain_active = False
                                                 self._resync_grabs_for_input_capture(True)
@@ -4146,7 +4139,7 @@ class InputService(QObject):
                                     # duration replicates on background toons.
                                     press = self._begin_hold(key, HoldKind.ACTION, now)
                                     if press is not None:
-                                        self._log_key(key, "pressed")
+                                        self._log_key("pressed")
                                         self._send_action_keydown_to_bg(key, enabled, assignments, press=press)
 
                     # Flush keyups that have been buffered past the auto-repeat
@@ -4170,7 +4163,7 @@ class InputService(QObject):
                             del pending_keyups[stale_key]
                             _phys = self._key_phys_state(stale_key)
                             if _ITRACE:
-                                _itrace("flush", f"keyup key={stale_key} phys={_phys} "
+                                _itrace("flush", f"keyup phys={_phys} "
                                                  f"-> {'DROP(held)' if _phys is True else 'dispatch'}")
                             if _phys is True:
                                 continue
@@ -4252,6 +4245,8 @@ class InputService(QObject):
         """A queued item without the hook's decision for its press is not
         routed (services/key_events): said once per kind."""
         kind = item[0] if isinstance(item, tuple) and item else type(item).__name__
+        if kind not in ("keydown", "keyup", "repeat", "hotkey"):
+            kind = "unknown"
         if kind in self._unmarked_said:
             return
         self._unmarked_said.add(kind)
@@ -4361,11 +4356,11 @@ class InputService(QObject):
                 return f" [Toon {i + 1}]"
         return ""
 
-    def _log_key(self, key, state, extra=""):
+    def _log_key(self, state):
         if not self.logging_enabled:
             return
         tag = self._focused_toon_tag()
-        self.input_log.emit(f"[Input]{tag} '{key}' {state}{extra}")
+        self.input_log.emit(f"[Input]{tag} key {state}")
 
     def _resync_grabs_for_input_capture(self, capturing: bool) -> None:
         """A focused TTR window under route_all has its movement keys suppressed
@@ -4394,12 +4389,12 @@ class InputService(QObject):
                     _itrace("chat", f"resync -> reinstall via focus seed={seed}")
                 self._on_active_window_changed_for_grabber(seed or "")
         except Exception as e:  # noqa: BLE001
-            print(f"[InputService] capture grab resync failed: {e}")
+            print(f"[InputService] capture grab resync failed: {type(e).__name__}")
 
     def _set_chat_active(self, active: bool, cause: str = ""):
         """Set global_chat_active and emit signal on change."""
         if _ITRACE:
-            _itrace("chat", f"set_chat_active({active}) cause={cause or '?'} cur={self.global_chat_active} "
+            _itrace("chat", f"set_chat_active({active}) cur={self.global_chat_active} "
                             f"phantom={self._phantom_active} intended_strict={self._intended_ttr_strict}")
         if self.global_chat_active != active:
             if active:
@@ -4408,7 +4403,7 @@ class InputService(QObject):
                     enabled = self.get_enabled_toons()
                     self._drain_all_held(enabled, self._get_assignments(enabled))
                 except Exception as e:  # noqa: BLE001
-                    print(f"[InputService] chat-open drain failed: {e}")
+                    print(f"[InputService] chat-open drain failed: {type(e).__name__}")
                 finally:
                     self._strict_drain_active = False
             self.global_chat_active = active
@@ -4568,10 +4563,19 @@ class InputService(QObject):
         return routes
 
     def _trace_send(self, action, win, keysym, modifiers):
+        # The only diagnostic that may name a key. Even a successful
+        # backend call can be a cleanup release after routing stopped.
+        # Check after delivery, outside both the hold and backend locks.
         try:
+            if (not self.running or self._routing_suspended or self._router_down()
+                    or self._chord_capture_state.is_active() or self._text_focused()):
+                return
             active = self.window_manager.get_active_window()
+            listed = self.window_manager.get_window_ids()
+            if not active or active not in listed or win not in listed:
+                return
         except Exception:
-            active = "?"
+            return
         _itrace("send", f"action={action} target={win} active={active} "
                         f"keysym={keysym} mods={modifiers}")
 
@@ -4590,11 +4594,9 @@ class InputService(QObject):
             if self._line_blocks(action, win_id):
                 if _ITRACE:
                     _itrace("send", f"KEPT (its chat line is open) action={action} "
-                                    f"target={win_id} keysym={keysym}")
+                                    f"target={win_id}")
                 return
             self._note_typed_line(action, win_id, keysym)
-        if _ITRACE:
-            after_delivery(self._trace_send, action, win_id, keysym, modifiers)
         if sys.platform == "linux":
             try:
                 if routes is not None:
@@ -4607,6 +4609,8 @@ class InputService(QObject):
                             bridge, index, active = target
                             op = "up" if action == "keyup" else "down"
                             if bridge.send_prepared(op, index, keysym, active):
+                                if _ITRACE:
+                                    after_delivery(self._trace_send, action, win_id, keysym, modifiers)
                                 return
                 else:
                     from utils.game_registry import GameRegistry
@@ -4614,6 +4618,8 @@ class InputService(QObject):
                         from utils import wine_input_bridge
                         if wine_input_bridge.send_to_window(
                                 str(win_id), self._cc_window_ids(), action, keysym, modifiers):
+                            if _ITRACE:
+                                after_delivery(self._trace_send, action, win_id, keysym, modifiers)
                             return
             except Exception as e:
                 if self.logging_enabled:
@@ -4644,7 +4650,7 @@ class InputService(QObject):
                 # auto-repeating key. Drop the event and surface once.
                 if _ITRACE:
                     after_delivery(_itrace, "send", f"DROP (xlib unavailable) action={action} "
-                                    f"target={win_id} keysym={keysym}")
+                                    f"target={win_id}")
                 if not self._xlib_unavailable_logged:
                     self._xlib_unavailable_logged = True
                     after_delivery(print, "[InputService] input backend unavailable; dropping synthetic input")
@@ -4665,6 +4671,8 @@ class InputService(QObject):
 
         if not success:
             after_delivery(self.window_manager.assign_windows)
+        elif _ITRACE:
+            after_delivery(self._trace_send, action, win_id, keysym, modifiers)
 
     def _send_xdotool(self, action, win_id, keysym, modifiers, checked_at):
         """A subprocess can wait indefinitely. Run it outside the lock and
@@ -4673,6 +4681,8 @@ class InputService(QObject):
             if action == "key" and modifiers:
                 keysym = "+".join(modifiers + [keysym])
             ok = self._safe_run(["xdotool", action, "--window", win_id, keysym])
+            if ok and _ITRACE:
+                self._trace_send(action, win_id, keysym, modifiers)
             if ok and action == "keydown" and checked_at is not None:
                 with self._hold_lock:
                     # A drain of unrelated keys (e.g. focused typing)
