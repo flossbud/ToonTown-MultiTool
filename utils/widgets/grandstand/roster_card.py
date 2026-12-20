@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
     QApplication, QFrame, QPushButton, QToolButton, QWidget,
 )
 
-from utils.widget_text import plain_label, qt_text
+from utils.widget_text import plain_label, set_tooltip
 from utils.shared_widgets import PulsingDot
 from utils.toon_renders import AWAITING_RENDER_TOOLTIP, PREVIOUS_LOOK_TOOLTIP, ToonRenders
 from utils.toon_silhouette import paint_race_silhouette
@@ -351,8 +351,8 @@ class RosterCard(QFrame):
                                     on_focus=self._refresh_controls)
         self.gear.setObjectName("card_gear")
         self.gear.setText("⚙")
-        self.gear.setToolTip(qt_text(GEAR_TOOLTIP))
-        self.pencil.setToolTip(qt_text(PENCIL_TOOLTIP))
+        set_tooltip(self.gear, GEAR_TOOLTIP)
+        set_tooltip(self.pencil, PENCIL_TOOLTIP)
         self.gear.clicked.connect(lambda: self._emit(self.gear_clicked))
 
         self.name = plain_label(parent=self)
@@ -468,7 +468,7 @@ class RosterCard(QFrame):
                 font.setFamily("monospace")
             fitted = QFontMetrics(font).elidedText(text, Qt.ElideRight, label.width())
             label.setText(fitted)
-            label.setToolTip(qt_text(text if fitted != text else ""))
+            set_tooltip(label, text if fitted != text else "")
 
     # ── inbound ────────────────────────────────────────────────────────────
 
@@ -486,8 +486,7 @@ class RosterCard(QFrame):
         # quiet on a click.
         has_toon = entry.toon_name is not None
         self.pencil.setEnabled(has_toon)
-        self.pencil.setToolTip(
-            qt_text(PENCIL_TOOLTIP if has_toon else PENCIL_NO_TOON_TOOLTIP))
+        set_tooltip(self.pencil, PENCIL_TOOLTIP if has_toon else PENCIL_NO_TOON_TOOLTIP)
         self.pencil.setCursor(
             Qt.PointingHandCursor if has_toon else Qt.ArrowCursor)
         self._load_portrait()
@@ -637,7 +636,7 @@ class RosterCard(QFrame):
 
     def _show_portrait(self, hit: Optional[tuple[QPixmap, str]]) -> None:
         self._pixmap, self._tier = hit if hit is not None else (None, None)
-        self.setToolTip(qt_text(self._portrait_tooltip()))
+        set_tooltip(self, self._portrait_tooltip())
 
     def _portrait_tooltip(self) -> str:
         if self._tier == "previous":
@@ -782,7 +781,7 @@ class RosterCard(QFrame):
         self.footer.setText(metrics.elidedText(
             text, Qt.ElideRight, self.footer.width() if width is None else width))
         tooltip = text if full_text is None else full_text
-        self.footer.setToolTip(qt_text(tooltip if tooltip else ""))
+        set_tooltip(self.footer, tooltip if tooltip else "")
 
     def _place_footer(self, text: str, full_text: str, fix: bool) -> None:
         """The footer line: the status (or the Fix login pill) on the left,

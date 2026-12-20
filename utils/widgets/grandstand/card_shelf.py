@@ -39,7 +39,7 @@ from PySide6.QtWidgets import (
 )
 
 import utils.motion as motion
-from utils.widget_text import plain_label, qt_text
+from utils.widget_text import plain_label, set_tooltip
 from utils.toonkit.tokens import ease_out
 from utils.widgets.grandstand import palette as gp
 from utils.widgets.grandstand.roster_card import (
@@ -127,7 +127,7 @@ class _AddTile(QToolButton):
         self.setFixedSize(ADD_W, CARD_H)
         self.setCursor(Qt.PointingHandCursor)
         self.setText("+")
-        self.setToolTip(qt_text(ADD_TOOLTIP))
+        set_tooltip(self, ADD_TOOLTIP)
         self.setAccessibleName(ADD_TOOLTIP)
 
 

@@ -28,7 +28,7 @@ from PySide6.QtCore import QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QWidget
 
-from utils.widget_text import qt_text
+from utils.widget_text import set_tooltip
 from utils import toonkit as tk
 from utils.asset_paths import asset_path
 from utils.toon_customization_resolve import resolve_pose
@@ -391,9 +391,9 @@ class _ToonPick(tk.ToonWidget):
         self.setFixedSize(TOON_PICK, TOON_PICK)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setCursor(Qt.PointingHandCursor)
-        self.setToolTip(qt_text(tooltip))
         self.setAccessibleName(toon.name)
         self.setAccessibleDescription(tooltip)
+        set_tooltip(self, tooltip)
         _renders_landed(self)
 
     # One of the account's toons: a radio button, checked on the one its
@@ -989,7 +989,7 @@ class ToonAccountsSheet(tk.SheetFrame):
             lst.set_rows(rows)
             full = len(accounts) >= m.MAX_ACCOUNTS_PER_GAME
             lst.add_key.setEnabled(not full)
-            lst.add_key.setToolTip(qt_text(FULL_TOOLTIP if full else "Add account"))
+            set_tooltip(lst.add_key, FULL_TOOLTIP if full else "Add account")
             self.counts[game].set_text(count_text(len(accounts)))
         if self._open is not None:
             game, aid = self._open

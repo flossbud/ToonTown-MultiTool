@@ -72,9 +72,12 @@ def test_a_key_is_named_by_its_label(made):
 
 def test_a_key_pressed_in_or_busy_says_so(made):
     key = made(tk.IconKey("pencil", tooltip="Edit bindings"))
-    assert name(key) == "Edit bindings" and told(key) == ""
+    # Empty would let Qt fall back to the tooltip's HTML wrapper.
+    assert name(key) == "Edit bindings" and told(key) == "Edit bindings"
     key.set_on(True)
     assert told(key) == "Pressed"
+    key.set_on(False)
+    assert told(key) == "Edit bindings"
     play = made(tk.SoftKey("Launching…", tone="play", size="play"))
     play.set_busy(True)
     assert told(play) == "Busy"
@@ -101,6 +104,20 @@ def test_a_name_the_caller_gave_is_never_replaced(made):
     QApplication.processEvents()
     assert name(key) == "Remove Hiro"
     assert told(key) == "Remove this account"      # the tooltip says more: described
+
+
+def test_tooltip_fallback_does_not_replace_a_state_or_a_rows_description(made):
+    from utils.widget_text import set_tooltip
+    key = made(tk.IconKey("trash", tooltip="Tom & Jerry"))
+    key.set_on(True)
+    set_tooltip(key, "One <two>")
+    assert told(key) == "Pressed"
+    key.set_on(False)
+    assert name(key) == told(key) == "One <two>"
+    row = tk.Row("Remove", "Remove this account.")
+    row.add_control(key)
+    made(row)
+    assert told(key) == "Remove this account."
 
 
 def test_a_tag_key_says_on_or_off(made):

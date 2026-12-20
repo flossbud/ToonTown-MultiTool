@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from utils.widget_text import plain_label, qt_text
+from utils.widget_text import plain_label, set_tooltip
 from utils.toon_pattern_assets import PATTERN_NAMES
 from utils.widgets.color_constants import PRESET_SWATCHES
 from utils.widgets.color_well import ColorWell
@@ -312,7 +312,7 @@ class _PoseTile(QFrame):
         self.setFixedSize(QSize(self._TILE_W, self._TILE_H))
         self.setCursor(Qt.PointingHandCursor)
         self.setFrameShape(QFrame.NoFrame)
-        self.setToolTip(qt_text(pose))
+        set_tooltip(self, pose)
 
         # Shimmer animation - advance phase at ~25 fps.
         self._shimmer_timer = QTimer(self)

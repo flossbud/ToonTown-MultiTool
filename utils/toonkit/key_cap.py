@@ -11,7 +11,7 @@ from PySide6.QtCore import QPoint, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QSizePolicy
 
-from utils.widget_text import qt_text
+from utils.widget_text import set_tooltip
 from utils.toonkit import a11y, fonts, icons, motion, paint
 from utils.toonkit import tokens as T
 from utils.toonkit.base import FocusRing, ToonWidget
@@ -48,7 +48,7 @@ class KeyCap(ToonWidget):
         self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.setFocusPolicy(Qt.NoFocus)
         if tooltip:
-            self.setToolTip(qt_text(tooltip))
+            set_tooltip(self, tooltip)
         self._tip = tooltip
         self._name()
 
@@ -181,7 +181,7 @@ class BindKey(ToonWidget):
             self.set_listening(False)
         self.setCursor(Qt.ArrowCursor if self._locked else Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.NoFocus if self._locked else Qt.StrongFocus)
-        self.setToolTip(qt_text(tooltip))
+        set_tooltip(self, tooltip)
         self._name()
         self.update()
 
@@ -407,7 +407,7 @@ class Grip(ToonWidget):
         if self._active:
             self.setCursor(Qt.OpenHandCursor)
         if tooltip:
-            self.setToolTip(qt_text(tooltip))
+            set_tooltip(self, tooltip)
 
     def is_active(self) -> bool:
         return self._active

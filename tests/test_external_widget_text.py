@@ -172,10 +172,10 @@ def test_two_factor_prompt_preserves_the_banner(qapp, marker, monkeypatch):
 
 def test_screen_reader_gets_the_literal_words(qapp, marker):
     from utils.toonkit import a11y
-    from utils.widget_text import qt_text
+    from utils.widget_text import set_tooltip
     widget = QWidget()
     words = marker + "\nTom & Jerry"
-    widget.setToolTip(qt_text(words))
+    set_tooltip(widget, words)
     assert a11y.name_of(widget) == words
 
 
@@ -228,12 +228,20 @@ def _unsafe_sites(source, rel):
     blocks = (body for node in ast.walk(tree) for _, body in ast.iter_fields(node)
               if isinstance(body, list) and body and isinstance(body[0], ast.stmt))
     for body in blocks:
-        for first, second in zip(body, body[1:]):
-            if (isinstance(first, ast.Assign) and isinstance(first.value, ast.Call)
-                    and len(first.targets) == 1 and len(first.value.args) <= 1
-                    and not first.value.keywords
-                    and ast.unparse(second) == ast.unparse(first.targets[0]) + ".setTextFormat(Qt.PlainText)"):
-                plain_boxes.add(first.value)
+        for i, first in enumerate(body):
+            if not (isinstance(first, ast.Assign) and isinstance(first.value, ast.Call)
+                    and name(first.value.func) == "QMessageBox" and len(first.targets) == 1
+                    and len(first.value.args) <= 1 and not first.value.keywords):
+                continue
+            receiver = ast.unparse(first.targets[0])
+            # A native window title does no rich-text layout.
+            for statement in body[i + 1:]:
+                line = ast.unparse(statement)
+                if line.startswith(receiver + ".setWindowTitle("):
+                    continue
+                if line == receiver + ".setTextFormat(Qt.PlainText)":
+                    plain_boxes.add(first.value)
+                break
 
     for n in ast.walk(tree):
         if isinstance(n, ast.ClassDef) and any(name(b) == "QLabel" for b in n.bases):
@@ -270,7 +278,8 @@ def _unsafe_sites(source, rel):
                 continue  # Native QSystemTrayIcon always uses plain text.
             index = 1 if method == "showText" else -1
             text = n.args[index] if n.args and len(n.args) > index else None
-            if not _checked(text):
+            allowed = _fixed(text) if method == "setToolTip" else _checked(text)
+            if not allowed:
                 yield n.lineno, call
 
 
@@ -297,9 +306,11 @@ def test_external_text_uses_checked_widget_paths():
     "return QtWidgets.QLabel()",
     "label = plain_label(); label.setTextFormat(Qt.RichText)",
     "box = QMessageBox(parent); box.setText(name)",
+    "box = QMessageBox(); box.setText(name); box.setTextFormat(Qt.PlainText)",
     "QMessageBox.critical(parent, 'Error', msg)",
     "class Label(QtWidgets.QLabel): pass",
     "item.setToolTip(0, name)",
+    "w.setToolTip(qt_text(name))",
     "w.setProperty('toolTip', name)",
     "w.setProperty('text', name)",
 ])
@@ -312,3 +323,18 @@ def test_toon_hero_greeting_is_plain_before_the_first_update(qapp, marker):
     hero = ToonHeroStage()
     hero.greeting.setText(marker)
     _one_line(hero.greeting, marker)
+
+
+def test_tooltip_description_tracks_updates_and_respects_explicit_copy(qapp, marker):
+    from PySide6.QtGui import QAccessible
+    from utils.webpanels.window import ElidedLabel
+    label = ElidedLabel(11, "#fff")
+    iface = QAccessible.queryAccessibleInterface(label)
+    for text in ("Tom & Jerry", marker, ""):
+        label.set_full_text(text)
+        assert iface.text(QAccessible.Text.Description) == text
+        assert label.accessibleDescription() == text
+    label.setAccessibleDescription("Read the address")
+    label.set_full_text(marker)
+    assert iface.text(QAccessible.Text.Description) == "Read the address"
+    _literal(label.toolTip(), marker)
