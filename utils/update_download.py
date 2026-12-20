@@ -21,8 +21,10 @@ import tempfile
 import time
 from typing import Optional
 
-from PySide6.QtCore import QObject, QThread, Signal
-from utils import update_level
+from PySide6.QtCore import QObject, Signal
+
+from utils import update_level, worker_output
+from utils.gui_job import GuiJob
 
 CHUNK = 64 * 1024
 PROGRESS_INTERVAL_S = 0.1
@@ -188,7 +190,7 @@ def download_dir() -> str:
     if why == ADMIN_OWNED:
         aside = _set_aside(path)
         if aside:
-            print(SET_ASIDE_LINE.format(path=path, aside=aside))
+            worker_output.write(SET_ASIDE_LINE.format(path=path, aside=aside))
             try:
                 os.mkdir(path, 0o700)
             except OSError as e:
@@ -199,7 +201,7 @@ def download_dir() -> str:
     if why:
         if not _said_unusable:
             _said_unusable = True
-            print(FOLDER_LINE.format(path=path, why=why))
+            worker_output.write(FOLDER_LINE.format(path=path, why=why))
         raise FolderUnusable(f"{path}: {why}")
     return path
 
@@ -235,7 +237,7 @@ def partial_size(asset: dict, out_dir: Optional[str] = None) -> int:
     return 0
 
 
-def file_matches(path: str, asset: dict) -> bool:
+def file_matches(path: str, asset: dict, *, cancelled=lambda: False) -> bool:
     """True if ``path`` is the whole asset: the right size and the SHA-256
     the release gives. Never without that SHA-256."""
     want = expected_sha256(asset)
@@ -248,14 +250,21 @@ def file_matches(path: str, asset: dict) -> bool:
     expected = int(asset.get("size") or 0)
     if expected > 0 and size != expected:
         return False
+    if cancelled():
+        return False
     sha = hashlib.sha256()
     try:
         with open(path, "rb") as fh:
-            for block in iter(lambda: fh.read(1024 * 1024), b""):
+            while not cancelled():
+                block = fh.read(1024 * 1024)
+                if not block:
+                    break
+                if cancelled():
+                    return False
                 sha.update(block)
     except OSError:
         return False
-    return sha.hexdigest() == want
+    return not cancelled() and sha.hexdigest() == want
 
 
 def _total_from_content_range(value: str) -> int:
@@ -274,7 +283,7 @@ def fetch(asset: dict, *, out_dir: Optional[str] = None, on_progress=None,
     worker thread. ``on_progress(received, total)`` is called at most about
     ten times a second; ``cancelled()`` is polled between chunks.
     """
-    if update_level.refused("the download"):
+    if update_level.refused("the download", log=worker_output.write):
         return None, REASON_ELEVATED
     import requests
 
@@ -282,23 +291,25 @@ def fetch(asset: dict, *, out_dir: Optional[str] = None, on_progress=None,
     if not url:
         return None, REASON_NETWORK
     if not is_release_asset_url(url):
-        print("[update] not downloaded: not a release file of this project")
+        worker_output.write("[update] not downloaded: not a release file of this project")
         return None, REASON_VERIFY
     if not expected_sha256(asset):
-        print(f"[update] not downloaded: the release gives no checksum for "
-              f"{os.path.basename(str(asset.get('name') or '')) or url}")
+        worker_output.write(f"[update] not downloaded: the release gives no checksum for "
+                            f"{os.path.basename(str(asset.get('name') or '')) or url}")
         return None, REASON_VERIFY
     try:
         final, partial = asset_paths(asset, out_dir)
     except FolderUnusable:
         return None, REASON_FOLDER
     expected = int(asset.get("size") or 0)
-    if file_matches(final, asset):
+    if file_matches(final, asset, cancelled=cancelled):
         if on_progress:
             size = os.path.getsize(final)
             on_progress(size, size)
         return final, ""
 
+    if cancelled():
+        return None, REASON_CANCELLED
     try:
         have = os.path.getsize(partial)
     except OSError:
@@ -310,9 +321,11 @@ def fetch(asset: dict, *, out_dir: Optional[str] = None, on_progress=None,
     try:
         with http.get(url, stream=True, headers=headers,
                       timeout=(CONNECT_TIMEOUT_S, READ_TIMEOUT_S)) as response:
+            if cancelled():
+                return None, REASON_CANCELLED
             if response.status_code == 416 and have > 0:
                 # Nothing left to send: the partial file is already whole.
-                return _finish(final, partial, asset)
+                return _finish(final, partial, asset, cancelled)
             response.raise_for_status()
             if response.status_code == 206:
                 total = _total_from_content_range(
@@ -327,8 +340,12 @@ def fetch(asset: dict, *, out_dir: Optional[str] = None, on_progress=None,
             last = 0.0
             # requests' own errors are OSErrors too: only opening and writing
             # the file count as a disk failure, the stream is caught below.
+            if cancelled():
+                return None, REASON_CANCELLED
             try:
-                fh = open(partial, mode)
+                # Quit never joins the daemon. Keep every received byte on
+                # disk even when a short last chunk precedes a blocked read.
+                fh = open(partial, mode, buffering=0)
             except OSError:
                 return None, REASON_DISK
             with fh:
@@ -338,7 +355,9 @@ def fetch(asset: dict, *, out_dir: Optional[str] = None, on_progress=None,
                     if not chunk:
                         continue
                     try:
-                        fh.write(chunk)
+                        # Never append another chunk after a short write.
+                        if fh.write(chunk) != len(chunk):
+                            return None, REASON_DISK
                     except OSError:
                         return None, REASON_DISK
                     received += len(chunk)
@@ -348,15 +367,22 @@ def fetch(asset: dict, *, out_dir: Optional[str] = None, on_progress=None,
                         on_progress(received, total)
     except requests.RequestException:
         return None, REASON_NETWORK
+    if cancelled():
+        return None, REASON_CANCELLED
     if on_progress:
         on_progress(received, total or received)
     if expected > 0 and received < expected:
         return None, REASON_NETWORK       # the stream ended early: resumable
-    return _finish(final, partial, asset)
+    return _finish(final, partial, asset, cancelled)
 
 
-def _finish(final: str, partial: str, asset: dict) -> tuple[Optional[str], str]:
-    if not file_matches(partial, asset):
+def _finish(final: str, partial: str, asset: dict, cancelled) -> tuple[Optional[str], str]:
+    if cancelled():
+        return None, REASON_CANCELLED
+    verified = file_matches(partial, asset, cancelled=cancelled)
+    if cancelled():
+        return None, REASON_CANCELLED
+    if not verified:
         try:
             os.unlink(partial)
         except OSError:
@@ -384,28 +410,12 @@ def discard(asset: dict, out_dir: Optional[str] = None) -> None:
             pass
 
 
-class _Worker(QObject):
-    progress = Signal(int, int)
-    done = Signal(str, str)          # path ("" on failure), reason
-
-    def __init__(self, asset: dict, out_dir: Optional[str]):
-        super().__init__()
-        self._asset = asset
-        self._out_dir = out_dir
-        self._cancel = False
-
-    def cancel(self) -> None:
-        self._cancel = True
-
-    def run(self) -> None:
-        try:
-            path, reason = fetch(
-                self._asset, out_dir=self._out_dir,
-                on_progress=lambda received, total: self.progress.emit(received, total),
-                cancelled=lambda: self._cancel)
-        except Exception as error:  # noqa: BLE001
-            path, reason = None, f"{REASON_NETWORK}: {error}"
-        self.done.emit(path or "", reason)
+def _download(stop, asset, out_dir):
+    try:
+        return fetch(asset, out_dir=out_dir, cancelled=stop.is_set,
+                     on_progress=lambda n, total: worker_output.report((n, total)))
+    except Exception as error:
+        return None, f"{REASON_NETWORK}: {error}"
 
 
 class UpdateDownloader(QObject):
@@ -423,51 +433,27 @@ class UpdateDownloader(QObject):
     def __init__(self, parent=None, out_dir: Optional[str] = None):
         super().__init__(parent)
         self._out_dir = out_dir
-        self._thread: Optional[QThread] = None
-        self._worker: Optional[_Worker] = None
+        self._job = GuiJob(self, "update-download")
+        self._job.message.connect(self._on_progress)
+        self._job.finished.connect(self._on_done)
 
     def is_running(self) -> bool:
-        return self._thread is not None
+        return self._job.busy
 
     def start(self, asset: dict) -> bool:
-        """Begin, or resume, downloading ``asset``. False if one is running."""
-        if self._thread is not None:
-            return False
-        self._thread = QThread(self)
-        self._worker = _Worker(asset, self._out_dir)
-        self._worker.moveToThread(self._thread)
-        self._thread.started.connect(self._worker.run)
-        self._worker.progress.connect(self.progress)
-        self._worker.done.connect(self._on_done)
-        self._worker.done.connect(self._thread.quit)
-        # The worker is released by dropping the reference after the thread
-        # has ended (see UpdateChecker: a deleteLater posted on the worker
-        # thread races the wrapper's own deletion).
-        self._thread.finished.connect(self._cleanup)
-        self._thread.start()
-        return True
+        """Begin, or resume, downloading one release file."""
+        return self._job.start(_download, dict(asset), self._out_dir)
 
-    def _on_done(self, path: str, reason: str) -> None:
-        self._result = (path, reason)
+    def _on_progress(self, data) -> None:
+        self.progress.emit(*data)
 
-    def _cleanup(self) -> None:
-        thread = self._thread
-        if thread is not None:
-            thread.wait(2000)
-        self._thread = None
-        self._worker = None
-        path, reason = getattr(self, "_result", ("", REASON_NETWORK))
-        self._result = ("", REASON_NETWORK)
+    def _on_done(self, result) -> None:
+        path, reason = result or (None, REASON_NETWORK)
         if path:
             self.finished.emit(path)
         elif not reason.startswith(REASON_CANCELLED):
             self.failed.emit(reason)
 
     def shutdown(self) -> None:
-        """Stop a download in flight before the app closes. The partial file
-        stays for the next run."""
-        if self._worker is not None:
-            self._worker.cancel()
-        if self._thread is not None and self._thread.isRunning():
-            self._thread.quit()
-            self._thread.wait(3000)
+        """Detach immediately. The partial file stays for the next run."""
+        self._job.shutdown()
