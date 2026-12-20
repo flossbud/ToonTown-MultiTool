@@ -9,8 +9,7 @@ import sys
 
 
 _started = False
-_BLOCKED_PREFIXES = ("QT_", "QTWEBENGINE", "OPENSSL_", "SSL_CERT_", "DYLD_",
-                     "KEYRING_PROPERTY_")
+_BLOCKED_PREFIXES = ("QT_", "QTWEBENGINE", "OPENSSL_", "SSL_CERT_", "DYLD_")
 _BLOCKED_NAMES = {"REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "SSLKEYLOGFILE",
                   "PYTHON_KEYRING_BACKEND", "KEYCHAIN_PATH"}
 _APPLE_TOOL_PATHS = {"DEVELOPER_DIR", "SDKROOT", "TOOLCHAINS"}
@@ -47,7 +46,10 @@ def scrub_startup_environment():
     for name in tuple(os.environ):
         tool_override = sys.platform == "darwin" and (
             name in _APPLE_TOOL_PATHS or name.lower().startswith("xcrun_"))
+        # KeyringBackend.set_properties_from_env uses partition, so even a
+        # name with something before KEYRING_PROPERTY_ sets a property.
         if (tool_override or name.startswith(_BLOCKED_PREFIXES) or name in _BLOCKED_NAMES
+                or "KEYRING_PROPERTY_" in name
                 or (name.startswith("TTMT_") and name not in allowed)):
             del os.environ[name]
             removed.append(ascii(name))
