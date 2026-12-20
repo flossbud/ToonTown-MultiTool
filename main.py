@@ -2226,7 +2226,7 @@ def _run_self_check_keyring() -> int:
     dbus-run-session with gnome-keyring-daemon. KWallet is intentionally not
     covered here -- it stays a manual smoke-test item."""
     try:
-        import keyring
+        from utils.native_keyring import keyring
         from keyring.backends import SecretService
 
         backend = keyring.get_keyring()

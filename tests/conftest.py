@@ -30,6 +30,15 @@ def _isolate_real_config(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(home))
     # A developer's own XDG_CONFIG_HOME wins over HOME in config_dir().
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    if sys.platform in ("win32", "darwin"):
+        # The native store ignores PYTHON_KEYRING_BACKEND. Finish its
+        # selection before any fixture installs a recording backend, and
+        # keep tests without one away from the player's credential store.
+        from utils.keyring_macos_stub import install_stub
+        install_stub()
+        from utils.native_keyring import keyring
+        from keyring.backends import null
+        keyring.set_keyring(null.Keyring())
     # keyring-debug.log's path is fixed when utils.credentials_manager is
     # imported. A test file that imports it at the top does so at collection,
     # before HOME is redirected, and every test after it then appended to the

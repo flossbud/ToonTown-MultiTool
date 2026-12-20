@@ -18,9 +18,9 @@ import uuid
 import threading
 from collections.abc import Callable
 from datetime import datetime
-import keyring
-import keyring.backend
 import sys
+from utils.native_keyring import NATIVE_STORE, keyring
+
 if sys.platform == "linux":
     try:
         from utils import kwallet_jeepney as _kwallet_jeepney  # noqa: F401  (registers subclass)
@@ -868,6 +868,9 @@ class CredentialsManager:
             return False, None
 
     def _available_explicit_backends(self) -> list:
+        if NATIVE_STORE:
+            # Recovery also stays on the selected system store.
+            return [keyring.get_keyring()]
         seen = set()
         result = []
         manual_candidates = []
@@ -1300,7 +1303,8 @@ class CredentialsManager:
 
         available = []
         try:
-            for candidate in keyring.backend.get_all_keyring():
+            candidates = [backend] if NATIVE_STORE else keyring.backend.get_all_keyring()
+            for candidate in candidates:
                 candidate_type = type(candidate)
                 try:
                     priority = getattr(candidate, "priority")
