@@ -1,9 +1,7 @@
 """GitHub Releases API client + comparator + cache. Emits Qt signals.
 
-The check_sync() entry point is exposed for unit tests; production code
-calls check_async() which dispatches to a QThread+worker pair matching
-the pattern already used elsewhere in this codebase (e.g.
-tabs/launch_tab.py's _start_keyring_probe).
+check_sync() is exposed for unit tests. In production the GUI snapshots
+the three settings needed by the worker and applies its cache writes.
 """
 from __future__ import annotations
 
@@ -14,9 +12,10 @@ import time
 from typing import List, Optional
 
 import requests
-from PySide6.QtCore import QObject, QThread, Signal
+from PySide6.QtCore import QObject, Signal
 
-from utils import build_info, update_download, version
+from utils import build_info, update_download, version, worker_output
+from utils.gui_job import GuiJob
 from utils.settings_keys import (
     UPDATE_LAST_CHECK_AT,
     UPDATE_LAST_CHECK_RESULT,
@@ -108,23 +107,24 @@ def select_release(releases: List[dict]) -> Optional[dict]:
     return result
 
 
-class _CheckWorker(QObject):
-    finished = Signal(dict)  # {"kind": "update", "info": ...} / {"kind": "none"} / {"kind": "failed", "reason": ...}
+class _CheckSettings(dict):
+    """The real settings object can call widgets and write to disk on set()."""
 
-    def __init__(self, settings_manager, manual: bool):
-        super().__init__()
-        self._sm = settings_manager
-        self._manual = manual
+    def __init__(self, sm):
+        super().__init__((key, sm.get(key)) for key in (
+            UPDATE_LAST_CHECK_AT, UPDATE_LAST_CHECK_RESULT, UPDATE_SKIPPED_VERSION))
+        self.writes = {}
 
-    def run(self):
-        # Belt-and-suspenders: ensure `finished` always emits, even if
-        # _perform_check raises an unhandled exception. Without this, the
-        # checker would get stuck with _in_flight=True forever.
-        try:
-            result = _perform_check(self._sm, manual=self._manual)
-        except Exception as e:  # noqa: BLE001
-            result = {"kind": "failed", "reason": f"unexpected: {e}"}
-        self.finished.emit(result)
+    def set(self, key, value):
+        self[key] = self.writes[key] = value
+
+
+def _check(stop, settings, manual):
+    try:
+        result = _perform_check(settings, manual=manual)
+    except Exception as error:
+        result = {"kind": "failed", "reason": f"unexpected: {error}"}
+    return result, settings.writes, manual
 
 
 class UpdateChecker(QObject):
@@ -136,33 +136,16 @@ class UpdateChecker(QObject):
     def __init__(self, settings_manager, parent=None):
         super().__init__(parent)
         self._sm = settings_manager
-        self._thread: Optional[QThread] = None
-        self._worker: Optional[_CheckWorker] = None
-        self._in_flight = False
+        self._job = GuiJob(self, "update-check")
+        self._job.finished.connect(self._on_finished)
+        self._closed = False
 
     def check_async(self, *, manual: bool) -> bool:
-        """Start a background check. Returns False if one is already in
-        flight. Connect to update_available / no_update / check_failed
-        for results."""
-        if self._in_flight:
+        """Begin one check. Results and all settings callbacks run on the GUI."""
+        if self._closed or self._job.busy:
             return False
-        self._in_flight = True
+        self._job.start(_check, _CheckSettings(self._sm), manual)
         self.check_started.emit(bool(manual))
-        self._thread = QThread(self)
-        self._worker = _CheckWorker(self._sm, manual)
-        self._worker.moveToThread(self._thread)
-        self._thread.started.connect(self._worker.run)
-        self._worker.finished.connect(self._on_finished)
-        self._worker.finished.connect(self._thread.quit)
-        # No finished->worker.deleteLater: that DeferredDelete posted on the
-        # worker thread races with PySide6's wrapper deletion when
-        # _cleanup_thread drops self._worker = None on the main thread. Same
-        # double-delete / shiboken-Python-access crash as the keyring probe
-        # had before its fix in tabs/launch_tab.py. _cleanup_thread now
-        # waits for the worker thread before clearing refs, so PySide6's
-        # ref-drop deletion is the only actor.
-        self._thread.finished.connect(self._cleanup_thread)
-        self._thread.start()
         return True
 
     def check_sync(self, *, manual: bool) -> None:
@@ -170,35 +153,29 @@ class UpdateChecker(QObject):
         result = _perform_check(self._sm, manual=manual)
         self._dispatch(result)
 
-    def _on_finished(self, result: dict) -> None:
+    def _on_finished(self, answer) -> None:
+        if answer is None:
+            self.check_failed.emit("could not start the update check")
+            return
+        result, writes, manual = answer
+        for key, value in writes.items():
+            if self._closed:
+                return
+            try:
+                self._sm.set(key, value)
+            except Exception:
+                break  # Cache writes are best-effort.
+        if self._closed:
+            return
+        # A skip selected while waiting for the network still applies.
+        if (not manual and result["kind"] == "update"
+                and self._sm.get(UPDATE_SKIPPED_VERSION) == result["info"]["tag_name"]):
+            result = {"kind": "none"}
         self._dispatch(result)
-        self._in_flight = False
-
-    def _cleanup_thread(self) -> None:
-        # Block on the worker thread's true exit before dropping refs.
-        # See check_async for the full rationale: clearing self._worker = None
-        # while the worker thread is mid-shutdown raced with shiboken's
-        # Python-state access from ~QObject() and crashed with SIGBUS /
-        # SIGSEGV in Sbk_GetPyOverride during posted-event delivery.
-        if self._thread is not None:
-            self._thread.wait(2000)
-        self._thread = None
-        self._worker = None
-        # Reset here as the guaranteed-final path. _on_finished also
-        # resets, but _cleanup_thread fires even when no `finished`
-        # signal was emitted (e.g. if QThread terminates abnormally).
-        self._in_flight = False
 
     def shutdown(self) -> None:
-        """Drain any in-flight check before the owning widget closes.
-
-        Matches the pattern in tabs/launch_tab.py for thread teardown.
-        Wait up to 2 seconds for a clean exit; Qt will terminate
-        thereafter on process exit anyway.
-        """
-        if self._thread is not None and self._thread.isRunning():
-            self._thread.quit()
-            self._thread.wait(2000)
+        self._closed = True
+        self._job.shutdown()
 
     def _dispatch(self, result: dict) -> None:
         kind = result.get("kind")
@@ -354,8 +331,8 @@ def _apply_policy(release, resolved_sha, ctx, *, from_cache: bool) -> dict:
                  else ReleaseState.UNPROVABLE)
         if state in (ReleaseState.AT_OR_PAST, ReleaseState.DIVERGENT):
             label = state.name.lower().replace("_", "-")
-            print(f"[update] source run {label} from "
-                  f"{release['tag_name']}; banner suppressed")
+            worker_output.write(f"[update] source run {label} from "
+                                f"{release['tag_name']}; banner suppressed")
             cache(resolved_sha)
             return {"kind": "none"}
 
