@@ -1626,18 +1626,22 @@ class CredentialsManager:
             _dbg(f"[Credentials] delete: {report.failure_log()}")
             return report
         report.copies.remove(self.recovery, report.account_id)
-        if report.copies.unchecked:
-            report.note(report.account_id, NOT_CHECKED_COPIES)
-        elif report.copies.failed:
-            report.note(report.account_id, NOT_REMOVED_COPIES)
-        else:
-            remaining = self._accounts[:index] + self._accounts[index + 1:]
-            try:
-                write_accounts(self._path, remaining)
-            except (OSError, ValueError, RecursionError):
-                report.note(report.account_id, NOT_REMOVED_FILE)
+        try:
+            if report.copies.failed:
+                # Keep the row for retry, including its no-password marker.
+                # An unchecked directory can also mean the initial backup
+                # failed. Never replace a damaged original without that backup.
+                if report.copies.unchecked:
+                    self.recovery.before_save()
+                write_accounts(self._path, self._accounts)
+                report.note(report.account_id, NOT_CHECKED_COPIES if report.copies.unchecked
+                            else NOT_REMOVED_COPIES)
             else:
+                remaining = self._accounts[:index] + self._accounts[index + 1:]
+                write_accounts(self._path, remaining)
                 self._accounts.pop(index)
+        except (OSError, ValueError, RecursionError):
+            report.note(report.account_id, NOT_REMOVED_FILE)
         # Even if the entry stays for a retry, its login has gone.
         self._emit_change()
         return report

@@ -6,7 +6,7 @@ import stat
 
 import pytest
 
-from utils.credentials_manager import CredentialsManager
+from utils.credentials_manager import CredentialsManager, NO_SAVED_PASSWORD_KEY
 
 
 FIRST = {"id": "a", "username": "one", "game": "ttr"}
@@ -80,7 +80,8 @@ def test_failed_copy_cleanup_reports_the_problem_and_allows_retry(accounts, monk
         patch.setattr(os, blocked, refuse)
         report = manager.delete_account(0)
     assert not report.complete and report.copies.failed == 1 and report.copies.deleted == 1
-    assert manager.count() == 2 and json.loads(accounts.read_bytes()) == [FIRST, SECOND]
+    assert manager.count() == 2
+    assert json.loads(accounts.read_bytes()) == [{**FIRST, NO_SAVED_PASSWORD_KEY: True}, SECOND]
     assert copy.read_bytes() == raw and not other.exists()
     assert not list(accounts.parent.glob("*.tmp"))
     assert report.copies.blocked_files == [copy.name]
@@ -114,7 +115,9 @@ def test_each_hard_link_blocking_deletion_is_named_without_a_path(accounts):
     report = CredentialsManager().delete_account(0)
     assert not report.complete and report.copies.failed == 2
     assert sorted(report.copies.blocked_files) == names
-    assert json.loads(accounts.read_bytes()) == [FIRST, SECOND]
+    assert json.loads(accounts.read_bytes()) == [{**FIRST, NO_SAVED_PASSWORD_KEY: True}, SECOND]
+    for name in names:
+        assert json.loads(accounts.with_name(name).read_bytes()) == [FIRST, SECOND]
 
 
 def test_a_failed_save_of_the_active_list_is_reported_and_retryable(accounts, monkeypatch):
@@ -137,3 +140,36 @@ def test_a_failed_save_of_the_active_list_is_reported_and_retryable(accounts, mo
     assert manager.count() == CredentialsManager().count() == 2
     assert manager.delete_account(0).complete
     assert json.loads(accounts.read_bytes()) == [SECOND]
+
+
+@pytest.mark.parametrize("blocked", ["copy", "listing"])
+def test_retained_account_skips_other_wallets_after_restart(accounts, monkeypatch, blocked):
+    manager = CredentialsManager()
+    if blocked == "copy":
+        accounts.with_suffix(".json.damaged").mkdir()
+    else:
+        def refuse(path):
+            raise PermissionError
+        monkeypatch.setattr(os, "listdir", refuse)
+
+    assert manager.delete_account(0).account_only_remains
+    restarted = CredentialsManager()
+    restarted._probe_complete = True
+    monkeypatch.setattr(restarted, "_try_keyring_call", lambda *a, **kw: (True, None))
+    monkeypatch.setattr(restarted, "_recover_password_from_compatible_backends",
+                        lambda account_id: "old-password")
+    assert restarted._get_password("a") == ""
+    assert restarted._get_password("b") == "old-password"
+
+
+def test_no_password_marker_cannot_overwrite_the_only_damaged_copy(accounts, monkeypatch):
+    from utils.credentials_manager import NOT_REMOVED_FILE
+    manager = CredentialsManager()
+    accounts.write_bytes(b"damaged original")
+
+    def refuse():
+        raise PermissionError
+
+    monkeypatch.setattr(manager.recovery, "before_save", refuse)
+    assert manager.delete_account(0).not_removed == {"a": NOT_REMOVED_FILE}
+    assert accounts.read_bytes() == b"damaged original"
