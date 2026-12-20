@@ -56,3 +56,21 @@ def test_label_elides_at_narrow_width_and_tooltip_is_full():
     b._refresh_label()
     assert len(b._label.text()) <= len(BANNER_TEXT)   # elided or fits, never longer
     assert tooltip_words(b._label) == BANNER_TEXT
+
+
+def test_classic_refusal_keeps_the_advice_visible_before_the_explanation():
+    from utils import win32_elevation as elevation
+    app = _app()
+    b = AdminNoticeBanner()
+    b.set_decision(elevation.RestartDecision(False, elevation.UNVERIFIED))
+    b.resize(700, 28)
+    b.show()
+    try:
+        app.processEvents()
+        assert b._label.text().startswith("Start the game without administrator rights")
+        b.resize(1000, 28)
+        app.processEvents()
+        assert "reinstall MultiTool for all users in Program Files" in b._label.text()
+        assert "A game is running as administrator" in tooltip_words(b._label)
+    finally:
+        b.close()

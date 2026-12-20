@@ -72,8 +72,10 @@ class AdminNoticeBanner(QFrame):
         self._restart_btn.setVisible(bool(shown))
 
     def set_decision(self, decision):
-        self._text = banner_text(decision)
-        set_tooltip(self._label, self._text)
+        # The classic banner has only one line. Keep the action visible
+        # even when the explanation only fits in the tooltip.
+        self._text = banner_text(decision, advice_first=True)
+        set_tooltip(self._label, banner_text(decision))
         self.set_restart_shown(decision.eligible)
         self._refresh_label()
 

@@ -139,11 +139,11 @@ def test_worker_is_a_free_function_with_no_ui_arguments_or_imports():
 
 @pytest.mark.parametrize("reason,expected", [
     (elevation.SOURCE, "MultiTool can’t restart as administrator from source. "
-     "Start the game without administrator rights, or install MultiTool for all users."),
+     "Start the game without administrator rights, or install MultiTool for all users in Program Files."),
     (elevation.NOT_AN_ADMINISTRATOR, "MultiTool can’t send it keys or move its window. "
      "Start the game without administrator rights."),
     (NO.reason, "MultiTool can’t send it keys or move its window. "
-     "Start the game without administrator rights, or reinstall MultiTool for all users."),
+     "Start the game without administrator rights, or reinstall MultiTool for all users in Program Files."),
 ])
 def test_both_dialogs_and_banners_explain_refusals_without_a_restart_button(
         app, monkeypatch, reason, expected):
