@@ -14,6 +14,14 @@ def qapp():
     return QApplication.instance() or QApplication([])
 
 
+@pytest.fixture(autouse=True)
+def _no_keyring_probe(monkeypatch):
+    # These tabs have no event loop to finish the startup keyring probe.
+    # Limit this fixture to tests of the console hider wiring.
+    from tabs.launch_tab import LaunchTab
+    monkeypatch.setattr(LaunchTab, "_start_keyring_probe", lambda self: None)
+
+
 class _FakeCCLauncher(QObject):
     game_launched = Signal(int)
     game_exited = Signal(int)
