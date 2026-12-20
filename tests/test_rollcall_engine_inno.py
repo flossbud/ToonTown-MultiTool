@@ -133,7 +133,7 @@ RECORD = E.InstallRecord(version="v0.8.0-alpha.1", build=380,
 
 
 @pytest.fixture
-def make(qapp, tmp_path, monkeypatch):
+def make(qapp, tmp_path, monkeypatch, keep_worker_owners):
     monkeypatch.setattr(E, "STEP_DWELL_S", 0.0)
     built = []
 
@@ -143,6 +143,7 @@ def make(qapp, tmp_path, monkeypatch):
                               setup_path="C:\\Temp\\Setup.exe",
                               log_path=str(tmp_path / "rollcall.log"), **kwargs)
         engine._timer.stop()
+        keep_worker_owners(E, engine)
         events = []
         engine.step_progress.connect(lambda s, f: events.append(("step", s, f)))
         engine.finished.connect(lambda: events.append(("finished",)))
