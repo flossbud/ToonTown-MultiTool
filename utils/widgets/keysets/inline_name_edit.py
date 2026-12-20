@@ -20,6 +20,8 @@ from PySide6.QtWidgets import QLineEdit, QSizePolicy
 from .game_meta import set_accent
 from .palette import title_edit_qss
 
+from utils.widget_text import qt_text
+
 _MIN_W, _MAX_W, _PAD_W = 80, 320, 26
 _MAX_LEN = 32
 _TOOLTIP = "Click to rename"
@@ -88,7 +90,7 @@ class InlineNameEdit(QLineEdit):
     def _enter_rest(self) -> None:
         self.setReadOnly(True)
         self.setCursor(Qt.ArrowCursor if self._locked else Qt.PointingHandCursor)
-        self.setToolTip("" if self._locked else _TOOLTIP)
+        self.setToolTip(qt_text("" if self._locked else _TOOLTIP))
         self._apply_style()
 
     def _drop_edit(self) -> None:

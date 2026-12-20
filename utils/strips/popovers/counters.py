@@ -11,6 +11,7 @@ from PySide6.QtCore import QEvent, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFontMetricsF, QPainter
 from PySide6.QtWidgets import QToolTip, QWidget
 
+from utils.widget_text import qt_text
 from utils.strips import glyphs, paint, tokens
 from utils.strips.tokens import tr
 
@@ -277,7 +278,7 @@ class CountersView(QWidget):
     def event(self, event) -> bool:
         if event.type() == QEvent.ToolTip:
             if self._on_lock(event.pos()):
-                QToolTip.showText(event.globalPos(), self.lock_tooltip(), self)
+                QToolTip.showText(event.globalPos(), qt_text(self.lock_tooltip()), self)
             else:
                 QToolTip.hideText()
             return True

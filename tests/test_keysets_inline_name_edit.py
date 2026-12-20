@@ -5,6 +5,7 @@ from PySide6.QtGui import QFocusEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
+from utils.widget_text import tooltip_words
 from utils.widgets.keysets.inline_name_edit import InlineNameEdit
 
 
@@ -32,7 +33,7 @@ def test_rest_state_is_read_only_with_pointer_cursor(app):
     assert e.isReadOnly() is True
     assert e.is_editing() is False
     assert e.cursor().shape() == Qt.PointingHandCursor
-    assert e.toolTip() == "Click to rename"
+    assert tooltip_words(e) == "Click to rename"
 
 
 def test_begin_edit_makes_editable_and_selects_all(app):

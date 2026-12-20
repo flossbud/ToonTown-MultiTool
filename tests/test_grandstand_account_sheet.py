@@ -12,6 +12,7 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QLineEdit
 
 from tests._render_fixtures import complete_set, real_png
+from utils.widget_text import tooltip_words
 from utils.toon_renders import AWAITING_RENDER_TOOLTIP
 from utils.recent_toons import ToonRecord
 from utils.widgets.grandstand import palette as gp
@@ -464,7 +465,7 @@ def test_a_cold_frow_portrait_says_the_origin_has_not_drawn_it(sheet, render_cac
     _open(sheet)
     p = sheet.frow_portrait
     assert p.pixmap() is None
-    assert p.toolTip() == AWAITING_RENDER_TOOLTIP.format(name="Flossbud")
+    assert tooltip_words(p) == AWAITING_RENDER_TOOLTIP.format(name="Flossbud")
     complete_set(store, "ttr", "Flossbud", "7400", "#00ff00")
     pf.render_landed.emit("ttr", "Flossbud", "portrait")      # not the head
     assert p.pixmap() is None

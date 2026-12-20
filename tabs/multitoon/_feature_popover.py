@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget,
 )
 
+from utils.widget_text import plain_label
 from utils.icon_factory import make_click_sync_icon, make_stopwatch_icon
 from utils.settings_keys import (
     CLICK_SYNC_ENABLED, KEEP_ALIVE_ENABLED, KEEP_ALIVE_CONSENT_ACKNOWLEDGED,
@@ -179,9 +180,9 @@ class FeatureDiscoveryPopover(QWidget):
         col = QVBoxLayout()
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(1)
-        name = QLabel(meta["name"])
+        name = plain_label(meta["name"])
         name.setObjectName(f"fp_name_{fkey}")
-        desc = QLabel(meta["desc"])
+        desc = plain_label(meta["desc"])
         desc.setObjectName(f"fp_desc_{fkey}")
         desc.setWordWrap(True)
         # QLabel wordwrap + hfw layouts clip unless the wrap width is FIXED

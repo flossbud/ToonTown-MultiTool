@@ -9,6 +9,8 @@ layout and visuals changed in the reskin - the state machine, click signals,
 error summarization, and press-scale animation are preserved."""
 from __future__ import annotations
 
+from html import escape
+
 from PySide6.QtCore import (
     QAbstractAnimation, Property, QByteArray, QPropertyAnimation, Qt, QSize,
     QTimer, Signal,
@@ -324,7 +326,7 @@ class AccountTile(QFrame):
         self.name_label.setText(idy["name"] or "")
         if idy["is_set"]:
             # Username under the toon name (laff intentionally not shown).
-            self.sub_label.setText(idy["username"] or "")
+            self.sub_label.setText(escape(idy["username"] or ""))
         else:
             self.sub_label.setText(
                 '<span style="font-style:italic;">Set a primary toon</span>'

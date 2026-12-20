@@ -6,9 +6,10 @@ from __future__ import annotations
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
-    QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout,
+    QDialog, QHBoxLayout, QPushButton, QVBoxLayout,
 )
 
+from utils.widget_text import plain_label
 from utils import elevation_offer as offer
 from utils.theme_manager import is_dark_palette
 from utils.widgets.modal_colors import modal_colors, surface_stylesheet
@@ -29,13 +30,13 @@ class UipiElevationDialog(QDialog):
         outer.setContentsMargins(18, 16, 18, 16)
         outer.setSpacing(10)
 
-        self._title = QLabel(offer.TITLE)
+        self._title = plain_label(offer.TITLE)
         self._title.setStyleSheet(
             f"background:transparent; color:{col['title']};"
             " font-weight:700; font-size:14px;")
         outer.addWidget(self._title)
 
-        self._body = QLabel(offer.LINE)
+        self._body = plain_label(offer.LINE)
         self._body.setWordWrap(True)
         self._body.setStyleSheet(
             f"background:transparent; color:{col['body']}; font-size:12px;")

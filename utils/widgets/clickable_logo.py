@@ -13,6 +13,7 @@ class ClickableLogo(QLabel):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setTextFormat(Qt.PlainText)
         self._hover = False
         self._active = False
         self.setCursor(Qt.PointingHandCursor)

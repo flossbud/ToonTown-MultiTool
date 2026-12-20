@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
+from utils.widget_text import plain_label, qt_text
 from utils import cc_race_assets
 from utils.icon_factory import (
     make_check_icon, make_chevron_down_icon, make_swap_icon,
@@ -148,6 +149,7 @@ class ElidedLabel(QLabel):
 
     def __init__(self, parent: QWidget | None = None, natural: bool = False) -> None:
         super().__init__(parent)
+        self.setTextFormat(Qt.PlainText)
         self._full = ""
         self._natural = natural
         self.setSizePolicy(
@@ -183,7 +185,7 @@ class ElidedLabel(QLabel):
         width = self.contentsRect().width()
         shown = self.fontMetrics().elidedText(self._full, Qt.ElideRight, width)
         super().setText(shown)
-        self.setToolTip(self._full if shown != self._full else "")
+        self.setToolTip(qt_text(self._full if shown != self._full else ""))
 
 
 class MiniLink(QPushButton):
@@ -217,7 +219,7 @@ class GroupHeader(QWidget):
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(10)
-        self.label = QLabel(label.upper(), self)
+        self.label = plain_label(label.upper(), self)
         self.note = ElidedLabel(self)
         self.note.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         row.addWidget(self.label, 0)
@@ -366,7 +368,7 @@ class ColorWell(QAbstractButton):
 
     def set_color(self, hex_: Optional[str], tooltip: str = "") -> None:
         self._color = hex_
-        self.setToolTip(tooltip or hex_ or "Automatic")
+        self.setToolTip(qt_text(tooltip or hex_ or "Automatic"))
         self.update()
 
     def is_open(self) -> bool:
@@ -420,7 +422,7 @@ class _Swatch(QAbstractButton):
         self.setFixedSize(SWATCH_D, SWATCH_D)
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.TabFocus)
-        self.setToolTip(hex_)
+        self.setToolTip(qt_text(hex_))
         self.setAccessibleName(hex_)
         self.setAttribute(Qt.WA_Hover, True)
 
@@ -626,7 +628,7 @@ class LookSwatch(QAbstractButton):
         self._disc = 56
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.TabFocus)
-        self.setToolTip(self.name)
+        self.setToolTip(qt_text(self.name))
         self.setAccessibleName(self.name)
         self.setAttribute(Qt.WA_Hover, True)
 
@@ -782,7 +784,7 @@ class PoseTile(QAbstractButton):
         self.setFixedSize(POSE_TILE, POSE_TILE + POSE_LABEL_GAP + POSE_LABEL_H)
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.TabFocus)
-        self.setToolTip(self.label)
+        self.setToolTip(qt_text(self.label))
         self.setAccessibleName(self.label)
         self.setAttribute(Qt.WA_Hover, True)
 
@@ -1094,7 +1096,7 @@ class SliderRow(QWidget):
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(9)
-        self.label = QLabel(label.upper(), self)
+        self.label = plain_label(label.upper(), self)
         self.label.setFixedWidth(SLIDER_LABEL_W)
         self.slider = QSlider(Qt.Horizontal, self)
         self.slider.setRange(minimum, maximum)
@@ -1102,7 +1104,7 @@ class SliderRow(QWidget):
         self.slider.setFocusPolicy(Qt.TabFocus)
         self.slider.setAccessibleName(label)
         self.slider.valueChanged.connect(self.value_changed.emit)
-        self.value = QLabel(self)
+        self.value = plain_label(parent=self)
         self.value.setFixedWidth(SLIDER_VALUE_W)
         self.value.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         row.addWidget(self.label)
@@ -1254,9 +1256,9 @@ class SubjectPill(QPushButton):
         row.setContentsMargins(4, 0, 11, 0)
         row.setSpacing(8)
         self.portrait = MiniPortrait(PILL_PORTRAIT, self)
-        self.name = QLabel(self)
+        self.name = plain_label(parent=self)
         self.name.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-        self.chevron = QLabel(self)
+        self.chevron = plain_label(parent=self)
         self.chevron.setFixedSize(12, 12)
         self.chevron.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         row.addWidget(self.portrait, 0, Qt.AlignVCenter)
@@ -1344,8 +1346,8 @@ class ToonRow(QAbstractButton):
         self.setFocusPolicy(Qt.NoFocus if current else Qt.TabFocus)
         self.setAttribute(Qt.WA_Hover, True)
         self.setAccessibleName(self.toon)
-        self.setToolTip(f"{self.toon} is what this account shows" if current
-                        else f"Show {self.toon} for this account")
+        self.setToolTip(qt_text(f"{self.toon} is what this account shows" if current
+                        else f"Show {self.toon} for this account"))
         self.portrait = MiniPortrait(ROW_PORTRAIT, self)
         self.portrait.move(ROW_PAD, ROW_PAD)
         ring = resolve_accent({"accent": getattr(rec, "accent", None)},
@@ -1441,14 +1443,14 @@ class ToonSwitcher(QFrame):
         col = QVBoxLayout(self)
         col.setContentsMargins(SWITCHER_PAD, SWITCHER_PAD, SWITCHER_PAD, SWITCHER_PAD)
         col.setSpacing(0)
-        self.heading = QLabel(self)
+        self.heading = plain_label(parent=self)
         self.heading.setContentsMargins(5, 2, 5, 7)
         col.addWidget(self.heading)
         self._rows_box = QVBoxLayout()
         self._rows_box.setContentsMargins(0, 0, 0, 0)
         self._rows_box.setSpacing(0)
         col.addLayout(self._rows_box)
-        self.note = QLabel(self)
+        self.note = plain_label(parent=self)
         self.note.setWordWrap(True)
         self.note.setContentsMargins(5, 7, 5, 2)
         col.addWidget(self.note)
@@ -1489,9 +1491,9 @@ class ToonSwitcher(QFrame):
         for rec in toons:
             row = ToonRow(game, rec, rec.toon_name == current, self)
             if retarget:
-                row.setToolTip(f"{rec.toon_name}'s look is open"
+                row.setToolTip(qt_text(f"{rec.toon_name}'s look is open"
                                if rec.toon_name == current
-                               else f"Edit {rec.toon_name}'s look")
+                               else f"Edit {rec.toon_name}'s look"))
             row.clicked.connect(self._on_row_clicked)
             row.apply_theme(self._is_dark)
             self._rows_box.addWidget(row)
@@ -1593,8 +1595,8 @@ class StandIn(QFrame):
         col = QVBoxLayout()
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(3)
-        self.title = QLabel(self)
-        self.body = QLabel(self)
+        self.title = plain_label(parent=self)
+        self.body = plain_label(parent=self)
         self.body.setWordWrap(True)
         col.addWidget(self.title)
         col.addWidget(self.body)

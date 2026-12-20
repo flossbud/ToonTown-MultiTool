@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from utils.widget_text import plain_label
 from utils.open_url import through_desktop_shell, web_link
 
 
@@ -51,11 +52,14 @@ class UpdateDialog(QDialog):
         layout.setSpacing(10)
 
         tag = release_info.get("tag_name", "")
-        heading = QLabel(f"<b>ToonTown MultiTool {tag} is available</b>")
+        heading = plain_label(f"ToonTown MultiTool {tag} is available")
+        font = heading.font()
+        font.setBold(True)
+        heading.setFont(font)
         heading.setWordWrap(True)
         layout.addWidget(heading)
 
-        sub = QLabel(f"You're on v{local_version_string}")
+        sub = plain_label(f"You're on v{local_version_string}")
         sub.setObjectName("update_dialog_sub")
         sub.setWordWrap(True)
         layout.addWidget(sub)
@@ -63,7 +67,7 @@ class UpdateDialog(QDialog):
             # An elevated copy runs no update (utils/update_level): the
             # version is shown, with no key that downloads or installs.
             from utils.update_level import SHEET_LINE
-            admin = QLabel(SHEET_LINE)
+            admin = plain_label(SHEET_LINE)
             admin.setObjectName("update_dialog_admin")
             admin.setWordWrap(True)
             layout.addWidget(admin)

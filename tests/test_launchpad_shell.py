@@ -10,6 +10,7 @@ from PySide6.QtCore import QPoint, Qt  # noqa: E402
 from PySide6.QtGui import QColor, QImage, QPainter, QRegion  # noqa: E402
 from PySide6.QtWidgets import QFrame, QWidget  # noqa: E402
 
+from utils.widget_text import tooltip_words
 from utils.toonkit import tokens as T  # noqa: E402
 from utils.widgets.launchpad.shell import (  # noqa: E402
     ADMIN_TEXT, NOTICE_H, NOTICE_LIP, AdminNoticeStrip, NoticeStrip, WindowSheet,
@@ -75,7 +76,7 @@ def test_a_one_line_strip_elides_and_keeps_the_copy_as_tooltip(host, qapp):
     qapp.processEvents()
     assert strip.height() == NOTICE_H + NOTICE_LIP
     assert strip.text().endswith("…") and strip.text() != copy
-    assert strip.toolTip() == copy
+    assert tooltip_words(strip) == copy
     strip.setGeometry(0, 0, 800, 40)
     qapp.processEvents()
     assert len(strip.text()) > 60

@@ -9,8 +9,9 @@ opacity 0.5 + saturate(0.45); reduce-motion snaps).
 from __future__ import annotations
 
 from PySide6.QtCore import QEasingCurve, Qt, QVariantAnimation
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QVBoxLayout, QWidget
 
+from utils.widget_text import plain_label
 from utils.theme_manager import get_v2_tokens
 
 DIM_MS = 220
@@ -38,11 +39,11 @@ class InsetRow(QFrame):
         top_row.setSpacing(14)
         text_col = QVBoxLayout()
         text_col.setSpacing(2)
-        self.label_widget = QLabel(label)
+        self.label_widget = plain_label(label)
         self.label_widget.setStyleSheet("background: transparent; border: none;")
         text_col.addWidget(self.label_widget)
         if helper:
-            self.helper_widget = QLabel(helper)
+            self.helper_widget = plain_label(helper)
             self.helper_widget.setWordWrap(True)
             # NO maximumWidth cap here (the mock's 470px readable-width) -
             # a box layout's max width is the MINIMUM of its children's, so

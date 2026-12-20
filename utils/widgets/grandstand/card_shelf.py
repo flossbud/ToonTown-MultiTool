@@ -34,11 +34,12 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import QLinearGradient, QPainter
 from PySide6.QtWidgets import (
-    QAbstractButton, QApplication, QFrame, QHBoxLayout, QLabel, QLayout, QPushButton, QScrollArea,
+    QAbstractButton, QApplication, QFrame, QHBoxLayout, QLayout, QPushButton, QScrollArea,
     QToolButton, QVBoxLayout, QWidget,
 )
 
 import utils.motion as motion
+from utils.widget_text import plain_label, qt_text
 from utils.toonkit.tokens import ease_out
 from utils.widgets.grandstand import palette as gp
 from utils.widgets.grandstand.roster_card import (
@@ -126,7 +127,7 @@ class _AddTile(QToolButton):
         self.setFixedSize(ADD_W, CARD_H)
         self.setCursor(Qt.PointingHandCursor)
         self.setText("+")
-        self.setToolTip(ADD_TOOLTIP)
+        self.setToolTip(qt_text(ADD_TOOLTIP))
         self.setAccessibleName(ADD_TOOLTIP)
 
 
@@ -297,7 +298,7 @@ class CardShelf(QWidget):
 
     def _build_head(self, head: QHBoxLayout) -> None:
         """The title on the left, the three links on the right."""
-        self.title = QLabel(TITLE, self)
+        self.title = plain_label(TITLE, self)
         head.addWidget(self.title, 1, Qt.AlignVCenter)
         self.clear_selection_link = QPushButton("Clear selection", self)
         self.clear_main_link = QPushButton("Clear main", self)

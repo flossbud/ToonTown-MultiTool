@@ -12,10 +12,11 @@ from typing import Optional
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QAbstractButton, QApplication, QFrame, QHBoxLayout, QLabel, QPushButton,
+    QAbstractButton, QApplication, QFrame, QHBoxLayout, QPushButton,
     QToolButton, QVBoxLayout, QWidget,
 )
 
+from utils.widget_text import plain_label
 from utils.widgets.grandstand import palette as gp
 
 BACK_SIZE = 28          # handoff §4.4: 28 px back arrow
@@ -67,8 +68,8 @@ class SheetHeader(QWidget):
         col = QVBoxLayout()
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(2)
-        self.title = QLabel(self)
-        self.subtitle = QLabel(self)
+        self.title = plain_label(parent=self)
+        self.subtitle = plain_label(parent=self)
         col.addWidget(self.title)
         col.addWidget(self.subtitle)
         row.addLayout(col, 1)
@@ -171,7 +172,7 @@ class SheetShell(QFrame):
         foot = QHBoxLayout()
         foot.setContentsMargins(0, 0, 0, 0)
         foot.setSpacing(8)
-        self.note = QLabel(self)
+        self.note = plain_label(parent=self)
         foot.addWidget(self.note, 1)
         self.cancel_button = QPushButton("Cancel", self)
         self.save_button = QPushButton("Save", self)

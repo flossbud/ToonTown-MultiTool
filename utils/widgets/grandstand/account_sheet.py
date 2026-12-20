@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QToolButton, QVBoxLayout, QWidget,
 )
 
+from utils.widget_text import plain_label, qt_text
 from utils.icon_factory import make_eye_icon, make_trash_icon
 from utils.toon_customization_resolve import resolve_accent
 from utils.toon_renders import AWAITING_RENDER_TOOLTIP, ToonRenders
@@ -142,7 +143,7 @@ class _PasswordEdit(QLineEdit):
     def _on_toggled(self, revealed: bool) -> None:
         self.setEchoMode(QLineEdit.Normal if revealed else QLineEdit.Password)
         tip = "Hide password" if revealed else "Show password"
-        self.eye.setToolTip(tip)
+        self.eye.setToolTip(qt_text(tip))
         self.eye.setAccessibleName(tip)
         self._paint_eye()
 
@@ -197,7 +198,7 @@ class _FrowPortrait(QWidget):
         if (self._pixmap is None and self._wants_render()
                 and self._renders.awaiting_render(self._game, self._rec.toon_name)):
             tip = AWAITING_RENDER_TOOLTIP.format(name=self._rec.toon_name)
-        self.setToolTip(tip)
+        self.setToolTip(qt_text(tip))
         self.update()
 
     def _on_render_landed(self, game: str, name: str, pose: str) -> None:
@@ -285,7 +286,7 @@ class AccountSheet(QWidget):
                      self.preview.pencil, self.preview.gear, self.preview.action):
             chip.setFocusPolicy(Qt.NoFocus)
         col.addWidget(self.preview, 0, Qt.AlignHCenter)
-        self.caption = QLabel(CAPTION.upper(), self.preview_column)
+        self.caption = plain_label(CAPTION.upper(), self.preview_column)
         self.caption.setWordWrap(True)
         self.caption.setAlignment(Qt.AlignHCenter)
         col.addWidget(self.caption)
@@ -306,7 +307,7 @@ class AccountSheet(QWidget):
             "gs_field_username", USERNAME_FIELD)
         self.password_field, self.password_input, self.password_error = self._field(
             "gs_field_password", PASSWORD_FIELD, password=True)
-        self.password_helper = QLabel(self.password_field)
+        self.password_helper = plain_label(parent=self.password_field)
         self.password_helper.setVisible(False)
         self.password_field.layout().addWidget(self.password_helper)
 
@@ -327,8 +328,8 @@ class AccountSheet(QWidget):
         names = QVBoxLayout()
         names.setContentsMargins(0, 0, 0, 0)
         names.setSpacing(1)
-        self.frow_name = QLabel(self.frow)
-        self.frow_sub = QLabel(self.frow)
+        self.frow_name = plain_label(parent=self.frow)
+        self.frow_sub = plain_label(parent=self.frow)
         names.addWidget(self.frow_name)
         names.addWidget(self.frow_sub)
         frow_row.addLayout(names, 1)
@@ -378,7 +379,7 @@ class AccountSheet(QWidget):
     # ── construction helpers ───────────────────────────────────────────────
 
     def _section_label(self, caption: str, parent: QWidget) -> QLabel:
-        label = QLabel(caption.upper(), parent)
+        label = plain_label(caption.upper(), parent)
         self._section_labels.append(label)
         return label
 
@@ -396,7 +397,7 @@ class AccountSheet(QWidget):
         col.addWidget(edit)
         error = None
         if with_error:
-            error = QLabel(block)
+            error = plain_label(parent=block)
             error.setVisible(False)
             col.addWidget(error)
         return block, edit, error

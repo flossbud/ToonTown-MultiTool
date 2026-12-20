@@ -21,6 +21,7 @@ feeds them state and forwards their buttons to the controller.
 from __future__ import annotations
 
 import sys
+from html import escape
 
 from PySide6.QtCore import (QAbstractAnimation, QEvent, QKeyCombination, QRect, QRectF,
                             QSize, Qt, QTimer, QUrl, QVariantAnimation, Signal)
@@ -29,6 +30,7 @@ from PySide6.QtGui import (QBrush, QColor, QFontMetrics, QIcon, QKeySequence, QP
 from PySide6.QtWidgets import (QAbstractButton, QHBoxLayout, QLabel,
                                QSizePolicy, QStackedLayout, QVBoxLayout, QWidget)
 
+from utils.widget_text import plain_label, qt_text
 from utils import motion
 from utils.asset_paths import asset_path
 from utils.strips import paint, tokens
@@ -86,7 +88,7 @@ def _style(px: float, weight: int, colour: str, family: str = FONTS) -> str:
 
 def _label(text: str, px: float, weight: int, colour: str, parent=None,
            family: str = FONTS) -> QLabel:
-    label = QLabel(text, parent)
+    label = plain_label(text, parent)
     label.setStyleSheet(_style(px, weight, colour, family))
     label.setFont(paint.strip_font(px, weight, tokens.MONO_FAMILIES if family == MONO
                                    else tokens.FONT_FAMILIES))
@@ -132,6 +134,7 @@ class ElidedLabel(QLabel):
 
     def __init__(self, px: float, colour: str, parent=None, family: str = MONO) -> None:
         super().__init__(parent)
+        self.setTextFormat(Qt.PlainText)
         self._full = ""
         self.setStyleSheet(_style(px, 400, colour, family))
         self.setFont(paint.strip_font(px, 400, tokens.MONO_FAMILIES))
@@ -143,7 +146,7 @@ class ElidedLabel(QLabel):
 
     def set_full_text(self, text: str) -> None:
         self._full = str(text or "")
-        self.setToolTip(self._full)
+        self.setToolTip(qt_text(self._full))
         self._elide()
 
     def resizeEvent(self, event) -> None:
@@ -180,7 +183,7 @@ class IconButton(QAbstractButton):
             self.update()
 
     def set_tip(self, tip: str) -> None:
-        self.setToolTip(tip)
+        self.setToolTip(qt_text(tip))
         self.setAccessibleName(tip)
 
     def enterEvent(self, event) -> None:
@@ -273,7 +276,7 @@ class BackButton(IconButton):
         self.setFocusPolicy(Qt.TabFocus if on and self._tab_stop else Qt.NoFocus)
         self.setCursor(Qt.PointingHandCursor if on else Qt.ArrowCursor)
         tip = back_tip(self._kind, self._site_name)
-        self.setToolTip(tip)
+        self.setToolTip(qt_text(tip))
         self.setAccessibleName(tip)
         self.update()
 
@@ -478,7 +481,7 @@ class CardView(QWidget):
         lay.addWidget(self.title, 0, Qt.AlignHCenter)
 
     def _para(self, text: str, px: float, colour: str) -> QLabel:
-        label = _label(f'<p style="line-height:150%; margin:0">{text}</p>', px, 400, colour, self)
+        label = _label(f'<p style="line-height:150%; margin:0">{escape(text)}</p>', px, 400, colour, self)
         label.setTextFormat(Qt.RichText)
         label.setWordWrap(True)
         label.setAlignment(Qt.AlignHCenter)

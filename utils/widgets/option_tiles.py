@@ -9,8 +9,9 @@ from __future__ import annotations
 
 from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
-from PySide6.QtWidgets import QFrame, QGridLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QGridLayout, QVBoxLayout, QWidget
 
+from utils.widget_text import plain_label
 from utils.color_math import with_alpha
 from utils.theme_manager import V2_ACCENTS, get_v2_tokens
 from utils.widgets.portrait_badge import _qcolor_from_rgba
@@ -28,9 +29,9 @@ class _OptionTile(QFrame):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(12, 10, 24, 10)   # right pad clears the check
         lay.setSpacing(2)
-        self.title = QLabel(label)
+        self.title = plain_label(label)
         self.title.setStyleSheet("background: transparent; border: none;")
-        self.desc = QLabel(desc)
+        self.desc = plain_label(desc)
         self.desc.setWordWrap(True)
         self.desc.setStyleSheet("background: transparent; border: none;")
         lay.addWidget(self.title)

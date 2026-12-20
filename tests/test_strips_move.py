@@ -403,7 +403,11 @@ def test_open_hand_over_the_grip_and_its_hint(mount, monkeypatch):
     from PySide6.QtGui import QHelpEvent
     g = strip.grip_rect().center().toPoint()
     QApplication.sendEvent(strip, QHelpEvent(QEvent.ToolTip, g, strip.mapToGlobal(g)))
-    assert shown == [GRIP_TIP] == ["Drag to move. Double-click to put it back."]
+    from PySide6.QtGui import QTextDocument
+    hint, = shown
+    doc = QTextDocument()
+    doc.setHtml(hint)
+    assert doc.toPlainText() == GRIP_TIP == "Drag to move. Double-click to put it back."
 
 
 def test_a_ghost_press_on_the_grip_does_nothing(qapp, surface):

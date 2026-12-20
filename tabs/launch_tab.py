@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt, QObject, Signal, QThread, Slot, QTimer
 from PySide6.QtGui import QColor
 
+from utils.widget_text import plain_label, qt_text
 from utils.theme_manager import resolve_theme, get_theme_colors
 from utils.asset_paths import asset_path as _asset_path
 from utils.color_math import alpha
@@ -289,15 +290,15 @@ class KeyringWarningBanner(QFrame):
         layout.setContentsMargins(16, 12, 16, 12)
         layout.setSpacing(8)
 
-        self.header_label = QLabel(KEYRING_WARNING_COPY.header)
+        self.header_label = plain_label(KEYRING_WARNING_COPY.header)
         self.header_label.setWordWrap(True)
         layout.addWidget(self.header_label)
 
-        self.body_label = QLabel(KEYRING_WARNING_COPY.body)
+        self.body_label = plain_label(KEYRING_WARNING_COPY.body)
         self.body_label.setWordWrap(True)
         layout.addWidget(self.body_label)
 
-        self.fix_label = QLabel(self._instruction_text())
+        self.fix_label = plain_label(self._instruction_text())
         self.fix_label.setWordWrap(True)
         layout.addWidget(self.fix_label)
 
@@ -395,11 +396,11 @@ class MacOSVaultLockedBanner(QFrame):
 
         copy = MACOS_VAULT_COPY[self._mode]
 
-        self.header_label = QLabel(copy.header)
+        self.header_label = plain_label(copy.header)
         self.header_label.setWordWrap(True)
         layout.addWidget(self.header_label)
 
-        self.body_label = QLabel(copy.body)
+        self.body_label = plain_label(copy.body)
         self.body_label.setWordWrap(True)
         layout.addWidget(self.body_label)
 
@@ -2311,8 +2312,8 @@ class LaunchTab(QWidget):
                 return
             from PySide6.QtWidgets import QMessageBox
             title = f"{name} was not deleted" if still else "Sign-out not confirmed"
-            QMessageBox.warning(win, title, "\n".join(popups.removal_lines(
-                still, revoked_names, again="delete it again", vault=vault)))
+            QMessageBox.warning(win, title, qt_text("\n".join(popups.removal_lines(
+                still, revoked_names, again="delete it again", vault=vault))))
 
         QTimer.singleShot(0, lambda: popups.when_free(win, ask))
 
@@ -2887,6 +2888,7 @@ class LaunchTab(QWidget):
                 return
         else:
             box = QMessageBox(self.window())
+            box.setTextFormat(Qt.PlainText)
             box.setIcon(QMessageBox.Warning)
             box.setWindowTitle("Corporate Clash update failed")
             box.setText("Could not update Corporate Clash automatically.")
@@ -2968,6 +2970,7 @@ class LaunchTab(QWidget):
                 game, account_id, self._position_of(game, account_id), msg)
             return
         box = QMessageBox(self.window())
+        box.setTextFormat(Qt.PlainText)
         box.setIcon(QMessageBox.Warning)
         box.setWindowTitle(f"{game_label} login failed")
         box.setText(f"Account {self._position_of(game, account_id)} couldn't sign in.")
@@ -3138,7 +3141,7 @@ class LaunchTab(QWidget):
             return
         token, ok = QInputDialog.getText(
             self, "Two-Factor Authentication",
-            f"{banner}\n\nEnter your authenticator code:",
+            qt_text(f"{banner}\n\nEnter your authenticator code:"),
             QLineEdit.Password,
         )
         self._finish_2fa(game, account_id, asker, token if ok else None)

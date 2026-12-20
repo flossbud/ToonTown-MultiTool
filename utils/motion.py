@@ -17,6 +17,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtWidgets import QGraphicsOpacityEffect, QLabel
 
+from utils.widget_text import plain_label
 from utils import perf_trace
 
 # ── Duration tokens (ms) ────────────────────────────────────────────────
@@ -288,7 +289,7 @@ def push_slide_pages(stack, from_idx: int, to_idx: int, axis: str = "h", reverse
 
 
 def _make_proxy(parent, pixmap, w: int, h: int) -> QLabel:
-    label = QLabel(parent)
+    label = plain_label(parent=parent)
     label.setPixmap(pixmap)
     label.setProperty("is_transition_proxy", True)
     label.setAttribute(Qt.WA_TransparentForMouseEvents, True)

@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout, QLabel, QLayout, QSizePolicy, QVBoxLayout, QWidget,
 )
 
+from utils.widget_text import plain_label
 from utils.color_math import darken_rgb, with_alpha
 from ._assets import asset_path
 from .game_meta import GAME_META
@@ -151,9 +152,9 @@ class GameBannerCard(QWidget):
         text_col = QVBoxLayout()
         text_col.setContentsMargins(0, 0, 0, 0)
         text_col.setSpacing(1)
-        self._title_lbl = QLabel(self._meta.title)
+        self._title_lbl = plain_label(self._meta.title)
         text_col.addWidget(self._title_lbl)
-        self._sub_lbl = QLabel(self.subtitle_text())
+        self._sub_lbl = plain_label(self.subtitle_text())
         text_col.addWidget(self._sub_lbl)
         footer.addLayout(text_col, 1)
 
@@ -283,7 +284,7 @@ class GamePickerView(QWidget):
         self._title.setAlignment(Qt.AlignCenter)
         outer.addWidget(self._title, 0, Qt.AlignHCenter)
 
-        self._subtitle = QLabel("")
+        self._subtitle = plain_label("")
         self._subtitle.setAlignment(Qt.AlignCenter)
         outer.addWidget(self._subtitle, 0, Qt.AlignHCenter)
 

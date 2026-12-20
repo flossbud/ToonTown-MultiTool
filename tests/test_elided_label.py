@@ -1,5 +1,6 @@
 """Tests for the ElidedLabel widget used for middle-truncated paths."""
 
+from utils.widget_text import tooltip_words
 import os
 import pytest
 from PySide6.QtWidgets import QApplication
@@ -16,7 +17,7 @@ def test_elided_label_stores_full_text_for_tooltip(qapp):
     from utils.widgets.picker_card import ElidedLabel
     text = "/home/u/.var/app/com.usebottles.bottles/data/.../CorporateClash.exe"
     lbl = ElidedLabel(text)
-    assert lbl.toolTip() == text
+    assert tooltip_words(lbl) == text
 
 
 def test_elided_label_full_text_accessor(qapp):
@@ -31,4 +32,4 @@ def test_elided_label_set_full_text_updates_tooltip(qapp):
     lbl = ElidedLabel("first")
     lbl.set_full_text("second/path")
     assert lbl.full_text() == "second/path"
-    assert lbl.toolTip() == "second/path"
+    assert tooltip_words(lbl) == "second/path"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from utils.widget_text import tooltip_words
 import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -183,9 +184,9 @@ def test_preview_shows_the_previous_look_tooltip_until_the_new_set_promotes(rend
     real_png(store.path_for("ttr", "Hiro", "dna2", "portrait"))
     assert store.mark_landed("ttr", "Hiro", "dna2", "portrait")
     facade.render_landed.emit("ttr", "Hiro", "portrait")           # a hit: dna1, tier "previous"
-    assert w.toolTip() == PREVIOUS_LOOK_TOOLTIP
+    assert tooltip_words(w) == PREVIOUS_LOOK_TOOLTIP
     w2 = _make_preview(game="ttr", toon_name="Hiro", dna="dna2")   # set-entry read sees it too
-    assert w2.toolTip() == PREVIOUS_LOOK_TOOLTIP
+    assert tooltip_words(w2) == PREVIOUS_LOOK_TOOLTIP
     complete_set(store, "ttr", "Hiro", "dna2")
     facade.set_promoted.emit("ttr", "Hiro")
     assert w.toolTip() == "" and w2.toolTip() == ""

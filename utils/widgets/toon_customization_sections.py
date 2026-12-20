@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from utils.widget_text import plain_label, qt_text
 from utils.toon_pattern_assets import PATTERN_NAMES
 from utils.widgets.color_constants import PRESET_SWATCHES
 from utils.widgets.color_well import ColorWell
@@ -120,7 +121,7 @@ class _SimpleColorSection(QWidget):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(8, 8, 8, 8)
         outer.setSpacing(6)
-        title = QLabel(label)
+        title = plain_label(label)
         title.setStyleSheet("color: #c8c8d8; font-weight: bold;")
         outer.addWidget(title)
         self._row = ColorWell(current, saved_store=saved_store)
@@ -311,7 +312,7 @@ class _PoseTile(QFrame):
         self.setFixedSize(QSize(self._TILE_W, self._TILE_H))
         self.setCursor(Qt.PointingHandCursor)
         self.setFrameShape(QFrame.NoFrame)
-        self.setToolTip(pose)
+        self.setToolTip(qt_text(pose))
 
         # Shimmer animation - advance phase at ~25 fps.
         self._shimmer_timer = QTimer(self)
@@ -645,7 +646,7 @@ class _PoseAdjustView(QWidget):
         self._zoom_slider.setValue(int(zoom * 100))
         self._zoom_slider.valueChanged.connect(self._on_zoom_slider)
         zoom_row.addWidget(self._zoom_slider)
-        self._zoom_value = QLabel(f"{zoom:.2f}x")
+        self._zoom_value = plain_label(f"{zoom:.2f}x")
         self._zoom_value.setFixedWidth(48)
         zoom_row.addWidget(self._zoom_value)
         outer.addLayout(zoom_row)
@@ -660,7 +661,7 @@ class _PoseAdjustView(QWidget):
         self._rot_slider.setValue(int(rot))
         self._rot_slider.valueChanged.connect(self._on_rot_slider)
         rot_row.addWidget(self._rot_slider)
-        self._rot_value = QLabel(f"{int(rot)}°")
+        self._rot_value = plain_label(f"{int(rot)}°")
         self._rot_value.setFixedWidth(48)
         rot_row.addWidget(self._rot_value)
         outer.addLayout(rot_row)
@@ -1283,7 +1284,7 @@ class _PortraitSection(QWidget):
         self._pat_color_row.setVisible(pat_name is not None)
 
     def _label(self, text: str) -> QLabel:
-        lbl = QLabel(text)
+        lbl = plain_label(text)
         lbl.setStyleSheet(
             "color: #9a9aa8; font-size: 10px; "
             "text-transform: uppercase; letter-spacing: 0.5px;"

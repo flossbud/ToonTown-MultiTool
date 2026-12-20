@@ -54,6 +54,8 @@ from PySide6.QtCore import QEvent
 from PySide6.QtGui import QAccessible, QAccessibleEvent
 from PySide6.QtWidgets import QWidget
 
+from utils.widget_text import tooltip_words
+
 Role = QAccessible.Role
 
 # When the pushed words are worked out again (ToonWidget.event).
@@ -145,7 +147,7 @@ def _worked_out_name(widget: QWidget) -> str:
         name = hook()
         if name:
             return name
-    return widget.toolTip()
+    return tooltip_words(widget)
 
 
 def _sentence(parts: list[str]) -> str:
@@ -172,7 +174,7 @@ def _push(widget: QWidget) -> None:
         hook = getattr(widget, "a11y_description", None)
         base = hook() if hook is not None else ""
     if not base:
-        tip = widget.toolTip()
+        tip = tooltip_words(widget)
         base = tip if tip and tip != name_of(widget) else ""
     value = getattr(widget, "a11y_value", None)
     description = _sentence(state_words(widget) + [value() if value else "", base])

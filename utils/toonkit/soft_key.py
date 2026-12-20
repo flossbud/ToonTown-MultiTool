@@ -20,6 +20,7 @@ from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QSizePolicy
 
+from utils.widget_text import qt_text
 from utils.toonkit import a11y, fonts, icons, motion, paint
 from utils.toonkit import tokens as T
 from utils.toonkit.base import FocusRing, ToonWidget
@@ -441,7 +442,7 @@ class IconKey(SoftKey):
         if icon_px is not None:
             self._m["icon"] = int(icon_px)
         if tooltip:
-            self.setToolTip(tooltip)
+            self.setToolTip(qt_text(tooltip))
             self.setAccessibleName(tooltip)
 
     def sizeHint(self) -> QSize:                       # noqa: N802

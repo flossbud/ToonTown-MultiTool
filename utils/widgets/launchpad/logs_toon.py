@@ -15,6 +15,7 @@ import math
 from PySide6.QtCore import QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtWidgets import QSizePolicy
 
+from utils.widget_text import qt_text
 from utils import toonkit as tk
 from utils.toonkit import fonts, look, motion, paint
 from utils.toonkit import tokens as T
@@ -83,7 +84,7 @@ class ToonLogPane(LogConsolePane):
     def __init__(self, proxy, parent=None, is_dark: bool = False):
         self._dark = bool(is_dark)
         super().__init__(proxy, parent)
-        self.view.setToolTip(TIPS["line"])
+        self.view.setToolTip(qt_text(TIPS["line"]))
         self.view.setAccessibleName("Log lines")
         self.view.verticalScrollBar().set_theme(True)
         self.toast.hide()                           # the window's toast speaks instead
@@ -293,7 +294,7 @@ class ToonLogs(LogsLogic, tk.ToonWidget):
 
     def _key(self, text: str, tone: str, tip: str, slot) -> tk.SoftKey:
         key = tk.SoftKey(text, tone, display=True, parent=self, is_dark=self._dark)
-        key.setToolTip(tip)
+        key.setToolTip(qt_text(tip))
         key.clicked.connect(slot)
         return key
 
@@ -346,7 +347,7 @@ class ToonLogs(LogsLogic, tk.ToonWidget):
         following = self.pane.is_following()
         self.follow_btn.set_icon("pause" if following else "play")
         tip = TIPS["pause"] if following else TIPS["resume"]
-        self.follow_btn.setToolTip(tip)
+        self.follow_btn.setToolTip(qt_text(tip))
         self.follow_btn.setAccessibleName(tip)
 
     def _refresh_status(self, *_args) -> None:

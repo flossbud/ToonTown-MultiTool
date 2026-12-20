@@ -10,6 +10,7 @@ from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QLabel, QPushButton, QVBoxLayout, QWidget
 
+from utils.widget_text import plain_label
 from utils.color_math import alpha, lighten_rgb
 from utils.theme_manager import V2_ACCENTS, get_v2_tokens
 
@@ -56,7 +57,7 @@ class EmptyState(QWidget):
         outer.addWidget(self.icon_label, alignment=Qt.AlignCenter)
         outer.addSpacing(13)
 
-        self.title_label = QLabel(f"No {_SHORT[game]} accounts yet")
+        self.title_label = plain_label(f"No {_SHORT[game]} accounts yet")
         self.title_label.setAlignment(Qt.AlignCenter)
         outer.addWidget(self.title_label)
         outer.addSpacing(5)

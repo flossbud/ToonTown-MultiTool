@@ -17,6 +17,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 
 from tests.test_launchpad_window import _dispose, isolated  # noqa: F401
+from utils.widget_text import tooltip_words
 from utils.widgets.launchpad import accounts_model as m
 from utils.widgets.grandstand import palette as gp
 from utils.widgets.launchpad import appearance_toon as at
@@ -1036,7 +1037,7 @@ def test_other_toons_only_retargets_the_sheet(stage):
     sheet = stage.appearance_sheet
     assert sheet.draft().toon_name == "Flossbud"
     box = sheet.side.toons
-    assert box.isVisibleTo(sheet) and box.toolTip() == at.OTHER_TOONS
+    assert box.isVisibleTo(sheet) and tooltip_words(box) == at.OTHER_TOONS
     names = [box.itemData(i) for i in range(box.count())]
     assert sorted(names) == ["Flossbud", "Hector"]
     box.setCurrentIndex(names.index("Hector"))

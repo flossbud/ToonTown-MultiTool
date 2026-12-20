@@ -13,6 +13,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QWidget
 
 import utils.motion as app_motion
+from utils.widget_text import tooltip_words
 from utils import toonkit as tk
 from utils.asset_paths import asset_path
 from utils.toonkit import tokens as T
@@ -1511,7 +1512,7 @@ def test_field_editor_size_bad_edge_and_icon_key(qapp, dark):
     assert field.trailing() is None
     field.resize(220, 38)
     eye = field.set_trailing("eye", "Show password")
-    assert eye is field.trailing() and eye.toolTip() == "Show password"
+    assert eye is field.trailing() and tooltip_words(eye) == "Show password"
     assert eye.geometry().getRect() == (220 - 5 - 28, 5, 28, 28)
     assert "padding: 0 38px 0 8px" in field.styleSheet()                     # the text keeps clear
     clicks = []
@@ -2013,7 +2014,7 @@ def test_key_cap_size_and_tones(qapp, dark):
     t = tk.tokens(dark)
     cap = tk.KeyCap("W", "Forward", is_dark=dark)
     assert cap.sizeHint().height() == T.H_CAP + cap.lip
-    assert cap.sizeHint().width() == T.CAP_MIN_W and cap.toolTip() == "Forward"
+    assert cap.sizeHint().width() == T.CAP_MIN_W and tooltip_words(cap) == "Forward"
     wide = tk.KeyCap("R Shift", is_dark=dark)
     assert wide.sizeHint().width() > T.CAP_MIN_W
     cap.set_text("Space")
@@ -2104,7 +2105,7 @@ def test_a_locked_bind_key_does_nothing(qapp):
     key.set_listening(True)
     key.set_locked(True, "Locked by the game")
     assert key.is_locked() and not key.is_listening()       # locking ends a wait
-    assert key.toolTip() == "Locked by the game" and key.focusPolicy() == Qt.NoFocus
+    assert tooltip_words(key) == "Locked by the game" and key.focusPolicy() == Qt.NoFocus
     assert key.accessibleName() == "Forward: W"
     QTest.mouseClick(key, Qt.LeftButton)
     key.click()
@@ -2154,7 +2155,7 @@ def test_grip_reports_a_drag_and_an_idle_one_is_an_empty_slot(qapp):
     grip.setGeometry(10, 10, T.GRIP, T.H_KEY)
     grip.show()
     assert grip.sizeHint().width() == T.GRIP and grip.is_active()
-    assert grip.toolTip() == "Drag to renumber" and grip.focusPolicy() == Qt.NoFocus
+    assert tooltip_words(grip) == "Drag to renumber" and grip.focusPolicy() == Qt.NoFocus
     seen = []
     grip.pressed.connect(lambda p: seen.append(("press", p)))
     grip.moved.connect(lambda p: seen.append(("move", p)))

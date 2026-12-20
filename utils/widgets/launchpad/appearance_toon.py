@@ -26,6 +26,7 @@ from PySide6.QtCore import QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFontMetrics
 from PySide6.QtWidgets import QWidget
 
+from utils.widget_text import qt_text
 from utils import toonkit as tk
 from utils.rendition_poses import POSE_NAMES
 from utils.toonkit import look
@@ -173,7 +174,7 @@ class _Side(tk.ToonWidget):
             child.setFocusPolicy(Qt.NoFocus)
         self.toons = tk.DropKey(width=CARD_SIZE.width(), parent=self, is_dark=self._dark)
         self.toons.setAccessibleName(OTHER_TOONS)
-        self.toons.setToolTip(OTHER_TOONS)
+        self.toons.setToolTip(qt_text(OTHER_TOONS))
         self.toons.hide()
 
     def _place(self) -> None:

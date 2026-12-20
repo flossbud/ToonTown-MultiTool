@@ -15,6 +15,7 @@ from PySide6.QtCore import QPoint, QRect, QSize, Qt
 from PySide6.QtGui import QColor, QImage, QPainter
 from PySide6.QtWidgets import QApplication, QWidget
 
+from utils.widget_text import tooltip_words
 from utils.recent_toons import ToonRecord
 from utils.widgets.grandstand import palette as gp
 from utils.widgets.grandstand.card_shelf import (
@@ -329,7 +330,7 @@ def test_a_status_that_needs_the_whole_line_takes_it(card):
     card.set_state("failed", "Login failed: the password you entered is wrong")
     assert card.count_text() == ""
     assert card.footer.width() == card.layout_rects().footer.width()
-    assert card.footer.toolTip().startswith("Login failed")
+    assert tooltip_words(card.footer).startswith("Login failed")
 
 
 def test_fix_login_keeps_its_pill_and_the_count(card):
@@ -347,7 +348,7 @@ def test_a_long_name_is_elided_and_kept_in_its_tooltip(card):
     long = "Professor Hector Pepperoni the Third"
     card.set_entry(RosterEntry(**{**_entry().__dict__, "toon_name": long}))
     assert card.name.text() != long and card.name.text().endswith("…")
-    assert card.name.toolTip() == long
+    assert tooltip_words(card.name) == long
     assert card.name_text() == long
 
 
@@ -553,7 +554,7 @@ def test_the_add_tile_is_slim_and_as_tall_as_the_cards(shelf):
     _set_height(shelf, 818, 381)
     assert shelf.add_tile.size() == QSize(ADD_W, shelf.cards()[0].height())
     assert shelf.add_tile.text() == "+"
-    assert shelf.add_tile.toolTip() == ADD_TOOLTIP == "Add account"
+    assert tooltip_words(shelf.add_tile) == ADD_TOOLTIP == "Add account"
     assert shelf.strip_widgets()[-1] is shelf.add_tile
 
 

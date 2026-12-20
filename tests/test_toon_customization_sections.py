@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from utils.widget_text import tooltip_words
 import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -79,7 +80,7 @@ def test_pose_tile_pinned_dimensions(qapp):
 def test_pose_tile_tooltip_matches_pose(qapp):
     from utils.widgets.toon_customization_sections import _PoseTile
     tile = _PoseTile("portrait-delighted")
-    assert tile.toolTip() == "portrait-delighted"
+    assert tooltip_words(tile) == "portrait-delighted"
 
 
 def test_pose_tile_no_label_pixels_below_box(qapp):

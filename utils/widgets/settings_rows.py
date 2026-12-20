@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import sys
+from html import escape
 from pathlib import Path
 
 import psutil
@@ -22,6 +23,7 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
+from utils.widget_text import qt_text
 from utils.asset_paths import asset_path
 from utils.icon_factory import (
     make_download_icon, make_sliders_icon,
@@ -454,7 +456,7 @@ class SettingsRowsMixin:
                 if install_signature(inst) == stored_sig:
                     from utils.widgets.picker_card import PickerChip
                     chip_html = PickerChip.inline_html(inst.launcher)
-                    subtitle = f"{display}  ·  {chip_html} {inst.display_name}"
+                    subtitle = f"{escape(display)}  ·  {chip_html} {escape(inst.display_name)}"
                     has_chip = True
                     break
         is_dark = resolve_theme(self.settings_manager) == "dark"
@@ -721,7 +723,7 @@ class SettingsRowsMixin:
                           [popups.P.message("\n".join(results))])
             return
         QMessageBox.information(
-            self._dialog_parent(), "External CC log discovery", "\n".join(results),
+            self._dialog_parent(), "External CC log discovery", qt_text("\n".join(results)),
         )
 
     def _build_features_page(self, page):
@@ -1164,7 +1166,7 @@ class SettingsRowsMixin:
             return popups.confirm_hotkey_move(self._dialog_parent(), chord, holder)
         answer = QMessageBox.question(
             self._dialog_parent(), "Hotkey in use",
-            f"'{chord}' is already bound to {holder}. Move it here?")
+            qt_text(f"'{chord}' is already bound to {holder}. Move it here?"))
         return answer == QMessageBox.Yes
 
     def _show_keep_alive_warning_dialog(self) -> bool:
@@ -1317,6 +1319,7 @@ class SettingsRowsMixin:
             "Are you sure you want to clear all stored TTR and Corporate Clash "
             "account credentials? This will delete them from your system keyring permanently."
         )
+        dlg.setTextFormat(Qt.PlainText)
         dlg.setInformativeText(popups.CLEAR_KEEPS)
         dlg.setStandardButtons(QMessageBox.Yes | QMessageBox.Cancel)
         dlg.setDefaultButton(QMessageBox.Cancel)

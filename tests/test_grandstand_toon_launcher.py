@@ -11,6 +11,7 @@ from PySide6.QtGui import QColor, QCursor, QImage, QPainter, QRegion  # noqa: E4
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QWidget  # noqa: E402
 
+from utils.widget_text import tooltip_words
 from utils.toonkit import tokens as T  # noqa: E402
 from utils.widgets.grandstand.toon import game_keys as gk  # noqa: E402
 from utils.widgets.grandstand.toon import roster  # noqa: E402
@@ -149,7 +150,7 @@ def test_an_empty_game_says_so_beside_the_add_tile(page, qapp):
     assert page.empty.isVisible()
     assert page.empty.title() == "No Corporate Clash accounts yet"
     assert page.empty.body() == ""                      # the title stands alone
-    assert page.add_tile.isVisible() and page.add_tile.toolTip() == "Add account"
+    assert page.add_tile.isVisible() and tooltip_words(page.add_tile) == "Add account"
     assert page.add_tile.accessibleName() == "Add account"
     assert page.add_tile.width() == 60
     page.set_game("ttr")
@@ -817,11 +818,11 @@ def test_the_keyring_advisory_is_the_kits_warn_strip(qapp, render_cache):
     qapp.processEvents()
     assert view.advisory.isVisibleTo(view)
     assert view.advisory.full_text() == KEYRING_WARNING_COPY.advisory_reason()
-    assert view.advisory.toolTip() == KEYRING_WARNING_COPY.body
+    assert tooltip_words(view.advisory) == KEYRING_WARNING_COPY.body
     long_copy = "Your keyring answered slowly " * 12
     view.set_credential_state("advisory", long_copy)
     qapp.processEvents()
-    assert view.advisory.text().endswith("…") and view.advisory.toolTip() == long_copy
+    assert view.advisory.text().endswith("…") and tooltip_words(view.advisory) == long_copy
     view.set_credential_state("blocked", "No keyring")
     assert not view.advisory.isVisibleTo(view)
     view.close()
@@ -831,18 +832,18 @@ def test_the_card_its_star_and_its_key_carry_the_references_hints(hosted):
     """Hover hints in the reference's words. A tooltip never names a piece:
     each keeps the accessible name it had."""
     card = hosted
-    assert card.toolTip() == "Add Flossbud to this launch"
-    assert card.star.toolTip() == "Make main toon" and card.star.isEnabled()
+    assert tooltip_words(card) == "Add Flossbud to this launch"
+    assert tooltip_words(card.star) == "Make main toon" and card.star.isEnabled()
     assert card.action.text() == "Launch"
-    assert card.action.toolTip() == "Launch only Flossbud"
+    assert tooltip_words(card.action) == "Launch only Flossbud"
     card.set_selected(True)
     card.set_position(2)
-    assert card.toolTip() == "In this launch, position 2"
+    assert tooltip_words(card) == "In this launch, position 2"
     card.set_starred(True)
-    assert card.star.toolTip() == "Current main toon"
+    assert tooltip_words(card.star) == "Current main toon"
     card.set_state("running")
-    assert card.toolTip() == "Flossbud is playing"
-    assert card.action.text() == "Stop" and card.action.toolTip() == "Close this toon’s game"
+    assert tooltip_words(card) == "Flossbud is playing"
+    assert card.action.text() == "Stop" and tooltip_words(card.action) == "Close this toon’s game"
     card.set_state("need_2fa")
     assert card.action.toolTip() == ""                  # no words of the reference's
     assert card.star.accessibleName() == "Main toon"
@@ -866,7 +867,7 @@ def test_with_no_toon_yet_the_star_waits(hosted, qapp):
     qapp.processEvents()
     assert stars == [] and picks == []                  # a disabled star is no click at all
     card.set_starred(True)                              # a main one can still be let go
-    assert card.star.isEnabled() and card.star.toolTip() == "Current main toon"
+    assert card.star.isEnabled() and tooltip_words(card.star) == "Current main toon"
     QTest.mouseClick(top.windowHandle(), Qt.LeftButton, Qt.NoModifier, at)
     qapp.processEvents()
     assert stars == [("a",)] and picks == []

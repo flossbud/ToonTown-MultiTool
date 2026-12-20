@@ -8,9 +8,10 @@ from __future__ import annotations
 from PySide6.QtCore import QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (QColor, QFontMetrics, QLinearGradient, QPainter,
                            QPainterPath, QPen)
-from PySide6.QtWidgets import (QApplication, QFrame, QLabel, QListView,
+from PySide6.QtWidgets import (QApplication, QFrame, QListView,
                                QPushButton, QVBoxLayout)
 
+from utils.widget_text import plain_label
 from utils.icon_factory import make_arrow_down_icon
 from utils.theme_manager import V2_ACCENTS
 from utils.widgets import install_modern_scrollbar
@@ -82,13 +83,13 @@ class LogConsolePane(QFrame):
         self.jump_pill = self._make_jump_pill()
         self.jump_pill.clicked.connect(lambda: self.set_following(True))
         self.jump_pill.hide()
-        self.toast = QLabel(self)
+        self.toast = plain_label(parent=self)
         self.toast.setAlignment(Qt.AlignCenter)
         self.toast.hide()
         self._toast_timer = QTimer(self)
         self._toast_timer.setSingleShot(True)
         self._toast_timer.timeout.connect(self.toast.hide)
-        self.empty_label = QLabel(self)
+        self.empty_label = plain_label(parent=self)
         self.empty_label.setWordWrap(True)
         self.empty_label.hide()
         self._copied_timer = QTimer(self)
