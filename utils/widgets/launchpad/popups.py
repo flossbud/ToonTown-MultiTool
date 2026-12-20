@@ -124,7 +124,8 @@ UNLOCK_KEYRING = "Unlock your keyring and {again}."
 UNLOCK_VAULT = "Unlock MultiTool and {again}."
 
 
-def removal_lines(still_saved, not_revoked, *, again: str, vault: bool, blocked_files=()) -> list:
+def removal_lines(still_saved, not_revoked, *, again: str, vault: bool,
+                  blocked_files=(), no_keyring=False) -> list:
     """`still_saved`: (name, why) per account whose entry or login remains;
     `not_revoked`: names whose Corporate Clash sign-out was not confirmed.
     The last line is what to do, when there is anything to do."""
@@ -147,14 +148,17 @@ def removal_lines(still_saved, not_revoked, *, again: str, vault: bool, blocked_
         lines.append("Corporate Clash did not confirm the sign-out of "
                      + ", ".join(not_revoked) + ".")
     if file_error:
-        lines.append(f"This account has no saved login. Check access to the settings folder and {again}.")
+        confirmed = "" if no_keyring else "This account has no saved login. "
+        lines.append(f"{confirmed}Check access to the settings folder and {again}.")
     elif still_saved:
         lines.append((UNLOCK_VAULT if vault else UNLOCK_KEYRING).format(again=again))
     return lines
 
 
-def removal_body(still_saved, not_revoked, *, again: str, vault: bool, blocked_files=()) -> list:
-    lines = removal_lines(still_saved, not_revoked, again=again, vault=vault, blocked_files=blocked_files)
+def removal_body(still_saved, not_revoked, *, again: str, vault: bool,
+                  blocked_files=(), no_keyring=False) -> list:
+    lines = removal_lines(still_saved, not_revoked, again=again, vault=vault,
+                          blocked_files=blocked_files, no_keyring=no_keyring)
     if still_saved:
         return [P.text(line) for line in lines[:-1]] + [P.fine(lines[-1])]
     return [P.text(line) for line in lines]
@@ -167,13 +171,13 @@ def not_cleared(parent: QWidget | None, still_saved, not_revoked, *, vault: bool
 
 
 def not_deleted(parent: QWidget | None, name: str, still_saved, not_revoked,
-                *, vault: bool = False, blocked_files=()) -> None:
+                *, vault: bool = False, blocked_files=(), no_keyring=False) -> None:
     """The account stayed because its login or entry could not be removed. Or it went and
     Corporate Clash did not confirm its sign-out (`still_saved` empty)."""
     title = f"{name} was not deleted" if still_saved else "Sign-out not confirmed"
     notice(parent, title,
            removal_body(still_saved, not_revoked, again="delete it again", vault=vault,
-                        blocked_files=blocked_files))
+                        blocked_files=blocked_files, no_keyring=no_keyring))
 
 
 def confirm_hotkey_move(parent: QWidget | None, chord: str, holder: str) -> bool:
