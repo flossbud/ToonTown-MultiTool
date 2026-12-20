@@ -66,6 +66,8 @@ def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     _streams()
     try:
+        from utils import gui_gc
+        gui_gc.install()
         from utils.rollcall.app import main as app_main
     except Exception as error:  # noqa: BLE001
         _log(f"could not load the window: {error}", argv)

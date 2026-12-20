@@ -327,6 +327,8 @@ def main(argv=None) -> int:
         from PySide6.QtCore import QTimer
         from PySide6.QtWidgets import QApplication
         app = QApplication.instance() or QApplication(sys.argv[:1])
+        from utils import gui_gc
+        gui_gc.install(app, label="Roll Call")
         from utils.rollcall import motion
         motion.set_reduced(_os_reduced_motion())
         if args.self_check:
