@@ -281,3 +281,23 @@ def test_evicted_windowless_slot_renders_off_and_disabled(multitoon_tab):
     assert btn.isChecked() is False
     assert not btn.isEnabled()
     assert "no toon detected" in btn.toolTip()
+
+
+def test_slot_losing_its_toon_is_read_out_with_the_new_tip(multitoon_tab):
+    # A screen reader reads the accessible description that set_tooltip
+    # keeps beside each wrapped tip; a slot that loses its toon must not be
+    # read out with the tip it had while the toon was there.
+    from PySide6.QtGui import QAccessible
+    from utils.widget_text import tooltip_words
+    tab = multitoon_tab
+    btn = tab.click_sync_buttons[0]
+    tab.window_manager.window_ids = ["11"]
+    tab.window_manager.window_games = {"11": "ttr"}
+    tab._apply_click_sync_btn_style(0, tab._c())
+    tab.window_manager.window_ids = []
+    tab.window_manager.window_games = {}
+    tab._apply_click_sync_btn_style(0, tab._c())
+    described = QAccessible.queryAccessibleInterface(btn).text(
+        QAccessible.Text.Description)
+    assert tooltip_words(btn) == "Click sync: no toon detected in this slot"
+    assert described == "Click sync: no toon detected in this slot"
