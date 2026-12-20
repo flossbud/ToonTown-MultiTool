@@ -192,3 +192,29 @@ def test_no_signal_connect_in_worker_bodies():
                         and call.func.attr == "connect" and (call.args or call.keywords)):
                     errors.append(f"{path.relative_to(ROOT)}:{call.lineno}")
     assert not errors
+
+
+def test_unwritable_startup_log_cannot_stop_the_collector():
+    probe("""
+import contextlib, gc
+from utils import gui_gc
+gui_gc.install()
+from PySide6.QtCore import QCoreApplication
+
+class Closed:
+    def write(self, text):
+        raise BrokenPipeError()
+    def flush(self):
+        pass
+
+app = QCoreApplication([])
+with contextlib.redirect_stdout(Closed()):
+    timer = gui_gc.install(app, freeze=True)
+    app.processEvents()
+assert timer.isActive() and timer.interval() == 1000
+assert gc.get_freeze_count() > 0
+seen = []
+gc.callbacks.append(lambda phase, info: seen.append(info['generation']) if phase == 'start' else None)
+timer.timeout.emit()
+assert seen == [0]
+""")
