@@ -651,26 +651,42 @@ class _Win32Api:
         an unelevated process from my elevated process and vice versa?")."""
         import pythoncom
         import pywintypes
-        import win32com.client
         from win32com.shell import shell
 
         try:
             pythoncom.CoInitialize()
         except pythoncom.com_error:
             pass
-        windows = win32com.client.Dispatch("{9BA05972-F6A8-11CF-A442-00A0C90A8F39}")
-        found = windows.FindWindowSW(0, None, 8, 0, 1)   # CSIDL_DESKTOP, SWC_DESKTOP, SWFO_NEEDDISPATCH
-        desktop = found[0] if isinstance(found, tuple) else found
+        # Use raw IDispatch and concrete types throughout. Even pythoncom's
+        # untyped argument conversion imports the generated client, which
+        # unpickles a cache in the player's temporary folder.
+        windows = pythoncom.CoCreateInstance(
+            pywintypes.IID("{9BA05972-F6A8-11CF-A442-00A0C90A8F39}"), None,
+            pythoncom.CLSCTX_LOCAL_SERVER, pythoncom.IID_IDispatch)
+        dispatch = (pythoncom.VT_DISPATCH, 0)
+        integer = (pythoncom.VT_I4, pythoncom.PARAMFLAG_FIN)
+        empty = (pythoncom.VT_EMPTY, pythoncom.PARAMFLAG_FIN)
+        hwnd_out = (pythoncom.VT_I4 | pythoncom.VT_BYREF, pythoncom.PARAMFLAG_FOUT)
+        desktop, _hwnd = windows.InvokeTypes(
+            windows.GetIDsOfNames("FindWindowSW"), 0, pythoncom.DISPATCH_METHOD, dispatch,
+            (integer, empty, integer, hwnd_out, integer),
+            0, None, 8, 0, 1)  # CSIDL_DESKTOP, SWC_DESKTOP, SWFO_NEEDDISPATCH
         if desktop is None:
             raise OSError("no desktop shell window")
-        provider = desktop._oleobj_.QueryInterface(pythoncom.IID_IServiceProvider)
+        provider = desktop.QueryInterface(pythoncom.IID_IServiceProvider)
         browser = provider.QueryService(
             pywintypes.IID("{4C96BE40-915C-11CF-99D3-00AA004AE837}"),   # SID_STopLevelBrowser
             shell.IID_IShellBrowser)
         view = browser.QueryActiveShellView()
         background = view.GetItemObject(0, pythoncom.IID_IDispatch)   # SVGIO_BACKGROUND
-        app = win32com.client.Dispatch(background).Application
-        app.ShellExecute(target, "", "", "open", 1)
+        app = background.InvokeTypes(
+            background.GetIDsOfNames("Application"), 0, pythoncom.DISPATCH_PROPERTYGET,
+            dispatch, ())
+        string = (pythoncom.VT_BSTR, pythoncom.PARAMFLAG_FIN)
+        app.InvokeTypes(
+            app.GetIDsOfNames("ShellExecute"), 0, pythoncom.DISPATCH_METHOD,
+            (pythoncom.VT_VOID, 0), (string, string, string, string, integer),
+            target, "", "", "open", 1)
 
 
 def _env_block(env):
