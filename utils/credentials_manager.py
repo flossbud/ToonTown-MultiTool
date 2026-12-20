@@ -91,11 +91,14 @@ class RemovalReport:
     copies       recovery copies updated, deleted and failures (delete only).
     unread       ids whose launcher token could not be read before it was
                  removed: it is gone from this computer but cannot be revoked.
+    no_keyring   no keyring service answered during delete. An earlier
+                 session may still have stored a login.
     account_id   the deleted account's id (delete_account only).
     """
 
     def __init__(self):
         self.account_id = ""
+        self.no_keyring = False
         self.copies = CopyCleanup()
         self.tokens: dict[str, str] = {}
         self.not_removed: dict[str, str] = {}
@@ -139,6 +142,7 @@ class _RemovalCalls:
     def __init__(self, timeout: float):
         self.timeout = timeout
         self.stalled = False
+        self.no_keyring = False
 
     def __call__(self, func, *args):
         """("ok", value), ("missing", None) for an entry that is not there,
@@ -168,6 +172,7 @@ class _RemovalCalls:
             return "ok", result.get("value")
         from keyring.errors import NoKeyringError, PasswordDeleteError
         if isinstance(error, NoKeyringError):
+            self.no_keyring = True
             return "nokeyring", None
         if func is keyring.delete_password and isinstance(error, PasswordDeleteError):
             return "missing", None
@@ -181,7 +186,7 @@ class _RemovalCalls:
 
 def _remove_keyring_entry(calls: _RemovalCalls, service: str, account_id: str) -> str | None:
     """Delete one keyring entry and read it back. None when it is gone (or
-    there is no keyring on this machine to hold it), else why not."""
+    no service is available this session, recorded on calls), else why not."""
     deleted, _ = calls(keyring.delete_password, service, account_id)
     if deleted == "nokeyring":
         return None
@@ -1622,7 +1627,9 @@ class CredentialsManager:
         a = self._accounts[index]
         report = RemovalReport()
         report.account_id = a.get("id") or ""
-        self._remove_login(_RemovalCalls(REMOVAL_TIMEOUT_S), a, report)
+        calls = _RemovalCalls(REMOVAL_TIMEOUT_S)
+        self._remove_login(calls, a, report)
+        report.no_keyring = calls.no_keyring
         if not report.complete:
             _dbg(f"[Credentials] delete: {report.failure_log()}")
             return report

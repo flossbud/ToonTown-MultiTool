@@ -707,7 +707,7 @@ def _record_removal_popups(stage, monkeypatch):
     monkeypatch.setattr(popups, "toast", lambda parent, text: seen["toast"].append(text))
     monkeypatch.setattr(popups, "not_cleared", lambda parent, still, revoked, vault=False:
                         seen["not_cleared"].append((still, revoked)))
-    def not_deleted(parent, name, still, revoked, vault=False, blocked_files=()):
+    def not_deleted(parent, name, still, revoked, vault=False, blocked_files=(), no_keyring=False):
         seen["not_deleted"].append((name, still, revoked))
         seen["blocked_files"] = list(blocked_files)
 

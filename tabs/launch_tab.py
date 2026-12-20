@@ -2314,12 +2314,14 @@ class LaunchTab(QWidget):
 
         def ask():
             if popups.can_ask(win):
-                popups.not_deleted(win, name, still, revoked_names, vault=vault, blocked_files=blocked)
+                popups.not_deleted(win, name, still, revoked_names, vault=vault,
+                                   blocked_files=blocked, no_keyring=report.no_keyring)
                 return
             from PySide6.QtWidgets import QMessageBox
             title = f"{name} was not deleted" if still else "Sign-out not confirmed"
             QMessageBox.warning(win, title, qt_text("\n".join(popups.removal_lines(
-                still, revoked_names, again="delete it again", vault=vault, blocked_files=blocked))))
+                still, revoked_names, again="delete it again", vault=vault,
+                blocked_files=blocked, no_keyring=report.no_keyring))))
 
         QTimer.singleShot(0, lambda: popups.when_free(win, ask))
 

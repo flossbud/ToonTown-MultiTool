@@ -326,3 +326,24 @@ def test_blocked_copy_cancels_clash_sign_in_and_ignores_a_late_token(stage, dial
     assert not any(key[1] == aid for key in stage.keyring.store)
     slot = tab._slots["cc"][aid]
     assert slot.worker is None and slot.state == LoginState.IDLE
+
+
+@pytest.mark.parametrize("window", ["classic", "stage"])
+def test_missing_keyring_cannot_confirm_a_saved_login_is_gone(window, request, dialogs, monkeypatch):
+    from keyring.errors import NoKeyringError
+
+    win = request.getfixturevalue(window)
+    aid = add(win, "ttr", "one")
+    block_copy(win)
+
+    def offline(service, user):
+        raise NoKeyringError("service offline")
+
+    monkeypatch.setattr(win.keyring, "delete_password", offline)
+    monkeypatch.setattr(win.keyring, "get_password", offline)
+    assert not win.launch_tab.delete_account_confirmed("ttr", aid)
+    settle_until(lambda: len(dialogs[1]) == 1)
+    assert saved(win, aid)
+    notice = dialogs[1][0]
+    assert "no saved login" not in notice
+    assert "accounts.json.damaged.7" in notice and "delete it again" in notice
