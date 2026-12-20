@@ -1,8 +1,10 @@
-"""Windows: a NULL foreground is reported only once it has lasted
-NULL_FOREGROUND_GRACE_S; until then the last active window stays reported,
+"""Windows and X11 focus confirmation. Windows reports a NULL foreground
+once it has lasted NULL_FOREGROUND_GRACE_S. Until then the last active window stays reported,
 for every reader (the signal, get_active_window, should_capture_input).
 The poll is driven one look at a time with a fake foreground and clock."""
 from __future__ import annotations
+
+import pytest
 
 from services import window_manager as W
 from services.window_manager import WindowManager
@@ -83,8 +85,80 @@ def test_a_real_window_that_is_not_a_game_is_reported_at_once():
     assert not p.wm.should_capture_input()
 
 
-def test_elsewhere_a_null_is_reported_at_once_as_before():
+def test_mac_a_null_is_reported_at_once_as_before(monkeypatch):
+    monkeypatch.setattr(W.sys, "platform", "darwin")
     p = _Poll(hold_back=False)
     p.look(A)
     assert p.look(None) == WindowManager.POLL_INTERVAL
     assert p.reports == [A, ""]
+
+
+@pytest.mark.parametrize("previous,reads,expected,waits", [
+    (A, [None, B], B, 1),
+    (A, [None, None, B], B, 2),
+    (A, [None, None, None], None, 2),
+    (A, [None, A], A, 1),
+    (A, [None, "999"], "999", 1),
+    (A, ["999"], "999", 0),
+    ("999", [None], None, 0),
+    (None, [None], None, 0),
+])
+def test_x11_confirms_only_no_window_after_a_game(monkeypatch, previous, reads, expected, waits):
+    from utils import input_trace
+
+    monkeypatch.setattr(W.sys, "platform", "linux")
+    p = _Poll(hold_back=False)
+    p.look(previous)
+    p.reports.clear()
+    delayed, traced = [], []
+    monkeypatch.setattr(input_trace, "ENABLED", True)
+    monkeypatch.setattr(input_trace, "trace", lambda tag, text: traced.append((tag, text)))
+
+    def check_unpublished():
+        assert p.wm._lock.acquire(False)
+        p.wm._lock.release()
+        assert p.wm.get_active_window() == previous
+        assert p.reports == []
+
+    def read():
+        check_unpublished()
+        return reads.pop(0), False
+
+    def delay(seconds):
+        check_unpublished()
+        delayed.append(seconds)
+        return False
+
+    p.wm._read_active = read
+    monkeypatch.setattr(p.wm._poll_stop, "wait", delay)
+    assert p.wm._poll_active(p.t) == WindowManager.POLL_INTERVAL
+    assert not reads
+    assert delayed == [.015] * waits
+    assert p.wm.get_active_window() == expected
+    assert p.reports == ([] if previous == expected else [expected or ""])
+    if expected and waits:
+        count = "one read" if waits == 1 else "two reads"
+        assert traced == [("focus", f"no active window for {count}, then {expected}")]
+    else:
+        assert not traced
+
+
+def test_x11_stop_interrupts_confirmation_before_publication_scan_or_freshness(monkeypatch):
+    monkeypatch.setattr(W.sys, "platform", "linux")
+    p = _Poll(hold_back=False)
+    p.look(A)
+    p.wm._running = p.wm._detection_enabled = True
+    p.reads.append(None)
+    scans = []
+    p.wm.assign_windows = lambda: scans.append(True)
+
+    def stop(seconds):
+        assert seconds == .015
+        p.wm.stop()
+        return p.wm._poll_stop.is_set()
+
+    monkeypatch.setattr(p.wm._poll_stop, "wait", stop)
+    p.wm._poll_loop()
+    assert not p.reads and not scans
+    assert p.reports == [A] and p.wm.get_active_window() == A
+    assert p.wm._focus_read_at == 0 and not p.wm._poll_errors

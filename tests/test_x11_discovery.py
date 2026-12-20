@@ -360,6 +360,11 @@ class TestGetActiveWindowId:
                           return_value=_patched_display(root)):
             assert x11_discovery.get_active_window_id() == "999"
 
+    def test_zero_is_no_active_window(self):
+        root = _make_window(1, pid=0)
+        with patch.object(x11_discovery, "_open_display", return_value=_patched_display(root)):
+            assert x11_discovery.get_active_window_id() is None
+
     def test_returns_none_when_no_property(self):
         root = _make_window(1)  # no property set
         with patch.object(x11_discovery, "_open_display",

@@ -7,7 +7,7 @@ import threading
 import time
 from PySide6.QtCore import QObject, Signal
 from utils.game_registry import GameRegistry
-from utils import x11_discovery
+from utils import input_trace, x11_discovery
 from utils.window_cell_assignment import assign_window_cells
 
 
@@ -45,6 +45,12 @@ NULL_FOREGROUND_GRACE_S = 0.5
 # takes the foreground is seen within about this long (the press-again of
 # a held key waits on it), not at the next ordinary poll.
 NULL_FOREGROUND_POLL_S = 0.01
+
+# Openbox writes zero between the two game IDs (0 to 7 ms observed).
+# Two waits span 30 ms. One shorter gap cannot cover all three reads.
+# A longer gap can still drain. A lasting loss costs 30 ms plus the
+# reads and scheduling. A real non-game ID is accepted on sight.
+X11_FOCUS_RECHECK_S = 0.015
 
 
 def find_game_window_candidates() -> tuple[list[str], dict[str, str]]:
@@ -208,6 +214,7 @@ class WindowManager(QObject):
 
         self._lock = threading.Lock()
         self._running = False
+        self._poll_stop = threading.Event()
         self._thread = None
         # When the poll loop last read the focus in full, the longest gap not
         # said yet and when the last such line was written, and the errors
@@ -225,6 +232,7 @@ class WindowManager(QObject):
             return
         if self.settings_manager:
             self.multitool_id = str(self.settings_manager.get("multitool_window_id", ""))
+        self._poll_stop.clear()
         self._running = True
         # Give the watchdog its initial grace without authorizing a grab
         # from the previous watcher's cached window.
@@ -299,6 +307,7 @@ class WindowManager(QObject):
 
     def stop(self):
         self._running = False
+        self._poll_stop.set()
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=2.0)
 
@@ -408,6 +417,8 @@ class WindowManager(QObject):
                     self._focus_read(time.monotonic())   # no focus is kept
                 else:
                     wait = self._poll_active(time.monotonic())
+                    if self._poll_stop.is_set():
+                        return
                     now = time.monotonic()
                     self._focus_read(now)
                     # Periodically re-assign windows (e.g. every 2 seconds) just in case
@@ -475,6 +486,18 @@ class WindowManager(QObject):
                     return NULL_FOREGROUND_POLL_S     # the last report stands
             else:
                 self._null_since = None
+        elif current_active is None and sys.platform.startswith("linux") and self.is_ttr_active():
+            # Finish within this pass. Returning a shorter poll interval
+            # would allow a full window scan and a freshness stamp between
+            # samples. No lock is held during the waits or the X reads.
+            for count in ("one read", "two reads"):
+                if self._poll_stop.wait(X11_FOCUS_RECHECK_S):
+                    return self.POLL_INTERVAL
+                current_active, self_frontmost = self._read_active()
+                if current_active is not None:
+                    if input_trace.ENABLED:
+                        input_trace.trace("focus", f"no active window for {count}, then {current_active}")
+                    break
         with self._lock:
             self._active_id = current_active
             self._self_frontmost = self_frontmost
