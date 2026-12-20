@@ -78,6 +78,7 @@ NOT_REMOVED_STILL_THERE = "it was still there after deleting"
 NOT_REMOVED_VAULT = "the vault is locked or damaged"
 NOT_REMOVED_COPIES = "a copy of the account list could not be cleaned up"
 NOT_CHECKED_COPIES = "copies of the account list could not be checked"
+LINKED_V1 = "another copy of the old password file exists"
 NOT_REMOVED_V1 = "the old credentials.enc file could not be updated"
 NOT_REMOVED_FILE = "the account list could not be saved"
 ACCOUNT_FILE_ERRORS = (NOT_CHECKED_COPIES, NOT_REMOVED_COPIES, NOT_REMOVED_FILE)
@@ -559,12 +560,16 @@ class CredentialsManager:
             self._legacy_fallback_deleted = False
 
     @staticmethod
-    def _shred(path: str) -> bool:
+    def _shred(path: str, *, report=None) -> bool:
         """Overwrite a regular file with zeros, then remove it. True when it
         is gone. (On a copy-on-write file system such as btrfs the zeros go
         to new blocks; the removal is what counts.)"""
         try:
             info = os.lstat(path)
+            if report is not None and (stat.S_ISLNK(info.st_mode) or
+                                       (stat.S_ISREG(info.st_mode) and info.st_nlink > 1)):
+                # Clear removes this name, leaving the player's backup alone.
+                report.note("v1-link", LINKED_V1)
             if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
                 with open(path, "r+b") as f:
                     f.write(b"\x00" * info.st_size)
@@ -604,14 +609,14 @@ class CredentialsManager:
         if os.path.lexists(path) and self._shred(path):
             _dbg("[CredentialsManager] Removed credentials.enc.migrated (left by an older version).")
 
-    def _remove_v1_files(self) -> bool:
+    def _remove_v1_files(self, report: RemovalReport) -> bool:
         """Clear covers every legacy password, even if the file cannot be
         decrypted. Only single-account removal needs to read the other rows."""
         config_dir = os.path.dirname(self._path)
         self._deferred_v1_migration = False
         removed = self._remove_v1_temp(config_dir)
         for name in ("credentials.enc.migrated", "credentials.enc"):
-            if not self._shred(os.path.join(config_dir, name)):
+            if not self._shred(os.path.join(config_dir, name), report=report):
                 removed = False
         return removed
 
@@ -1998,7 +2003,7 @@ class CredentialsManager:
             report.note("", NOT_REMOVED_V1)
             return report
         try:
-            if not self._remove_v1_files():
+            if not self._remove_v1_files(report):
                 report.note("", NOT_REMOVED_V1)
         finally:
             self._v1_lock.release()
