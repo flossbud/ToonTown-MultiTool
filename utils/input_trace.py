@@ -65,8 +65,7 @@ def confirm_on_start() -> None:
         box = QMessageBox()
         box.setWindowTitle("Key trace")
         box.setTextFormat(Qt.TextFormat.PlainText)
-        box.setText("A key trace was requested for this run. It writes the keys "
-                    f"you press in your games, by name, to {path()}. Turn it on?")
+        box.setText(f"A key trace was requested for this run. {_description()} Turn it on?")
         no = box.addButton("Keep it off", QMessageBox.ButtonRole.RejectRole)
         yes = box.addButton("Turn it on", QMessageBox.ButtonRole.AcceptRole)
         box.setDefaultButton(no)
@@ -142,9 +141,14 @@ def _open_mac_trace(target: Path) -> int:
         raise
 
 
+def _description() -> str:
+    return ("It can record the names of keys MultiTool sends to your games, including keys "
+            f"typed in game chat. It writes to {path()}.")
+
+
 def on_line() -> str:
     """The line for the log and the Logs page while the trace is on."""
-    return f"[Input] key trace on: every key you press is written by name to {path()}"
+    return f"[Input] key trace on: {_description()}"
 
 
 def trace(tag: str, msg: str) -> None:
