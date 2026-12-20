@@ -1,0 +1,111 @@
+#!/bin/bash
+# Run only on the mounted, verified DMG, after both packaged self-checks.
+set -eu
+APP=$1
+probe=$(mktemp -d "$RUNNER_TEMP/loader-check.XXXXXXXX")
+trap 'rm -rf "$probe"' EXIT
+
+csrutil status || echo "::warning::Could not read System Integrity Protection status"
+
+# Collect all signatures even if one fails. A failed signature check always
+# fails this step, including on a runner that loads the hardened control.
+bad_signature=0
+check_signature() {
+    local binary=$1
+    echo "--- signature: $binary"
+    if ! codesign -d --verbose=4 "$binary" >"$probe/flags" 2>&1; then
+        bad_signature=1
+    fi
+    cat "$probe/flags"
+    if ! grep -Eq 'flags=0x[[:xdigit:]]+\(([^,)]*,)*runtime[,)]' "$probe/flags"; then
+        echo "::error::Missing hardened runtime on $binary"
+        bad_signature=1
+    fi
+    if ! codesign -d --entitlements - "$binary" >"$probe/entitlements"; then
+        echo "::error::Cannot inspect entitlements on $binary"
+        bad_signature=1
+    fi
+    if [ -s "$probe/entitlements" ]; then
+        cat "$probe/entitlements"
+        if ! python - "$probe/entitlements" <<'PY'
+import plistlib
+import sys
+
+with open(sys.argv[1], "rb") as entitlements:
+    if "com.apple.security.cs.allow-dyld-environment-variables" in plistlib.load(entitlements):
+        sys.exit("Unexpected loader environment entitlement")
+PY
+        then
+            echo "::error::Unsafe or unreadable entitlements on $binary"
+            bad_signature=1
+        fi
+    else
+        echo "(no entitlements)"
+    fi
+}
+
+echo "Main app and --ghost-renderer use the same executable"
+check_signature "$APP/Contents/MacOS/ToonTownMultiTool"
+find "$APP" -type f -name QtWebEngineProcess -print0 >"$probe/helpers"
+if [ ! -s "$probe/helpers" ]; then
+    echo "::error::QtWebEngineProcess missing from the signed app"
+    bad_signature=1
+fi
+while IFS= read -r -d '' helper; do
+    check_signature "$helper"
+done <"$probe/helpers"
+
+clang -dynamiclib -x c -o "$probe/check.dylib" -DMARKER="\"$probe/loaded\"" - <<'C'
+#include <mach-o/dyld.h>
+#include <stdio.h>
+#include <unistd.h>
+__attribute__((constructor)) static void mark(void) {
+    char path[4096];
+    uint32_t size = sizeof(path);
+    const char *exe = _NSGetExecutablePath(path, &size) == 0 ? path : "(path too long)";
+    FILE *file = fopen(MARKER, "a");
+    if (file) {
+        fprintf(file, "pid=%ld executable=%s\n", (long)getpid(), exe);
+        fclose(file);
+    }
+}
+C
+
+echo 'int main(void) { return 0; }' | clang -x c -o "$probe/control" -
+cp "$probe/control" "$probe/hardened"
+codesign --force -s - --options runtime "$probe/hardened"
+check_signature "$probe/hardened"
+echo "--- plain control"
+DYLD_INSERT_LIBRARIES="$probe/check.dylib" "$probe/control"
+test -s "$probe/loaded" || { echo "::error::Loader control failed"; exit 1; }
+cat "$probe/loaded"
+rm "$probe/loaded"
+
+echo "--- hardened control"
+control_loaded=0
+DYLD_INSERT_LIBRARIES="$probe/check.dylib" "$probe/hardened"
+if [ -e "$probe/loaded" ]; then
+    cat "$probe/loaded"
+    test -s "$probe/loaded" || { echo "::error::Empty control marker"; exit 1; }
+    control_loaded=1
+    echo "::warning::The hardened control also loaded the library. This runner cannot prove loader isolation. Signature checks remain mandatory."
+    rm "$probe/loaded"
+else
+    echo "No marker"
+fi
+
+echo "--- signed app"
+result=0
+DYLD_INSERT_LIBRARIES="$probe/check.dylib" TTMT_NO_VENV_REEXEC=1 \
+    "$APP/Contents/MacOS/ToonTownMultiTool" --self-check || result=$?
+if [ -e "$probe/loaded" ]; then
+    cat "$probe/loaded"
+    if [ "$control_loaded" -eq 0 ]; then
+        echo "::error::Signed app or a child loaded the environment-supplied library"
+        exit 1
+    fi
+else
+    echo "No marker"
+fi
+if [ "$bad_signature" -ne 0 ]; then exit 1; fi
+exit "$result"
