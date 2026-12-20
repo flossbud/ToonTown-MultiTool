@@ -22,6 +22,7 @@ from PySide6.QtWidgets import QLineEdit, QWidget
 
 from utils import toonkit as tk
 from utils.toonkit import look, popup
+from utils.widget_text import qt_text
 
 look.register("popups")
 
@@ -215,7 +216,7 @@ def unreadable_v1(parent: QWidget) -> None:
         notice(parent, title, [P.text(LEGACY_FILE_UNREADABLE)])
     else:
         from PySide6.QtWidgets import QMessageBox
-        QMessageBox.warning(parent, title, LEGACY_FILE_UNREADABLE)
+        QMessageBox.warning(parent, title, qt_text(LEGACY_FILE_UNREADABLE))
 
 
 def not_forgotten(parent: QWidget | None, reason: str) -> None:
@@ -227,7 +228,7 @@ def not_forgotten(parent: QWidget | None, reason: str) -> None:
         notice(parent, title, [P.text(line) for line in lines])
     else:
         from PySide6.QtWidgets import QMessageBox
-        QMessageBox.warning(parent, title, "\n".join(lines))
+        QMessageBox.warning(parent, title, qt_text("\n".join(lines)))
 
 
 def clear_warning_title(still_saved, not_revoked) -> str:
