@@ -10,6 +10,15 @@ import threading
 from itertools import count
 
 
+_CATEGORIES = {
+    "accounts.json": "accounts",
+    "profiles.json": "profiles",
+    "toon_customizations.json": "toon looks",
+    "keymaps.json": "key sets",
+    "settings.json": "settings",
+}
+
+
 class SettingsRecovery:
     def __init__(self, path: str):
         self.path = path
@@ -47,10 +56,12 @@ class SettingsRecovery:
             return None
         self._reported = True
         name = os.path.basename(self.path)
+        category = _CATEGORIES.get(name, "data")
         if not self.skipped:
-            return f"MultiTool couldn't read {name}."
+            return f"Your saved {category} couldn't be read ({name})."
         entries = "entry" if self.skipped == 1 else "entries"
-        return f"MultiTool skipped {self.skipped} unreadable {entries} in {name}."
+        return (f"Some of your saved {category} couldn't be read "
+                f"({self.skipped} {entries} in {name}).")
 
     def before_save(self):
         """Raise on failure so the caller cannot truncate the only copy."""
