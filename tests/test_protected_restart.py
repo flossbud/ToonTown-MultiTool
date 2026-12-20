@@ -210,7 +210,7 @@ def test_native_reader_uses_the_same_pinned_handle_for_each_read(monkeypatch):
     handle = SimpleNamespace(Close=lambda: calls.append("closed"))
 
     def create(name, access, share, sa, disposition, flags, template):
-        assert name == DLL and access == 0x20080
+        assert name == DLL and access == 0x20081
         assert share == 3 and disposition == 3 and flags == 0x02200000
         calls.append("open")
         return handle
