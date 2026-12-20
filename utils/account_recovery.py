@@ -9,10 +9,15 @@ import tempfile
 
 
 @contextmanager
-def atomic_account_file(path):
+def atomic_account_file(path, *, fixed_temp=False):
     """Never expose a partial account file or rewrite through an existing link."""
-    temp = tempfile.NamedTemporaryFile(mode="wb", delete=False,
-                                      dir=os.path.dirname(path), suffix=".tmp")
+    if fixed_temp:
+        # A legacy password file needs a known name for crash recovery.
+        # Exclusive creation refuses an existing file, including a symlink.
+        temp = open(os.fspath(path) + ".tmp", "xb", opener=lambda p, flags: os.open(p, flags, 0o600))
+    else:
+        temp = tempfile.NamedTemporaryFile(mode="wb", delete=False,
+                                          dir=os.path.dirname(path), suffix=".tmp")
     try:
         with temp as out:
             yield out
