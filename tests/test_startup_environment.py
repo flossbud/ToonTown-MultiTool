@@ -13,6 +13,8 @@ HOOK = "packaging/rthook_startup_environment.py"
 BLOCKED = ("QT_PLUGIN_PATH", "QT_EXAMPLE", "QTWEBENGINEPROCESS_PATH",
            "QTWEBENGINE_CHROMIUM_FLAGS", "OPENSSL_CONF", "OPENSSL_MODULES",
            "SSL_CERT_DIR", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
+           "SSLKEYLOGFILE", "PYTHON_KEYRING_BACKEND", "KEYCHAIN_PATH",
+           "KEYRING_PROPERTY_APPID", "KEYRING_PROPERTY_OTHER",
            "DYLD_LIBRARY_PATH", "TTMT_UNKNOWN", "TTMT_CC_DEBUG", "TTMT_VAULT_TRACE",
            "TTMT_OVERLAY_TRACE", "TTMT_CLICK_DIAG", "TTMT_MACOS_INJECT",
            "TTMT_WEB_PANELS_LIVE_TEST", "TTMT_MACOS_VAULT", "TTMT_SELF_CHECK")
@@ -37,7 +39,7 @@ import os, sys
 sys.path.insert(0, os.getcwd())
 assert 'ssl' not in sys.modules and '_hashlib' not in sys.modules
 platform = {platform!r}
-blocked = {BLOCKED!r} + ({TOOLS!r} if sys.platform == "darwin" else ())
+blocked = {BLOCKED!r} + ({TOOLS!r} if platform == "darwin" else ())
 keep = {MAC_KEEP!r}
 for name in blocked + keep:
     os.environ[name] = 'private-value'
@@ -55,7 +57,7 @@ if platform == 'win32':
     game_start._Win32Api = unreadable
 sys.platform = platform
 exec({''.join(prefix)!r})
-assert all(name not in os.environ for name in blocked)
+assert not set(blocked).intersection(os.environ), set(blocked).intersection(os.environ)
 for name in keep:
     assert (name in os.environ) == (sys.platform == 'darwin'), name
 assert os.environ['HOME_TEST'] == 'retained'

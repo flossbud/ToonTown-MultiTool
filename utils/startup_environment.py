@@ -9,8 +9,10 @@ import sys
 
 
 _started = False
-_LOADER_PREFIXES = ("QT_", "QTWEBENGINE", "OPENSSL_", "SSL_CERT_", "DYLD_")
-_CA_BUNDLES = {"REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"}
+_BLOCKED_PREFIXES = ("QT_", "QTWEBENGINE", "OPENSSL_", "SSL_CERT_", "DYLD_",
+                     "KEYRING_PROPERTY_")
+_BLOCKED_NAMES = {"REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "SSLKEYLOGFILE",
+                  "PYTHON_KEYRING_BACKEND", "KEYCHAIN_PATH"}
 _APPLE_TOOL_PATHS = {"DEVELOPER_DIR", "SDKROOT", "TOOLCHAINS"}
 _MAC_OPTIONS = {
     # A separate profile and a non-destructive migration protect the
@@ -45,7 +47,7 @@ def scrub_startup_environment():
     for name in tuple(os.environ):
         tool_override = sys.platform == "darwin" and (
             name in _APPLE_TOOL_PATHS or name.lower().startswith("xcrun_"))
-        if (tool_override or name.startswith(_LOADER_PREFIXES) or name in _CA_BUNDLES
+        if (tool_override or name.startswith(_BLOCKED_PREFIXES) or name in _BLOCKED_NAMES
                 or (name.startswith("TTMT_") and name not in allowed)):
             del os.environ[name]
             removed.append(ascii(name))
