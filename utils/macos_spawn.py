@@ -7,6 +7,7 @@ SPI and must resolve and succeed. There is no ordinary spawn on failure.
 from __future__ import annotations
 
 import ctypes as c
+import errno
 import os
 import posixpath
 import shutil
@@ -52,11 +53,12 @@ def _vector(values):
     return (c.c_char_p * (len(values) + 1))(*values, None)
 
 
-def _check(status):
-    # spawn APIs return the error number directly. Never report a path,
-    # argument or environment record in a launch error.
-    if status:
-        raise OSError(status, "macOS could not prepare or start the child")
+class SpawnFailure(OSError):
+    """Only fixed operation names and errno cross the diagnostic boundary."""
+    def __init__(self, step, number, *, missing=False):
+        self.step = step
+        self.missing = missing
+        super().__init__(number, "macOS could not prepare or start the child")
 
 
 class DarwinSpawn:
@@ -66,9 +68,18 @@ class DarwinSpawn:
                 raise OSError("macOS required")
             library = c.CDLL("/usr/lib/libSystem.B.dylib")
         for name, signature in _SIGNATURES.items():
-            fn = getattr(library, name)
+            try:
+                fn = getattr(library, name)
+            except AttributeError:
+                raise SpawnFailure(name, errno.ENOSYS, missing=True) from None
             fn.argtypes, fn.restype = signature, c.c_int
             setattr(self, name, fn)
+
+    def _check(self, step, *args):
+        # The Darwin spawn functions return the error number directly.
+        status = getattr(self, step)(*args)
+        if status:
+            raise SpawnFailure(step, status)
 
     def spawn(self, argv, cwd, env, stdout_fd, stderr_fd):
         args = [_bytes(arg) for arg in argv]
@@ -88,29 +99,29 @@ class DarwinSpawn:
             search = os.pathsep.join(os.get_exec_path(env))
             executable = shutil.which(executable, path=search)
             if not executable or not posixpath.isabs(executable):
-                raise FileNotFoundError("Game runtime unavailable")
+                raise SpawnFailure("resolve-runtime", errno.ENOENT)
 
         attr, actions, pid = c.c_void_p(), c.c_void_p(), c.c_int()
         a, f = c.byref(attr), c.byref(actions)
-        _check(self.posix_spawnattr_init(a))
+        self._check("posix_spawnattr_init", a)
         try:
             # Match Popen's restore_signals for the signals Darwin has.
             defaults = c.c_uint32((1 << (13 - 1)) | (1 << (25 - 1)))  # SIGPIPE, SIGXFSZ
-            _check(self.posix_spawnattr_setsigdefault(a, c.byref(defaults)))
-            _check(self.posix_spawnattr_setflags(a, _CLOEXEC_DEFAULT | _SETSIGDEF))
-            _check(self.responsibility_spawnattrs_setdisclaim(a, True))
-            _check(self.posix_spawn_file_actions_init(f))
+            self._check("posix_spawnattr_setsigdefault", a, c.byref(defaults))
+            self._check("posix_spawnattr_setflags", a, _CLOEXEC_DEFAULT | _SETSIGDEF)
+            self._check("responsibility_spawnattrs_setdisclaim", a, True)
+            self._check("posix_spawn_file_actions_init", f)
             try:
-                _check(self.posix_spawn_file_actions_addchdir_np(f, directory))
+                self._check("posix_spawn_file_actions_addchdir_np", f, directory)
                 # Only descriptors explicitly chosen here survive exec.
                 for dest, source in enumerate((None, stdout_fd, stderr_fd)):
                     if source is None:
                         mode = os.O_WRONLY if dest else os.O_RDONLY
-                        _check(self.posix_spawn_file_actions_addopen(f, dest, b"/dev/null", mode, 0))
+                        self._check("posix_spawn_file_actions_addopen", f, dest, b"/dev/null", mode, 0)
                     else:
-                        _check(self.posix_spawn_file_actions_adddup2(f, source, dest))
-                _check(self.posix_spawn(c.byref(pid), executable, f, a,
-                                        _vector(args), _vector(records)))
+                        self._check("posix_spawn_file_actions_adddup2", f, source, dest)
+                self._check("posix_spawn", c.byref(pid), executable, f, a,
+                            _vector(args), _vector(records))
                 return pid.value
             finally:
                 self.posix_spawn_file_actions_destroy(f)

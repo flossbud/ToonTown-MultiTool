@@ -152,18 +152,27 @@ def _refuse(reason: str, detail=None, elevated: bool = True):
 
 def _mac_game(argv, cwd, env, stdout, stderr):
     """One failure policy. Never retry as an ordinary child of MultiTool."""
-    from utils.macos_spawn import GameProcess
+    from utils.macos_spawn import GameProcess, SpawnFailure
+    reason = "the game could not be started"
+    step = "prepare-start"
+    number = None
     try:
         child = GameProcess(argv, cwd, env, stdout, stderr)
+    except SpawnFailure as error:
+        step, number = error.step, error.errno
+        if error.missing or step == "responsibility_spawnattrs_setdisclaim":
+            reason = "this macOS does not offer the separate start MultiTool needs"
+    except OSError as error:
+        number = error.errno
     except Exception:
-        # Keep the exception (which may refer to the environment) out of
-        # the launch card, diagnostics and public exception chain.
         pass
     else:
         print(f"[Launch] game start=posix_spawn separate responsibility pid={child.pid}")
         return child
-    _refuse("this macOS does not offer the separate start MultiTool needs. "
-            "You can still use the official launcher", elevated=False)
+    # Refuse outside the handler. Do not chain an exception which could
+    # carry an argument, path or environment record.
+    detail = f"{step} errno={number}" if isinstance(number, int) else step
+    _refuse(reason + ". You can still use the official launcher", detail, elevated=False)
 
 
 def start_game(argv, *, cwd=None, env=None, stdout=None, stderr=None,
