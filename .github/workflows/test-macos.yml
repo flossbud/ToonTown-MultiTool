@@ -105,31 +105,8 @@ jobs:
             code=$?
             echo "self-check-web exit=$code"
           fi
-          # First prove the runner can observe our marker in an ordinary
-          # test executable. The same marker must stay absent in the app.
           if [ "$code" -eq 0 ]; then
-            (
-              set -e
-              probe=$(mktemp -d "$RUNNER_TEMP/loader-check.XXXXXXXX")
-              trap 'rm -rf "$probe"' EXIT
-              clang -dynamiclib -x c -o "$probe/check.dylib" -DMARKER="\"$probe/loaded\"" - <<'C'
-          #include <stdio.h>
-          __attribute__((constructor)) static void mark(void) {
-              FILE *file = fopen(MARKER, "w");
-              if (file) fclose(file);
-          }
-          C
-              echo 'int main(void) { return 0; }' | clang -x c -o "$probe/control" -
-              DYLD_INSERT_LIBRARIES="$probe/check.dylib" "$probe/control"
-              test -f "$probe/loaded" || { echo "::error::Loader control failed"; exit 1; }
-              rm "$probe/loaded"
-              DYLD_INSERT_LIBRARIES="$probe/check.dylib" TTMT_NO_VENV_REEXEC=1 \
-                "$APP/Contents/MacOS/ToonTownMultiTool" --self-check
-              if [ -e "$probe/loaded" ]; then
-                echo "::error::Signed app loaded the environment-supplied library"
-                exit 1
-              fi
-            )
+            bash packaging/macos/check_loader.sh "$APP"
             code=$?
           fi
           set -e
