@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import base64
 import json
+import ntpath
 import os
 import subprocess
 import sys
@@ -267,8 +268,7 @@ def _signal_handover(pred) -> None:
 
 def _relaunch_params(user_argv, environ) -> list:
     """Full parameter list for the elevated copy."""
-    _file, prefix = _executable_and_prefix()
-    params = prefix + build_relaunch_params(user_argv)
+    params = build_relaunch_params(user_argv)
     forwarded = env_forward_param(environ)
     if forwarded:
         params.append(forwarded)
@@ -297,7 +297,7 @@ UNKNOWN = "unknown"            # could not be read
 # The reasons the stamp gives.
 STARTED_ELEVATED = "started as administrator"
 RESTARTED_FOR_A_GAME = "restarted as administrator for a game"
-ASKS_WHEN_NEEDED = "asks when a game runs as administrator"
+SPLIT_TOKEN = "administrator with a limited token"
 NOT_AN_ADMINISTRATOR = "this Windows account is not an administrator"
 SANDBOXED = "sandboxed process"
 UNREADABLE = "could not read this process's integrity level"
@@ -343,7 +343,7 @@ def decide_startup_elevation(platform, argv, read_integrity,
         # and the app would then run as that other user, without this user's
         # accounts, keysets and saved logins: it is never offered.
         return StartupElevation(NOT_ELEVATED, NOT_AN_ADMINISTRATOR)
-    return StartupElevation(NOT_ELEVATED, ASKS_WHEN_NEEDED)
+    return StartupElevation(NOT_ELEVATED, SPLIT_TOKEN)
 
 
 def startup_elevation(argv=None, platform=None) -> StartupElevation:
@@ -359,27 +359,83 @@ def startup_elevation(argv=None, platform=None) -> StartupElevation:
             platform, user_argv,
             win32_integrity.own_integrity_level, win32_integrity.own_elevation_type,
             restart_ok=restart_ok)
-    except Exception as e:  # noqa: BLE001
-        result = StartupElevation(UNKNOWN, f"{UNREADABLE}: {e}")
+    except Exception:  # noqa: BLE001
+        result = StartupElevation(UNKNOWN, UNREADABLE)
     _startup_result = result
     return result
 
 
-def can_restart_elevated() -> bool:
-    """True when "Restart MultiTool as administrator" can work for this same
-    user: Windows, not elevated, and an administrator's split token (the
-    consent prompt elevates the same account). False for a standard account,
-    a sandboxed process, or when the level cannot be read."""
+class RestartDecision(NamedTuple):
+    eligible: bool
+    reason: str
+
+    def stamp(self):
+        status = "eligible" if self.eligible else "refused"
+        return f"[Elevation] restart {status} ({self.reason})"
+
+
+SOURCE = "running from source"
+UNVERIFIED = "could not verify the installation"
+
+
+def immediate_refusal():
+    """A cheap no needs neither disk access nor a worker."""
     if sys.platform != "win32":
-        return False
+        return RestartDecision(False, "not Windows")
+    if not getattr(sys, "frozen", False):
+        return RestartDecision(False, SOURCE)
     from utils import win32_integrity
     try:
         result = decide_startup_elevation(
             "win32", [], win32_integrity.own_integrity_level,
             win32_integrity.own_elevation_type)
-    except Exception:  # noqa: BLE001
-        return False
-    return result.state == NOT_ELEVATED and result.reason == ASKS_WHEN_NEEDED
+    except Exception:
+        return RestartDecision(False, UNREADABLE)
+    if result.reason != SPLIT_TOKEN:
+        return RestartDecision(False, result.reason)
+    return None
+
+
+def _install_reader():
+    from utils.win32_install_protection import WindowsFiles
+    return WindowsFiles()
+
+
+def restart_attempt(*, launch=False, argv=None, cancelled=lambda: False):
+    """Return (decision, started). No Qt or callbacks into either window.
+
+    An offer never authorizes a launch. The button repeats the entire check,
+    keeping the inspected objects open through the consent prompt.
+    """
+    from contextlib import ExitStack
+    from utils.win32_install_protection import Refused, checked_image
+    refusal = immediate_refusal()
+    if refusal:
+        return refusal, False
+    with ExitStack() as handles:
+        try:
+            image = checked_image(_install_reader(), handles, sys.executable, cancelled)
+        except Refused as exc:
+            return RestartDecision(False, str(exc)), False
+        except Exception:
+            return RestartDecision(False, UNVERIFIED), False
+        decision = RestartDecision(True, "protected all-users installation")
+        if not launch:
+            return decision, False
+        params = _relaunch_params(list(sys.argv[1:] if argv is None else argv), os.environ)
+        if cancelled():
+            return RestartDecision(False, "check cancelled"), False
+        event = _handover_event()
+        started = _shell_execute_runas(image, params, ntpath.dirname(image))
+    if started:
+        _wait_handover(event)
+    else:
+        _wait_handover(event, 0)
+    return decision, started
+
+
+def can_restart_elevated() -> bool:
+    return restart_attempt()[0].eligible
 
 
 def _on_success_shutdown():
@@ -389,30 +445,27 @@ def _on_success_shutdown():
     QApplication.quit()
 
 
-def _executable_and_prefix():
-    """(file, prefix_params) for ShellExecuteEx. Frozen build relaunches the exe
-    with no prefix; source/dev relaunches python with main.py as the first
-    parameter. The user argv is filtered separately by build_relaunch_params."""
-    if getattr(sys, "frozen", False):
-        return sys.executable, []
-    return sys.executable, [os.path.abspath(sys.argv[0])]
-
-
 def _shell_execute_runas(file, params, cwd) -> bool:
     """Spawn `file` elevated via the runas verb. Returns True on launch, False on
     UAC cancellation (ERROR_CANCELLED) or failure. Windows-only (imported lazily)."""
     try:
+        import pythoncom
         import win32api
         import win32com.shell.shell as shell
         from win32comext.shell import shellcon
-        res = shell.ShellExecuteEx(
-            nShow=1,
-            fMask=shellcon.SEE_MASK_NOCLOSEPROCESS,
-            lpVerb="runas",
-            lpFile=file,
-            lpParameters=subprocess.list2cmdline(params),
-            lpDirectory=cwd,
-        )
+        # The worker has no Windows message pump.
+        pythoncom.CoInitializeEx(pythoncom.COINIT_APARTMENTTHREADED)
+        try:
+            res = shell.ShellExecuteEx(
+                nShow=1,
+                fMask=shellcon.SEE_MASK_NOCLOSEPROCESS | 0x100,  # SEE_MASK_NOASYNC
+                lpVerb="runas",
+                lpFile=file,
+                lpParameters=subprocess.list2cmdline(params),
+                lpDirectory=cwd,
+            )
+        finally:
+            pythoncom.CoUninitialize()
     except Exception:
         return False
     # SEE_MASK_NOCLOSEPROCESS hands us a process handle; we do not wait on the
@@ -439,15 +492,8 @@ def relaunch_elevated(argv=None, on_success_shutdown=None, flush_settings=None) 
             flush_settings()
         except Exception:
             pass
-    user_argv = list(sys.argv[1:]) if argv is None else list(argv)
-    file, _prefix = _executable_and_prefix()
-    params = _relaunch_params(user_argv, os.environ)
-    event = _handover_event()
-    if not _shell_execute_runas(file, params, os.getcwd()):
-        _wait_handover(event, 0)
-        return False
-    # The elevated copy checks that this process started it; stay until it
-    # has looked (or 5 s).
-    _wait_handover(event)
-    (on_success_shutdown or _on_success_shutdown)()
-    return True
+    decision, started = restart_attempt(launch=True, argv=argv)
+    print(decision.stamp())
+    if started:
+        (on_success_shutdown or _on_success_shutdown)()
+    return started
