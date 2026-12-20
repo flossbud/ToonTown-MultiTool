@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QMessageBox
 
 import utils.motion as motion
 from tests.test_credentials_removal_report import ring  # noqa: F401
-from tests.test_launchpad_accounts import add, click, stage  # noqa: F401
+from tests.test_launchpad_accounts import FakeLauncher, add, click, stage  # noqa: F401
 from tests.test_launchpad_window import _dispose, isolated  # noqa: F401
 from utils import credentials_manager as cm
 from utils.toonkit.popup import PopupHost
@@ -187,3 +187,68 @@ def test_forget_discards_the_password_typed_before_confirmation(stage, qapp):
     assert not saved(stage, aid)
     click(sheet.done_key)
     assert not saved(stage, aid)
+
+
+def settle_until(condition):
+    from time import monotonic
+    from PySide6.QtTest import QTest
+
+    end = monotonic() + 4
+    while not condition() and monotonic() < end:
+        QTest.qWait(15)
+    assert condition()
+
+
+@pytest.mark.parametrize("animated,reopen", [(False, False), (False, True), (True, True)])
+def test_surviving_row_accepts_another_trash_click(stage, dialogs, monkeypatch, qapp, animated, reopen):
+    from utils.widgets.launchpad.header import SHEET_ACCOUNTS
+    aid = add(stage, "ttr", "first")
+    neighbor = add(stage, "ttr", "second")
+    blocked = block_copy(stage)
+    stage.open_sheet(SHEET_ACCOUNTS)
+    qapp.processEvents()
+    sheet = stage.accounts_sheet
+    initial = sheet.row(aid).geometry()
+    monkeypatch.setattr(motion, "is_reduced", lambda: not animated)
+    questions, notices = dialogs
+    click(sheet.row(aid).trash)
+    settle_until(lambda: len(notices) == 1)
+    blocked.rmdir()
+    row = sheet.row(aid)
+    assert row.isVisible() and row.graphicsEffect() is None
+    assert row.geometry() == initial and row.fade() == 1.0
+    if reopen:
+        stage.open_sheet(None)
+        settle_until(lambda: not sheet.isVisible())
+        stage.open_sheet(SHEET_ACCOUNTS)
+        settle_until(lambda: sheet.isVisible() and sheet.row(aid).fade() == 1.0)
+    row = sheet.row(aid)
+    enabled = row.isEnabled() and row.gear.isEnabled() and row.trash.isEnabled()
+    click(row.trash)
+    assert len(questions) == 2 and enabled
+    settle_until(lambda: sheet.row(aid) is None)
+    assert sheet.row(neighbor).isEnabled() and saved(stage, neighbor)
+
+
+def test_restoring_a_surviving_row_does_not_reenable_trash_for_a_running_game(
+        stage, dialogs, monkeypatch, qapp):
+    from services.ttr_login_service import LoginState
+    from utils.widgets.launchpad.header import SHEET_ACCOUNTS
+    aid = add(stage, "ttr", "first")
+    stage.open_sheet(SHEET_ACCOUNTS)
+    qapp.processEvents()
+    tab = stage.launch_tab
+
+    def start_during_removal(game, account_id):
+        slot = tab._slots[game][account_id]
+        slot.launcher = FakeLauncher()
+        slot.launcher.running = True
+        tab._update_status(game, account_id, LoginState.RUNNING, "Running")
+        return False
+
+    monkeypatch.setattr(tab, "delete_account_confirmed", start_during_removal)
+    click(stage.accounts_sheet.row(aid).trash)
+    qapp.processEvents()
+    row = stage.accounts_sheet.row(aid)
+    assert row.account.running and row.isEnabled() and row.gear.isEnabled()
+    assert not row.trash.isEnabled()
