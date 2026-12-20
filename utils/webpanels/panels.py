@@ -159,6 +159,7 @@ class WebPanels(QObject):
         self._sites: dict[str, S.SiteState] = S.load_sites(settings)
         self._windows = S.load_windows(settings)          # site -> {slot: place}
         self._instances: dict[str, S.Instance] = {}
+        self._setup_pages: set[str] = set()  # shown in the extras step, without a strip
         self._host = None                  # the strips (set_strip_host)
         self._seats: dict[str, int] = {}         # strip -> its seat while it lives
         self._slot_strips: dict[int, str] = {}   # slot -> strip, as last seen
@@ -428,23 +429,18 @@ class WebPanels(QObject):
         self.options_changed.emit()
 
     def set_show_on_strips(self, site_id: str, on: bool) -> None:
-        """The row switch: that site's button on every strip, or on none.
-        For a site with no sign-in it is the whole opt-in: on, it may load
-        as a game starts; off, its pages in the background are freed."""
+        """A hidden sign-in site may have a page only while a window
+        shows it. No toon may preload, keep or retry one in the background.
+        Its profile and sign-in survive hiding the button."""
         if not is_site(site_id):
             return
-        if not on:
-            for key in self.keys(site_id):
-                if self._instance(key).presentation == S.DOCKED:
-                    self._update(key, presentation=S.BACKGROUND, strip=None)
         self._update_site(site_id, show_on_strips=bool(on))
-        if not site(site_id).sign_in:
-            if on:
-                self._preload()
-            else:
-                for key in self.keys(site_id):
-                    if self._instance(key).presentation == S.BACKGROUND:
-                        self._unload_instance(key)
+        if on:
+            self._preload()
+            return
+        for key in self.keys(site_id):  # includes instances without a strip
+            if self._instance(key).presentation != S.WINDOW and key not in self._setup_pages:
+                self._unload_instance(key)
 
     def connect_site(self, site_id: str) -> None:
         """Switch the site on for every toon (the player's opt-in: the
@@ -480,6 +476,8 @@ class WebPanels(QObject):
     def toggle(self, site_id: str, strip) -> None:
         """An emblem on strip `strip` (its game window id) was clicked."""
         if not self.available() or not is_site(site_id):
+            return
+        if not self._sites[site_id].show_on_strips:
             return
         key = self.key_for(site_id, strip)
         if key is None:
@@ -529,14 +527,14 @@ class WebPanels(QObject):
 
     def close_window(self, key: str) -> None:
         """Its window closes (docked or popped out). The instance keeps
-        running in the background while its toon has a strip, and is
-        unloaded otherwise."""
+        running only while its toon has a strip and its button is shown."""
         key = key_of(key) if is_instance(key) else key
         if not is_instance(key):
             return
         if self._instance(key).presentation != S.BACKGROUND:
             self._update(key, presentation=S.BACKGROUND, strip=None)
-        if self._strip_of_slot(slot_of(key)) is None:
+        self._setup_pages.discard(key)
+        if not self._sites[site_of(key)].show_on_strips or self._strip_of_slot(slot_of(key)) is None:
             self._unload_instance(key)
 
     def close_docked(self, strip=None) -> None:
@@ -567,7 +565,9 @@ class WebPanels(QObject):
         window. Nothing while the site is off (no page of a site loads
         before the player's opt-in) or once it is loading or loaded."""
         key = key_of(key) if is_instance(key) else key
-        if self.available() and is_instance(key):
+        if self.available() and is_instance(key) and self._sites[site_of(key)].connected:
+            if slot_of(key) == SETUP_SLOT:
+                self._setup_pages.add(key)
             self._load_if_needed(key)
 
     def retry(self, key: str) -> None:
@@ -774,12 +774,17 @@ class WebPanels(QObject):
     def _start_load(self, key: str) -> None:
         """Load it. The engine reads game_port(key) as it loads, so that
         answer counts as told (no _game_port_changed for it)."""
+        # The same check covers a retry that arrives after the window closed.
+        if (not self._sites[site_of(key)].show_on_strips
+                and self._instance(key).presentation != S.WINDOW and key not in self._setup_pages):
+            return
         self._ports[key] = self.game_port(key)
         self._load(key)
 
     def _unload_instance(self, key: str) -> None:
         """Its windows close and its page, view and renderer are freed; the
         stored sign-in stays."""
+        self._setup_pages.discard(key)
         if self._instance(key).presentation != S.BACKGROUND:
             self._update(key, presentation=S.BACKGROUND, strip=None)
         if self._instance(key).load != S.UNLOADED:
@@ -799,10 +804,9 @@ class WebPanels(QObject):
                     self._load_if_needed(instance_key(s.id, strip.slot))
 
     def _switched_on(self, site_id: str) -> bool:
-        """The player has opted in to the site: connected, and for a site
-        with no sign-in (always connected) its button on the strips."""
+        """A background page needs both the connection and a visible button."""
         st = self._sites[site_id]
-        return st.connected and (site(site_id).sign_in or st.show_on_strips)
+        return st.connected and st.show_on_strips
 
     def _update(self, key: str, **changes) -> None:
         """Change an instance (load, presentation, strip, window place). A
@@ -1062,6 +1066,8 @@ class FakeWebPanels(WebPanels):
         key = key_of(key)
         print(f"[WebPanels] fake: loading {key} (game port {self.game_port(key)})")
         self._update(key, load=S.LOADING)
+        if self.state(key).load != S.LOADING:  # a change listener closed it
+            return
         self.page_widget(key)
         self._after(key, lambda k=key: self._loaded(k))
 
@@ -1082,6 +1088,8 @@ class FakeWebPanels(WebPanels):
 
     def _unload(self, key: str) -> None:
         key = key_of(key)
+        if key in self._timers:
+            self._timers[key].stop()
         self._pending.pop(key, None)
         self._delete_page(key)
         print(f"[WebPanels] fake: {key} unloaded")
