@@ -171,3 +171,26 @@ def test_clean_files_and_first_run_need_no_notice_or_copy(stores):
         assert manager.recovery.take_notice() is None
         manager._save()
     assert not list(stores.glob("*.damaged*"))
+
+
+@pytest.mark.parametrize("after_stat", [False, True])
+def test_missing_original_needs_no_copy_and_later_saves_still_work(stores, monkeypatch, after_stat):
+    path = stores / "accounts.json"
+    path.write_bytes(b"[")
+    manager = CredentialsManager()
+    if after_stat:
+        original = os.lstat
+
+        def disappear(name, *args, **kwargs):
+            info = original(name, *args, **kwargs)
+            if os.fspath(name) == str(path):
+                path.unlink()
+            return info
+
+        monkeypatch.setattr(os, "lstat", disappear)
+    else:
+        path.unlink()
+    assert manager.add_account("A", "a", "")
+    assert manager.add_account("B", "b", "")
+    assert [a["username"] for a in json.loads(path.read_bytes())] == ["a", "b"]
+    assert not list(stores.glob("*.damaged*"))

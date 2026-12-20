@@ -16,7 +16,7 @@ class SettingsRecovery:
         self.skipped = 0
         self._damaged = False
         self._reported = False
-        self._copy = None
+        self._needs_copy = False
         self._lock = threading.Lock()
 
     def load(self, expected, *, default_factory=None):
@@ -35,6 +35,7 @@ class SettingsRecovery:
 
     def mark_damaged(self):
         self._damaged = True
+        self._needs_copy = True
 
     def skipped_entries(self, number: int):
         if number:
@@ -56,11 +57,18 @@ class SettingsRecovery:
         if not self._damaged:
             return
         with self._lock:
-            if self._copy is not None:
+            if not self._needs_copy:
                 return
-            if not stat.S_ISREG(os.lstat(self.path).st_mode):
-                raise OSError("Can only back up a regular settings file")
-            with open(self.path, "rb") as source:
+            try:
+                if not stat.S_ISREG(os.lstat(self.path).st_mode):
+                    raise OSError("Can only back up a regular settings file")
+                source = open(self.path, "rb")
+            except FileNotFoundError:
+                # The original went away. The next file here will be the
+                # player's new settings and must never become a damage copy.
+                self._needs_copy = False
+                return
+            with source:
                 for n in count():
                     dest = self.path + ".damaged" + (f".{n}" if n else "")
                     try:
@@ -76,5 +84,5 @@ class SettingsRecovery:
                     except OSError:
                         os.unlink(dest)
                         raise
-                    self._copy = dest
+                    self._needs_copy = False
                     return
