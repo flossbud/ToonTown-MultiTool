@@ -138,6 +138,7 @@ _INPUT_MODULES = {
     "pynput", "keyboard",
 }
 _KEY_FIELDS = {
+    "held", "held_keys", "k",
     "key", "keysym", "keysym_name", "keysym_str", "normalized", "hook_key",
     "stale_key", "raw", "keycode", "vk", "vkCode", "char", "detail", "scanCode",
     "drained", "event", "symbol", "sym", "scan_code", "raw_key", "key_name",
@@ -263,6 +264,9 @@ def test_key_data_is_formatted_only_by_the_game_send_trace():
 @pytest.mark.parametrize("body", [
     "def f(key):\n    line = f'pressed {key}'\n    print(line)",
     "def f(sym): print(sym)",
+    "def f(held): print(held)",
+    "def f(held_keys): print(held_keys)",
+    "def f(mapping):\n    for k in mapping: print(k)",
     "def f(table, key):\n    try: table[key]\n    except Exception as problem: print(problem)",
     "def f(key): sys.stderr.write(str(key))",
     "def f(key): logging.getLogger().warning('pressed %s', key)",
