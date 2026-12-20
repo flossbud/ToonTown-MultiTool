@@ -1,5 +1,6 @@
 """Remove an account by its stable id from all damaged account lists."""
 
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 import json
 import os
@@ -7,19 +8,25 @@ import stat
 import tempfile
 
 
-def write_accounts(path, accounts):
-    """Never expose a partial list or rewrite through an existing link."""
-    temp = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", delete=False,
+@contextmanager
+def atomic_account_file(path):
+    """Never expose a partial account file or rewrite through an existing link."""
+    temp = tempfile.NamedTemporaryFile(mode="wb", delete=False,
                                       dir=os.path.dirname(path), suffix=".tmp")
     try:
         with temp as out:
-            json.dump(accounts, out, indent=4)
+            yield out
             out.flush()
             os.fsync(out.fileno())
         os.replace(temp.name, path)
     except BaseException:
         os.unlink(temp.name)
         raise
+
+
+def write_accounts(path, accounts):
+    with atomic_account_file(path) as out:
+        out.write(json.dumps(accounts, indent=4).encode("utf-8"))
 
 
 def _clean_copy(path, account_id):

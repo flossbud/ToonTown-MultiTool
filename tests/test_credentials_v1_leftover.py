@@ -131,3 +131,132 @@ def test_clear_removes_a_v1_file_whose_migration_never_ran(ring, tmp_path):
     cm.clear_passwords()
 
     assert _left(tmp_path) == []
+
+
+def _restart():
+    from utils.credentials_manager import CredentialsManager
+    cm = CredentialsManager()
+    cm._recover_password_from_compatible_backends = lambda _: "stale-wallet"
+    cm.run_probe(timeout=2)
+    return cm
+
+
+@pytest.fixture
+def unfinished(ring, tmp_path, monkeypatch):
+    path = tmp_path / "credentials.enc"
+    path.write_bytes(_v1_blob([{"username": name, "password": pw} for name, pw in
+                               [("same", "first"), ("same", "second"), ("last", "third")]]))
+    real = ring.set_password
+
+    def refuse_last(service, user, password):
+        if password == "third":
+            raise RuntimeError("test wallet stopped")
+        real(service, user, password)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ring, "set_password", refuse_last)
+        cm = _restart()
+    cm._use_keyring = True
+    assert path.exists() and cm.count() == 2
+    return cm, path
+
+
+@pytest.mark.parametrize("action", ["delete", "forget", "clear", "blocked-copy"])
+def test_removing_a_moved_login_also_removes_its_v1_copy(unfinished, ring, tmp_path, action):
+    cm, path = unfinished
+    old = path.read_bytes()
+    first, second = [a.id for a in cm.get_accounts_metadata()]
+    if action == "delete":
+        assert cm.delete_account(0).complete
+    elif action == "forget":
+        cm.update_account(0, password="")
+    elif action == "blocked-copy":
+        (tmp_path / "accounts.json.damaged").mkdir()
+        assert cm.delete_account(0).account_only_remains
+    else:
+        assert cm.clear_passwords().complete
+
+    if action == "clear":
+        assert not path.exists()
+    else:
+        assert path.read_bytes() != old
+        _, source, rows = cm._read_v1(path)
+        assert rows == [None, {"username": "same", "password": "second"},
+                        {"username": "last", "password": "third"}]
+    assert "first" not in ring.store.values()
+    again = _restart()
+    ids = [a.id for a in again.get_accounts_metadata()]
+    assert (first in ids) == (action != "delete")
+    assert second in ids and not path.exists()
+    assert "first" not in ring.store.values()
+    if first in ids:
+        assert again._get_password(first) == ""
+    if action == "clear":
+        assert len(ids) == 2 and again._get_password(second) == ""
+    else:
+        assert again._get_password(second) == "second"
+        assert len(ids) == (2 if action == "delete" else 3)
+        import uuid
+        assert ids[-1] == str(uuid.uuid5(source, "2"))
+        assert again._get_password(ids[-1]) == "third"
+
+
+@pytest.mark.parametrize("action", ["delete", "forget"])
+def test_failed_v1_rewrite_preserves_the_original_and_allows_retry(
+        unfinished, ring, tmp_path, monkeypatch, action):
+    cm, path = unfinished
+    old = path.read_bytes()
+    ids = [a.id for a in cm.get_accounts_metadata()]
+    replace = os.replace
+
+    def refuse(src, dst):
+        if os.fspath(dst) == str(path):
+            raise PermissionError
+        return replace(src, dst)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", refuse)
+        if action == "delete":
+            report = cm.delete_account(0)
+            assert not report.complete and "credentials.enc" in report.not_removed[ids[0]]
+        else:
+            assert cm.update_account(0, password="") is False
+    assert path.read_bytes() == old and not list(tmp_path.glob("*.tmp"))
+    assert [a.id for a in cm.get_accounts_metadata()] == ids
+    again = _restart()
+    assert [a.id for a in again.get_accounts_metadata()][:2] == ids and again.count() == 3
+    assert again.delete_account(0).complete
+    assert ids[0] not in [a.id for a in _restart().get_accounts_metadata()]
+
+
+def test_clear_reports_a_v1_file_it_cannot_remove(unfinished, monkeypatch):
+    cm, path = unfinished
+    monkeypatch.setattr(cm, "_shred", lambda name: False)
+    report = cm.clear_passwords()
+    assert path.exists() and not report.complete
+    assert "credentials.enc" in report.failure_log()
+
+
+def test_removal_during_v1_migration_offers_retry_without_waiting(unfinished):
+    cm, path = unfinished
+    original = path.read_bytes()
+    with cm._v1_lock:
+        assert not cm.delete_account(0).complete
+        assert cm.update_account(0, password="") is False
+        assert not cm.clear_passwords().complete
+    assert path.read_bytes() == original
+    assert cm.count() == 2 and cm.delete_account(0).complete
+
+
+def test_multiple_deletions_before_probe_keep_the_last_rows_id(unfinished):
+    from utils.credentials_manager import CredentialsManager
+    import uuid
+    cm, path = unfinished
+    _, source, _ = cm._read_v1(path)
+    before_probe = CredentialsManager()
+    assert before_probe.delete_account(0).complete
+    assert before_probe.delete_account(0).complete
+    again = _restart()
+    last = str(uuid.uuid5(source, "2"))
+    assert [a.id for a in again.get_accounts_metadata()] == [last]
+    assert again._get_password(last) == "third"
