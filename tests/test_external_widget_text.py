@@ -201,6 +201,7 @@ def _fixed(expr):
 # Every switch to rich text and both callers of CardSurface's rich subtitle.
 # Links and the warning are fixed copy. Other insertions are escaped or
 # internal counts and palette colors. Exercise the escaped cases above.
+_PLAIN_FORMATS = {"Qt.PlainText", "Qt.TextFormat.PlainText"}
 _MARKUP = {
     ("tabs/credits_tab.py", "self.footer_links"),
     ("tabs/launch_tab.py", "self.link_label"),
@@ -242,14 +243,15 @@ def _unsafe_sites(source, rel):
                 line = ast.unparse(statement)
                 if line.startswith(receiver + ".setWindowTitle("):
                     continue
-                if line == receiver + ".setTextFormat(Qt.PlainText)":
+                if any(line == f"{receiver}.setTextFormat({fmt})" for fmt in _PLAIN_FORMATS):
                     plain_boxes.add(first.value)
                 break
 
     for n in ast.walk(tree):
         if isinstance(n, ast.ClassDef) and any(name(b) == "QLabel" for b in n.bases):
             init = next((m for m in n.body if isinstance(m, ast.FunctionDef) and m.name == "__init__"), None)
-            if not init or "self.setTextFormat(Qt.PlainText)" not in ast.unparse(init):
+            if not init or not any(f"self.setTextFormat({fmt})" in ast.unparse(init)
+                                   for fmt in _PLAIN_FORMATS):
                 yield n.lineno, n.name
         if not isinstance(n, ast.Call):
             continue
@@ -260,7 +262,7 @@ def _unsafe_sites(source, rel):
         if not isinstance(n.func, ast.Attribute):
             continue
         owner = n.func.value
-        if method == "setTextFormat" and (not n.args or ast.unparse(n.args[0]) != "Qt.PlainText"):
+        if method == "setTextFormat" and (not n.args or ast.unparse(n.args[0]) not in _PLAIN_FORMATS):
             if (rel, ast.unparse(owner)) not in _MARKUP:
                 yield n.lineno, call
         if method == "set_sub" and any(k.arg == "rich_text" for k in n.keywords):
@@ -319,6 +321,17 @@ def test_external_text_uses_checked_widget_paths():
 ])
 def test_guard_refuses_implicit_or_unreviewed_markup(source):
     assert list(_unsafe_sites(source, "utils/example.py"))
+
+
+@pytest.mark.parametrize("fmt", ["Qt.PlainText", "Qt.TextFormat.PlainText"])
+@pytest.mark.parametrize("title", ["", "box.setWindowTitle('Key trace')\n"])
+def test_message_box_needs_a_plain_format_before_its_body(fmt, title):
+    start = "box = QMessageBox()\n" + title
+    plain = f"box.setTextFormat({fmt})\n"
+    body = "box.setText(words)\n"
+    assert not list(_unsafe_sites(start + plain + body, "utils/example.py"))
+    assert list(_unsafe_sites(start + body + plain, "utils/example.py"))
+    assert list(_unsafe_sites(start + plain.replace("PlainText", "AutoText") + body, "utils/example.py"))
 
 
 def test_toon_hero_greeting_is_plain_before_the_first_update(qapp, marker):
