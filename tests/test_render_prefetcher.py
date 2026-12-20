@@ -76,21 +76,21 @@ def _drain(qapp, pf, rounds=20):
 
 def test_discovery_fetches_every_missing_pose_and_promotes(rig, qapp):
     store, dl, pf, landed, promoted, breaker = rig
-    pf.discovered("ttr", "Hiro", "dna1")
+    pf.discovered("ttr", "Hiro", "74000001")
     _drain(qapp, pf)
     assert sorted(p for _, p in dl.calls) == sorted(POSES)
     assert sorted(landed) == sorted(("ttr", "Hiro", p) for p in POSES)
     assert promoted == [("ttr", "Hiro")]
-    assert store.current_dna("ttr", "Hiro") == "dna1"
+    assert store.current_dna("ttr", "Hiro") == "74000001"
     assert breaker == []
 
 
 def test_discovery_of_the_current_dna_downloads_nothing(rig, qapp):
     store, dl, pf, *_ = rig
-    pf.discovered("ttr", "Hiro", "dna1")
+    pf.discovered("ttr", "Hiro", "74000001")
     _drain(qapp, pf)
     dl.calls.clear()
-    pf.discovered("ttr", "Hiro", "dna1")
+    pf.discovered("ttr", "Hiro", "74000001")
     _drain(qapp, pf)
     assert dl.calls == []
 
@@ -100,17 +100,17 @@ def test_sweep_refills_a_gap_in_a_current_set(rig, qapp):
     not only by an on-screen want: noting a current DNA must still walk
     `missing_poses` (13 stats per toon per sweep) rather than return early."""
     store, dl, pf, landed, promoted, breaker = rig
-    pf.discovered("ttr", "Hiro", "dna1")
+    pf.discovered("ttr", "Hiro", "74000001")
     _drain(qapp, pf)
-    assert store.current_dna("ttr", "Hiro") == "dna1"
-    os.remove(store.path_for("ttr", "Hiro", "dna1", "waving"))
+    assert store.current_dna("ttr", "Hiro") == "74000001"
+    os.remove(store.path_for("ttr", "Hiro", "74000001", "waving"))
     dl.calls.clear()
-    pf.sweep([("ttr", "Hiro", "dna1")])
-    assert ("ttr", "Hiro", "dna1", "waving") in pf._queue or \
-           ("ttr", "Hiro", "dna1", "waving") in pf._in_flight
+    pf.sweep([("ttr", "Hiro", "74000001")])
+    assert ("ttr", "Hiro", "74000001", "waving") in pf._queue or \
+           ("ttr", "Hiro", "74000001", "waving") in pf._in_flight
     _drain(qapp, pf)
-    assert dl.calls == [("dna1", "waving")]                       # the gap, and only the gap
-    assert store.missing_poses("ttr", "Hiro", "dna1") == []
+    assert dl.calls == [("74000001", "waving")]                       # the gap, and only the gap
+    assert store.missing_poses("ttr", "Hiro", "74000001") == []
     assert landed[-1] == ("ttr", "Hiro", "waving")
 
 
@@ -127,11 +127,11 @@ def test_in_flight_cap_is_respected(qapp, tmp_path):
     pf = RenderPrefetcher(store, downloader=_Downloader(), executor=_Hold(), max_in_flight=1)
     # A never-rendered outfit sends one canary regardless of the cap, so land
     # one pose first: the remaining two then compete for the single slot.
-    store.note_dna("ttr", "Hiro", "dna1")
-    with open(store.path_for("ttr", "Hiro", "dna1", "waving"), "wb") as f:
+    store.note_dna("ttr", "Hiro", "74000001")
+    with open(store.path_for("ttr", "Hiro", "74000001", "waving"), "wb") as f:
         f.write(PNG)
-    store.mark_landed("ttr", "Hiro", "dna1", "waving")
-    pf.discovered("ttr", "Hiro", "dna1")
+    store.mark_landed("ttr", "Hiro", "74000001", "waving")
+    pf.discovered("ttr", "Hiro", "74000001")
     qapp.processEvents()
     assert len(submitted) == 1
     assert pf.pending_count == 1
@@ -148,27 +148,27 @@ def test_want_jumps_ahead_of_sweep_work(qapp, tmp_path):
             return Future()
 
     pf = RenderPrefetcher(store, downloader=_Downloader(), executor=_Hold(), max_in_flight=1)
-    pf.sweep([("ttr", "Sleepy", "dnaS")])            # 3 sweep-priority items, 1 goes in flight
-    pf.discovered("ttr", "Hiro", "dna1")             # 3 discovered-priority items queued
+    pf.sweep([("ttr", "Sleepy", "74000008")])            # 3 sweep-priority items, 1 goes in flight
+    pf.discovered("ttr", "Hiro", "74000001")             # 3 discovered-priority items queued
     pf.want("ttr", "Hiro", "head")                   # bumps that one to the front
     order = [(a[1], a[3]) for a in submitted]        # (name, pose) submitted so far
     assert order == [("Sleepy", "head")]              # the sweep's canary
     # simulate the in-flight one finishing so the next pops
-    pf._on_result("ttr", "Sleepy", "dnaS", "head", PNG, None)
+    pf._on_result("ttr", "Sleepy", "74000008", "head", PNG, None)
     qapp.processEvents()
     assert (submitted[1][1], submitted[1][3]) == ("Hiro", "head")
 
 
 def test_a_4xx_marks_the_pose_failed_and_is_not_a_breaker_event(rig, qapp):
     store, dl, pf, landed, promoted, breaker = rig
-    dl.outcomes[("dna1", "waving")] = "client"
-    pf.discovered("ttr", "Hiro", "dna1")
+    dl.outcomes[("74000001", "waving")] = "client"
+    pf.discovered("ttr", "Hiro", "74000001")
     _drain(qapp, pf)
     assert pf.breaker_open is False
     assert breaker == []
-    assert "waving" not in store.missing_poses("ttr", "Hiro", "dna1")
+    assert "waving" not in store.missing_poses("ttr", "Hiro", "74000001")
     assert promoted == [("ttr", "Hiro")]              # 2 landed + 1 refused: complete
-    assert store.current_dna("ttr", "Hiro") == "dna1"
+    assert store.current_dna("ttr", "Hiro") == "74000001"
 
 
 def test_a_refused_final_pose_still_promotes_the_set(qapp, tmp_path):
@@ -176,24 +176,24 @@ def test_a_refused_final_pose_still_promotes_the_set(qapp, tmp_path):
     landed. When the refusal is the LAST result in, the 4xx branch is the
     only place left that can promote -- it must not just mark and move on."""
     store = ToonRenderStore(str(tmp_path), poses=("head", "portrait"))
-    dl = _Downloader({("dna1", "head"): PNG, ("dna1", "portrait"): "client"})
+    dl = _Downloader({("74000001", "head"): PNG, ("74000001", "portrait"): "client"})
     pf = RenderPrefetcher(store, downloader=dl, executor=_Immediate(), max_in_flight=1)
     landed, promoted = [], []
     pf.render_landed.connect(lambda g, n, p: landed.append((g, n, p)))
     pf.set_promoted.connect(lambda g, n: promoted.append((g, n)))
-    pf.discovered("ttr", "Hiro", "dna1")             # head first (enqueued first), then portrait
+    pf.discovered("ttr", "Hiro", "74000001")             # head first (enqueued first), then portrait
     _drain(qapp, pf)
-    assert dl.calls == [("dna1", "head"), ("dna1", "portrait")]
+    assert dl.calls == [("74000001", "head"), ("74000001", "portrait")]
     assert landed == [("ttr", "Hiro", "head")]
     assert promoted == [("ttr", "Hiro")]
-    assert store.current_dna("ttr", "Hiro") == "dna1"
+    assert store.current_dna("ttr", "Hiro") == "74000001"
     assert store.candidate_dna("ttr", "Hiro") is None
 
 
 def test_an_outfit_refused_for_every_pose_is_dropped_and_nothing_promotes(rig, qapp):
     store, dl, pf, landed, promoted, breaker = rig
     dl.default = "client"
-    pf.discovered("ttr", "Hiro", "dna1")
+    pf.discovered("ttr", "Hiro", "74000001")
     _drain(qapp, pf)
     assert len(dl.calls) == len(POSES)                # each pose asked exactly once
     assert landed == []
@@ -219,27 +219,27 @@ def test_a_dropped_dead_candidate_is_announced_so_the_previous_look_tooltip_clea
     facade = ToonRenders(store, pf)
     promoted = []
     pf.set_promoted.connect(lambda g, n: promoted.append((g, n)))
-    complete_set(store, "ttr", "Hiro", "dna1", "#ff0000", poses=POSES)
-    pf.discovered("ttr", "Hiro", "dna2")
+    complete_set(store, "ttr", "Hiro", "74000001", "#ff0000", poses=POSES)
+    pf.discovered("ttr", "Hiro", "74000002")
     assert facade.pixmap_for("ttr", "Hiro", "head")[1] == "previous"    # pending: tooltip case
     _drain(qapp, pf)
     assert store.candidate_dna("ttr", "Hiro") is None
-    assert store.current_dna("ttr", "Hiro") == "dna1"
+    assert store.current_dna("ttr", "Hiro") == "74000001"
     assert promoted == [("ttr", "Hiro")]
     assert facade.pixmap_for("ttr", "Hiro", "head")[1] == "current"
 
     # And a landing that leaves the candidate still pending is silent as before.
-    store.note_dna("ttr", "Hiro", "dna3")
-    pf._on_result("ttr", "Hiro", "dna3", "head", PNG, None)
-    assert store.candidate_dna("ttr", "Hiro") == "dna3"
+    store.note_dna("ttr", "Hiro", "74000003")
+    pf._on_result("ttr", "Hiro", "74000003", "head", PNG, None)
+    assert store.candidate_dna("ttr", "Hiro") == "74000003"
     assert promoted == [("ttr", "Hiro")]
 
 
 def test_breaker_opens_after_three_consecutive_failures_and_stops_downloading(rig, qapp):
     store, dl, pf, landed, promoted, breaker = rig
     dl.default = "timeout"
-    pf.discovered("ttr", "Hiro", "dna1")
-    pf.discovered("ttr", "Blue", "dna2")
+    pf.discovered("ttr", "Hiro", "74000001")
+    pf.discovered("ttr", "Blue", "74000002")
     _drain(qapp, pf)
     assert pf.breaker_open is True
     assert breaker == [True]
@@ -252,7 +252,7 @@ def test_breaker_opens_after_three_consecutive_failures_and_stops_downloading(ri
 def test_probe_backs_off_then_one_success_closes_and_drains(rig, qapp):
     store, dl, pf, landed, promoted, breaker = rig
     dl.default = "server"
-    pf.discovered("ttr", "Hiro", "dna1")
+    pf.discovered("ttr", "Hiro", "74000001")
     _drain(qapp, pf)
     assert pf.breaker_open is True
     for i, expected in enumerate(BACKOFF_S[1:] + (BACKOFF_S[-1],)):
@@ -265,30 +265,30 @@ def test_probe_backs_off_then_one_success_closes_and_drains(rig, qapp):
     _drain(qapp, pf)
     assert pf.breaker_open is False
     assert breaker == [True, False]
-    assert store.current_dna("ttr", "Hiro") == "dna1"     # queue drained, set complete
+    assert store.current_dna("ttr", "Hiro") == "74000001"     # queue drained, set complete
     assert promoted == [("ttr", "Hiro")]
 
 
 def test_invalidate_requeues_the_current_set_at_high_priority(rig, qapp):
     store, dl, pf, landed, promoted, breaker = rig
-    pf.discovered("ttr", "Hiro", "dna1")
+    pf.discovered("ttr", "Hiro", "74000001")
     _drain(qapp, pf)
     dl.calls.clear()
     pf.invalidate("ttr", "Hiro")
     assert pf.pending_count + pf.in_flight_count <= len(POSES)
     _drain(qapp, pf)
     assert sorted(p for _, p in dl.calls) == sorted(POSES)
-    assert store.current_dna("ttr", "Hiro") == "dna1"
+    assert store.current_dna("ttr", "Hiro") == "74000001"
     assert promoted == [("ttr", "Hiro"), ("ttr", "Hiro")]
 
 
 def test_corrupt_bytes_count_as_a_failure_not_a_landing(rig, qapp):
     store, dl, pf, landed, promoted, breaker = rig
-    dl.outcomes[("dna1", "head")] = b"not png"
-    pf.discovered("ttr", "Hiro", "dna1")
+    dl.outcomes[("74000001", "head")] = b"not png"
+    pf.discovered("ttr", "Hiro", "74000001")
     _drain(qapp, pf)
     assert ("ttr", "Hiro", "head") not in landed
-    assert "head" in store.missing_poses("ttr", "Hiro", "dna1")
+    assert "head" in store.missing_poses("ttr", "Hiro", "74000001")
 
 
 def test_a_4xx_probe_probes_the_next_item_instead_of_stranding_the_breaker(rig, qapp):
@@ -296,34 +296,34 @@ def test_a_4xx_probe_probes_the_next_item_instead_of_stranding_the_breaker(rig, 
     success may) but it must not leave it open with no probe and no timer."""
     store, dl, pf, landed, promoted, breaker = rig
     dl.default = "timeout"
-    pf.discovered("ttr", "Hiro", "dna1")              # one cold pose trips the breaker
+    pf.discovered("ttr", "Hiro", "74000001")              # one cold pose trips the breaker
     _drain(qapp, pf)
     assert pf.breaker_open is True
-    pf.discovered("ttr", "Blue", "dna2")              # queued behind the breaker, untried,
+    pf.discovered("ttr", "Blue", "74000002")              # queued behind the breaker, untried,
                                                       # so it is probed before Hiro's retries
-    dl.outcomes[("dna2", "head")] = "client"          # the probe (Blue's canary): refused
+    dl.outcomes[("74000002", "head")] = "client"          # the probe (Blue's canary): refused
     dl.default = PNG                                  # everything after it succeeds
     pf.fire_probe_now()                               # the only manual probe
     _drain(qapp, pf)
-    assert dl.calls[BREAKER_THRESHOLD] == ("dna2", "head")          # the 404 probe
-    assert dl.calls[BREAKER_THRESHOLD + 1] == ("dna2", "portrait")  # released and probed next, unprompted
+    assert dl.calls[BREAKER_THRESHOLD] == ("74000002", "head")          # the 404 probe
+    assert dl.calls[BREAKER_THRESHOLD + 1] == ("74000002", "portrait")  # released and probed next, unprompted
     assert pf.breaker_open is False
     assert breaker == [True, False]
-    assert "head" not in store.missing_poses("ttr", "Blue", "dna2")
-    assert store.current_dna("ttr", "Blue") == "dna2"               # queue drained
+    assert "head" not in store.missing_poses("ttr", "Blue", "74000002")
+    assert store.current_dna("ttr", "Blue") == "74000002"               # queue drained
     assert pf.pending_count == 0
 
     # Degenerate: the 404 probe was the only queued item. Nothing is left to
     # probe and the origin answered, so the breaker closes on an empty queue.
-    store.note_dna("ttr", "Solo", "dna3")
+    store.note_dna("ttr", "Solo", "74000003")
     for pose in ("head", "waving"):
-        store.mark_failed("ttr", "Solo", "dna3", pose)   # only portrait is missing
+        store.mark_failed("ttr", "Solo", "74000003", pose)   # only portrait is missing
     dl.default = "timeout"
-    pf.discovered("ttr", "Solo", "dna3")
+    pf.discovered("ttr", "Solo", "74000003")
     _drain(qapp, pf)
     assert pf.breaker_open is True
     assert pf.pending_count == 1
-    dl.outcomes[("dna3", "portrait")] = "client"
+    dl.outcomes[("74000003", "portrait")] = "client"
     pf.fire_probe_now()
     _drain(qapp, pf)
     assert pf.breaker_open is False
@@ -343,20 +343,20 @@ def test_probe_timer_re_arms_while_a_straggler_is_in_flight(qapp, tmp_path):
             return Future()
 
     pf = RenderPrefetcher(store, downloader=_Downloader(), executor=_Hold(), max_in_flight=2)
-    pf.discovered("ttr", "Hiro", "dna1")             # Hiro's canary (head) in flight
-    pf.discovered("ttr", "Blue", "dna2")             # Blue's canary in flight beside it
+    pf.discovered("ttr", "Hiro", "74000001")             # Hiro's canary (head) in flight
+    pf.discovered("ttr", "Blue", "74000002")             # Blue's canary in flight beside it
     straggler = submitted[0]
     timeout = DownloadError("timeout")
     for _ in range(BREAKER_THRESHOLD):                # Blue's canary fails three times -> open
-        pf._on_result("ttr", "Blue", "dna2", "head", None, timeout)
+        pf._on_result("ttr", "Blue", "74000002", "head", None, timeout)
     assert pf.breaker_open is True
-    assert ("ttr", "Hiro", "dna1", "head") in pf._in_flight        # the straggler is still out
+    assert ("ttr", "Hiro", "74000001", "head") in pf._in_flight        # the straggler is still out
     assert pf._probe.isActive()
     pf.fire_probe_now()                               # timer fires with the straggler out
     assert pf._probe.isActive()                       # re-armed, not dropped
     pf._on_result(*straggler, None, timeout)          # the straggler fails too
     assert pf.breaker_open is True
-    assert ("ttr", "Hiro", "dna1", "head") not in pf._in_flight
+    assert ("ttr", "Hiro", "74000001", "head") not in pf._in_flight
     assert pf._probe.isActive()
     assert not (pf.breaker_open and not pf._probe.isActive() and pf._probe_key is None)
 
@@ -375,20 +375,20 @@ def test_outfit_change_mid_download_purges_and_ignores_the_old_dna(qapp, tmp_pat
     pf = RenderPrefetcher(store, downloader=_Downloader(), executor=_Hold(), max_in_flight=1)
     landed = []
     pf.render_landed.connect(lambda g, n, p: landed.append((g, n, p)))
-    pf.discovered("ttr", "Hiro", "dnaA")             # A/portrait in flight, A/head + A/waving queued
-    assert [a[2] for a in submitted] == ["dnaA"]
-    pf.discovered("ttr", "Hiro", "dnaB")             # outfit changed before A finished
-    assert store.candidate_dna("ttr", "Hiro") == "dnaB"
-    assert all(k[2] == "dnaB" for k in pf._queue)    # A's queued work is gone
+    pf.discovered("ttr", "Hiro", "74000004")             # A/portrait in flight, A/head + A/waving queued
+    assert [a[2] for a in submitted] == ["74000004"]
+    pf.discovered("ttr", "Hiro", "74000005")             # outfit changed before A finished
+    assert store.candidate_dna("ttr", "Hiro") == "74000005"
+    assert all(k[2] == "74000005" for k in pf._queue)    # A's queued work is gone
     assert pf.pending_count == 1                      # B's canary; the rest wait on it
     # A's held download lands: real bytes for an outfit the store no longer tracks.
     pf._on_result(*submitted[0], PNG, None)
     toon_dir = store.toon_dir("ttr", "Hiro")
-    assert not os.path.isdir(os.path.join(toon_dir, "dnaA"))
+    assert not os.path.isdir(os.path.join(toon_dir, "74000004"))
     with open(os.path.join(toon_dir, "manifest.json")) as f:
-        assert "dnaA" not in json.load(f)["sets"]
+        assert "74000004" not in json.load(f)["sets"]
     assert landed == []
-    assert submitted[1][2] == "dnaB"                  # the pump moved on to B
+    assert submitted[1][2] == "74000005"                  # the pump moved on to B
 
 
 class _ThreadRecordingDownloader(_Downloader):
@@ -425,7 +425,7 @@ def test_results_from_a_pool_thread_are_delivered_on_the_gui_thread(qapp, tmp_pa
         lambda g, n, p: landed_threads.append(threading.get_ident()), Qt.DirectConnection)
     pf.set_promoted.connect(lambda g, n: promoted.append((g, n)))
     try:
-        pf.discovered("ttr", "Pool Toon", "dna1")
+        pf.discovered("ttr", "Pool Toon", "74000001")
 
         deadline = time.monotonic() + 5.0
         while len(promoted) < 1 and time.monotonic() < deadline:
@@ -447,7 +447,7 @@ def test_results_from_a_pool_thread_are_delivered_on_the_gui_thread(qapp, tmp_pa
             f"{landed_threads!r} (main={main_id})"
         )
         assert len(landed_threads) == len(POSES)
-        assert store.current_dna("ttr", "Pool Toon") == "dna1"
+        assert store.current_dna("ttr", "Pool Toon") == "74000001"
     finally:
         executor.shutdown(wait=True)
 
@@ -458,7 +458,7 @@ def test_the_probe_timer_fires_the_probe_without_being_poked(qapp, tmp_path):
     `self._probe.timeout.connect(self.fire_probe_now)`)."""
     store = ToonRenderStore(str(tmp_path), poses=POSES)
     dl = _Downloader()
-    dl.outcomes[("dna1", "portrait")] = "server"        # the cold pose: 5xx
+    dl.outcomes[("74000001", "portrait")] = "server"        # the cold pose: 5xx
     pf = RenderPrefetcher(store, downloader=dl, executor=_Immediate(),
                            max_in_flight=1, backoff_s=(0.02,))
     breaker = []
@@ -466,12 +466,12 @@ def test_the_probe_timer_fires_the_probe_without_being_poked(qapp, tmp_path):
     pf.breaker_changed.connect(breaker.append)
     pf.set_promoted.connect(lambda g, n: promoted.append((g, n)))
 
-    pf.discovered("ttr", "Timer Toon", "dna1")
+    pf.discovered("ttr", "Timer Toon", "74000001")
     _drain(qapp, pf)
     assert pf.breaker_open is True
     calls_at_open = len(dl.calls)
 
-    dl.outcomes.pop(("dna1", "portrait"))               # origin recovers
+    dl.outcomes.pop(("74000001", "portrait"))               # origin recovers
 
     # Deliberately never call fire_probe_now() — only the timer may.
     deadline = time.monotonic() + 3.0
@@ -485,13 +485,13 @@ def test_the_probe_timer_fires_the_probe_without_being_poked(qapp, tmp_path):
     assert len(dl.calls) > calls_at_open, "the timer never fired another probe"
     assert breaker[-1] is False
     _drain(qapp, pf)
-    assert store.current_dna("ttr", "Timer Toon") == "dna1"
+    assert store.current_dna("ttr", "Timer Toon") == "74000001"
 
 
 # ── 2026-09-22: a warm pose starved behind cold siblings ───────────────────
 
 _KATSURO = ("portrait", "portrait-delighted", "portrait-grin", "head")
-_COLD_PORTRAITS = {("dna1", p): "timeout" for p in _KATSURO[:3]}   # head stays warm (PNG)
+_COLD_PORTRAITS = {("74000001", p): "timeout" for p in _KATSURO[:3]}   # head stays warm (PNG)
 
 
 def test_a_wanted_warm_pose_lands_even_when_cold_siblings_open_the_breaker(qapp, tmp_path):
@@ -507,11 +507,11 @@ def test_a_wanted_warm_pose_lands_even_when_cold_siblings_open_the_breaker(qapp,
     pf.render_landed.connect(lambda g, n, p: landed.append(p))
 
     pf.want("ttr", "Katsuro", "head")            # the card mounts first...
-    pf.discovered("ttr", "Katsuro", "dna1")       # ...the hook reports the DNA later
+    pf.discovered("ttr", "Katsuro", "74000001")       # ...the hook reports the DNA later
     _drain(qapp, pf)
 
     assert "head" in landed
-    assert dl.calls[0] == ("dna1", "head")         # the on-screen pose goes first
+    assert dl.calls[0] == ("74000001", "head")         # the on-screen pose goes first
     assert pf.breaker_open is True                 # the cold ones still tripped it
 
 
@@ -521,18 +521,18 @@ def test_a_want_arriving_while_the_breaker_is_open_is_probed_at_once(qapp, tmp_p
     on-screen need is the most valuable probe there is."""
     poses = ("portrait", "head")
     store = ToonRenderStore(str(tmp_path), poses=poses)
-    dl = _Downloader({("dnaR", "portrait"): "timeout", ("dnaR", "head"): "timeout",
-                      ("dnaK", "portrait"): "timeout"})       # Katsuro head warm
+    dl = _Downloader({("74000007", "portrait"): "timeout", ("74000007", "head"): "timeout",
+                      ("74000006", "portrait"): "timeout"})       # Katsuro head warm
     pf = RenderPrefetcher(store, downloader=dl, executor=_Immediate(), max_in_flight=1)
     landed = []
     pf.render_landed.connect(lambda g, n, p: landed.append((n, p)))
 
-    pf.discovered("ttr", "Roboroni", "dnaR")
+    pf.discovered("ttr", "Roboroni", "74000007")
     _drain(qapp, pf)
     assert pf.breaker_open is True and landed == []
 
     pf.want("ttr", "Katsuro", "head")            # pending: DNA unknown yet
-    pf.discovered("ttr", "Katsuro", "dnaK")
+    pf.discovered("ttr", "Katsuro", "74000006")
     _drain(qapp, pf)                              # no fire_probe_now(): the want itself must probe
 
     assert ("Katsuro", "head") in landed
@@ -542,17 +542,17 @@ def test_a_failed_pose_is_retried_only_after_every_untried_pose(qapp, tmp_path):
     """The probe is worth most when it tries something new. A pose that
     already failed goes to the back, never ahead of an untried one."""
     store = ToonRenderStore(str(tmp_path), poses=POSES)
-    dl = _Downloader({("dna1", "portrait"): "timeout"})
+    dl = _Downloader({("74000001", "portrait"): "timeout"})
     pf = RenderPrefetcher(store, downloader=dl, executor=_Immediate(), max_in_flight=1)
     # Partly landed (waving), so both remaining poses queue at once rather
     # than one canary holding the other back.
-    store.note_dna("ttr", "Hiro", "dna1")
-    with open(store.path_for("ttr", "Hiro", "dna1", "waving"), "wb") as f:
+    store.note_dna("ttr", "Hiro", "74000001")
+    with open(store.path_for("ttr", "Hiro", "74000001", "waving"), "wb") as f:
         f.write(PNG)
-    store.mark_landed("ttr", "Hiro", "dna1", "waving")
-    pf.discovered("ttr", "Hiro", "dna1")
+    store.mark_landed("ttr", "Hiro", "74000001", "waving")
+    pf.discovered("ttr", "Hiro", "74000001")
     _drain(qapp, pf)
-    assert dl.calls[:2] == [("dna1", "portrait"), ("dna1", "head")]
+    assert dl.calls[:2] == [("74000001", "portrait"), ("74000001", "head")]
 
 
 # ── canary: one request finds out whether the origin draws an outfit ────────
@@ -576,11 +576,11 @@ def test_a_never_rendered_outfit_sends_one_canary_and_holds_the_rest(qapp, tmp_p
     store = ToonRenderStore(str(tmp_path), poses=POSES)
     submitted, hold = _held()
     pf = RenderPrefetcher(store, downloader=_Downloader(), executor=hold, max_in_flight=3)
-    pf.discovered("ttr", "Roboroni", "dnaR")
+    pf.discovered("ttr", "Roboroni", "74000007")
     qapp.processEvents()
     assert [(a[1], a[3]) for a in submitted] == [("Roboroni", "head")]   # CARD_POSE, one request
     assert pf.pending_count == 0                                        # nothing else queued
-    pf._on_result("ttr", "Roboroni", "dnaR", "head", PNG, None)        # the origin draws it
+    pf._on_result("ttr", "Roboroni", "74000007", "head", PNG, None)        # the origin draws it
     qapp.processEvents()
     assert sorted(a[3] for a in submitted[1:]) == sorted(p for p in POSES if p != "head")
 
@@ -590,7 +590,7 @@ def test_a_wanted_pose_is_the_canary(qapp, tmp_path):
     submitted, hold = _held()
     pf = RenderPrefetcher(store, downloader=_Downloader(), executor=hold, max_in_flight=3)
     pf.want("ttr", "Roboroni", "portrait")           # a badge asked before discovery
-    pf.discovered("ttr", "Roboroni", "dnaR")
+    pf.discovered("ttr", "Roboroni", "74000007")
     qapp.processEvents()
     assert [(a[1], a[3]) for a in submitted] == [("Roboroni", "portrait")]
 
@@ -599,10 +599,10 @@ def test_a_refused_canary_releases_the_rest(qapp, tmp_path):
     """A 4xx is an answer — the origin knows the outfit and refuses that one
     pose — so the others must be tried, not held forever."""
     store = ToonRenderStore(str(tmp_path), poses=POSES)
-    dl = _Downloader({("dnaR", "head"): "client"})
+    dl = _Downloader({("74000007", "head"): "client"})
     pf = RenderPrefetcher(store, downloader=dl, executor=_Immediate(), max_in_flight=1)
-    pf.discovered("ttr", "Roboroni", "dnaR")
+    pf.discovered("ttr", "Roboroni", "74000007")
     _drain(qapp, pf)
-    assert dl.calls[0] == ("dnaR", "head")
-    assert sorted(dl.calls[1:]) == sorted(("dnaR", p) for p in POSES if p != "head")
-    assert store.current_dna("ttr", "Roboroni") == "dnaR"   # 2 landed + 1 refused: complete
+    assert dl.calls[0] == ("74000007", "head")
+    assert sorted(dl.calls[1:]) == sorted(("74000007", p) for p in POSES if p != "head")
+    assert store.current_dna("ttr", "Roboroni") == "74000007"   # 2 landed + 1 refused: complete

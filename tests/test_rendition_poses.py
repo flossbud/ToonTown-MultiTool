@@ -59,7 +59,7 @@ def test_cache_dir_under_config_dir(qapp, isolated_cache):
 def test_cached_pixmap_returns_none_for_missing(qapp, isolated_cache):
     from utils.rendition_poses import RenditionPoseFetcher
     fetcher = RenditionPoseFetcher.instance()
-    assert fetcher.cached_pixmap("dna123", "portrait") is None
+    assert fetcher.cached_pixmap("7400000f", "portrait") is None
 
 
 def test_cached_pixmap_returns_pixmap_for_fresh_disk_entry(qapp, isolated_cache):
@@ -70,10 +70,10 @@ def test_cached_pixmap_returns_pixmap_for_fresh_disk_entry(qapp, isolated_cache)
     img = QImage(2, 2, QImage.Format_ARGB32)
     img.fill(QColor("#ff0000"))
     fetcher = RenditionPoseFetcher.instance()
-    path = fetcher._path_for("dna123", "portrait")
+    path = fetcher._path_for("7400000f", "portrait")
     img.save(path, "PNG")
 
-    pm = fetcher.cached_pixmap("dna123", "portrait")
+    pm = fetcher.cached_pixmap("7400000f", "portrait")
     assert pm is not None
     assert not pm.isNull()
     assert pm.width() == 2
@@ -85,7 +85,7 @@ def test_cached_pixmap_returns_none_for_stale_entry(qapp, isolated_cache):
     from PySide6.QtGui import QImage, QColor
     from utils.rendition_poses import RenditionPoseFetcher, _TTL_SECONDS
     fetcher = RenditionPoseFetcher.instance()
-    path = fetcher._path_for("dna123", "head")
+    path = fetcher._path_for("7400000f", "head")
     img = QImage(2, 2, QImage.Format_ARGB32)
     img.fill(QColor("#00ff00"))
     img.save(path, "PNG")
@@ -93,7 +93,7 @@ def test_cached_pixmap_returns_none_for_stale_entry(qapp, isolated_cache):
     old = time.time() - _TTL_SECONDS - 60
     os.utime(path, (old, old))
 
-    assert fetcher.cached_pixmap("dna123", "head") is None
+    assert fetcher.cached_pixmap("7400000f", "head") is None
 
 
 def test_request_emits_pose_ready_for_fresh_disk_entry(qapp, isolated_cache):
@@ -103,13 +103,13 @@ def test_request_emits_pose_ready_for_fresh_disk_entry(qapp, isolated_cache):
     from PySide6.QtGui import QImage, QColor
     from utils.rendition_poses import RenditionPoseFetcher
     fetcher = RenditionPoseFetcher.instance()
-    path = fetcher._path_for("dna123", "waving")
+    path = fetcher._path_for("7400000f", "waving")
     img = QImage(2, 2, QImage.Format_ARGB32)
     img.fill(QColor("#0000ff"))
     img.save(path, "PNG")
 
     spy = QSignalSpy(fetcher.pose_ready)
-    fetcher.request("dna123", "waving")
+    fetcher.request("7400000f", "waving")
     # Drain Qt events: the fetcher routes the synchronous cache hit
     # through a 0 ms QTimer.singleShot so all consumers see the same
     # GUI-thread signal pattern.
@@ -117,7 +117,7 @@ def test_request_emits_pose_ready_for_fresh_disk_entry(qapp, isolated_cache):
         qapp.processEvents()
     assert spy.count() == 1
     payload = spy.at(0)
-    assert payload[0] == "dna123"
+    assert payload[0] == "7400000f"
     assert payload[1] == "waving"
     assert payload[2] is not None and not payload[2].isNull()
 
@@ -163,7 +163,7 @@ def test_request_fetches_when_cache_miss(qapp, isolated_cache, monkeypatch):
 
     fetcher = RenditionPoseFetcher.instance()
     spy = QSignalSpy(fetcher.pose_ready)
-    fetcher.request("dnaXYZ", "portrait-grin")
+    fetcher.request("74000010", "portrait-grin")
 
     # Worker thread -> private signal -> GUI-thread decode -> public emit.
     # Poll up to ~2 seconds.
@@ -175,7 +175,7 @@ def test_request_fetches_when_cache_miss(qapp, isolated_cache, monkeypatch):
 
     assert spy.count() == 1, "pose_ready should have fired once"
     payload = spy.at(0)
-    assert payload[0] == "dnaXYZ"
+    assert payload[0] == "74000010"
     assert payload[1] == "portrait-grin"
     assert payload[2] is not None and not payload[2].isNull()
     # urlopen captured a URL containing the requested pose name.
@@ -183,7 +183,7 @@ def test_request_fetches_when_cache_miss(qapp, isolated_cache, monkeypatch):
     # ...over TLS verified against a real CA bundle (ded7ec30).
     assert captured_contexts and captured_contexts[0] is not None
     # Bytes landed on disk.
-    expected_path = fetcher._path_for("dnaXYZ", "portrait-grin")
+    expected_path = fetcher._path_for("74000010", "portrait-grin")
     assert os.path.isfile(expected_path)
 
 
@@ -198,7 +198,7 @@ def test_request_emits_none_on_http_failure(qapp, isolated_cache, monkeypatch):
 
     fetcher = RenditionPoseFetcher.instance()
     spy = QSignalSpy(fetcher.pose_ready)
-    fetcher.request("dnaXYZ", "portrait")
+    fetcher.request("74000010", "portrait")
 
     import time
     deadline = time.time() + 2.0
@@ -217,22 +217,22 @@ def test_invalidate_dna_removes_matching_files(qapp, isolated_cache):
     for pose in ("portrait", "head", "waving"):
         img = QImage(1, 1, QImage.Format_ARGB32)
         img.fill(QColor("#ffffff"))
-        img.save(fetcher._path_for("dnaABC", pose), "PNG")
+        img.save(fetcher._path_for("74000013", pose), "PNG")
     # Different DNA should NOT be touched.
-    img.save(fetcher._path_for("otherDNA", "portrait"), "PNG")
+    img.save(fetcher._path_for("74000014", "portrait"), "PNG")
 
-    fetcher.invalidate_dna("dnaABC")
+    fetcher.invalidate_dna("74000013")
 
     files = set(os.listdir(fetcher.cache_dir()))
-    assert f"otherDNA__portrait__{_REQUEST_SIZE}.png" in files
-    assert not any(f.startswith("dnaABC__") for f in files)
+    assert f"74000014__portrait__{_REQUEST_SIZE}.png" in files
+    assert not any(f.startswith("74000013__") for f in files)
 
 
 def test_path_for_includes_request_size_suffix(qapp, isolated_cache):
     from utils.rendition_poses import RenditionPoseFetcher, _REQUEST_SIZE
     fetcher = RenditionPoseFetcher.instance()
-    path = fetcher._path_for("dna999", "portrait")
-    assert path.endswith(f"dna999__portrait__{_REQUEST_SIZE}.png")
+    path = fetcher._path_for("74000012", "portrait")
+    assert path.endswith(f"74000012__portrait__{_REQUEST_SIZE}.png")
 
 
 def test_max_workers_is_three_or_fewer(qapp, isolated_cache):
@@ -278,7 +278,7 @@ def test_worker_emits_bytes_not_qimage(qapp, isolated_cache, monkeypatch):
 
     fetcher = RenditionPoseFetcher.instance()
     spy = QSignalSpy(fetcher._bytes_ready)
-    fetcher.request("dnaTEST", "portrait")
+    fetcher.request("74000011", "portrait")
 
     import time
     deadline = time.time() + 2.0
@@ -298,9 +298,9 @@ def test_cleanup_legacy_cache_removes_old_format_keeps_new(qapp, isolated_cache)
     fetcher = RenditionPoseFetcher.instance()
     cache = fetcher.cache_dir()
     # One old-format file (single `__` separator).
-    old = os.path.join(cache, "dnaA__portrait.png")
+    old = os.path.join(cache, "74000004__portrait.png")
     # One new-format file (double `__` with size suffix).
-    new = os.path.join(cache, f"dnaB__head__{_REQUEST_SIZE}.png")
+    new = os.path.join(cache, f"74000005__head__{_REQUEST_SIZE}.png")
     img = QImage(2, 2, QImage.Format_ARGB32)
     img.save(old, "PNG")
     img.save(new, "PNG")

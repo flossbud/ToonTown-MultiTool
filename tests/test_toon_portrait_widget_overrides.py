@@ -150,9 +150,9 @@ def test_widget_subscribes_to_the_toon_cache(render_cache):
     facade, store, pf = render_cache
     w = ToonPortraitWidget(1)
     assert w._renders is facade
-    w.set_game("ttr"); w.set_toon_name("Hiro"); w.set_dna("dna1")
+    w.set_game("ttr"); w.set_toon_name("Hiro"); w.set_dna("74000001")
     assert w._pixmap is None and w._loading is False   # nothing on disk: slot circle
-    complete_set(store, "ttr", "Hiro", "dna1")
+    complete_set(store, "ttr", "Hiro", "74000001")
     pf.set_promoted.emit("ttr", "Hiro")
     assert w._pixmap is not None and w._loading is False
     assert w.portrait_tier() == "current"
@@ -166,8 +166,8 @@ def test_widget_ignores_landings_for_other_toons(render_cache):
     from tests._render_fixtures import complete_set
     facade, store, pf = render_cache
     w = ToonPortraitWidget(1)
-    w.set_game("ttr"); w.set_toon_name("Hiro"); w.set_dna("dna1")
-    complete_set(store, "ttr", "Hiro", "dna1")
+    w.set_game("ttr"); w.set_toon_name("Hiro"); w.set_dna("74000001")
+    complete_set(store, "ttr", "Hiro", "74000001")
     pf.render_landed.emit("ttr", "Other", w._pose)
     pf.set_promoted.emit("ttr", "Other")
     pf.render_landed.emit("cc", "Hiro", w._pose)
@@ -193,8 +193,8 @@ def test_the_badge_never_discovers_only_the_hook_does(render_cache, monkeypatch)
     steps = {
         "set_game":      lambda w: w.set_game("ttr"),
         "set_toon_name": lambda w: w.set_toon_name("Hiro"),
-        "set_dna":       lambda w: w.set_dna("dna1"),
-        "set_toon":      lambda w: w.set_toon("Blue", "dna2"),
+        "set_dna":       lambda w: w.set_dna("74000001"),
+        "set_toon":      lambda w: w.set_toon("Blue", "74000002"),
         "set_pose":      lambda w: w.set_pose("waving"),
     }
     for order in itertools.permutations(steps):
@@ -203,7 +203,7 @@ def test_the_badge_never_discovers_only_the_hook_does(render_cache, monkeypatch)
             steps[step](w)
         # ...and once more on a complete key, changing each part in turn.
         w.set_dna("dna3"); w.set_toon_name("Hiro"); w.set_game("cc")
-        w.set_toon("Blue", "dna1"); w.set_pose("portrait")
+        w.set_toon("Blue", "74000001"); w.set_pose("portrait")
     assert seen == []
     for game, name in itertools.product(("ttr", "cc"), ("Hiro", "Blue")):
         assert store.candidate_dna(game, name) is None
@@ -217,19 +217,19 @@ def test_set_toon_reads_the_new_toon_not_a_half_updated_key(render_cache, monkey
     from tabs.multitoon._tab import ToonPortraitWidget
     from tests._render_fixtures import complete_set
     facade, store, pf = render_cache
-    complete_set(store, "ttr", "Hiro", "dna1", "#ff0000")
-    complete_set(store, "ttr", "Blue", "dna2", "#00ff00")
+    complete_set(store, "ttr", "Hiro", "74000001", "#ff0000")
+    complete_set(store, "ttr", "Blue", "74000002", "#00ff00")
     w = ToonPortraitWidget(1)
-    w.set_game("ttr"); w.set_toon("Hiro", "dna1")
+    w.set_game("ttr"); w.set_toon("Hiro", "74000001")
     assert w._pixmap.toImage().pixelColor(0, 0).name() == "#ff0000"
     reads: list[tuple] = []
     real = facade.pixmap_for
     monkeypatch.setattr(facade, "pixmap_for",
                         lambda g, n, pose: (reads.append((g, n, pose)), real(g, n, pose))[1])
-    w.set_toon("Blue", "dna2")
+    w.set_toon("Blue", "74000002")
     assert reads == [("ttr", "Blue", w._pose)]
     assert w._pixmap.toImage().pixelColor(0, 0).name() == "#00ff00"
-    assert w.toon_name == "Blue" and w._dna == "dna2"
+    assert w.toon_name == "Blue" and w._dna == "74000002"
 
 
 def test_set_toon_is_a_noop_for_an_unchanged_key(render_cache, monkeypatch):
@@ -238,12 +238,12 @@ def test_set_toon_is_a_noop_for_an_unchanged_key(render_cache, monkeypatch):
     from tabs.multitoon._tab import ToonPortraitWidget
     from tests._render_fixtures import complete_set
     facade, store, pf = render_cache
-    complete_set(store, "ttr", "Hiro", "dna1")
+    complete_set(store, "ttr", "Hiro", "74000001")
     w = ToonPortraitWidget(1)
-    w.set_game("ttr"); w.set_toon("Hiro", "dna1")
+    w.set_game("ttr"); w.set_toon("Hiro", "74000001")
     reads: list[tuple] = []
     monkeypatch.setattr(facade, "pixmap_for", lambda *a: reads.append(a))
-    w.set_toon("Hiro", "dna1")
+    w.set_toon("Hiro", "74000001")
     assert reads == [] and w._pixmap is not None
 
 
@@ -256,7 +256,7 @@ def test_nothing_on_disk_paints_the_slot_circle_not_the_ellipsis(render_cache):
     from tabs.multitoon._tab import ToonPortraitWidget
     facade, store, pf = render_cache
     w = ToonPortraitWidget(1); w.resize(64, 64)
-    w.set_game("ttr"); w.set_toon("Hiro", "dna1")          # nothing on disk
+    w.set_game("ttr"); w.set_toon("Hiro", "74000001")          # nothing on disk
     assert w._pixmap is None and w._loading is False
     miss = w.grab().toImage()
     ref = ToonPortraitWidget(1); ref.resize(64, 64)      # never given a toon
@@ -270,12 +270,12 @@ def test_a_badge_with_nothing_drawn_yet_says_so(render_cache):
     from tests._render_fixtures import complete_set
     from utils.toon_renders import AWAITING_RENDER_TOOLTIP
     facade, store, pf = render_cache
-    store.note_dna("ttr", "Roboroni", "dnaR")           # discovered, nothing landed
+    store.note_dna("ttr", "Roboroni", "7400000a")           # discovered, nothing landed
     w = ToonPortraitWidget(1)
-    w.set_game("ttr"); w.set_toon("Roboroni", "dnaR")
+    w.set_game("ttr"); w.set_toon("Roboroni", "7400000a")
     assert w.portrait_tier() is None
     assert tooltip_words(w) == AWAITING_RENDER_TOOLTIP.format(name="Roboroni")
-    complete_set(store, "ttr", "Roboroni", "dnaR")
+    complete_set(store, "ttr", "Roboroni", "7400000a")
     pf.set_promoted.emit("ttr", "Roboroni")
     assert w.portrait_tier() == "current" and w.toolTip() == ""
 
@@ -288,15 +288,15 @@ def test_previous_look_sets_the_tooltip_and_current_clears_it(render_cache):
     from tests._render_fixtures import complete_set
     from utils.toon_renders import PREVIOUS_LOOK_TOOLTIP
     facade, store, pf = render_cache
-    complete_set(store, "ttr", "Hiro", "dna1")
+    complete_set(store, "ttr", "Hiro", "74000001")
     w = ToonPortraitWidget(1)
-    w.set_game("ttr"); w.set_toon("Hiro", "dna1")
+    w.set_game("ttr"); w.set_toon("Hiro", "74000001")
     assert w.portrait_tier() == "current" and w.toolTip() == ""
-    store.note_dna("ttr", "Hiro", "dna2")        # the hook discovered a new outfit
-    w.set_toon("Hiro", "dna2")                   # the tab's next tick: candidate pending
+    store.note_dna("ttr", "Hiro", "74000002")        # the hook discovered a new outfit
+    w.set_toon("Hiro", "74000002")                   # the tab's next tick: candidate pending
     assert w.portrait_tier() == "previous"
     assert tooltip_words(w) == PREVIOUS_LOOK_TOOLTIP
-    complete_set(store, "ttr", "Hiro", "dna2")
+    complete_set(store, "ttr", "Hiro", "74000002")
     pf.set_promoted.emit("ttr", "Hiro")
     assert w.portrait_tier() == "current" and w.toolTip() == ""
     w.set_dna(None)
@@ -307,11 +307,11 @@ def test_portrait_widget_repaints_only_for_its_own_pose(render_cache, qapp):
     from tabs.multitoon._tab import ToonPortraitWidget
     from tests._render_fixtures import complete_set
     facade, store, pf = render_cache
-    store.note_dna("ttr", "Hiro", "dna1")
+    store.note_dna("ttr", "Hiro", "74000001")
     w = ToonPortraitWidget(slot=0)
-    w.set_game("ttr"); w.set_toon_name("Hiro"); w.set_dna("dna1")
+    w.set_game("ttr"); w.set_toon_name("Hiro"); w.set_dna("74000001")
     assert w._pixmap is None and w._loading is False
-    complete_set(store, "ttr", "Hiro", "dna1")
+    complete_set(store, "ttr", "Hiro", "74000001")
     pf.render_landed.emit("ttr", "Hiro", "waving")
     assert w._pixmap is None
     pf.render_landed.emit("ttr", "Hiro", w._pose)
@@ -334,11 +334,11 @@ def test_portrait_widget_survives_a_cache_failure(render_cache, monkeypatch):
     monkeypatch.setattr(facade, "discovered", _boom)
     w = ToonPortraitWidget(1)
     w.set_game("ttr"); w.set_toon_name("Hiro")
-    w.set_dna("dna1")                        # must not raise
+    w.set_dna("74000001")                        # must not raise
     assert w._pixmap is None and w._loading is False and w.portrait_tier() is None
     pf.render_landed.emit("ttr", "Hiro", w._pose)   # handler must not raise either
     monkeypatch.undo()
-    complete_set(store, "ttr", "Hiro", "dna1")
+    complete_set(store, "ttr", "Hiro", "74000001")
     pf.set_promoted.emit("ttr", "Hiro")
     assert w._pixmap is not None and w.portrait_tier() == "current"
 
@@ -384,18 +384,18 @@ def test_a_landing_that_is_not_yet_servable_keeps_the_picture(render_cache):
         return pixmap.toImage().pixelColor(0, 0)
 
     facade, store, pf = render_cache
-    complete_set(store, "ttr", "Hiro", "dna1", "#ff0000")
+    complete_set(store, "ttr", "Hiro", "74000001", "#ff0000")
     w = ToonPortraitWidget(1)
-    w.set_game("ttr"); w.set_toon("Hiro", "dna1")
+    w.set_game("ttr"); w.set_toon("Hiro", "74000001")
     assert _pixel(w._pixmap) == QColor("#ff0000") and w.portrait_tier() == "current"
-    os.remove(store.path_for("ttr", "Hiro", "dna1", w._pose))     # lost; nothing told the badge
-    store.note_dna("ttr", "Hiro", "dna2")          # ...and the toon changed outfit meanwhile
-    real_png(store.path_for("ttr", "Hiro", "dna2", w._pose), "#00ff00")
-    assert store.mark_landed("ttr", "Hiro", "dna2", w._pose)
+    os.remove(store.path_for("ttr", "Hiro", "74000001", w._pose))     # lost; nothing told the badge
+    store.note_dna("ttr", "Hiro", "74000002")          # ...and the toon changed outfit meanwhile
+    real_png(store.path_for("ttr", "Hiro", "74000002", w._pose), "#00ff00")
+    assert store.mark_landed("ttr", "Hiro", "74000002", w._pose)
     assert facade.pixmap_for("ttr", "Hiro", w._pose) is None      # landed, not servable
     pf.render_landed.emit("ttr", "Hiro", w._pose)
     assert w._pixmap is not None, "a landing cleared the portrait"
     assert _pixel(w._pixmap) == QColor("#ff0000")
-    complete_set(store, "ttr", "Hiro", "dna2", "#00ff00")
+    complete_set(store, "ttr", "Hiro", "74000002", "#00ff00")
     pf.set_promoted.emit("ttr", "Hiro")
     assert _pixel(w._pixmap) == QColor("#00ff00") and w.portrait_tier() == "current"

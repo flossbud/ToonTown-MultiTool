@@ -22,7 +22,7 @@ from utils.widgets.grandstand.toon_browser import (
 )
 
 
-def _rec(name="Flossbud", dna="7400", game="ttr", species="dog", laff=137):
+def _rec(name="Flossbud", dna="74000000", game="ttr", species="dog", laff=137):
     return ToonRecord(name, game, dna, laff, None, species, None)
 
 
@@ -37,7 +37,7 @@ def browser(qapp, render_cache):
 
 def _open(browser, toons=None, primary="Flossbud", display="Flossbud", game="ttr"):
     if toons is None:
-        toons = [_rec("Flossbud", "7400"), _rec("Pepper Fizzlebounce", "7401", species="cat"),
+        toons = [_rec("Flossbud", "74000000"), _rec("Pepper Fizzlebounce", "74000001", species="cat"),
                  _rec("Sir Wackyhopper", "7402", species="duck", laff=64)]
     browser.open(game, "a", display, toons, primary)
     return browser
@@ -55,7 +55,7 @@ def test_header_copy_is_the_handoff_string(browser):
 
 def test_cards_are_shelf_sized_and_request_the_waving_pose(browser, render_cache):
     _facade, store, pf = render_cache
-    store.note_dna("ttr", "Flossbud", "7400")          # discovered, not yet fetched
+    store.note_dna("ttr", "Flossbud", "74000000")          # discovered, not yet fetched
     _open(browser)
     cards = browser.cards()
     assert [c.toon_name() for c in cards] == [
@@ -66,7 +66,7 @@ def test_cards_are_shelf_sized_and_request_the_waving_pose(browser, render_cache
     assert (FIGURE_H, FIGURE_MAX_W) == (132, 124)
     # A cold card asks the cache for `waving` and nothing else: the known
     # outfit is queued, the unknown one is remembered until discovery.
-    key = ("ttr", "Flossbud", "7400", BROWSE_POSE)
+    key = ("ttr", "Flossbud", "74000000", BROWSE_POSE)
     assert key in pf._queue or key in pf._in_flight
     assert ("ttr", "Pepper Fizzlebounce", BROWSE_POSE) in pf._pending_wants
     assert not any(k[3] != BROWSE_POSE for k in pf._queue)
@@ -118,8 +118,8 @@ def test_checked_card_takes_the_selected_surface(browser):
 
 
 def test_rename_ghosts_collapse_in_the_browser(browser):
-    _open(browser, toons=[_rec("Katsuro", "7400"), _rec("Blue Cat", "7400"),
-                          _rec("Pepper", "7401")], primary=None)
+    _open(browser, toons=[_rec("Katsuro", "74000000"), _rec("Blue Cat", "74000000"),
+                          _rec("Pepper", "74000001")], primary=None)
     assert [c.toon_name() for c in browser.cards()] == ["Katsuro", "Pepper"]
     assert browser.subtitle_text().endswith("· 2 toons found")
 
@@ -143,7 +143,7 @@ def test_empty_state_copy(browser):
 
 def test_card_shows_the_cached_waving_render(browser, render_cache):
     _facade, store, _pf = render_cache
-    complete_set(store, "ttr", "Flossbud", "7400", "#ff0000")
+    complete_set(store, "ttr", "Flossbud", "74000000", "#ff0000")
     _open(browser)
     card = browser.card_for("Flossbud")
     assert card.portrait_pixmap() is not None
@@ -152,12 +152,12 @@ def test_card_shows_the_cached_waving_render(browser, render_cache):
 
 def test_a_cold_card_shows_the_silhouette_and_says_why(browser, render_cache):
     _facade, store, pf = render_cache
-    store.note_dna("ttr", "Flossbud", "7400")
+    store.note_dna("ttr", "Flossbud", "74000000")
     _open(browser)
     card = browser.card_for("Flossbud")
     assert card.portrait_pixmap() is None
     assert tooltip_words(card) == AWAITING_RENDER_TOOLTIP.format(name="Flossbud")
-    complete_set(store, "ttr", "Flossbud", "7400", "#00ff00")
+    complete_set(store, "ttr", "Flossbud", "74000000", "#00ff00")
     pf.render_landed.emit("ttr", "Flossbud", "head")           # not our pose
     assert card.portrait_pixmap() is None
     pf.render_landed.emit("ttr", "Flossbud", BROWSE_POSE)
@@ -167,7 +167,7 @@ def test_a_cold_card_shows_the_silhouette_and_says_why(browser, render_cache):
 
 def test_cc_toons_never_consult_the_cache(browser, render_cache, monkeypatch):
     facade, store, _pf = render_cache
-    complete_set(store, "cc", "Hiro", "7400")
+    complete_set(store, "cc", "Hiro", "74000000")
     asked = []
     monkeypatch.setattr(facade, "pixmap_for", lambda *a: asked.append(a))
     _open(browser, toons=[_rec("Hiro", "", "cc", "bear")], primary="Hiro", game="cc")

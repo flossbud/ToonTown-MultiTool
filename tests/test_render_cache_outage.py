@@ -93,12 +93,12 @@ def _drain(qapp, pf, rounds=40):
 
 def test_a_known_toon_keeps_its_previous_look_through_an_outage(world, qapp):
     facade, store, pf, origin = world
-    complete_set(store, "ttr", "Hiro", "old-outfit", "#ff0000")
-    facade.discovered("ttr", "Hiro", "new-outfit")          # 13 downloads, all 524
+    complete_set(store, "ttr", "Hiro", "74000009", "#ff0000")
+    facade.discovered("ttr", "Hiro", "7400000a")          # 13 downloads, all 524
     _drain(qapp, pf)
     assert pf.breaker_open is True
     card = RosterCard()
-    card.set_entry(_entry("Hiro", "new-outfit"))
+    card.set_entry(_entry("Hiro", "7400000a"))
     assert card.portrait_pixmap() is not None               # NOT a silhouette
     assert card.portrait_tier() == "previous"
     assert tooltip_words(card) == PREVIOUS_LOOK_TOOLTIP
@@ -106,19 +106,19 @@ def test_a_known_toon_keeps_its_previous_look_through_an_outage(world, qapp):
     pf.fire_probe_now()
     _drain(qapp, pf)
     assert pf.breaker_open is False
-    assert store.current_dna("ttr", "Hiro") == "new-outfit"
+    assert store.current_dna("ttr", "Hiro") == "7400000a"
     assert card.portrait_tier() == "current"                # swapped in, no restart
     assert card.toolTip() == ""
 
 
 def test_a_never_seen_toon_shows_a_silhouette_then_completes_on_recovery(world, qapp):
     facade, store, pf, origin = world
-    facade.discovered("ttr", "Blue Cat", "dna-new")
+    facade.discovered("ttr", "Blue Cat", "7400000b")
     _drain(qapp, pf)
     assert pf.breaker_open is True
     calls_before = origin.calls
     card = RosterCard()
-    card.set_entry(_entry("Blue Cat", "dna-new"))
+    card.set_entry(_entry("Blue Cat", "7400000b"))
     # The card's want is probed at once even though the breaker is open; the
     # origin is still stalled, so that probe fails and the backoff grows.
     _drain(qapp, pf)
@@ -134,7 +134,7 @@ def test_a_never_seen_toon_shows_a_silhouette_then_completes_on_recovery(world, 
 def test_the_breaker_stops_the_hammering(world, qapp):
     facade, store, pf, origin = world
     for name in ("A", "B", "C", "D"):
-        facade.discovered("ttr", name, f"dna-{name}")
+        facade.discovered("ttr", name, f"7400000{name}")
     _drain(qapp, pf)
     # 4 toons x 13 poses = 52 wanted. Only BREAKER_THRESHOLD attempts were
     # made before the breaker opened, and nothing was dropped: each outfit's
@@ -156,17 +156,17 @@ def test_the_day_of_2026_09_21_a_partial_flat_cache_and_a_cold_origin(world, qap
     facade, store, pf, origin = world
     flat = tmp_path / "flat"
     for pose in ("head", "portrait"):
-        real_png(str(flat / f"live-dna__{pose}__512.png"), "#ff0000")
+        real_png(str(flat / f"7400000c__{pose}__512.png"), "#ff0000")
     sm = _Settings()
-    RecentToonsStore(sm).record("acc1", "Hiro", "ttr", "live-dna")
+    RecentToonsStore(sm).record("acc1", "Hiro", "ttr", "7400000c")
     assert facade.import_once(sm, str(flat)) == 2
     assert store.current_dna("ttr", "Hiro") is None         # 2/13: not promoted
-    assert store.candidate_dna("ttr", "Hiro") == "live-dna"
-    on_disk = tmp_path / "renders" / "toons" / "ttr" / "hiro" / "live-dna" / "head.png"
+    assert store.candidate_dna("ttr", "Hiro") == "7400000c"
+    on_disk = tmp_path / "renders" / "toons" / "ttr" / "hiro" / "7400000c" / "head.png"
     assert on_disk.is_file()                                # what the user saw sitting there
 
     card = RosterCard()
-    card.set_entry(_entry("Hiro", "live-dna"))
+    card.set_entry(_entry("Hiro", "7400000c"))
     assert card.portrait_pixmap() is not None               # head.png is on disk: paint it
     assert _pixel(card.portrait_pixmap()) == QColor("#ff0000")   # the toon's own head
     assert card.portrait_tier() == "candidate"
@@ -182,7 +182,7 @@ def test_the_day_of_2026_09_21_a_partial_flat_cache_and_a_cold_origin(world, qap
     pf.fire_probe_now()
     _drain(qapp, pf)
     assert pf.breaker_open is False
-    assert store.current_dna("ttr", "Hiro") == "live-dna"
+    assert store.current_dna("ttr", "Hiro") == "7400000c"
     assert card.portrait_tier() == "current"
     assert card.toolTip() == ""
     # The origin was asked only for the eleven poses the import could not

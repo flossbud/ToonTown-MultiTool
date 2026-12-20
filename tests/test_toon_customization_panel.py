@@ -101,7 +101,7 @@ def test_reset_all_clears_silhouette_visual_state_on_pose_section(qapp, monkeypa
     state. Without this, the swatch row retains the old color and the next
     chip click re-writes silhouette back into the cleared draft."""
     monkeypatch.setenv("TTMT_CONFIG_DIR", str(tmp_path))
-    panel, _, _, _parent = _build(qapp, dna="dna-test-123", existing={
+    panel, _, _, _parent = _build(qapp, dna="74000123", existing={
         "portrait": {"silhouette": {
             "outline": {"color": "#ff0000", "width": "thick"},
             "shadow":  {"color": "#000000", "softness": "strong"},
@@ -273,7 +273,7 @@ def test_cc_panel_has_no_toon_section(qapp):
 
 
 def test_set_pose_updates_draft_and_save_persists(qapp):
-    panel, mgr, overlay, _parent = _build(qapp, dna="dna-test-123")
+    panel, mgr, overlay, _parent = _build(qapp, dna="74000123")
     panel.set_pose("portrait-grin")
     assert panel.draft().get("pose") == "portrait-grin"
     overlay.close_and_save()
@@ -281,7 +281,7 @@ def test_set_pose_updates_draft_and_save_persists(qapp):
 
 
 def test_set_pose_to_default_removes_field(qapp):
-    panel, mgr, overlay, _parent = _build(qapp, existing={"pose": "portrait-grin"}, dna="dna-test-123")
+    panel, mgr, overlay, _parent = _build(qapp, existing={"pose": "portrait-grin"}, dna="74000123")
     panel.set_pose("portrait")  # back to default
     overlay.close_and_save()
     # "portrait" is the default; it does NOT need to be stored.
@@ -299,7 +299,7 @@ def test_pose_section_dna_none_shows_placeholder(qapp):
 
 
 def test_pose_section_with_dna_builds_13_tiles(qapp):
-    panel, _, _, _parent = _build(qapp, game="ttr", dna="dna-test-123")
+    panel, _, _, _parent = _build(qapp, game="ttr", dna="74000123")
     sec = panel.section("Toon")
     assert sec.has_placeholder() is False
     tiles = sec.tiles()
@@ -313,12 +313,12 @@ def test_pose_tiles_fill_from_disk_and_refresh_invalidates(render_cache, qapp):
     from tests._render_fixtures import complete_set
     from utils.widgets.toon_customization_sections import _PoseSection
     facade, store, pf = render_cache
-    complete_set(store, "ttr", "Hiro", "dna1")
-    sec = _PoseSection("ttr", "Hiro", "dna1", "portrait")
+    complete_set(store, "ttr", "Hiro", "74000001")
+    sec = _PoseSection("ttr", "Hiro", "74000001", "portrait")
     assert all(t._pixmap is not None for t in sec._tiles)
     sec._on_refresh_clicked()
     assert store.current_dna("ttr", "Hiro") is None          # current dropped
-    assert store.candidate_dna("ttr", "Hiro") == "dna1"      # re-queued
+    assert store.candidate_dna("ttr", "Hiro") == "74000001"      # re-queued
     assert pf.pending_count + pf.in_flight_count == len(store.poses)
 
 
@@ -329,13 +329,13 @@ def test_refresh_button_invalidates_this_toon_in_the_cache(render_cache, qapp):
     their own pending state until the poses re-land."""
     from tests._render_fixtures import complete_set
     facade, store, pf = render_cache
-    complete_set(store, "ttr", "Flossbud", "dna-test-123")
-    panel, _, _, _parent = _build(qapp, game="ttr", dna="dna-test-123")
+    complete_set(store, "ttr", "Flossbud", "74000123")
+    panel, _, _, _parent = _build(qapp, game="ttr", dna="74000123")
     sec = panel.section("Toon")
     assert all(t.has_pixmap() for t in sec.tiles())
     sec.click_refresh()
     assert store.current_dna("ttr", "Flossbud") is None
-    assert store.candidate_dna("ttr", "Flossbud") == "dna-test-123"
+    assert store.candidate_dna("ttr", "Flossbud") == "74000123"
     assert pf.pending_count + pf.in_flight_count == len(store.poses)
     assert all(t.is_loading() for t in sec.tiles())
 
@@ -349,13 +349,13 @@ def test_pose_tiles_fill_as_the_refreshed_set_re_lands(render_cache, qapp):
     from tests._render_fixtures import complete_set, real_png
     from utils.widgets.toon_customization_sections import _PoseSection
     facade, store, pf = render_cache
-    complete_set(store, "ttr", "Hiro", "dna1")
-    sec = _PoseSection("ttr", "Hiro", "dna1", "portrait")
+    complete_set(store, "ttr", "Hiro", "74000001")
+    sec = _PoseSection("ttr", "Hiro", "74000001", "portrait")
     sec._on_refresh_clicked()
     assert all(t.is_loading() for t in sec.tiles())
     by_pose = {t.pose: t for t in sec.tiles()}
-    real_png(store.path_for("ttr", "Hiro", "dna1", "portrait"))    # one pose re-lands
-    assert store.mark_landed("ttr", "Hiro", "dna1", "portrait")
+    real_png(store.path_for("ttr", "Hiro", "74000001", "portrait"))    # one pose re-lands
+    assert store.mark_landed("ttr", "Hiro", "74000001", "portrait")
     facade.render_landed.emit("ttr", "Other", "portrait")
     assert all(t.is_loading() for t in sec.tiles()), "another toon's landing filled a tile"
     facade.render_landed.emit("ttr", "Hiro", "portrait")
@@ -363,8 +363,8 @@ def test_pose_tiles_fill_as_the_refreshed_set_re_lands(render_cache, qapp):
     assert all(t.is_loading() for t in sec.tiles() if t.pose != "portrait")
     for pose in store.poses:                                   # the rest re-lands silently
         if pose != "portrait":
-            real_png(store.path_for("ttr", "Hiro", "dna1", pose))
-            assert store.mark_landed("ttr", "Hiro", "dna1", pose)
+            real_png(store.path_for("ttr", "Hiro", "74000001", pose))
+            assert store.mark_landed("ttr", "Hiro", "74000001", pose)
     assert store.promote_if_complete("ttr", "Hiro")
     facade.set_promoted.emit("ttr", "Other")
     assert all(t.is_loading() for t in sec.tiles() if t.pose != "portrait"), \
@@ -386,9 +386,9 @@ def test_refresh_repaints_every_tile_from_the_previous_look_at_once(render_cache
     from tests._render_fixtures import complete_set, real_png
     from utils.widgets.toon_customization_sections import _PoseSection
     facade, store, pf = render_cache
-    complete_set(store, "ttr", "Hiro", "dna1", "#ff0000")
-    complete_set(store, "ttr", "Hiro", "dna2", "#0000ff")      # dna2 current, dna1 previous
-    sec = _PoseSection("ttr", "Hiro", "dna2", "portrait")
+    complete_set(store, "ttr", "Hiro", "74000001", "#ff0000")
+    complete_set(store, "ttr", "Hiro", "74000002", "#0000ff")      # dna2 current, dna1 previous
+    sec = _PoseSection("ttr", "Hiro", "74000002", "portrait")
     assert all(_pixel(t._pixmap) == QColor("#0000ff") for t in sec.tiles())
     sec._on_refresh_clicked()
     assert store.current_dna("ttr", "Hiro") is None             # dna2's files are gone
@@ -396,8 +396,8 @@ def test_refresh_repaints_every_tile_from_the_previous_look_at_once(render_cache
     assert all(_pixel(t._pixmap) == QColor("#ff0000") for t in sec.tiles())   # the previous look
     by_pose = {t.pose: t for t in sec.tiles()}
     assert sec._adjust_view._preview.pixmap() is by_pose["portrait"]._pixmap
-    real_png(store.path_for("ttr", "Hiro", "dna2", "portrait"), "#00ff00")    # dna2 re-lands one pose
-    assert store.mark_landed("ttr", "Hiro", "dna2", "portrait")
+    real_png(store.path_for("ttr", "Hiro", "74000002", "portrait"), "#00ff00")    # dna2 re-lands one pose
+    assert store.mark_landed("ttr", "Hiro", "74000002", "portrait")
     facade.render_landed.emit("ttr", "Other", "portrait")
     facade.render_landed.emit("ttr", "Hiro", "portrait")
     assert all(_pixel(t._pixmap) == QColor("#ff0000") for t in sec.tiles()), "a candidate file was shown"
@@ -412,13 +412,13 @@ def test_refresh_keeps_tiles_the_store_did_not_remove(render_cache, qapp):
     from tests._render_fixtures import complete_set
     from utils.widgets.toon_customization_sections import _PoseSection
     facade, store, pf = render_cache
-    complete_set(store, "ttr", "Hiro", "dna1", "#ff0000")
-    store.note_dna("ttr", "Hiro", "dna2")                        # candidate pending, nothing landed
-    sec = _PoseSection("ttr", "Hiro", "dna2", "portrait")
+    complete_set(store, "ttr", "Hiro", "74000001", "#ff0000")
+    store.note_dna("ttr", "Hiro", "74000002")                        # candidate pending, nothing landed
+    sec = _PoseSection("ttr", "Hiro", "74000002", "portrait")
     assert all(_pixel(t._pixmap) == QColor("#ff0000") for t in sec.tiles())
     sec._on_refresh_clicked()
-    assert store.current_dna("ttr", "Hiro") == "dna1"            # the store deferred to the candidate
-    assert store.candidate_dna("ttr", "Hiro") == "dna2"
+    assert store.current_dna("ttr", "Hiro") == "74000001"            # the store deferred to the candidate
+    assert store.candidate_dna("ttr", "Hiro") == "74000002"
     assert all(t.has_pixmap() for t in sec.tiles()), "refresh blanked a tile the store never removed"
     assert all(_pixel(t._pixmap) == QColor("#ff0000") for t in sec.tiles())
     assert _pixel(sec._adjust_view._preview.pixmap()) == QColor("#ff0000")
@@ -434,20 +434,20 @@ def test_a_landing_that_is_not_yet_servable_keeps_the_tiles(render_cache, qapp):
     from tests._render_fixtures import complete_set, real_png
     from utils.widgets.toon_customization_sections import _PoseSection
     facade, store, pf = render_cache
-    complete_set(store, "ttr", "Hiro", "dna1", "#ff0000")
-    sec = _PoseSection("ttr", "Hiro", "dna1", "portrait")
+    complete_set(store, "ttr", "Hiro", "74000001", "#ff0000")
+    sec = _PoseSection("ttr", "Hiro", "74000001", "portrait")
     by_pose = {t.pose: t for t in sec.tiles()}
     assert _pixel(by_pose["portrait"]._pixmap) == QColor("#ff0000")
-    os.remove(store.path_for("ttr", "Hiro", "dna1", "portrait"))  # lost; nothing told the section
-    store.note_dna("ttr", "Hiro", "dna2")          # ...and the toon changed outfit meanwhile
-    real_png(store.path_for("ttr", "Hiro", "dna2", "portrait"), "#00ff00")
-    assert store.mark_landed("ttr", "Hiro", "dna2", "portrait")
+    os.remove(store.path_for("ttr", "Hiro", "74000001", "portrait"))  # lost; nothing told the section
+    store.note_dna("ttr", "Hiro", "74000002")          # ...and the toon changed outfit meanwhile
+    real_png(store.path_for("ttr", "Hiro", "74000002", "portrait"), "#00ff00")
+    assert store.mark_landed("ttr", "Hiro", "74000002", "portrait")
     assert facade.pixmap_for("ttr", "Hiro", "portrait") is None   # landed, not servable
     facade.render_landed.emit("ttr", "Hiro", "portrait")
     assert by_pose["portrait"].has_pixmap(), "a landing cleared the tile"
     assert _pixel(by_pose["portrait"]._pixmap) == QColor("#ff0000")
     assert _pixel(sec._adjust_view._preview.pixmap()) == QColor("#ff0000")
-    complete_set(store, "ttr", "Hiro", "dna2", "#00ff00")
+    complete_set(store, "ttr", "Hiro", "74000002", "#00ff00")
     facade.set_promoted.emit("ttr", "Hiro")
     assert all(_pixel(t._pixmap) == QColor("#00ff00") for t in sec.tiles())
     assert sec._adjust_view._preview.pixmap() is by_pose["portrait"]._pixmap
@@ -461,15 +461,15 @@ def test_a_landing_that_fills_the_selected_tile_fills_the_framing_view(render_ca
     from tests._render_fixtures import complete_set, real_png
     from utils.widgets.toon_customization_sections import _PoseSection
     facade, store, pf = render_cache
-    complete_set(store, "ttr", "Hiro", "dna1")
-    os.remove(store.path_for("ttr", "Hiro", "dna1", "portrait"))
-    sec = _PoseSection("ttr", "Hiro", "dna1", "portrait")
+    complete_set(store, "ttr", "Hiro", "74000001")
+    os.remove(store.path_for("ttr", "Hiro", "74000001", "portrait"))
+    sec = _PoseSection("ttr", "Hiro", "74000001", "portrait")
     by_pose = {t.pose: t for t in sec.tiles()}
     assert by_pose["portrait"].is_loading()
     assert by_pose["waving"].has_pixmap()
     assert sec._adjust_view._preview.pixmap() is None
-    real_png(store.path_for("ttr", "Hiro", "dna1", "portrait"))
-    assert store.mark_landed("ttr", "Hiro", "dna1", "portrait")
+    real_png(store.path_for("ttr", "Hiro", "74000001", "portrait"))
+    assert store.mark_landed("ttr", "Hiro", "74000001", "portrait")
     facade.render_landed.emit("ttr", "Hiro", "portrait")
     assert by_pose["portrait"].has_pixmap()
     assert sec._adjust_view._preview.pixmap() is by_pose["portrait"]._pixmap
@@ -483,7 +483,7 @@ def test_pose_section_with_an_empty_toon_name_never_touches_the_cache(render_cac
     facade, store, pf = render_cache
     asked = []
     monkeypatch.setattr(facade, "pixmap_for", lambda *a: asked.append(a))
-    sec = _PoseSection("ttr", "", "dna1", "portrait")
+    sec = _PoseSection("ttr", "", "74000001", "portrait")
     assert sec._renders is None
     assert len(sec.tiles()) == 13 and all(t.is_loading() for t in sec.tiles())
     sec._on_refresh_clicked()
@@ -508,7 +508,7 @@ def test_reopening_the_overlay_leaves_no_facade_connections_behind(render_cache,
     from PySide6.QtCore import QCoreApplication, QEvent, SIGNAL
     from tests._render_fixtures import complete_set
     facade, store, pf = render_cache
-    complete_set(store, "ttr", "Flossbud", "dna-test-123")
+    complete_set(store, "ttr", "Flossbud", "74000123")
 
     def landed():
         return pf.receivers(SIGNAL("render_landed(QString,QString,QString)"))
@@ -522,10 +522,10 @@ def test_reopening_the_overlay_leaves_no_facade_connections_behind(render_cache,
             qapp.processEvents()
 
     base_l, base_p = landed(), promoted()
-    panel, mgr, overlay, parent = _build(qapp, game="ttr", dna="dna-test-123")
+    panel, mgr, overlay, parent = _build(qapp, game="ttr", dna="74000123")
     flush()
     assert (landed() - base_l, promoted() - base_p) == (2, 2)
-    overlay.open_for(slot=0, game="ttr", toon_name="Flossbud", manager=mgr, dna="dna-test-123")
+    overlay.open_for(slot=0, game="ttr", toon_name="Flossbud", manager=mgr, dna="74000123")
     flush()
     assert (landed() - base_l, promoted() - base_p) == (2, 2), "the torn-down pair leaked"
     assert all(t.has_pixmap() for t in overlay._panel.section("Toon").tiles())
@@ -543,7 +543,7 @@ def test_pose_tiles_show_pending_state_when_nothing_is_on_disk(render_cache, qap
     discovers the DNA on the cache's behalf (readers never write)."""
     from utils.widgets.toon_customization_sections import _PoseSection
     facade, store, pf = render_cache
-    sec = _PoseSection("ttr", "Hiro", "dna1", "portrait")
+    sec = _PoseSection("ttr", "Hiro", "74000001", "portrait")
     assert all(t.is_loading() for t in sec.tiles())
     assert store.current_dna("ttr", "Hiro") is None
     assert store.candidate_dna("ttr", "Hiro") is None
@@ -556,8 +556,8 @@ def test_pose_section_selects_current_pose_into_the_framing_view(render_cache, q
     from tests._render_fixtures import complete_set
     from utils.widgets.toon_customization_sections import _PoseSection
     facade, store, pf = render_cache
-    complete_set(store, "ttr", "Hiro", "dna1")
-    sec = _PoseSection("ttr", "Hiro", "dna1", "portrait")
+    complete_set(store, "ttr", "Hiro", "74000001")
+    sec = _PoseSection("ttr", "Hiro", "74000001", "portrait")
     assert sec._adjust_view._preview.pixmap() is not None
     by_pose = {t.pose: t for t in sec.tiles()}
     sec._on_tile_clicked("waving")
@@ -833,7 +833,7 @@ def test_pose_section_emits_silhouette_outline_changed(qapp):
 
 def test_panel_silhouette_outline_writes_to_draft(qapp, monkeypatch, tmp_path):
     monkeypatch.setenv("TTMT_CONFIG_DIR", str(tmp_path))
-    panel, _, _, _parent = _build(qapp, dna="dna-test-123")
+    panel, _, _, _parent = _build(qapp, dna="74000123")
     panel.set_silhouette_outline("#ffd84a", "medium")
     draft = panel.draft()
     assert draft["portrait"]["silhouette"]["outline"] == {
@@ -843,7 +843,7 @@ def test_panel_silhouette_outline_writes_to_draft(qapp, monkeypatch, tmp_path):
 
 def test_panel_silhouette_outline_default_color_removes_subobject(qapp, monkeypatch, tmp_path):
     monkeypatch.setenv("TTMT_CONFIG_DIR", str(tmp_path))
-    panel, _, _, _parent = _build(qapp, dna="dna-test-123", existing={
+    panel, _, _, _parent = _build(qapp, dna="74000123", existing={
         "portrait": {"silhouette": {"outline": {"color": "#fff", "width": "thin"}}},
     })
     panel.set_silhouette_outline(None, None)
@@ -854,7 +854,7 @@ def test_panel_silhouette_outline_default_color_removes_subobject(qapp, monkeypa
 
 def test_panel_silhouette_shadow_writes_to_draft(qapp, monkeypatch, tmp_path):
     monkeypatch.setenv("TTMT_CONFIG_DIR", str(tmp_path))
-    panel, _, _, _parent = _build(qapp, dna="dna-test-123")
+    panel, _, _, _parent = _build(qapp, dna="74000123")
     panel.set_silhouette_shadow("#000000", "strong")
     draft = panel.draft()
     assert draft["portrait"]["silhouette"]["shadow"] == {
@@ -864,7 +864,7 @@ def test_panel_silhouette_shadow_writes_to_draft(qapp, monkeypatch, tmp_path):
 
 def test_panel_silhouette_shadow_default_color_removes_subobject(qapp, monkeypatch, tmp_path):
     monkeypatch.setenv("TTMT_CONFIG_DIR", str(tmp_path))
-    panel, _, _, _parent = _build(qapp, dna="dna-test-123", existing={
+    panel, _, _, _parent = _build(qapp, dna="74000123", existing={
         "portrait": {"silhouette": {"shadow": {"color": "#000", "softness": "medium"}}},
     })
     panel.set_silhouette_shadow(None, None)
@@ -874,7 +874,7 @@ def test_panel_silhouette_shadow_default_color_removes_subobject(qapp, monkeypat
 
 def test_panel_silhouette_shadow_and_outline_coexist(qapp, monkeypatch, tmp_path):
     monkeypatch.setenv("TTMT_CONFIG_DIR", str(tmp_path))
-    panel, _, _, _parent = _build(qapp, dna="dna-test-123")
+    panel, _, _, _parent = _build(qapp, dna="74000123")
     panel.set_silhouette_outline("#ffd84a", "thin")
     panel.set_silhouette_shadow("#000000", "subtle")
     sil = panel.draft()["portrait"]["silhouette"]
@@ -887,7 +887,7 @@ def test_panel_removing_shadow_preserves_existing_outline(qapp, monkeypatch, tmp
     clearing shadow must leave outline in place. Guards the prune-empty
     cleanup in _on_silhouette_shadow."""
     monkeypatch.setenv("TTMT_CONFIG_DIR", str(tmp_path))
-    panel, _, _, _parent = _build(qapp, dna="dna-test-123", existing={
+    panel, _, _, _parent = _build(qapp, dna="74000123", existing={
         "portrait": {"silhouette": {
             "outline": {"color": "#ffd84a", "width": "medium"},
             "shadow":  {"color": "#000000", "softness": "medium"},
@@ -903,7 +903,7 @@ def test_adjust_view_reset_clears_silhouette_alongside_transform(qapp, monkeypat
     """The inline framing Reset button must wipe both the transform AND
     the silhouette outline/shadow under portrait."""
     monkeypatch.setenv("TTMT_CONFIG_DIR", str(tmp_path))
-    panel, _, _, _parent = _build(qapp, dna="dna-test-123", existing={
+    panel, _, _, _parent = _build(qapp, dna="74000123", existing={
         "portrait": {
             "transform": {"zoom": 1.5, "offset_x": 0.1, "offset_y": 0.0, "rotate": 30.0},
             "silhouette": {

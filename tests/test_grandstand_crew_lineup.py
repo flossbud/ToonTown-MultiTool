@@ -16,7 +16,7 @@ from utils.widgets.grandstand.crew_lineup import (
 from utils.widgets.grandstand.model import LineupEntry
 
 
-def _e(aid, treatment="bust", stem=None, species=None, dna="7400",
+def _e(aid, treatment="bust", stem=None, species=None, dna="74000000",
        pose="portrait", game="ttr", toon_name=None):
     return LineupEntry(account_id=aid, game=game,
                        toon_name=aid.title() if toon_name is None else toon_name,
@@ -153,7 +153,7 @@ def test_same_account_with_new_dna_keeps_slot_and_refreshes_art(
         crew, render_cache, monkeypatch):
     facade, _store, _pf = render_cache
     asked = _asking(facade, monkeypatch)
-    crew.set_entries([_e("a", dna="7400")])
+    crew.set_entries([_e("a", dna="74000000")])
     crew.settle()
     first = crew.slot_for("a")
     asked.clear()
@@ -267,7 +267,7 @@ def _pixel(pixmap):
 
 def test_a_slot_whose_toon_has_a_complete_set_draws_it(crew, render_cache):
     _facade, store, _pf = render_cache
-    complete_set(store, "ttr", "A", "7400", "#ff0000")
+    complete_set(store, "ttr", "A", "74000000", "#ff0000")
 
     crew.set_entries([_e("a")])
 
@@ -279,12 +279,12 @@ def test_a_slot_whose_toon_has_a_complete_set_draws_it(crew, render_cache):
 def test_a_slot_whose_toon_has_nothing_cached_draws_none_and_queues_the_pose(
         crew, render_cache):
     _facade, store, pf = render_cache
-    store.note_dna("ttr", "A", "7400")          # discovered, not yet fetched
+    store.note_dna("ttr", "A", "74000000")          # discovered, not yet fetched
 
     crew.set_entries([_e("a", pose="portrait-grin")])
 
     assert crew.slot_for("a").pixmap is None
-    key = ("ttr", "A", "7400", "portrait-grin")
+    key = ("ttr", "A", "74000000", "portrait-grin")
     assert key in pf._queue or key in pf._in_flight        # the want went in
 
 
@@ -293,13 +293,13 @@ def test_a_landing_never_puts_a_rendition_on_a_cameo_slot(crew, render_cache):
     is the race icon, not a rendition. A landing for that toon's pose must
     therefore leave the cameo alone."""
     _facade, store, pf = render_cache
-    store.note_dna("ttr", "A", "7400")
+    store.note_dna("ttr", "A", "74000000")
     crew.set_entries([_e("a", treatment="bust")])
     first = crew.slot_for("a")
     crew.set_entries([_e("a", treatment="cameo", stem=None, species="bear")])
     assert crew.slot_for("a") is first
 
-    complete_set(store, "ttr", "A", "7400", "#ff0000")
+    complete_set(store, "ttr", "A", "74000000", "#ff0000")
     pf.render_landed.emit("ttr", "A", "portrait")
 
     assert first.pixmap is None
@@ -308,12 +308,12 @@ def test_a_landing_never_puts_a_rendition_on_a_cameo_slot(crew, render_cache):
 def test_render_landed_fills_only_the_slot_whose_toon_and_pose_it_is(
         crew, render_cache):
     _facade, store, pf = render_cache
-    store.note_dna("ttr", "A", "7400")
+    store.note_dna("ttr", "A", "74000000")
     crew.set_entries([_e("a")])                # pose "portrait"
     slot = crew.slot_for("a")
     assert slot.pixmap is None
 
-    complete_set(store, "ttr", "A", "7400", "#00ff00")
+    complete_set(store, "ttr", "A", "74000000", "#00ff00")
     pf.render_landed.emit("ttr", "A", "head")            # not this slot's pose
     pf.render_landed.emit("ttr", "Hiro", "portrait")     # not this slot's toon
     pf.render_landed.emit("cc", "A", "portrait")         # not this slot's game
@@ -326,12 +326,12 @@ def test_render_landed_fills_only_the_slot_whose_toon_and_pose_it_is(
 
 def test_set_promoted_refreshes_the_slot_to_the_new_look(crew, render_cache):
     _facade, store, pf = render_cache
-    complete_set(store, "ttr", "A", "old", "#ff0000")
-    crew.set_entries([_e("a", dna="old")])
+    complete_set(store, "ttr", "A", "7400aa01", "#ff0000")
+    crew.set_entries([_e("a", dna="7400aa01")])
     slot = crew.slot_for("a")
     assert _pixel(slot.pixmap) == QColor("#ff0000")
 
-    complete_set(store, "ttr", "A", "new", "#00ff00")    # promoted on disk
+    complete_set(store, "ttr", "A", "7400aa02", "#00ff00")    # promoted on disk
     pf.set_promoted.emit("ttr", "Hiro")                   # someone else's
     assert _pixel(slot.pixmap) == QColor("#ff0000")
 
@@ -357,18 +357,18 @@ def test_a_landing_that_is_not_yet_servable_keeps_the_picture(crew, render_cache
     because a toon with no complete set at all IS served its candidate.)"""
     from tests._render_fixtures import real_png
     facade, store, pf = render_cache
-    complete_set(store, "ttr", "A", "7400", "#ff0000")
+    complete_set(store, "ttr", "A", "74000000", "#ff0000")
     crew.set_entries([_e("a")])                    # pose "portrait"
     slot = crew.slot_for("a")
     assert _pixel(slot.pixmap) == QColor("#ff0000")
-    os.remove(store.path_for("ttr", "A", "7400", "portrait"))     # lost; nothing told the lineup
-    store.note_dna("ttr", "A", "dna2")             # ...and the toon changed outfit meanwhile
-    real_png(store.path_for("ttr", "A", "dna2", "portrait"), "#00ff00")
-    assert store.mark_landed("ttr", "A", "dna2", "portrait")
+    os.remove(store.path_for("ttr", "A", "74000000", "portrait"))     # lost; nothing told the lineup
+    store.note_dna("ttr", "A", "74000002")             # ...and the toon changed outfit meanwhile
+    real_png(store.path_for("ttr", "A", "74000002", "portrait"), "#00ff00")
+    assert store.mark_landed("ttr", "A", "74000002", "portrait")
     assert facade.pixmap_for("ttr", "A", "portrait") is None      # landed, not servable
     pf.render_landed.emit("ttr", "A", "portrait")
     assert slot.pixmap is not None, "a landing cleared the figure"
     assert _pixel(slot.pixmap) == QColor("#ff0000")
-    complete_set(store, "ttr", "A", "dna2", "#00ff00")
+    complete_set(store, "ttr", "A", "74000002", "#00ff00")
     pf.set_promoted.emit("ttr", "A")
     assert _pixel(slot.pixmap) == QColor("#00ff00")

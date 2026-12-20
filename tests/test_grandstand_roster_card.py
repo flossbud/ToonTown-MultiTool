@@ -29,7 +29,7 @@ def _entry(aid="a", *, toon="Flossbud", species="cat", game="ttr",
            footer="Primary", mode="render", state="idle"):
     return RosterEntry(
         account_id=aid, game=game, label="Gag alt", username="demouser",
-        toon_name=toon, species=species, dna="7400" if toon else "",
+        toon_name=toon, species=species, dna="74000000" if toon else "",
         accent="#4a8fe7", footer=footer, portrait_mode=mode,
         state=state, message="", raw_error="")
 
@@ -412,7 +412,7 @@ def test_pencil_and_gear_brighten_on_their_own_hover(card):
 
 def test_render_mode_draws_the_cached_head_immediately(render_cache, qapp):
     facade, store, pf = render_cache
-    complete_set(store, "ttr", "Flossbud", "7400", "#ff0000")
+    complete_set(store, "ttr", "Flossbud", "74000000", "#ff0000")
     c = RosterCard()
     c.set_entry(_entry())
     assert c.portrait_pixmap() is not None
@@ -422,17 +422,17 @@ def test_render_mode_draws_the_cached_head_immediately(render_cache, qapp):
 
 def test_render_mode_with_nothing_cached_wants_its_pose(render_cache, qapp):
     facade, store, pf = render_cache
-    store.note_dna("ttr", "Flossbud", "7400")          # discovered, not yet fetched
+    store.note_dna("ttr", "Flossbud", "74000000")          # discovered, not yet fetched
     c = RosterCard()
     c.set_entry(_entry())
     assert c.portrait_pixmap() is None
-    key = ("ttr", "Flossbud", "7400", POSE)
+    key = ("ttr", "Flossbud", "74000000", POSE)
     assert key in pf._queue or key in pf._in_flight        # the want went in
 
 
 def test_species_mode_never_consults_the_render_cache(render_cache, qapp, monkeypatch):
     facade, store, pf = render_cache
-    complete_set(store, "cc", "Flossbud", "7400")
+    complete_set(store, "cc", "Flossbud", "74000000")
     asked = []
     monkeypatch.setattr(facade, "pixmap_for", lambda *a: asked.append(a))
     c = RosterCard()
@@ -443,8 +443,8 @@ def test_species_mode_never_consults_the_render_cache(render_cache, qapp, monkey
 
 def test_previous_look_is_shown_with_the_tooltip(render_cache, qapp):
     facade, store, pf = render_cache
-    complete_set(store, "ttr", "Flossbud", "old", "#ff0000")
-    store.note_dna("ttr", "Flossbud", "7400")          # new outfit, nothing landed
+    complete_set(store, "ttr", "Flossbud", "7400aa01", "#ff0000")
+    store.note_dna("ttr", "Flossbud", "74000000")          # new outfit, nothing landed
     c = RosterCard()
     c.set_entry(_entry())
     assert c.portrait_tier() == "previous"
@@ -460,22 +460,22 @@ def test_a_persisting_silhouette_says_the_origin_has_not_drawn_the_toon(render_c
     c = RosterCard()
     c.set_entry(_entry())
     assert c.toolTip() == ""                            # never discovered: nothing to say
-    store.note_dna("ttr", "Flossbud", "7400")           # the hook reported the outfit
+    store.note_dna("ttr", "Flossbud", "74000000")           # the hook reported the outfit
     c.set_entry(_entry())
     assert c.portrait_pixmap() is None
     assert tooltip_words(c) == AWAITING_RENDER_TOOLTIP.format(name="Flossbud")
-    complete_set(store, "ttr", "Flossbud", "7400", "#00ff00")
+    complete_set(store, "ttr", "Flossbud", "74000000", "#00ff00")
     pf.set_promoted.emit("ttr", "Flossbud")
     assert c.portrait_pixmap() is not None and c.toolTip() == ""
 
 
 def test_card_repaints_when_its_own_pose_lands(render_cache, qapp):
     facade, store, pf = render_cache
-    store.note_dna("ttr", "Flossbud", "7400")
+    store.note_dna("ttr", "Flossbud", "74000000")
     c = RosterCard()
     c.set_entry(_entry())
     assert c.portrait_pixmap() is None
-    complete_set(store, "ttr", "Flossbud", "7400", "#00ff00")
+    complete_set(store, "ttr", "Flossbud", "74000000", "#00ff00")
     pf.render_landed.emit("ttr", "Flossbud", "crying")     # not our pose
     assert c.portrait_pixmap() is None
     pf.render_landed.emit("ttr", "Flossbud", POSE)
@@ -492,7 +492,7 @@ def test_a_card_built_without_render_cache_still_gets_the_offline_facade(qapp):
     assert c._renders is facade
     assert isinstance(facade.prefetcher._executor, _NeverRuns)
     with pytest.raises(Exception, match="offline"):
-        facade.prefetcher._download("7400", POSE)
+        facade.prefetcher._download("74000000", POSE)
 
 
 def test_a_destroyed_card_no_longer_receives_the_caches_signals(render_cache, qapp):
@@ -534,19 +534,19 @@ def test_a_landing_that_is_not_yet_servable_keeps_the_picture(render_cache, qapp
     from tests._render_fixtures import real_png
 
     facade, store, pf = render_cache
-    complete_set(store, "ttr", "Flossbud", "7400", "#ff0000")
+    complete_set(store, "ttr", "Flossbud", "74000000", "#ff0000")
     c = RosterCard()
     c.set_entry(_entry())
     assert _pixel(c.portrait_pixmap()) == QColor("#ff0000")
-    os.remove(store.path_for("ttr", "Flossbud", "7400", POSE))   # lost; nothing told the card
-    store.note_dna("ttr", "Flossbud", "dna2")      # ...and the toon changed outfit meanwhile
-    real_png(store.path_for("ttr", "Flossbud", "dna2", POSE), "#00ff00")
-    assert store.mark_landed("ttr", "Flossbud", "dna2", POSE)
+    os.remove(store.path_for("ttr", "Flossbud", "74000000", POSE))   # lost; nothing told the card
+    store.note_dna("ttr", "Flossbud", "74000002")      # ...and the toon changed outfit meanwhile
+    real_png(store.path_for("ttr", "Flossbud", "74000002", POSE), "#00ff00")
+    assert store.mark_landed("ttr", "Flossbud", "74000002", POSE)
     assert facade.pixmap_for("ttr", "Flossbud", POSE) is None   # landed, not servable
     pf.render_landed.emit("ttr", "Flossbud", POSE)
     assert c.portrait_pixmap() is not None, "a landing cleared the head"
     assert _pixel(c.portrait_pixmap()) == QColor("#ff0000")
-    complete_set(store, "ttr", "Flossbud", "dna2", "#00ff00")
+    complete_set(store, "ttr", "Flossbud", "74000002", "#00ff00")
     pf.set_promoted.emit("ttr", "Flossbud")
     assert _pixel(c.portrait_pixmap()) == QColor("#00ff00")
 
@@ -558,9 +558,9 @@ def test_a_toon_with_nothing_else_paints_what_has_landed(render_cache, qapp):
     from tests._render_fixtures import real_png
 
     facade, store, pf = render_cache
-    store.note_dna("ttr", "Flossbud", "7400")
-    real_png(store.path_for("ttr", "Flossbud", "7400", POSE), "#ff0000")
-    assert store.mark_landed("ttr", "Flossbud", "7400", POSE)
+    store.note_dna("ttr", "Flossbud", "74000000")
+    real_png(store.path_for("ttr", "Flossbud", "74000000", POSE), "#ff0000")
+    assert store.mark_landed("ttr", "Flossbud", "74000000", POSE)
     c = RosterCard()
     c.set_entry(_entry())
     assert c.portrait_pixmap() is not None
@@ -568,7 +568,7 @@ def test_a_toon_with_nothing_else_paints_what_has_landed(render_cache, qapp):
     assert c.portrait_tier() == "candidate"
     assert c.toolTip() == ""
     assert pf.pending_count == 0                    # a hit: the card wanted nothing
-    complete_set(store, "ttr", "Flossbud", "7400", "#ff0000")
+    complete_set(store, "ttr", "Flossbud", "74000000", "#ff0000")
     pf.set_promoted.emit("ttr", "Flossbud")
     assert c.portrait_tier() == "current"
 
@@ -583,7 +583,7 @@ def test_a_card_with_no_toon_name_never_reads_the_facade(render_cache, qapp, mon
     c = RosterCard()
     c.set_entry(RosterEntry(
         account_id="a", game="ttr", label="Gag alt", username="demouser",
-        toon_name="", species="cat", dna="7400", accent="#4a8fe7",
+        toon_name="", species="cat", dna="74000000", accent="#4a8fe7",
         footer="Primary", portrait_mode="render", state="idle",
         message="", raw_error=""))
     assert asked == []

@@ -41,13 +41,13 @@ def _entry(aid="a", *, toon="Flossbud", species="dog", game="ttr",
            message=""):
     return RosterEntry(
         account_id=aid, game=game, label="Gag alt", username="demouser",
-        toon_name=toon, species=species, dna="7400" if toon else "",
+        toon_name=toon, species=species, dna="74000000" if toon else "",
         accent="#4a8fe7", footer=footer, portrait_mode=mode, state=state,
         message=message, raw_error="", pose=pose, login_failed=login_failed,
         look=dict(look or {}), played=played, toon_count=toon_count)
 
 
-def _land(store, name, pose, colour, dna="7400", game="ttr"):
+def _land(store, name, pose, colour, dna="74000000", game="ttr"):
     """One pose on disk: a 64 px transparent square holding a 24 px block of
     `colour` in its middle, so the backdrop shows around the 'toon'."""
     path = store.path_for(game, name, dna, pose)
@@ -61,7 +61,7 @@ def _land(store, name, pose, colour, dna="7400", game="ttr"):
     assert store.mark_landed(game, name, dna, pose)
 
 
-def _land_set(store, name, colour, dna="7400"):
+def _land_set(store, name, colour, dna="74000000"):
     store.note_dna("ttr", name, dna)
     for pose in store.poses:
         _land(store, name, pose, colour, dna)
@@ -240,7 +240,7 @@ def test_the_footer_words():
 
 
 def _rec(name, played_at, species="dog"):
-    return ToonRecord(name, "ttr", "7400", 100, 120, species, None, played_at)
+    return ToonRecord(name, "ttr", "74000000", 100, 120, species, None, played_at)
 
 
 def _built(toons, look=None, rec=None):
@@ -364,13 +364,13 @@ def test_the_card_draws_the_saved_pose(render_cache, card):
 
 def test_until_the_saved_pose_lands_the_stage_pose_stands_in(render_cache, card):
     facade, store, pf = render_cache
-    store.note_dna("ttr", "Flossbud", "7400")
+    store.note_dna("ttr", "Flossbud", "74000000")
     _land(store, "Flossbud", "portrait", "#ff0000")
     card.set_entry(_entry(pose="crying", look={"pose": "crying"}))
     pm = card.portrait_pixmap()
     assert pm is not None
     assert pm.toImage().pixelColor(32, 32) == QColor("#ff0000")
-    key = ("ttr", "Flossbud", "7400", "crying")
+    key = ("ttr", "Flossbud", "74000000", "crying")
     assert key in pf._queue or key in pf._in_flight          # asked for
     _land(store, "Flossbud", "crying", "#00ff00")
     pf.render_landed.emit("ttr", "Flossbud", "crying")

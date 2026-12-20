@@ -53,7 +53,7 @@ def test_fetch_worker_passes_verifying_context(qt_app, monkeypatch, tmp_path):
     monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
     # _fetch_worker swallows the error and emits None; we only care about the
     # context it handed to urlopen.
-    fetcher._fetch_worker("dna_for_test", "portrait")
+    fetcher._fetch_worker("74000016", "portrait")
 
     ctx = captured.get("context")
     assert isinstance(ctx, ssl.SSLContext), "fetcher must pass an explicit SSL context"

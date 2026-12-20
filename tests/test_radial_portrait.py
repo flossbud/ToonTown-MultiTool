@@ -51,10 +51,10 @@ def test_render_account_portrait_is_complete_from_disk(render_cache, qapp):
     from utils.overlay.radial_portrait import render_account_portrait
     from tests._render_fixtures import complete_set
     facade, store, pf = render_cache
-    complete_set(store, "ttr", "Hiro", "dna1")
-    r = render_account_portrait("ttr", "Hiro", "dna1", None, 64)
+    complete_set(store, "ttr", "Hiro", "74000001")
+    r = render_account_portrait("ttr", "Hiro", "74000001", None, 64)
     assert r.status == "complete"
-    r2 = render_account_portrait("ttr", "Nobody", "dnaX", None, 64)
+    r2 = render_account_portrait("ttr", "Nobody", "7400000b", None, 64)
     assert r2.status == "no_pose"
 
 
@@ -66,11 +66,11 @@ def test_nothing_on_disk_is_no_pose_until_a_set_lands(render_cache, qapp):
     from utils.overlay.radial_portrait import render_account_portrait
     from tests._render_fixtures import complete_set
     facade, store, pf = render_cache
-    store.note_dna("ttr", "Hiro", "dna1")           # discovered, nothing landed
-    r = render_account_portrait("ttr", "Hiro", "dna1", None, 64)
+    store.note_dna("ttr", "Hiro", "74000001")           # discovered, nothing landed
+    r = render_account_portrait("ttr", "Hiro", "74000001", None, 64)
     assert r.status == "no_pose"
-    complete_set(store, "ttr", "Hiro", "dna1")
-    r = render_account_portrait("ttr", "Hiro", "dna1", None, 64)
+    complete_set(store, "ttr", "Hiro", "74000001")
+    r = render_account_portrait("ttr", "Hiro", "74000001", None, 64)
     assert r.status == "complete"
 
 
@@ -80,8 +80,8 @@ def test_render_account_portrait_grabs_the_cached_pose(render_cache):
     from utils.overlay.radial_portrait import render_account_portrait
     from tests._render_fixtures import complete_set
     facade, store, pf = render_cache
-    complete_set(store, "ttr", "Hiro", "dna1", "#ff0000")
-    r = render_account_portrait("ttr", "Hiro", "dna1", None, 80)
+    complete_set(store, "ttr", "Hiro", "74000001", "#ff0000")
+    r = render_account_portrait("ttr", "Hiro", "74000001", None, 80)
     assert not r.pixmap.isNull() and r.pixmap.width() == 80
     c = r.pixmap.toImage().pixelColor(40, 40)
     assert c.red() > 200 and c.green() < 60 and c.blue() < 60, c.getRgb()
@@ -99,7 +99,7 @@ def test_render_account_portrait_survives_a_cache_failure(render_cache, monkeypa
 
     monkeypatch.setattr(facade, "pixmap_for", _boom)
     monkeypatch.setattr(facade, "discovered", _boom)
-    r = render_account_portrait("ttr", "Hiro", "dna1", None, 64)
+    r = render_account_portrait("ttr", "Hiro", "74000001", None, 64)
     assert r.status == "no_pose"
     assert not r.pixmap.isNull() and r.pixmap.width() == 64
 

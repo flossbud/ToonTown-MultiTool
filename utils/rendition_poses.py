@@ -33,6 +33,8 @@ from typing import Final, Optional
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QImage, QPixmap
 
+from utils.ttr_dna import is_render_dna
+
 
 _ssl_ctx_lock = threading.Lock()
 _ssl_ctx: Optional[ssl.SSLContext] = None
@@ -87,9 +89,8 @@ _URL = (
 )
 
 # ── Download primitive for the per-toon render cache ─────────────────────
-# Pure function, no cache logic, no Qt. The legacy RenditionPoseFetcher below
-# is untouched: the old launcher still reads the flat cache through it until
-# cut-over. New code goes through utils.render_prefetcher instead.
+# Pure function, no cache logic, no Qt. The old launcher still reads the
+# flat cache through RenditionPoseFetcher. New code uses utils.render_prefetcher.
 
 BREAKER_KINDS = frozenset({"timeout", "server", "other"})
 
@@ -112,6 +113,8 @@ def _default_opener(req, timeout, context):
 
 def download_pose(dna: str, pose: str, timeout: float = 10.0, opener=None) -> bytes:
     """Fetch one render. Returns PNG bytes or raises DownloadError."""
+    if not is_render_dna(dna):
+        raise DownloadError("client", detail="Invalid toon DNA")
     import socket
     import urllib.error
     import urllib.request
@@ -134,8 +137,7 @@ def download_pose(dna: str, pose: str, timeout: float = 10.0, opener=None) -> by
 
 class RenditionPoseFetcher(QObject):
     """Singleton: shared disk cache + bounded thread pool across all callers.
-    LEGACY — kept byte-for-byte for the old launcher's tiles until cut-over;
-    new code uses utils.render_prefetcher."""
+    Used by the old launcher's tiles until cut-over."""
 
     # Public signal: GUI-thread payload, ready-to-use QPixmap (or None on
     # failure). Internal _bytes_ready private signal stays inside this class.
@@ -195,6 +197,8 @@ class RenditionPoseFetcher(QObject):
     # -- Disk cache ----------------------------------------------------------
 
     def _path_for(self, dna: str, pose: str) -> str:
+        if not is_render_dna(dna):
+            raise ValueError("Invalid toon DNA")
         return os.path.join(
             self._cache_dir, f"{dna}__{pose}__{_REQUEST_SIZE}.png"
         )
@@ -202,6 +206,8 @@ class RenditionPoseFetcher(QObject):
     def cached_pixmap(self, dna: str, pose: str) -> Optional[QPixmap]:
         """Sync read. Returns pixmap if disk entry exists AND is fresh.
         None for missing, stale (mtime older than TTL), or unreadable."""
+        if not is_render_dna(dna):
+            return None
         path = self._path_for(dna, pose)
         try:
             mtime = os.path.getmtime(path)
@@ -221,7 +227,7 @@ class RenditionPoseFetcher(QObject):
         GUI-thread firing). Otherwise queues a worker that fetches the
         PNG, writes it to disk, and emits via the private signal."""
         from PySide6.QtCore import QTimer
-        if not dna or not pose:
+        if not is_render_dna(dna) or not pose:
             QTimer.singleShot(0, lambda d=dna, p=pose: self.pose_ready.emit(d, p, None))
             return
         cached = self.cached_pixmap(dna, pose)
@@ -235,6 +241,9 @@ class RenditionPoseFetcher(QObject):
     def _fetch_worker(self, dna: str, pose: str) -> None:
         """Runs on a pool thread. NO Qt object construction here -
         bytes only. The GUI-thread slot decodes."""
+        if not is_render_dna(dna):
+            self._bytes_ready.emit(dna, pose, None)
+            return
         import urllib.request
         url = _URL.format(dna=dna, pose=pose)
         try:
@@ -276,6 +285,8 @@ class RenditionPoseFetcher(QObject):
     def invalidate_dna(self, dna: str) -> None:
         """Remove all cache entries for `dna`. Called from the refresh
         button in the Toon section."""
+        if not is_render_dna(dna):
+            return
         prefix = f"{dna}__"
         try:
             for name in os.listdir(self._cache_dir):

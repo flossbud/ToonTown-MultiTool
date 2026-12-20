@@ -17,6 +17,14 @@ for the day a validated palette lands.
 """
 from __future__ import annotations
 
+import re
+
+
+def is_render_dna(value: object) -> bool:
+    """The same DNA goes into a request path and a local cache name."""
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-fA-F]{8,256}", value) is not None
+
+
 # Canonical ToonDNA head-type codes, indexed by the DNA head byte. The first
 # letter is the animal. Ordering (dog, cat, horse, mouse[2 heads], rabbit,
 # duck, monkey, bear, pig) is the standard ToonDNA table, empirically consistent

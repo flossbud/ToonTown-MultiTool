@@ -24,18 +24,17 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import urllib.request
 from dataclasses import dataclass
 
 from utils import last_toon as _last
+from utils.ttr_dna import is_render_dna
 
 RENDER_URL = "https://rendition.toontownrewritten.com/render/{dna}/waving/512x512.png"
 FETCH_TIMEOUT_S = 2.0
 POSE = "waving"
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 MAX_PNG_BYTES = 8 * 1024 * 1024
-_DNA_RE = re.compile(r"^[0-9a-fA-F]{8,256}$")
 
 # Which rule chose the toon (the stamp's pick=<rule>).
 PICK_PLAYED_AT = _last.PLAYED_AT
@@ -130,13 +129,15 @@ def cached_render(config_dir: str, toon: LastToon) -> bytes:
         data = _read_png(hit[0])
         if data:
             return data
-    if toon.dna and _DNA_RE.match(toon.dna):
+    if is_render_dna(toon.dna):
         return _read_png(os.path.join(root, f"{toon.dna}__{POSE}__512.png"))
     return b""
 
 
 def fetch_render(dna: str, timeout: float = FETCH_TIMEOUT_S, opener=None) -> tuple[bytes, str]:
     """(PNG bytes, "") from the render service, or (b"", reason)."""
+    if not is_render_dna(dna):
+        return b"", NO_DNA
     url = RENDER_URL.format(dna=dna)
     request = urllib.request.Request(url, headers={"User-Agent": "ToonTownMultiTool-Updater"})
     try:
@@ -163,7 +164,7 @@ def pick(config_dir: str, *, network: bool = True, fetch=fetch_render) -> ToonPi
     data = cached_render(config_dir, toon)
     if data:
         return ToonPick("cached", "", data, toon, rule)
-    if not toon.dna or not _DNA_RE.match(toon.dna):
+    if not is_render_dna(toon.dna):
         return default(NO_DNA, toon, rule)
     if not network:
         return default(FETCH_FAILED, toon, rule)

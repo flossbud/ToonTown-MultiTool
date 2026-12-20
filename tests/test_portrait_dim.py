@@ -41,12 +41,12 @@ def test_render_landed_clears_cache(qapp, render_cache):
     facade, store, pf = render_cache
     pw = ToonPortraitWidget(1)
     pw.resize(64, 64)
-    pw.set_game("ttr"); pw.set_toon_name("X"); pw.set_dna("x")
+    pw.set_game("ttr"); pw.set_toon_name("X"); pw.set_dna("740000aa")
     pw._pixmap = _solid(64, 64, QColor(255, 0, 0))
     pw.set_dimmed(True)
     pw.grab()
     assert pw._dim_cache is not None
-    complete_set(store, "ttr", "X", "x", "#00ff00")
+    complete_set(store, "ttr", "X", "740000aa", "#00ff00")
     pw._on_render_landed("ttr", "X", pw._pose)
     assert pw._dim_cache is None
     assert pw._pixmap.toImage().pixelColor(0, 0) == QColor(0, 255, 0)
