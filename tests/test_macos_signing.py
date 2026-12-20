@@ -46,3 +46,24 @@ def test_loader_diagnosis_distinguishes_the_signed_control_from_the_app():
     assert "com.apple.security.cs.allow-dyld-environment-variables" in check
     assert "QtWebEngineProcess" in check and "--ghost-renderer" in check
     assert "::warning::" in check and "::error::Signed app" in check
+
+
+def test_webengine_signed_before_its_framework_with_only_jit_and_adhoc_loading():
+    mac = ROOT / "packaging/macos"
+    sign = (mac / "sign.sh").read_text(encoding="utf-8")
+    assert (sign.index("QtWebEngineProcess.app")
+            < sign.index('--options runtime', sign.index("QtWebEngineProcess.app"))
+            < sign.index('webengine-entitlements.plist')
+            < sign.index('sign_one "$fw"'))
+    assert plistlib.loads((mac / "webengine-entitlements.plist").read_bytes()) == {
+        "com.apple.security.cs.allow-jit": True,
+        "com.apple.security.cs.disable-library-validation": True,
+    }
+
+
+def test_signature_check_requests_xml_and_requires_a_dictionary_for_the_app():
+    check = (ROOT / "packaging/macos/check_loader.sh").read_text(encoding="utf-8")
+    assert "codesign -d --entitlements - --xml" in check
+    assert "codesign -d --entitlements :-" in check
+    assert "isinstance(values, dict)" in check
+    assert 'if [ "$binary" = "$probe/hardened" ]' in check

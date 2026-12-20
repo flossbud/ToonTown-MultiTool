@@ -21,26 +21,34 @@ check_signature() {
         echo "::error::Missing hardened runtime on $binary"
         bad_signature=1
     fi
-    if ! codesign -d --entitlements - "$binary" >"$probe/entitlements"; then
+    # Recent codesign defaults to a human-readable dictionary. Older tools
+    # write the plist to stdout with the legacy colon form.
+    if ! codesign -d --entitlements - --xml "$binary" >"$probe/entitlements" &&
+       ! codesign -d --entitlements :- "$binary" >"$probe/entitlements"; then
         echo "::error::Cannot inspect entitlements on $binary"
         bad_signature=1
-    fi
-    if [ -s "$probe/entitlements" ]; then
+    elif [ -s "$probe/entitlements" ]; then
         cat "$probe/entitlements"
         if ! python - "$probe/entitlements" <<'PY'
 import plistlib
 import sys
 
 with open(sys.argv[1], "rb") as entitlements:
-    if "com.apple.security.cs.allow-dyld-environment-variables" in plistlib.load(entitlements):
+    values = plistlib.load(entitlements)
+    if not isinstance(values, dict):
+        sys.exit("Expected an entitlement dictionary")
+    if "com.apple.security.cs.allow-dyld-environment-variables" in values:
         sys.exit("Unexpected loader environment entitlement")
 PY
         then
             echo "::error::Unsafe or unreadable entitlements on $binary"
             bad_signature=1
         fi
-    else
+    elif [ "$binary" = "$probe/hardened" ]; then
         echo "(no entitlements)"
+    else
+        echo "::error::Missing entitlement data on $binary"
+        bad_signature=1
     fi
 }
 
