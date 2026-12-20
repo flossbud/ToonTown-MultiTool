@@ -33,31 +33,46 @@ import time
 DRAG_PX = 8          # press and release further apart than this: a drag
 
 
-class ChatClickSource:
-    def __init__(self, capture_factory=None, out: queue.SimpleQueue | None = None):
-        self.queue: queue.SimpleQueue = out if out is not None else queue.SimpleQueue()
-        self._factory = capture_factory or platform_capture_factory()
-        self._capture = None
+class _ClickStream:
+    """The callbacks keep this one run's state even if stop races a put."""
+
+    def __init__(self, out=None):
+        self.queue = out if out is not None else queue.SimpleQueue()
         self._press = None
         self.died = False
 
-    # ── the capture's thread ────────────────────────────────────────────
-    def _on_event(self, kind, x, y, _state, _t):
+    def on_event(self, kind, x, y, _state, _t):
         if kind == "press":
             self._press = (int(x), int(y))
         elif kind == "release":
             press, self._press = self._press, None
             self.queue.put((press, (int(x), int(y)), time.monotonic()))
 
-    def _on_died(self):
+    def on_died(self):
         self.died = True
+
+
+class ChatClickSource:
+    def __init__(self, capture_factory=None, out: queue.SimpleQueue | None = None):
+        self._factory = capture_factory or platform_capture_factory()
+        self._capture = None
+        self._stream = _ClickStream(out)
+
+    @property
+    def queue(self):
+        """The current run's queue. An injected queue serves the first run."""
+        return self._stream.queue
+
+    @property
+    def died(self):
+        return self._stream.died
 
     # ── the owner's thread ──────────────────────────────────────────────
     def start(self) -> bool:
         if self._factory is None:
             return False
         if self._capture is None:
-            self._capture = self._factory(self._on_event, self._on_died)
+            self._capture = self._factory(self._stream.on_event, self._stream.on_died)
         try:
             return bool(self._capture.start())
         except Exception as e:  # noqa: BLE001
@@ -67,6 +82,9 @@ class ChatClickSource:
     def stop(self) -> None:
         cap, self._capture = self._capture, None
         if cap is not None:
+            # Retire queued clicks and half-clicks together before stop.
+            # Even an in-flight callback can reach only the old stream.
+            self._stream = _ClickStream()
             try:
                 cap.stop()
             except Exception:  # noqa: BLE001

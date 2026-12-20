@@ -99,11 +99,11 @@ class _FakeCapture:
 class TestSource:
     def test_a_button_up_is_one_queue_item_and_motion_nothing(self):
         src = ChatClickSource(capture_factory=lambda *a: _FakeCapture(True))
-        src._on_event("motion", 5, 5, 0, 0)
-        src._on_event("press", 100, 200, 0, 0)
-        src._on_event("motion", 101, 201, 256, 0)
+        src._stream.on_event("motion", 5, 5, 0, 0)
+        src._stream.on_event("press", 100, 200, 0, 0)
+        src._stream.on_event("motion", 101, 201, 256, 0)
         assert src.queue.empty()
-        src._on_event("release", 102, 203, 256, 0)
+        src._stream.on_event("release", 102, 203, 256, 0)
         press, release, t = src.queue.get_nowait()
         assert (press, release) == ((100, 200), (102, 203))
         assert abs(t - time.monotonic()) < 1.0
@@ -111,7 +111,7 @@ class TestSource:
 
     def test_a_release_with_no_press_seen_is_no_click(self):
         src = ChatClickSource(capture_factory=lambda *a: _FakeCapture(True))
-        src._on_event("release", 10, 10, 0, 0)
+        src._stream.on_event("release", 10, 10, 0, 0)
         press, release, _ = src.queue.get_nowait()
         assert press is None and not is_click(press, release)
 
@@ -124,7 +124,7 @@ class TestSource:
         svc, _, _ = _build_service(monkeypatch, tmp_path)
         said = []
         svc.input_log.connect(said.append)
-        svc._chat_click_source._on_died()
+        svc._chat_click_source._stream.on_died()
         enabled, assignments, _mk, _w = _args(svc)
         svc._fsm_drain_clicks(time.monotonic(), enabled, assignments)
         svc._fsm_drain_clicks(time.monotonic(), enabled, assignments)
@@ -512,3 +512,65 @@ class TestUpDown:
         _down(svc, "Up", t)
         _tick(svc, t, t + 3.0)
         assert svc._chat_fsm.state is ChatState.CAPTURE
+
+
+@pytest.mark.parametrize("order", ["queued", "late", "in_flight"])
+def test_restart_rejects_the_previous_capture_click(clicky, order):
+    """Even inside the 500 ms acceptance period, a previous run's click
+    must not turn the new run's first letter into a soft chat line."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    svc, _ = clicky
+    captures = []
+
+    def factory(on_event, on_died):
+        captures.append((on_event, on_died))
+        return _FakeCapture(True)
+
+    source = svc._chat_click_source = ChatClickSource(capture_factory=factory)
+    svc._chat_click_stamp()
+    old, died = captures[0]
+    old("press", 50, 50, 0, 0)
+    entered, resume = Event(), Event()
+
+    class DelayedX:
+        def __int__(self):
+            entered.set()
+            assert resume.wait(5)
+            return 50
+
+    with ThreadPoolExecutor(1) as pool:
+        if order == "queued":
+            old("release", 50, 50, 0, 0)
+        if order == "in_flight":
+            pending = pool.submit(old, "release", DelayedX(), 50, 0, 0)
+            assert entered.wait(5)
+        try:
+            source.stop()
+            svc._chat_click_stamp()
+        finally:
+            resume.set()
+        if order == "in_flight":
+            pending.result(timeout=5)
+        if order == "late":
+            old("release", 50, 50, 0, 0)
+
+    now = time.monotonic()
+    _drain(svc, now)
+    assert not svc._chat_fsm.armed(now)
+    _down(svc, "x", now + .01)
+    assert svc._chat_fsm.state is ChatState.ROUTE
+    assert not svc._hits
+    died()
+    assert not source.died
+    # A live press survives an old release and a live click still arms.
+    live, _ = captures[1]
+    live("press", 55, 50, 0, 0)
+    old("release", 700, 50, 0, 0)
+    live("release", 55, 50, 0, 0)
+    now = time.monotonic()
+    _drain(svc, now)
+    assert svc._chat_fsm.armed(now)
+    assert svc._hits == [("t1", 55, 50)]
+    source.stop()
