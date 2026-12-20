@@ -606,3 +606,31 @@ def test_a_refused_canary_releases_the_rest(qapp, tmp_path):
     assert dl.calls[0] == ("74000007", "head")
     assert sorted(dl.calls[1:]) == sorted(("74000007", p) for p in POSES if p != "head")
     assert store.current_dna("ttr", "Roboroni") == "74000007"   # 2 landed + 1 refused: complete
+
+
+def test_returning_to_the_current_look_cancels_the_superseded_download(rig, qapp):
+    store, dl, pf, landed, promoted, _ = rig
+    pf.discovered("ttr", "Hiro", "74000001")
+    _drain(qapp, pf)
+    landed.clear()
+    promoted.clear()
+    pf.discovered("ttr", "Hiro", "74000002")
+    assert pf.in_flight_count == 1
+    pf.discovered("ttr", "Hiro", "74000001")
+    _drain(qapp, pf)
+    assert store.current_dna("ttr", "Hiro") == "74000001"
+    assert store.candidate_dna("ttr", "Hiro") is None
+    assert landed == []  # even the result already in flight was discarded
+    assert promoted == [("ttr", "Hiro")]  # clear the pending-look tooltip
+
+
+def test_late_refill_of_the_current_look_cannot_reselect_it(rig, qapp):
+    store, dl, pf, *_ = rig
+    pf.discovered("ttr", "Hiro", "74000001")
+    _drain(qapp, pf)
+    for pose in POSES:
+        os.remove(store.path_for("ttr", "Hiro", "74000001", pose))
+    pf.sweep([("ttr", "Hiro", "74000001")])
+    pf.discovered("ttr", "Hiro", "74000002")
+    _drain(qapp, pf)
+    assert store.current_dna("ttr", "Hiro") == "74000002"

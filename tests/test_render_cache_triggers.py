@@ -261,3 +261,53 @@ def test_discovered_is_memoised_per_toon_until_the_dna_changes(facade):
                           ("ttr", "Blue Cat", "74000001")]
     finally:
         monkeypatch_target.discovered = orig_discovered
+
+
+@pytest.mark.parametrize("startup", ["import", "sweep"])
+@pytest.mark.parametrize("pending", [False, True])
+def test_startup_never_reselects_an_old_account_outfit(facade, qapp, startup, pending):
+    """The game can report a new look without a matching launcher account."""
+    from tests._render_fixtures import complete_set
+    f, store, _, tmp_path = facade
+    old, live = "74000001", "74000002"
+    complete_set(store, "ttr", "Hiro", old)
+    complete_set(store, "ttr", "Hiro", live)
+    if pending:
+        store.note_dna("ttr", "Hiro", "74000003")
+    sm = _Settings()
+    RecentToonsStore(sm).record("acc1", "Hiro", "ttr", old)
+
+    if startup == "import":
+        flat = tmp_path / "flat"
+        flat.mkdir()
+        f.import_once(sm, str(flat))
+    else:
+        f.sweep_remembered(sm)
+    assert store.current_dna("ttr", "Hiro") == live
+    assert store.candidate_dna("ttr", "Hiro") == ("74000003" if pending else None)
+    if pending and startup == "sweep":
+        for _ in range(8):
+            qapp.processEvents()
+        assert store.current_dna("ttr", "Hiro") == "74000003"
+
+
+def test_startup_announces_an_outfit_completed_just_before_exit(facade):
+    """The last pose hit disk, but the promotion didn't run before shutdown."""
+    from tests._render_fixtures import real_png
+    f, store, pf, tmp_path = facade
+    dna = "74000002"
+    store.note_dna("ttr", "Hiro", dna)
+    for pose in POSES:
+        real_png(store.path_for("ttr", "Hiro", dna, pose))
+        store.mark_landed("ttr", "Hiro", dna, pose)
+    sm = _Settings()
+    RecentToonsStore(sm).record("acc1", "Hiro", "ttr", dna)
+    changes = []
+    f.set_promoted.connect(lambda g, n: changes.append((g, n)))
+    flat = tmp_path / "flat"
+    flat.mkdir()
+    f.import_once(sm, str(flat))
+    f.sweep_remembered(sm)
+    assert store.current_dna("ttr", "Hiro") == dna
+    assert changes == [("ttr", "Hiro")]
+    assert pf.in_flight_count == 0

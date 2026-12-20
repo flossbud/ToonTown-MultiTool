@@ -3,8 +3,8 @@
 Set state: a filled circle (portraitBg token) showing the account's real toon
 portrait, pulled from the SAME source the emblem radial menu accounts ring uses
 (utils.overlay.radial_portrait.render_account_portrait -> the real Rendition
-portrait via ToonPortraitWidget, disk-cached, with an async pose_ready refresh
-for a cold cache). While a portrait is still loading (or for a Corporate Clash
+portrait via ToonPortraitWidget, disk-cached, refreshed when a pose arrives
+or the selected outfit changes). While a portrait is still loading (or for a Corporate Clash
 toon with no DNA), it falls back to a tinted race silhouette. The circle is
 ringed 3px in the toon's own accent (or the game accent when none is known).
 Unset state: a dashed 2px ring with a centered "+" glyph. A 16x16 slot-number
@@ -66,15 +66,17 @@ class PrimaryToonSlot(QWidget):
         self._set = False
         self._is_dark = True
         self._portrait: QPixmap | None = None   # real toon portrait when loaded
+        self._previous = False
         self._customizations = None             # ToonCustomizationsManager (pose etc.)
         self.setFixedSize(SIZE, SIZE)
         self.setCursor(Qt.PointingHandCursor)
-        # Refresh the portrait when a cold-cache Rendition fetch completes, the
-        # same way the radial accounts ring does. Auto-disconnected when this
-        # widget is destroyed (Qt drops connections to a dead QObject receiver).
+        # The portrait is a snapshot of the same per-toon cache as the
+        # radial menu. A cached outfit switch needs no new pose download.
         try:
-            from utils.rendition_poses import RenditionPoseFetcher
-            RenditionPoseFetcher.instance().pose_ready.connect(self._on_pose_ready)
+            from utils.toon_renders import ToonRenders
+            renders = ToonRenders.instance()
+            renders.render_landed.connect(self._on_render_landed)
+            renders.set_promoted.connect(self._on_set_promoted)
         except Exception:
             pass
 
@@ -144,10 +146,11 @@ class PrimaryToonSlot(QWidget):
     # ── portrait loading (radial-menu source) ───────────────────────────────
     def _load_portrait(self) -> None:
         """Render the real toon portrait from DNA (disk-cache-synchronous). On a
-        cache miss the fetch is kicked off and _on_pose_ready fills it in later;
+        cache miss the fetch is kicked off and _on_render_landed fills it in later;
         until then the silhouette fallback shows. No DNA (Corporate Clash) keeps
         the silhouette."""
         self._portrait = None
+        self._previous = False
         if not self._set or not self._dna:
             return
         try:
@@ -157,31 +160,20 @@ class PrimaryToonSlot(QWidget):
                 self._customizations, SIZE)
             if render.status == "complete":
                 self._portrait = render.pixmap
+                self._previous = render.previous
         except Exception:
             self._portrait = None
 
-    def _on_pose_ready(self, dna, pose, pixmap) -> None:
-        # Only react while we are still WAITING for this slot's portrait. Once it
-        # is loaded, stop: render_account_portrait re-fires the fetch as a side
-        # effect (set_dna -> fetcher.request), and a warm cache re-emits pose_ready
-        # via singleShot(0) -- so re-rendering here re-arms the signal that called
-        # us, an event-loop-saturating feedback storm (~130% CPU, ~15fps). This is
-        # the same one-shot latch the radial accounts ring uses (its _loading set).
-        # A DNA change resets _portrait to None (set_toon), so a new toon still
-        # refreshes. pixmap is None is the fetcher's failure signal (skip likewise).
-        if (not self._set or not self._dna or dna != self._dna
-                or pixmap is None or self.has_portrait()):
-            return
-        try:
-            from utils.overlay.radial_portrait import render_account_portrait
-            render = render_account_portrait(
-                self._game, self._toon_name, self._dna,
-                self._customizations, SIZE)
-            if render.status == "complete":
-                self._portrait = render.pixmap
-                self.update()
-        except Exception:
-            pass
+    def _on_render_landed(self, game: str, name: str, pose: str) -> None:
+        # A missing pose in the current set can be repaired without a
+        # promotion. Once the real pose is visible, ignore other landings.
+        if self._previous or not self.has_portrait():
+            self._on_set_promoted(game, name)
+
+    def _on_set_promoted(self, game: str, name: str) -> None:
+        if game == self._game and name == self._toon_name and self._dna:
+            self._load_portrait()
+            self.update()
 
     # ── painting ─────────────────────────────────────────────────────────────
     def paintEvent(self, event) -> None:

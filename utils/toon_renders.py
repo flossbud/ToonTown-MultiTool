@@ -176,9 +176,9 @@ class ToonRenders(QObject):
 
     def sweep_remembered(self, settings_manager) -> int:
         """Fill gaps for every remembered toon -- except one the capture hook
-        has already reported this session: its live DNA is fresher than the
-        settings file, and feeding the remembered one here would drop the
-        live candidate and, with `_seen` still set, block its rediscovery."""
+        has already reported this session. Discovery already queued those.
+        Across restarts the sweep resumes the cache's last known outfit,
+        using the account's saved DNA only to seed an unknown toon."""
         toons = [t for t in self._remembered(settings_manager)
                  if (t[0], t[1]) not in self._seen]
         print(f"[ToonRenders] sweeping {len(toons)} remembered toons")

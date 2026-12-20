@@ -75,15 +75,29 @@ class RenderPrefetcher(QObject):
     # ── inbound ────────────────────────────────────────────────────────────
 
     def discovered(self, game: str, name: str, dna: str) -> None:
+        if not is_render_dna(dna) or not name:
+            return
+        previous_target = self._store.target_dna(game, name)
+        status = self._store.note_dna(game, name, dna)
+        self._purge_stale(game, name)
+        if status == "current" and previous_target != dna:
+            # Switching back to cached art (or cancelling a pending look)
+            # finishes without a download. Mounted cards still need to reload.
+            self.set_promoted.emit(game, name)
         self._enqueue_missing(game, name, dna, PRIORITY_DISCOVERED)
 
     def sweep(self, toons: Iterable[tuple[str, str, str]]) -> None:
         for game, name, dna in toons:
-            self._enqueue_missing(game, name, dna, PRIORITY_SWEEP)
+            if not is_render_dna(dna) or not name:
+                continue
+            target = self._store.target_dna(game, name)
+            if target is None:
+                self._store.note_dna(game, name, dna)
+            self._enqueue_missing(game, name, target or dna, PRIORITY_SWEEP)
 
     def want(self, game: str, name: str, pose: str) -> None:
         """A consumer needs this pose on screen now: front of the queue."""
-        dna = self._store.candidate_dna(game, name) or self._store.current_dna(game, name)
+        dna = self._store.target_dna(game, name)
         if not is_render_dna(dna):
             self._pending_wants.add((game, name, pose))
             return
@@ -118,13 +132,8 @@ class RenderPrefetcher(QObject):
     # ── queue ──────────────────────────────────────────────────────────────
 
     def _enqueue_missing(self, game: str, name: str, dna: str, priority: int) -> None:
-        if not is_render_dna(dna) or not name:
-            return
-        self._store.note_dna(game, name, dna)
-        # note_dna may have dropped a half-fetched candidate — on a new outfit
-        # AND on a swap back to the previous one. Its queued poses would only
-        # resurrect an orphan set, and ahead of the new outfit's work.
-        self._purge_stale(game, name)
+        # A late canary can resume a refill of the fallback. Queue its
+        # remaining poses without treating it as a fresh outfit selection.
         # No early return on "current": a complete set costs 13 stats here,
         # and a current set with a lost or corrupt file is refilled by the
         # sweep rather than only by an on-screen want.
@@ -132,6 +141,8 @@ class RenderPrefetcher(QObject):
         # must go in first, not merely at a higher priority.
         missing = self._store.missing_poses(game, name, dna)
         if not missing:
+            if self._store.candidate_dna(game, name) == dna:
+                self._promote(game, name)  # last file landed before a restart
             return
         wanted = [p for p in missing if (game, name, p) in self._pending_wants]
         if len(missing) == len(self._store.poses):

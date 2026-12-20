@@ -513,7 +513,9 @@ class ToonAppearanceSheet(tk.SheetFrame):
     def _hook_renders(self) -> None:
         try:
             from utils.toon_renders import ToonRenders
-            ToonRenders.instance().render_landed.connect(self._on_render_landed)
+            renders = ToonRenders.instance()
+            renders.render_landed.connect(self._on_render_landed)
+            renders.set_promoted.connect(self._on_set_promoted)
             self._renders_hooked = True
         except Exception:  # noqa: BLE001
             self._renders_hooked = False
@@ -672,6 +674,12 @@ class ToonAppearanceSheet(tk.SheetFrame):
             art = None
         self.framing.disc.set_portrait(d.resolved_accent(), d.species, art,
                                        (d.zoom, d.off_x, d.off_y, d.rotate))
+
+    def _on_set_promoted(self, game: str, name: str) -> None:
+        d = self._draft
+        if d is not None and game == d.game and name == d.toon_name and d.mode == PORTRAIT_RENDER:
+            self._refresh_art()
+            self._refresh_card()
 
     def _on_render_landed(self, game: str, name: str, pose: str) -> None:
         d = self._draft

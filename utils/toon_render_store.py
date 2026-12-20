@@ -79,10 +79,9 @@ class ToonRenderStore:
         Slugs collide ("Blue Cat" / "blue cat"); the manifest carries the exact
         name, so a collision gets a numeric suffix rather than a shared folder."""
         # TODO(identity): the key is (game, toon_name) with no account, so two
-        # accounts that own a same-named toon share this folder and the import
-        # makes whichever comes later current. Candidate fixes: key the folder
-        # on the account as well; or refuse a second DNA for a name that is
-        # already current this session. Deferred -- see the 2026-09-21 HANDOFF.
+        # accounts that own a same-named toon share this folder. Candidate
+        # fixes: key the folder on the account as well, or refuse a second DNA
+        # for a name already current this session. See the 2026-09-21 HANDOFF.
         d, m = self._resolve_dir(game, name)
         if m is None:
             os.makedirs(d, exist_ok=True)
@@ -196,6 +195,15 @@ class ToonRenderStore:
     def candidate_dna(self, game: str, name: str) -> Optional[str]:
         return self._manifest(game, name)[1].get("candidate")
 
+    def target_dna(self, game: str, name: str) -> Optional[str]:
+        """The last outfit selected for this toon, even across restarts.
+
+        A game can report a new look without being linked to a launcher
+        account. Its saved account record can therefore be older than this.
+        """
+        _, m = self._manifest(game, name)
+        return m.get("candidate") or m.get("current")
+
     def note_dna(self, game: str, name: str, dna: str) -> str:
         """Record a freshly observed DNA. Returns "current" when nothing needs
         fetching (it already is, or it was the previous set and is swapped
@@ -204,6 +212,12 @@ class ToonRenderStore:
             return "invalid"
         d, m = self._manifest_rw(game, name)
         if dna == m.get("current"):
+            # The player changed back before the new set finished. A late
+            # download must no longer be able to promote that set.
+            if m.get("candidate"):
+                self._drop_set(d, m, m["candidate"])
+                m["candidate"] = None
+                self._write_manifest(d, m)
             return "current"
         if dna == m.get("previous") and self._set_complete(d, m, dna):
             # Swapping back supersedes any outfit that was mid-download too.
@@ -344,6 +358,8 @@ class ToonRenderStore:
         for game, name, dna in toons:
             if not is_render_dna(dna):
                 continue
+            if self.target_dna(game, name) not in (None, dna):
+                continue  # never change an observed outfit for a legacy file
             if self.note_dna(game, name, dna) == "current":
                 continue
             for pose in self._poses:
@@ -358,5 +374,8 @@ class ToonRenderStore:
                     continue
                 if self.mark_landed(game, name, dna, pose):
                     copied[(game, name)] = copied.get((game, name), 0) + 1
-            self.promote_if_complete(game, name)
+            # Only copied sets are announced by the importer. Leave an
+            # already complete candidate for the sweep to promote and signal.
+            if (game, name) in copied:
+                self.promote_if_complete(game, name)
         return copied

@@ -557,3 +557,37 @@ def test_a_removed_row_slides_out_before_it_goes_and_a_new_one_drops_in(qapp, mo
         assert moves[-1] == ("draft:ttr", "row", tk.T.MS_ROW_NEW)
     finally:
         _dispose(s, qapp)
+
+
+def test_open_account_pictures_update_on_a_cached_outfit_change(
+        qapp, still, render_cache, monkeypatch):
+    from tests._render_fixtures import complete_set
+    facade, store, _ = render_cache
+    complete_set(store, "ttr", "Flossbud", "74000002", "#00ff00")
+    complete_set(store, "ttr", "Flossbud", "74000001", "#ff0000")
+    backend = FakeAccountsBackend.demo()
+    backend.main_toon = lambda game: backend.account("t1").primary
+    stage = _stage(qapp, backend)
+    try:
+        stage.sheet.open_account("t1")
+        stage.editor()
+        QCoreApplication.sendPostedEvents(None, QEvent.UpdateRequest)
+        assert stage.sheet.sticker._head.pixelColor(0, 0).name() == "#ff0000"
+        drawn = []
+        paint = at.paint_disc
+
+        def record(p, rect, toon, *args, **kwargs):
+            if toon and toon.name == "Flossbud":
+                drawn.append(type(p.device()))
+            paint(p, rect, toon, *args, **kwargs)
+
+        monkeypatch.setattr(at, "paint_disc", record)
+        facade.discovered("ttr", "Flossbud", "74000002")
+        # Deliver only the requested repaints. A later mouse move or an
+        # animation could repaint the row even with no cache notification.
+        QCoreApplication.sendPostedEvents(None, QEvent.UpdateRequest)
+        assert at.AccountRow in drawn
+        assert at._ToonPick in drawn
+        assert stage.sheet.sticker._head.pixelColor(0, 0).name() == "#00ff00"
+    finally:
+        _dispose(stage, qapp)

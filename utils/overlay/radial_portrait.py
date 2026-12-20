@@ -23,6 +23,7 @@ from PySide6.QtGui import QPixmap, QPainter, QPainterPath, QColor, QBrush, QLine
 class PortraitRender:
     pixmap: "QPixmap"   # always non-null, diameter x diameter
     status: str         # "complete" | "no_pose"  (never "pending": see render_account_portrait)
+    previous: bool = False  # a usable portrait can still be a fallback
 
 
 def _circular(src: QPixmap, diameter: int) -> QPixmap:
@@ -120,8 +121,9 @@ def render_account_portrait(game, toon_name, dna, customizations, diameter):
     w.resize(grab_size, grab_size)
 
     pm = w.grab()
+    previous = w.portrait_tier() == "previous"
     w.deleteLater()
-    return PortraitRender(_circular(pm, diameter), status)
+    return PortraitRender(_circular(pm, diameter), status, previous)
 
 
 def prewarm_account_poses(accounts, customizations) -> None:

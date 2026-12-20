@@ -434,3 +434,21 @@ def test_the_palette_comes_in_at_once_under_reduced_motion(sheet, qapp):
     assert sw.y() == lp.PAL_PAD_Y + 2
 
 
+
+
+def test_a_cached_outfit_updates_the_open_pose_picker_without_editing_the_draft(
+        sheet, render_cache, monkeypatch):
+    from tests._render_fixtures import complete_set
+    facade, store, _ = render_cache
+    monkeypatch.setattr(sheet.backend, "pixmap", at.AppearanceBackend().pixmap)
+    complete_set(store, "ttr", "Flossbud", "74000002", "#00ff00")
+    complete_set(store, "ttr", "Flossbud", "74000001", "#ff0000")
+    sheet.load(_draft(dna="74000001"))
+    disc = sheet.framing.disc
+    assert disc._art.toImage().pixelColor(0, 0).name() == "#ff0000"
+    facade.discovered("ttr", "Flossbud", "74000002")
+    assert disc._art.toImage().pixelColor(0, 0).name() == "#00ff00"
+    assert all(tile._art.toImage().pixelColor(0, 0).name() == "#00ff00"
+               for tile in sheet.poses.tiles())
+    assert not sheet._write_timer.isActive()
+    assert sheet.backend.writes == []

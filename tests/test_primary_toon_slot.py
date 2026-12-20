@@ -50,21 +50,16 @@ def test_set_toon_none_species_is_unset_but_keeps_badge(qapp):
     w.grab()  # paints dashed + badge without error
 
 
-def test_pose_ready_latches_after_load(qapp, monkeypatch):
-    """Regression: once the portrait for the current DNA is loaded, a repeat
-    pose_ready for that DNA must be a no-op.
-
-    render_account_portrait fires a fetch as a side effect (set_dna ->
-    fetcher.request), and a warm cache re-emits pose_ready via singleShot(0).
-    So re-rendering inside _on_pose_ready re-arms the very signal that called
-    it -- an event-loop-saturating feedback storm that pegged the main thread
-    at ~130% CPU and dropped the whole app to ~15fps (Launch v2). This mirrors
-    the radial ring's one-shot _loading latch."""
+def test_pose_ready_latches_after_load(qapp, monkeypatch, render_cache):
+    """A second pose landing for a warm tile must not re-render it."""
+    _, _, pf = render_cache
     import utils.overlay.radial_portrait as rp
 
     state = {"warm": False, "calls": 0}
 
     class _FakeRender:
+        previous = False
+
         def __init__(self, warm):
             self.status = "complete" if warm else "pending"
             pm = QPixmap(38, 38)
@@ -82,14 +77,42 @@ def test_pose_ready_latches_after_load(qapp, monkeypatch):
     w.set_toon(toon_name="Moe", dna=dna, species="HORSE", slot_number=1)
     assert w.has_portrait() is False  # cold cache: silhouette still showing
 
-    # The pose fetch completes and warms the disk cache; pose_ready arrives.
+    # The pose fetch completes and warms the disk cache.
     state["warm"] = True
     state["calls"] = 0
-    w._on_pose_ready(dna, "portrait", QPixmap(1, 1))
+    pf.render_landed.emit("ttr", "Moe", "portrait")
     assert w.has_portrait() is True   # real portrait now loaded
     assert state["calls"] == 1
 
-    # That render re-fired the fetch, so pose_ready fires AGAIN with the warm
-    # pixmap. It MUST NOT trigger another render, or the loop never terminates.
-    w._on_pose_ready(dna, "portrait", QPixmap(1, 1))
+    # A duplicate notification must not start a feedback loop.
+    pf.render_landed.emit("ttr", "Moe", "portrait")
     assert state["calls"] == 1, "pose_ready re-rendered after load -> feedback storm"
+
+
+def test_an_already_visible_account_tile_tracks_the_current_set(qapp, render_cache):
+    from tests._render_fixtures import complete_set
+    _, store, pf = render_cache
+    complete_set(store, "ttr", "Moe", "74000001", "#ff0000")
+    w = PrimaryToonSlot("ttr")
+    w.set_toon(toon_name="Moe", dna="74000001")
+    assert w.has_portrait()
+    assert w._portrait.toImage().pixelColor(19, 19).name() == "#ff0000"
+    complete_set(store, "ttr", "Moe", "74000002", "#00ff00")
+    pf.set_promoted.emit("ttr", "Moe")
+    assert w._portrait.toImage().pixelColor(19, 19).name() == "#00ff00"
+
+
+def test_a_repaired_pose_replaces_the_fallback_in_a_warm_tile(qapp, render_cache):
+    from pathlib import Path
+    from tests._render_fixtures import complete_set, real_png
+    _, store, pf = render_cache
+    complete_set(store, "ttr", "Moe", "74000001", "#ff0000")
+    complete_set(store, "ttr", "Moe", "74000002", "#00ff00")
+    path = store.path_for("ttr", "Moe", "74000002", "portrait")
+    Path(path).unlink()
+    w = PrimaryToonSlot("ttr")
+    w.set_toon(toon_name="Moe", dna="74000002")
+    assert w._portrait.toImage().pixelColor(19, 19).name() == "#ff0000"
+    real_png(path, "#00ff00")
+    pf.render_landed.emit("ttr", "Moe", "portrait")
+    assert w._portrait.toImage().pixelColor(19, 19).name() == "#00ff00"

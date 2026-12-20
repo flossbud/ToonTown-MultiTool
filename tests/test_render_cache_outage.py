@@ -189,3 +189,47 @@ def test_the_day_of_2026_09_21_a_partial_flat_cache_and_a_cold_origin(world, qap
     # supply; the imported head is the one still painted.
     assert {p for _, p in origin.asked} == set(store.poses) - {"head", "portrait"}
     assert _pixel(card.portrait_pixmap()) == QColor("#ff0000")
+
+
+def test_switching_to_a_cached_look_updates_the_card_lineup_and_strip_together(world, qapp):
+    from types import SimpleNamespace
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from utils.strips.portraits import PortraitProvider
+    from utils.widgets.grandstand.party import LaunchParty
+    from utils.widgets.grandstand.view import GrandstandView
+
+    facade, store, pf, origin = world
+    name, old, live = "Flossbud", "74000001", "74000002"
+    complete_set(store, "ttr", name, live, "#00ff00")
+    complete_set(store, "ttr", name, old, "#ff0000")
+    entry = _entry(name, old)
+    view = GrandstandView(LaunchParty(_Settings()), toon=True)
+    view.set_accounts("ttr", [entry])
+    card = view.shelf.card_for(entry.account_id)
+    crew = view.hero.crew_area
+    QTest.mouseClick(card, Qt.LeftButton)
+    assert _pixel(card.portrait_pixmap()) == QColor("#ff0000")
+    assert _pixel(crew.slot_for(entry.account_id).pixmap) == QColor("#ff0000")
+
+    changes = []
+    pf.set_promoted.connect(lambda g, n: changes.append((g, n)))
+    facade.discovered("ttr", name, live)
+    qapp.processEvents()
+    strip = PortraitProvider(renders=facade)
+    toon = SimpleNamespace(game="ttr", name=name, dna=live)
+
+    def colours():
+        pictures = strip.pixmap(toon), crew.slot_for(entry.account_id).pixmap, card.portrait_pixmap()
+        return [_pixel(pm).name() for pm in pictures]
+
+    before = colours()
+    QTest.mouseClick(card, Qt.LeftButton)
+    assert crew.slot_for(entry.account_id) is None
+    QTest.mouseClick(card, Qt.LeftButton)
+    after = colours()
+    assert (before, after) == (["#00ff00"] * 3, ["#00ff00"] * 3)
+    facade.discovered("ttr", name, live)
+    assert changes == [("ttr", name)]
+    assert origin.calls == 0
+    view.deleteLater()

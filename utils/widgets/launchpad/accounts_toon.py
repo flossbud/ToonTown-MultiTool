@@ -164,11 +164,14 @@ def paint_disc(p: QPainter, rect: QRectF, toon, look_entry: dict, t, ring: QColo
     p.restore()
 
 
-def _renders_landed(widget: QWidget) -> None:
-    """Repaint `widget` when a render lands (the disc asked for it)."""
+def _watch_renders(refresh: Callable) -> None:
+    """A portrait may change without a download. Use bound widget methods
+    so Qt drops the connection when a row or picker is removed."""
     try:
         from utils.toon_renders import ToonRenders
-        ToonRenders.instance().render_landed.connect(lambda *_a, w=widget: w.update())
+        renders = ToonRenders.instance()
+        renders.render_landed.connect(refresh)
+        renders.set_promoted.connect(refresh)
     except Exception:  # noqa: BLE001
         pass
 
@@ -210,7 +213,7 @@ class AccountRow(tk.ToonWidget):
         self.setCursor(Qt.OpenHandCursor)
         self.setSizePolicy(self.sizePolicy().horizontalPolicy(),
                            self.sizePolicy().verticalPolicy())
-        _renders_landed(self)
+        _watch_renders(self.update)
         self.set_account(account, look_entry)
 
     # ── content ─────────────────────────────────────────────────────────
@@ -394,7 +397,7 @@ class _ToonPick(tk.ToonWidget):
         self.setAccessibleName(toon.name)
         self.setAccessibleDescription(tooltip)
         set_tooltip(self, tooltip)
-        _renders_landed(self)
+        _watch_renders(self.update)
 
     # One of the account's toons: a radio button, checked on the one its
     # card shows.
@@ -861,6 +864,8 @@ class ToonAccountsSheet(tk.SheetFrame):
             self.add_page(game, page)
         self.page_changed.connect(self._on_tab)
         backend.changed.connect(self.refresh)
+        self._sticker_name = None
+        _watch_renders(self._refresh_sticker)
         self.refresh()
 
     # ── the window's routes ─────────────────────────────────────────────
@@ -1472,11 +1477,16 @@ class ToonAccountsSheet(tk.SheetFrame):
         super().keyPressEvent(e)
 
     # ── sticker ─────────────────────────────────────────────────────────
+    def _refresh_sticker(self, game: str, name: str, pose: str = "head") -> None:
+        if game == "ttr" and name == self._sticker_name and pose == "head":
+            self._set_sticker(game)
+
     def _set_sticker(self, game: str) -> None:
         """The game's main toon (the launcher's star), else a stock head."""
         image = crop = None
         main = getattr(self._backend, "main_toon", None)
         toon = main(game) if callable(main) else None
+        self._sticker_name = toon.name if toon is not None and game == "ttr" else None
         if toon is not None and toon.game == "ttr":
             try:
                 from utils.toon_renders import ToonRenders
