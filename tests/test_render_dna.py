@@ -81,3 +81,26 @@ def test_unusable_directory_name_does_not_abort_import_or_delivery(qapp, tmp_pat
     pf.discovered(*outfit)
     pf._on_result(*outfit, "portrait", b"data", None)
     assert store.lookup("ttr", "Flippy", "portrait") is None
+
+
+@pytest.mark.parametrize("broken", [
+    None, [], "x", 5, {"ab" * 33: []}, {"ab" * 33: {}},
+    {"ab" * 33: {"landed": "portrait", "failed": []}},
+    {"ab" * 33: {"landed": [], "failed": [{}]}},
+])
+def test_damaged_pose_sets_are_blank_without_losing_the_folder_owner(tmp_path, broken):
+    store = ToonRenderStore(str(tmp_path), poses=("portrait",))
+    dna = "ab" * 33
+    folder = Path(store.toon_dir("ttr", "My Toon"))
+    manifest = folder / "manifest.json"
+    data = json.loads(manifest.read_text())
+    data.update(sets=broken, previous="12" * 33)
+    manifest.write_text(json.dumps(data))
+
+    # A second toon with the same slug must still get a separate directory.
+    assert Path(store.toon_dir("ttr", "My-Toon")) != folder
+    assert store.note_dna("ttr", "My Toon", dna) == "candidate"
+    assert store.missing_poses("ttr", "My Toon", dna) == ["portrait"]
+    assert json.loads(manifest.read_text())["previous"] is None
+    store.mark_failed("ttr", "My Toon", dna, "portrait")
+    assert store.missing_poses("ttr", "My Toon", dna) == []

@@ -103,12 +103,29 @@ class ToonRenderStore:
         return {"name": name, "game": game, "current": None, "previous": None,
                 "candidate": None, "sets": {}, "updated": None}
 
+    @staticmethod
+    def _valid_sets(sets) -> bool:
+        if not isinstance(sets, dict):
+            return False
+        for record in sets.values():
+            if not isinstance(record, dict):
+                return False
+            for key in ("landed", "failed"):
+                poses = record.get(key)
+                if not isinstance(poses, list) or not all(isinstance(p, str) for p in poses):
+                    return False
+        return True
+
     def _read_manifest(self, d: str) -> Optional[dict]:
         try:
             with open(os.path.join(d, _MANIFEST), encoding="utf-8") as f:
                 manifest = json.load(f)
             if not isinstance(manifest, dict):
                 return None
+            if not self._valid_sets(manifest.get("sets")):
+                # Two names can share a slug. Preserve who owns the folder
+                # even when its pose records have to be rebuilt.
+                return self._blank(manifest.get("game"), manifest.get("name"))
             # Old cache entries also feed lookup, promotion and deletion.
             for tier in ("current", "previous", "candidate"):
                 if not is_render_dna(manifest.get(tier)):
