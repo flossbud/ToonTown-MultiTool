@@ -2,6 +2,7 @@ import os
 import json
 
 from utils import settings_keys as _sk
+from utils.settings_recovery import SettingsRecovery
 
 
 class SettingsManager:
@@ -11,6 +12,7 @@ class SettingsManager:
         os.makedirs(config_dir, exist_ok=True)
         os.chmod(config_dir, 0o700)
         self.settings_path = os.path.join(config_dir, "settings.json")
+        self.recovery = SettingsRecovery(self.settings_path)
         self.settings = {
             "show_debug_tab":        False,
             "keep_alive_enabled":    False,
@@ -51,17 +53,13 @@ class SettingsManager:
             self.save()
 
     def _load(self):
-        if os.path.exists(self.settings_path):
-            try:
-                with open(self.settings_path, "r") as f:
-                    data = json.load(f)
-                    self.settings.update(data)
-                    self.loaded_keys = frozenset(data)
-            except Exception as e:
-                print(f"[SettingsManager] Failed to load settings: {e}")
+        data = self.recovery.load(dict)
+        self.settings.update(data)
+        self.loaded_keys = frozenset(data)
 
     def save(self):
         try:
+            self.recovery.before_save()
             with open(self.settings_path, "w") as f:
                 json.dump(self.settings, f, indent=2)
                 f.flush()
