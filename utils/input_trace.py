@@ -3,9 +3,11 @@
 Request by setting TTMT_INPUT_TRACE=1 before launching the app. On macOS
 only the player's explicit consent at startup enables it. One line per
 event is appended to TTMT_INPUT_TRACE_FILE, by default input-trace.log in the
-app's own folder (config_dir), each tagged with a millisecond timestamp. The
-lines name the keys pressed, so the file is made readable by this user alone
-(0600), and the Logs page says the trace is on and where it goes (on_line).
+app's own folder (config_dir), each tagged with a millisecond timestamp.
+Timing and routing lines can include events outside games. Only a successful
+send to a listed game during active routing can name a key, including game
+chat. Regular files on POSIX are made private (0600). The Logs page says
+when tracing is enabled and where the file goes (on_line).
 Completely inert when the env var is unset (the module-level flag
 short-circuits) and never raises.
 
@@ -195,6 +197,7 @@ def trace(tag: str, msg: str) -> None:
         if not _warned:
             _warned = True
             try:
-                print("[Input] cannot safely write the key trace, skipping the write")
+                print("[Input] cannot safely write the key trace for this run. "
+                      "Some or all lines may be missing.")
             except Exception:
                 pass

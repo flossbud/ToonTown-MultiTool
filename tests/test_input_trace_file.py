@@ -111,7 +111,7 @@ def test_unsafe_existing_files_are_never_written_or_chmodded(mac, tmp_path, monk
     t = start()
     t.trace("test", "sent")
     assert other.read_text() == "old" and stat.S_IMODE(other.stat().st_mode) == 0o644
-    assert "cannot safely write the key trace" in capsys.readouterr().out
+    assert "cannot safely write the key trace for this run" in capsys.readouterr().out
 
 
 def test_existing_fifo_is_refused_without_a_wait(mac, capsys):
