@@ -1,0 +1,117 @@
+"""Deleting an account removes its saved identity from recovery copies too."""
+
+import json
+import os
+import stat
+
+import pytest
+
+from utils.credentials_manager import CredentialsManager
+
+
+FIRST = {"id": "a", "username": "one", "game": "ttr"}
+SECOND = {"id": "b", "username": "two", "game": "ttr"}
+
+
+@pytest.fixture
+def accounts(tmp_path, monkeypatch):
+    monkeypatch.setenv("TTMT_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(CredentialsManager, "_init_macos_vault", lambda self: None)
+    monkeypatch.setattr(CredentialsManager, "_remove_password", lambda *args: None)
+    path = tmp_path / "accounts.json"
+    path.write_text(json.dumps([FIRST, SECOND]))
+    return path
+
+
+def test_delete_cleans_all_copies_including_one_created_on_first_save(accounts):
+    accounts.write_text(json.dumps([FIRST, None, SECOND]))
+    old = accounts.with_suffix(".json.damaged")
+    old.write_text(json.dumps([dict(FIRST, username="previous"), FIRST, "one",
+                               {"username": "one"}, {"id": 7, "username": "one"}, SECOND]))
+    other = accounts.with_name("profiles.json.damaged")
+    other.write_bytes(b"leave me")
+    report = CredentialsManager().delete_account(0)
+    assert report.complete
+    for path in (accounts, old, accounts.with_suffix(".json.damaged.1")):
+        assert json.loads(path.read_bytes()) == [SECOND]
+        if os.name != "nt":
+            assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert report.copies.updated == 2
+    assert other.read_bytes() == b"leave me"
+
+
+@pytest.mark.parametrize("raw", [b'[{"username":"one"', b'{"username":"one"}', b"\xff",
+                                  b'["one", null, {}]', b'[{"id":"a"}]', b"[]"])
+def test_no_usable_entries_left_means_no_copy(accounts, raw):
+    copy = accounts.with_suffix(".json.damaged.3")
+    copy.write_bytes(raw)
+    report = CredentialsManager().delete_account(0)
+    assert not copy.exists()
+    assert report.complete and report.copies.deleted == 1
+
+
+def test_clear_logins_and_failed_login_removal_leave_the_copies_alone(accounts, monkeypatch):
+    copy = accounts.with_suffix(".json.damaged")
+    copy.write_bytes(b"one")
+    manager = CredentialsManager()
+    assert manager.clear_passwords().complete
+    monkeypatch.setattr(manager, "_remove_password", lambda *args: "busy")
+    assert not manager.delete_account(0).complete
+    assert copy.read_bytes() == b"one"
+
+
+@pytest.mark.parametrize("blocked", ["replace", "unlink"])
+def test_failed_copy_cleanup_reports_the_problem_and_allows_retry(accounts, monkeypatch, blocked):
+    from utils.widgets.launchpad.popups import removal_lines
+    copy = accounts.with_suffix(".json.damaged")
+    other = accounts.with_suffix(".json.damaged.1")
+    other.write_bytes(b"broken too")
+    raw = accounts.read_bytes() if blocked == "replace" else b"broken"
+    copy.write_bytes(raw)
+    manager = CredentialsManager()
+    original = getattr(os, blocked)
+
+    def refuse(*args, **kwargs):
+        if os.fspath(args[-1]) == str(copy):
+            raise PermissionError
+        return original(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, blocked, refuse)
+        report = manager.delete_account(0)
+    assert not report.complete and report.copies.failed == 1 and report.copies.deleted == 1
+    assert manager.count() == 2 and json.loads(accounts.read_bytes()) == [FIRST, SECOND]
+    assert copy.read_bytes() == raw and not other.exists()
+    assert not list(accounts.parent.glob("*.tmp"))
+    message = " ".join(removal_lines([("Test", report.not_removed["a"])], [],
+                                     again="delete it again", vault=False))
+    assert "recovery" in message and "delete it again" in message and "keyring" not in message
+    assert manager.delete_account(0).complete
+    assert not copy.exists() or json.loads(copy.read_bytes()) == [SECOND]
+
+
+def test_a_link_cannot_redirect_a_copy_rewrite(accounts):
+    target = accounts.with_name("unrelated")
+    target.write_bytes(accounts.read_bytes())
+    try:
+        accounts.with_suffix(".json.damaged").symlink_to(target)
+    except OSError:
+        pytest.skip("cannot create a symlink")
+    report = CredentialsManager().delete_account(0)
+    assert not report.complete and report.copies.failed == 1
+    assert json.loads(target.read_bytes()) == [FIRST, SECOND]
+
+
+def test_a_failed_save_of_the_active_list_is_reported_and_retryable(accounts, monkeypatch):
+    from utils.credentials_manager import NOT_REMOVED_FILE
+    manager = CredentialsManager()
+    with monkeypatch.context() as patch:
+        def refuse(*args):
+            raise PermissionError
+        patch.setattr(os, "replace", refuse)
+        report = manager.delete_account(0)
+    assert report.not_removed == {"a": NOT_REMOVED_FILE}
+    assert not list(accounts.parent.glob("*.tmp"))
+    assert manager.count() == CredentialsManager().count() == 2
+    assert manager.delete_account(0).complete
+    assert json.loads(accounts.read_bytes()) == [SECOND]

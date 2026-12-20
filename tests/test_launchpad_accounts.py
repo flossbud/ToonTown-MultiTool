@@ -774,6 +774,23 @@ def test_an_account_whose_login_stays_is_kept_and_the_window_says_why(stage, qap
     assert seen["not_deleted"] == [("Main", [("Main", NOT_REMOVED_STILL_THERE)], [])]
 
 
+def test_a_blocked_recovery_copy_keeps_the_account_and_warns_the_player(stage, qapp, monkeypatch):
+    from utils.credentials_manager import NOT_REMOVED_COPIES
+    seen = _record_removal_popups(stage, monkeypatch)
+    main = add(stage, "ttr", "demouser27", label="Main")
+    credentials = stage.launch_tab.cred_manager
+    blocked = credentials.recovery.path + ".damaged"
+    os.mkdir(blocked)
+    try:
+        assert not stage.launch_tab.delete_account_confirmed("ttr", main)
+        qapp.processEvents()
+        assert [a.id for a in credentials.get_accounts_metadata("ttr")] == [main]
+        assert seen["not_deleted"] == [("Main", [("Main", NOT_REMOVED_COPIES)], [])]
+    finally:
+        os.rmdir(blocked)
+    assert stage.launch_tab.delete_account_confirmed("ttr", main)
+
+
 def test_clearing_stored_credentials_stops_a_sign_in_but_not_a_game(stage, qapp, monkeypatch):
     from services.ttr_login_service import LoginState
     from utils.widgets.launchpad import popups
