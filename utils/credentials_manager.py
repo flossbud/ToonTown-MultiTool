@@ -75,8 +75,9 @@ NOT_REMOVED_UNREACHABLE = "the keyring could not be reached"
 NOT_REMOVED_UNCONFIRMED = "the keyring did not confirm it"
 NOT_REMOVED_STILL_THERE = "it was still there after deleting"
 NOT_REMOVED_VAULT = "the vault is locked or damaged"
-NOT_REMOVED_COPIES = "a recovery copy of the account list could not be cleaned up"
+NOT_REMOVED_COPIES = "a copy of the account list could not be cleaned up"
 NOT_REMOVED_FILE = "the account list could not be saved"
+ACCOUNT_FILE_ERRORS = (NOT_REMOVED_COPIES, NOT_REMOVED_FILE)
 
 
 class RemovalReport:
@@ -101,6 +102,11 @@ class RemovalReport:
     @property
     def complete(self) -> bool:
         return not self.not_removed
+
+    @property
+    def account_only_remains(self) -> bool:
+        """Deletion removed the login but could not remove the list entry."""
+        return self.not_removed.get(self.account_id) in ACCOUNT_FILE_ERRORS
 
     def note(self, account_id: str, reason: str | None) -> None:
         if reason and account_id not in self.not_removed:
@@ -1563,14 +1569,15 @@ class CredentialsManager:
         report.copies.remove(self.recovery, report.account_id)
         if report.copies.failed:
             report.note(report.account_id, NOT_REMOVED_COPIES)
-            return report
-        remaining = self._accounts[:index] + self._accounts[index + 1:]
-        try:
-            write_accounts(self._path, remaining)
-        except (OSError, ValueError, RecursionError):
-            report.note(report.account_id, NOT_REMOVED_FILE)
-            return report
-        self._accounts.pop(index)
+        else:
+            remaining = self._accounts[:index] + self._accounts[index + 1:]
+            try:
+                write_accounts(self._path, remaining)
+            except (OSError, ValueError, RecursionError):
+                report.note(report.account_id, NOT_REMOVED_FILE)
+            else:
+                self._accounts.pop(index)
+        # Even if the entry stays for a retry, its login has gone.
         self._emit_change()
         return report
 
@@ -1590,6 +1597,11 @@ class CredentialsManager:
         if a.get("game", "ttr") == "cc":
             self._remove_token(calls, account_id, report)
         report.note(account_id, self._remove_password(calls, account_id))
+        if account_id not in report.not_removed:
+            # Known to have none: no backend walk can bring an old copy back.
+            a[NO_SAVED_PASSWORD_KEY] = True
+            a.pop(LOGIN_FAILED_KEY, None)
+            a.pop(LOGIN_FAILED_REASON_KEY, None)
 
     def _remove_password(self, calls: _RemovalCalls, account_id: str) -> str | None:
         if self._macos_vault is not None:
@@ -1803,12 +1815,6 @@ class CredentialsManager:
             if not account_id:
                 continue
             self._remove_login(calls, a, report)
-            if account_id in report.not_removed:
-                continue
-            # Known to have none: no backend walk can bring an old copy back.
-            a[NO_SAVED_PASSWORD_KEY] = True
-            a.pop(LOGIN_FAILED_KEY, None)
-            a.pop(LOGIN_FAILED_REASON_KEY, None)
         self._remove_v1_files()
         self._save()
         self._emit_change()

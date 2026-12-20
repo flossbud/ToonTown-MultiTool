@@ -707,8 +707,11 @@ def _record_removal_popups(stage, monkeypatch):
     monkeypatch.setattr(popups, "toast", lambda parent, text: seen["toast"].append(text))
     monkeypatch.setattr(popups, "not_cleared", lambda parent, still, revoked, vault=False:
                         seen["not_cleared"].append((still, revoked)))
-    monkeypatch.setattr(popups, "not_deleted", lambda parent, name, still, revoked, vault=False:
-                        seen["not_deleted"].append((name, still, revoked)))
+    def not_deleted(parent, name, still, revoked, vault=False, blocked_files=()):
+        seen["not_deleted"].append((name, still, revoked))
+        seen["blocked_files"] = list(blocked_files)
+
+    monkeypatch.setattr(popups, "not_deleted", not_deleted)
     real_log = stage.log
     monkeypatch.setattr(stage, "log", lambda message, level=None: (
         seen["log"].append(message), real_log(message, level)))
@@ -779,13 +782,21 @@ def test_a_blocked_recovery_copy_keeps_the_account_and_warns_the_player(stage, q
     seen = _record_removal_popups(stage, monkeypatch)
     main = add(stage, "ttr", "demouser27", label="Main")
     credentials = stage.launch_tab.cred_manager
+    stage.open_sheet(SHEET_ACCOUNTS)
+    qapp.processEvents()
+    assert rows(stage)[0].status() == ("", "")
     blocked = credentials.recovery.path + ".damaged"
     os.mkdir(blocked)
     try:
         assert not stage.launch_tab.delete_account_confirmed("ttr", main)
         qapp.processEvents()
         assert [a.id for a in credentials.get_accounts_metadata("ttr")] == [main]
+        assert stored_passwords(stage) == []
+        assert stage.accounts_backend.account(main).login == m.LOGIN_NONE
+        assert rows(stage)[0].status()[0] == "No password"
         assert seen["not_deleted"] == [("Main", [("Main", NOT_REMOVED_COPIES)], [])]
+        assert seen["blocked_files"] == [os.path.basename(blocked)]
+        assert not any(os.path.basename(blocked) in line for line in seen["log"])
     finally:
         os.rmdir(blocked)
     assert stage.launch_tab.delete_account_confirmed("ttr", main)
