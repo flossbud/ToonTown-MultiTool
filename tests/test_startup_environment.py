@@ -128,7 +128,11 @@ def test_ci_checks_frozen_startup_and_isolates_smoke_inputs():
 @pytest.mark.parametrize("mode", ["float", "launchpad"])
 def test_ci_driver_installs_fixed_settings_after_real_scrub(monkeypatch, tmp_path, mode):
     import runpy
+    import keyring.core
+    from keyring.backends import fail, null
     from utils import game_start, startup_environment
+    # An already selected backend ignores PYTHON_KEYRING_BACKEND.
+    monkeypatch.setattr(keyring.core, "_keyring_backend", fail.Keyring())
     driver = ROOT / "scripts/windows_source_smoke.py"
     run = runpy.run_path
     seen = []
@@ -142,6 +146,9 @@ def test_ci_driver_installs_fixed_settings_after_real_scrub(monkeypatch, tmp_pat
     def inspect(path, run_name):
         assert run_name == "__main__" and Path(path) == ROOT / "main.py"
         startup_environment.scrub_startup_environment()
+        assert isinstance(keyring.get_keyring(), null.Keyring)
+        assert "utils.credentials_manager" in sys.modules
+        assert "PYTHON_KEYRING_BACKEND" not in os.environ
         assert "TTMT_UNKNOWN" not in os.environ
         assert os.environ["TTMT_OVERLAY_TRACE"] == "1"
         assert os.environ["TTMT_NEXT_UI"] == ("0" if mode == "float" else "1")

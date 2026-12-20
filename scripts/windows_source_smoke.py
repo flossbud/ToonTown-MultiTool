@@ -18,7 +18,12 @@ if __name__ == "__main__":
         TTMT_NEXT_UI="0" if mode == "float" else "1",
         TTMT_OVERLAY_TRACE="1",
         TTMT_NO_VENV_REEXEC="1",
-        PYTHON_KEYRING_BACKEND="keyring.backends.null.Keyring",
     )
+    # Select the test store after the app has made its one-time choice.
+    from utils.keyring_macos_stub import install_stub
+    install_stub()
+    from utils.credentials_manager import keyring
+    from keyring.backends import null
+    keyring.set_keyring(null.Keyring())
     sys.argv = [os.path.join(root, "main.py")]
     runpy.run_path(sys.argv[0], run_name="__main__")
