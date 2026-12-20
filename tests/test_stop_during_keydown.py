@@ -393,7 +393,8 @@ def test_drain_skips_only_the_silent_helper_and_only_until_the_next_drain(monkey
         assert fallback == [(w, key) for key in ("Up", "Left") for w in ("w1", "w2")]
         assert len(logs) == 1
         line, locked = logs[0]
-        assert not locked and all(f"{w}/{key}" in line for w, key in fallback)
+        assert not locked and line.endswith("w1 (2), w2 (2)")
+        assert "Up" not in line and "Left" not in line
         assert "w3" not in line
     previous = list(logs)
     fallback.clear()
