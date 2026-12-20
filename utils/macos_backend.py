@@ -17,9 +17,7 @@ _CACHE_TTL = 0.25
 # CGPreflightPostEventAccess cache TTL. Accessibility (post) permission is
 # revocable at runtime, so re-check on a cadence rather than once at connect.
 _ACCESS_TTL = 1.0
-# CLT-state cache TTL. clt_state() forks xcode-select, and readiness is probed per-recompute
-# (the production GUI app is non-platform-binary, so it always hits the CLT gate). A short TTL
-# avoids a fork/exec on every probe while still picking up a guided CLT install within seconds.
+# Cache the file check briefly while readiness is polled.
 _CLT_TTL = 5.0
 # X.Button1Mask in the service's X-style state mask (matches services.click_sync_service).
 _BUTTON1_MASK = 0x100
@@ -252,9 +250,7 @@ class MacOSBackend:
         self._drop_delivery()   # shut a helper subprocess down before rebuilding (no leak)
 
     def _clt_state(self):
-        """Cached utils.macos_clt.clt_state() (TTL _CLT_TTL). clt_state() forks xcode-select;
-        readiness is probed per-recompute, so cache it like has_post_access()'s _access. The
-        short TTL still surfaces a guided CLT install within a few seconds."""
+        """Pick up a guided Command Line Tools install within seconds."""
         from utils import macos_clt
         now = time.monotonic()
         last = self._clt["t"]

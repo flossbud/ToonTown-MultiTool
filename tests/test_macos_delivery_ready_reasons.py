@@ -116,7 +116,7 @@ def test_inprocess_engine_without_last_reason_gets_generic_message(monkeypatch):
 def test_clt_state_cache_probes_once_per_ttl(monkeypatch):
     """_clt_state(): the None sentinel forces a first-call probe; the result is reused within
     _CLT_TTL; a reprobe happens after the TTL (so a guided CLT install is picked up). This
-    avoids a per-recompute xcode-select fork while staying fresh within seconds."""
+    avoids repeated filesystem checks while staying fresh within seconds."""
     import utils.macos_backend as mb
 
     clock = {"t": 100.0}

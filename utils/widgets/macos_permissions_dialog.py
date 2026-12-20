@@ -10,9 +10,7 @@ from utils import macos_clt
 from utils import macos_permissions as mp
 
 _LABELS = {"accessibility": "Accessibility", "input_monitoring": "Input Monitoring"}
-# clt_state() forks xcode-select, so the 1s refresh timer must not re-probe it
-# every tick; cache like the backend's _CLT_TTL. CLT install is a multi-minute
-# GUI flow, so a few seconds of staleness is invisible to the user.
+# Cache the file check between refreshes.
 _CLT_PROBE_TTL = 5.0
 
 MOVE_WARNING = (
@@ -47,9 +45,7 @@ def grant(manager: mp.PermissionManager, perm: str) -> None:
 
 
 class CltProbe:
-    """Detection only (xcode-select -p), TTL-cached: never triggers the
-    installer. clt_state() forks xcode-select, so a 1 s refresh must not
-    re-probe it on every tick."""
+    """Cache the Command Line Tools file check between refreshes."""
 
     def __init__(self):
         self._cache = None                  # (monotonic_ts, present)
@@ -70,7 +66,7 @@ class MacOSPermissionsDialog(QDialog):
         self._m = manager
         self._location_ok = location_ok
         self._rows = {}
-        self._clt_cache = None  # (monotonic_ts, present): TTL-cache the xcode-select fork
+        self._clt_cache = None  # (monotonic_ts, present): cache the file check
         lay = QVBoxLayout(self)
         if not location_ok:
             warn = plain_label(MOVE_WARNING)
@@ -121,9 +117,7 @@ class MacOSPermissionsDialog(QDialog):
         self.refresh()
 
     def clt_present(self) -> bool:
-        """Detection only (xcode-select -p), TTL-cached - NEVER triggers the installer.
-        clt_state() forks xcode-select, so it is not re-probed on every 1s refresh tick
-        (matches the backend's _CLT_TTL caching of the same call)."""
+        """Check the interpreter without launching it or the installer."""
         now = time.monotonic()
         if self._clt_cache is not None and now - self._clt_cache[0] <= _CLT_PROBE_TTL:
             return self._clt_cache[1]

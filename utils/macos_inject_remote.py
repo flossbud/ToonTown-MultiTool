@@ -129,11 +129,8 @@ class _RemoteDelivery:
             self._circuit_open_until = 0.0
             return True
         if self._reason == "clt-missing":
-            # A missing precondition (no developer dir) is NOT a crash and spawned NOTHING:
-            # keep the actionable `clt-missing` reason (do not let it decay to a misleading
-            # `helper-crashed`) and do NOT count it toward the crash breaker. Still arm the
-            # long cooldown so a 60Hz op stream does not re-run the xcode-select probe (a
-            # subprocess) on every event.
+            # Missing tools are not a helper crash. Keep the actionable
+            # reason and avoid repeating the file check on every motion.
             self._circuit_open_until = now + _CIRCUIT_COOLDOWN_S
             return False
         self._consec_failures += 1

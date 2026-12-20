@@ -36,7 +36,7 @@ def _backend(monkeypatch, engine, pid=4242, access=True):
     monkeypatch.setattr(b, "has_post_access", lambda: access)
     monkeypatch.setattr(b, "_creation_identity", lambda pid: "C1")  # stable launch token
     # Pin platform-binary True so mouse_delivery_ready() skips the CLT gate (no real
-    # xcode-select shell-out): keeps this helper hermetic regardless of the host interpreter.
+    # interpreter check): keeps this helper hermetic regardless of the host interpreter.
     monkeypatch.setattr(macos_platform_binary, "is_platform_binary", lambda: True)
     return b
 
