@@ -27,7 +27,8 @@ class XRecordCapture:
     'press' | 'release' | 'motion' (button 1 / pointer only). motion=False
     records the buttons alone: the server sends no motion at all."""
 
-    def __init__(self, on_event, on_died=None, motion=True):
+    def __init__(self, on_event, on_died=None, motion=True, *, owner="mouse"):
+        self._owner = owner
         self._on_event = on_event
         self._on_died = on_died  # called once if the capture thread dies unexpectedly
         self._motion = motion
@@ -37,6 +38,7 @@ class XRecordCapture:
         self._ctx = None
         self._thread = None
         self._stopping = False
+        self._awaiting_enable = self._stop_warned = False
         self._enabled = False
         self._running = False
 
@@ -81,7 +83,8 @@ class XRecordCapture:
                 return False
             self._thread = threading.Thread(
                 target=self._run, name="click-sync-xrecord", daemon=True)
-            self._stopping = False
+            self._stopping = self._stop_warned = False
+            self._awaiting_enable = True
             # Set BEFORE start(): _run's finally clears it on instant
             # failure; setting it after would overwrite that back to True.
             self._running = True
@@ -91,10 +94,28 @@ class XRecordCapture:
     def stop(self):
         """Request shutdown without joining or closing a reader's socket."""
         with self._lifecycle:
+            check_start = self._running and self._awaiting_enable
             self._stopping = True
             self._running = False
             if self._enabled:
                 self._disable()
+            elif check_start:
+                # A stop just after start is normal. Give StartOfData the
+                # restart grace without blocking this caller. The timer
+                # observes only this worker and never touches a Display.
+                timer = threading.Timer(.25, self._check_start, (self._thread,))
+                timer.daemon = True
+                timer.start()
+
+    def _check_start(self, worker):
+        with self._lifecycle:
+            if self._thread is worker and self._awaiting_enable and self._stopping:
+                self._warn_stop("no start acknowledgement after stop")
+
+    def _warn_stop(self, reason):
+        if not self._stop_warned:
+            self._stop_warned = True
+            print(f"[XRecordCapture] {reason}, {self._owner} capture left to its worker")
 
     def _disable(self):
         # Only after StartOfData. Sending Disable earlier on the other
@@ -104,7 +125,7 @@ class XRecordCapture:
             self._ctl.record_disable_context(self._ctx)
             self._ctl.flush()
         except Exception as e:
-            print(f"[XRecordCapture] disable failed: {type(e).__name__}")
+            self._warn_stop(f"disable failed: {type(e).__name__}")
 
     def _cleanup(self):
         for attr in ("_ctl", "_data"):
@@ -135,7 +156,7 @@ class XRecordCapture:
             with self._lifecycle:
                 current = self._thread is me
                 if current:
-                    self._running = self._enabled = False
+                    self._running = self._enabled = self._awaiting_enable = False
                     died = died and not self._stopping
             if current:
                 try:
@@ -158,6 +179,7 @@ class XRecordCapture:
             return
         if reply.category == record.StartOfData:
             with self._lifecycle:
+                self._awaiting_enable = False
                 if self._stopping:
                     self._disable()
                 else:

@@ -159,7 +159,7 @@ def build_click_sync(window_manager, settings_manager, parent) -> ClickSyncWirin
         def _capture_factory(on_event):
             from utils.xrecord_capture import XRecordCapture
             holder = []
-            cap = XRecordCapture(on_event, on_died=_capture_died(holder))
+            cap = XRecordCapture(on_event, on_died=_capture_died(holder), owner="Click Sync")
             holder.append(cap)
             return cap
 

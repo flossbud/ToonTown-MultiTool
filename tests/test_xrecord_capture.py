@@ -366,3 +366,79 @@ for worker in workers:
 print(f"24 starts, 24 exits, longest stop {1000*max(times):.3f} ms")
 keeper.close()
 """], check=True, cwd=Path(__file__).resolve().parents[1], timeout=25)
+
+
+def test_failed_disable_names_the_capture_once_without_the_exception_text(capsys):
+    def fail(ctx):
+        raise ConnectionError("private details")
+
+    cap = XRecordCapture(lambda *a: None)
+    cap._ctl = SimpleNamespace(record_disable_context=fail)
+    cap._enabled = cap._running = True
+    cap.stop()
+    cap.stop()
+    assert capsys.readouterr().out.splitlines() == [
+        "[XRecordCapture] disable failed: ConnectionError, mouse capture left to its worker"]
+
+
+def test_missing_enable_acknowledgement_reports_only_the_still_waiting_worker(monkeypatch, capsys):
+    from unittest.mock import MagicMock
+    from utils import xrecord_capture as xc
+
+    callbacks = []
+
+    def timer(delay, callback, args):
+        assert delay == .25
+        callbacks.append(lambda: callback(*args))
+        return MagicMock()
+
+    monkeypatch.setattr(threading, "Timer", timer)
+    allow = threading.Event()
+    ctl, data = MagicMock(), MagicMock()
+
+    def enable(ctx, reply):
+        allow.wait(5)
+        reply(_reply(record.StartOfData))
+
+    data.record_enable_context.side_effect = enable
+    ctl.record_disable_context.side_effect = ConnectionError("private details")
+    displays = iter((ctl, data))
+    monkeypatch.setattr(xc, "open_display", lambda: next(displays))
+    cap = XRecordCapture(lambda *a: None, owner="chat click")
+    assert cap.start()
+    worker = cap._thread
+    try:
+        cap.stop()
+        cap.stop()
+        assert len(callbacks) == 1
+        assert capsys.readouterr().out == ""
+        callbacks[0]()
+        callbacks[0]()
+        assert capsys.readouterr().out.splitlines() == [
+            "[XRecordCapture] no start acknowledgement after stop, chat click capture left to its worker"]
+    finally:
+        allow.set()
+        worker.join(2)
+    callbacks[0]()
+    assert capsys.readouterr().out == ""
+    assert not worker.is_alive()
+
+
+def test_quick_ack_and_a_new_capture_never_get_the_stale_warning(monkeypatch, capsys):
+    from unittest.mock import MagicMock
+
+    cap = XRecordCapture(lambda *a: None, owner="radial menu")
+    cap._thread = threading.current_thread()
+    cap._ctl = MagicMock()
+    cap._running = cap._awaiting_enable = True
+    with monkeypatch.context() as m:
+        timer = MagicMock()
+        m.setattr(threading, "Timer", timer)
+        cap.stop()
+        _, callback, args = timer.call_args.args
+    cap._reply_callback(_reply(record.StartOfData))
+    callback(*args)
+    cap._thread = threading.Thread()
+    cap._awaiting_enable = cap._stopping = True
+    callback(*args)
+    assert capsys.readouterr().out == ""
