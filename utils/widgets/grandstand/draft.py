@@ -6,7 +6,7 @@ persists, and nothing here reads a store.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 MODE_ADD = "add"
 MODE_EDIT = "edit"
@@ -31,6 +31,9 @@ class AccountDraft:
     password: str = ""
     keyring_has_password: bool = False
     keyring_readable: bool = True
+    # Save takes a dataclasses.replace snapshot. Only snapshots from the
+    # same opening share this token, even when the account id is reused.
+    edit_token: object = field(default_factory=object, compare=False, repr=False)
 
     @property
     def display_name(self) -> str:

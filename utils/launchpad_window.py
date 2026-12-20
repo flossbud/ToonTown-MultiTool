@@ -727,6 +727,7 @@ class LaunchpadWindow(QMainWindow):
         self.accounts_sheet = ToonAccountsSheet(self.accounts_backend, is_dark=self._is_dark())
         self.register_sheet(SHEET_ACCOUNTS, self.accounts_sheet)
         self.accounts_sheet.launch_login_finished.connect(self._on_launch_login_finished)
+        self.launch_tab.discard_login_edits.connect(self.accounts_sheet.discard_login_edits)
         # Accounts whose launch is waiting for a password, in the order they
         # were launched; the first is the one being asked for.
         self._login_requests: list[str] = []

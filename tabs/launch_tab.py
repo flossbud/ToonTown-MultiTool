@@ -473,6 +473,7 @@ class LaunchTab(QWidget):
     # The roster of some game was re-rendered: an account was added, removed
     # or renamed, or an account's launch state or shown toon changed.
     accounts_changed = Signal()
+    discard_login_edits = Signal(str)    # account id, including a partial removal
     # Some account's launch state changed, or an account was reserved for /
     # released from a staggered party launch. GUI thread. Read the states
     # with launch_overview() and staged_launches().
@@ -549,6 +550,7 @@ class LaunchTab(QWidget):
         # Set by a window that has an Accounts sheet: account pages, adding
         # an account and a missing login are routed there (set_accounts_router).
         self._accounts_router = None
+        self._sheet_edit = None
         # Accounts being launched on a password typed for that launch only:
         # nothing about the login is persisted for them.
         self._one_time_logins: set[str] = set()
@@ -1784,6 +1786,7 @@ class LaunchTab(QWidget):
             label=acct.label or "", username=acct.username or "",
             password=password, keyring_has_password=bool(password),
             keyring_readable=readable)
+        self._sheet_edit = (account_id, draft.edit_token)
         self.grandstand.open_account_sheet(
             game, draft, self._recent_toons.list(account_id),
             self._recent_toons.primary_name(account_id))
@@ -1865,6 +1868,11 @@ class LaunchTab(QWidget):
         if draft.mode == MODE_ADD:
             self._save_new_account(game, draft)
             return
+        # The appearance half of a joint Save may already have closed the
+        # sheet. Check the snapshot's token, not the sheet's visibility.
+        if self._sheet_edit != (draft.id, draft.edit_token):
+            return
+        self._sheet_edit = None
         global_idx = self._global_index_of(draft.id)
         if global_idx is None:
             self.grandstand.close_sheet()     # removed underneath: nothing to write
@@ -1883,14 +1891,10 @@ class LaunchTab(QWidget):
         self.grandstand.close_sheet()
 
     def _on_account_remove(self, game: str, account_id: str) -> None:
-        """Sheet danger button: today's confirm + delete flow, then close.
-        _on_delete already prunes the party and re-renders; the re-render's
-        pruning closes the sheet too, and this close is the explicit one."""
+        """Only a confirmed removal invalidates the open editor."""
         if not self._grandstand_mounted():
             return
         self._on_delete(game, account_id)
-        if self._global_index_of(account_id) is None:
-            self.grandstand.close_sheet()
 
     def _on_toon_chosen(self, game: str, account_id: str, toon_name: str) -> None:
         """The primary-toon write (spec §3 "Choose toon", handoff §6.3): pin
@@ -2128,12 +2132,26 @@ class LaunchTab(QWidget):
             parent=self.window(),
         )
 
+        active = True
+
+        def discard(removed_id):
+            nonlocal active
+            if removed_id == account_id:
+                active = False
+                editor.password_input.setText("")
+                editor.reject()
+
         def _save(label: str, username: str, password: str):
+            if not active:
+                return
+            current = self._global_index_of(account_id)
+            if current is None:
+                return
             # Empty password means "keep current"; pass None to preserve
             # the existing stored password.
             pw = password if password else None
             self.cred_manager.update_account(
-                global_idx, label=label, username=username, password=pw,
+                current, label=label, username=username, password=pw,
             )
             self._reconcile_slots()
             self._render_current_view(game)
@@ -2142,7 +2160,23 @@ class LaunchTab(QWidget):
             self.log(f"[Launch] {game_label} account {self._position_of(game, account_id)} updated.")
 
         editor.account_saved.connect(_save)
-        editor.exec()
+        self.discard_login_edits.connect(discard)
+        try:
+            editor.exec()
+        finally:
+            active = False
+            self.discard_login_edits.disconnect(discard)
+
+    def _discard_login_edits(self, account_id):
+        # A failed read-back may mean the password is already gone. Never
+        # let an open editor or queued Save put the old login back.
+        if self._sheet_edit and self._sheet_edit[0] == account_id:
+            self._sheet_edit = None
+        draft = self.grandstand.account_sheet.draft() if self._grandstand_mounted() else None
+        if draft is not None and draft.id == account_id:
+            draft.password = ""
+            self.grandstand.close_sheet()
+        self.discard_login_edits.emit(account_id)
 
     def clear_all_credentials(self, on_done=None):
         """Settings' "Clear stored credentials": every saved password and
@@ -2182,6 +2216,8 @@ class LaunchTab(QWidget):
                     self._update_status(game, account_id, LoginState.IDLE, "")
         names = {a.id: self._account_name(a) for a in self.cred_manager.get_accounts_metadata()}
         report = self.cred_manager.clear_passwords()
+        for account_id in names:
+            self._discard_login_edits(account_id)
 
         def _revoked(failed):
             if on_done is not None:
@@ -2260,6 +2296,7 @@ class LaunchTab(QWidget):
         report = self.cred_manager.delete_account(global_idx)
         if report is None:
             return False
+        self._discard_login_edits(account_id)
 
         def _revoked(failed, report=report, name=name):
             failed = failed + list(report.unread)
