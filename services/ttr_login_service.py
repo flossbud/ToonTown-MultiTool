@@ -152,7 +152,7 @@ class TTRLoginWorker(QObject):
 
     def _decode_json_response(self, resp, failure_message: str) -> dict | None:
         """The reply's JSON, or None after reporting a failed sign-in. A
-        redirect is never followed (the request carries a password) and never
+        redirect is never followed (the request carries credentials) and never
         read as an answer, whatever its body."""
         try:
             if _is_redirect(resp):
@@ -273,7 +273,7 @@ class TTRLoginWorker(QObject):
                 try:
                     resp = requests.post(API_URL, data={
                         "queueToken": queue_token,
-                    }, headers=HEADERS, timeout=15, verify=True)
+                    }, headers=HEADERS, timeout=15, verify=True, allow_redirects=False)
                     data = self._decode_json_response(resp, "Invalid response while polling queue.")
                     if data is None:
                         break
