@@ -16,9 +16,10 @@ from PySide6.QtWidgets import (
     QDialog, QFrame, QHBoxLayout, QInputDialog, QLineEdit, QPushButton,
     QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
-from PySide6.QtCore import Qt, QObject, Signal, QThread, Slot, QTimer
+from PySide6.QtCore import Qt, QObject, Signal, Slot, QTimer
 from PySide6.QtGui import QColor
 
+from utils.gui_job import GuiJob
 from utils.widget_text import plain_label, qt_text
 from utils.theme_manager import resolve_theme, get_theme_colors
 from utils.asset_paths import asset_path as _asset_path
@@ -229,15 +230,8 @@ def revoke_then(tokens: dict, on_done=None, parent=None) -> None:
     _Revokes(dict(tokens), on_done, parent)
 
 
-class KeyringProbeWorker(QObject):
-    probe_complete = Signal(bool)
-
-    def __init__(self, cred_manager, parent=None):
-        super().__init__(parent)
-        self._cred_manager = cred_manager
-
-    def run(self):
-        self.probe_complete.emit(self._cred_manager.run_probe(timeout=45.0))
+def _probe_keyring(stop, manager):
+    return manager.run_probe(timeout=45.0)
 
 
 class KeyringPendingBanner(QFrame):
@@ -459,9 +453,8 @@ class MacOSVaultLockedBanner(QFrame):
 GRANDSTAND_TAB_MARGINS = (16, 0, 16, 0)
 
 class LaunchTab(QWidget):
-    # Cross-thread bridge for credential-manager debug messages. Emitted
-    # from the keyring probe worker thread; auto-connected to the main-
-    # thread DebugTab.append_log slot. See the __init__ comment below.
+    # Credential diagnostics from callers outside the startup probe can
+    # still come from other threads.
     _log_to_debug_tab = Signal(str)
     # game, toon name, dna ("" when unknown), species | None. The window owns
     # the customizer overlay; the tab only says whose look to open.
@@ -499,10 +492,6 @@ class LaunchTab(QWidget):
         self.settings_manager = settings_manager
         self.logger = logger
         if self.logger is not None:
-            # Tee credential diagnostics into the in-app log. The keyring
-            # probe runs on a worker thread, so the callback fires off the
-            # main thread. Cross-thread Qt updates must be signal-queued;
-            # see the original launch_tab.py for the full incident note.
             self._log_to_debug_tab.connect(self.logger.append_log)
             set_debug_log_callback(self._log_to_debug_tab.emit)
         # Accept either kwarg name; `cred_manager` is the newer alias.
@@ -540,8 +529,10 @@ class LaunchTab(QWidget):
         # Demo fixtures (TTMT_DEMO_LAUNCH_TAB) when Grandstand renders them
         # instead of the credential store; None on the real roster.
         self._grandstand_demo = None
-        self._probe_thread = None
-        self._probe_worker = None
+        from utils.credentials_manager import _dbg
+        self._probe_job = GuiJob(self, "keyring-probe")
+        self._probe_job.message.connect(_dbg)
+        self._probe_job.finished.connect(self._probe_result)
         self._pending_2fa: set = set()
         self._party_timers: list = []
         self._party_gate_ok: set[tuple[str, str]] = set()
@@ -874,25 +865,12 @@ class LaunchTab(QWidget):
                 pass
 
     def _start_keyring_probe(self):
-        # --self-check (build oracle) must not touch the keychain: a frozen app's
-        # keychain read can BLOCK (different code identity than the dev Python),
-        # leaving this probe QThread running at interpreter teardown -> abort
-        # (QThread destroyed while running).
-        if os.environ.get("TTMT_SELF_CHECK"):
-            return
-        if self._probe_thread is not None:
-            return
-        self._probe_thread = QThread(self)
-        self._probe_worker = KeyringProbeWorker(self.cred_manager)
-        self._probe_worker.moveToThread(self._probe_thread)
-        self._probe_thread.started.connect(self._probe_worker.run)
-        self._probe_worker.probe_complete.connect(self._on_keyring_probe_complete)
-        self._probe_worker.probe_complete.connect(self._probe_thread.quit)
-        # Block on the worker thread's true exit before dropping refs to
-        # avoid double-delete in QObject::~QObject(); see prior implementation
-        # for the full lifecycle commentary.
-        self._probe_thread.finished.connect(self._on_probe_thread_finished)
-        self._probe_thread.start()
+        # A frozen self-check must never touch the user's keychain.
+        if not os.environ.get("TTMT_SELF_CHECK"):
+            self._probe_job.start(_probe_keyring, self.cred_manager)
+
+    def _probe_result(self, result):
+        self._on_keyring_probe_complete(bool(result))
 
     def _log_keyring_backend_state(self, stage: str):
         from utils.credentials_manager import _dbg
@@ -900,12 +878,6 @@ class LaunchTab(QWidget):
         lines.extend(self.cred_manager.format_backend_diagnostics())
         for line in lines:
             _dbg(line)
-
-    def _on_probe_thread_finished(self):
-        if self._probe_thread is not None:
-            self._probe_thread.wait(2000)
-        self._probe_thread = None
-        self._probe_worker = None
 
     def _build_macos_vault_banner(self) -> bool:
         """Darwin: add the locked / recovery vault banner when the launch-time
@@ -3421,6 +3393,4 @@ class LaunchTab(QWidget):
                         pass
                     slot.worker = None
             self._loading[game] = []
-        if self._probe_thread is not None and self._probe_thread.isRunning():
-            self._probe_thread.quit()
-            self._probe_thread.wait(2000)
+        self._probe_job.shutdown()

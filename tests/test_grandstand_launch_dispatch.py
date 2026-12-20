@@ -147,7 +147,7 @@ def test_shutdown_during_cc_gate_dispatches_nothing(monkeypatch, qapp):
     tab._shutting_down = False
     tab._slots = {"ttr": {}, "cc": {}}
     tab._loading = {"ttr": [], "cc": []}
-    tab._probe_thread = None
+    tab._probe_job = SimpleNamespace(shutdown=lambda: None)
     tab._party_dispatch_targets = \
         lt.LaunchTab._party_dispatch_targets.__get__(tab)
     tab._on_launch = lambda game, account_id: launched.append(account_id)
@@ -565,7 +565,7 @@ def test_shutdown_stops_pending_party_timers(qapp):
     tab._party_pending = {("ttr", "pending")}
     tab._slots = {"ttr": {}, "cc": {}}
     tab._loading = {"ttr": [], "cc": []}
-    tab._probe_thread = None
+    tab._probe_job = SimpleNamespace(shutdown=lambda: None)
 
     lt.LaunchTab.shutdown(tab)
 

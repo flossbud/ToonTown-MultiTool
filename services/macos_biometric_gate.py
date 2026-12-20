@@ -68,7 +68,8 @@ def _dbg(msg: str) -> None:
     and normal operation have no side effects. Never raises."""
     if os.environ.get("TTMT_BIOMETRIC_TRACE"):
         try:
-            print(msg)
+            from utils.worker_output import write
+            write(msg)
         except Exception:
             pass
 

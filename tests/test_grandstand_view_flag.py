@@ -179,14 +179,12 @@ def _probe_handled(tab, qapp, limit_s=10.0):
     made one processEvents() after show() could read the launcher the probe
     was replacing (it failed that way under load, whenever the probe was
     done before the test's processEvents()). Wait until the probe has been
-    handled: its thread is cleared only after its result has run (the
-    result, the thread's quit and its finished signal are queued in that
-    order). The limit is for a probe that never answers, not a timing."""
+    handled by the GUI before inspecting the layout."""
     end = time.monotonic() + limit_s
-    while tab._probe_thread is not None and time.monotonic() < end:
+    while tab._probe_job.busy and time.monotonic() < end:
         qapp.processEvents()
         time.sleep(0.005)
-    assert tab._probe_thread is None, "the keyring probe did not finish"
+    assert not tab._probe_job.busy, "the keyring probe did not finish"
 
 
 def test_legacy_sections_are_hidden_on_the_flagged_path(qapp, monkeypatch):

@@ -21,6 +21,7 @@ from datetime import datetime
 import sys
 from utils.account_recovery import CopyCleanup, write_accounts
 from utils.native_keyring import NATIVE_STORE, keyring
+from utils import worker_output
 
 if sys.platform == "linux":
     try:
@@ -224,6 +225,9 @@ def set_debug_log_callback(cb):
 def _dbg(msg: str):
     """Write a diagnostic message to stdout (if available), the debug file,
     and any registered tee callback. Never raises."""
+    # In a startup probe the GUI owns stdout, the file and the Qt callback.
+    if worker_output.report(msg):
+        return
     try:
         print(msg)
     except Exception:
@@ -629,7 +633,7 @@ class CredentialsManager:
              f"unlock={unlock} migrated={migrated}")
 
     def _macos_unlock(self) -> bool:
-        """Darwin launch-unlock orchestrator (runs on the KeyringProbeWorker
+        """Darwin launch-unlock orchestrator (runs on the keyring probe
         BACKGROUND thread, so a blocking system auth dialog is fine here).
 
         Runs the SINGLE biometric gate (Touch ID / Apple Watch / Mac password),
