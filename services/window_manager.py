@@ -191,6 +191,12 @@ class WindowManager(QObject):
         # (an iconified X11 window keeps its geometry, so it says nothing).
         self.window_minimized: set[str] = set()
         self._active_id = None
+        # Readers preparing a key send take this token BEFORE reading
+        # the id. Replace it under _lock before publishing a different id.
+        # A reader seeing the new token must therefore get the new id
+        # from get_active_window(). Even a move away and back invalidates
+        # the old token, which the sender can check without taking _lock.
+        self.focus_token = object()
         # The poll's last report (active_window_changed) and, on Windows,
         # since when the foreground has been NULL (None: it is not).
         self._reported_active = None
@@ -277,6 +283,8 @@ class WindowManager(QObject):
         self._detection_enabled = False
         self._null_since = None
         with self._lock:
+            if self._active_id is not None:
+                self.focus_token = object()
             self._active_id = None
             self._self_frontmost = False
             had_ids = bool(self.ttr_window_ids)
@@ -308,6 +316,8 @@ class WindowManager(QObject):
     def stop(self):
         self._running = False
         self._poll_stop.set()
+        with self._lock:
+            self.focus_token = object()
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=2.0)
 
@@ -499,6 +509,8 @@ class WindowManager(QObject):
                         input_trace.trace("focus", f"no active window for {count}, then {current_active}")
                     break
         with self._lock:
+            if self._active_id != current_active:
+                self.focus_token = object()
             self._active_id = current_active
             self._self_frontmost = self_frontmost
         if current_active != self._reported_active:
