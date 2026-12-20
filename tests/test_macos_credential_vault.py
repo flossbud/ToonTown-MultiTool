@@ -293,16 +293,18 @@ def test_delete_password_removes_entry(vault_dir):
     assert v2.has_password("a") is False
 
 
-def test_clear_token_removes_entry(vault_dir):
+def test_clear_token_persists_known_absence(vault_dir):
     v1 = MacOSCredentialVault()
     v1.set_token("cc-1", "tok")
     assert v1.has_token("cc-1") is True
     v1.clear_token("cc-1")
-    assert v1.has_token("cc-1") is False
+    assert v1.has_token("cc-1") is True
+    assert v1.get_token("cc-1") == ""
 
     v2 = MacOSCredentialVault()
     v2.load()
-    assert v2.has_token("cc-1") is False
+    assert v2.has_token("cc-1") is True
+    assert v2.get_token("cc-1") == ""
 
 
 def test_delete_absent_is_noop_no_rev_bump(vault, vault_dir):
