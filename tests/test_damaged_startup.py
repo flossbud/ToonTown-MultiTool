@@ -143,7 +143,13 @@ def test_both_windows_tell_the_player_once_without_disclosing_data(stores, monke
     _report_damaged_settings(window)
     assert len(shown) == 1
     words = str(shown[0])
-    assert "accounts.json" in words and "profiles.json" in words and "1 unreadable entry" in words
+    if classic:
+        from PySide6.QtGui import QTextDocument
+        message = QTextDocument()
+        message.setHtml(words)
+        words = message.toPlainText()
+    assert "Some of your saved accounts couldn't be read (1 entry in accounts.json)." in words
+    assert "Your saved profiles couldn't be read (profiles.json)." in words
     assert ".damaged" in words and "private" not in words
 
 
@@ -211,3 +217,21 @@ def test_non_text_account_ids_are_counted_and_never_reach_the_store(stores, monk
     manager._save()
     assert json.loads(path.read_bytes()) == [good]
     assert (stores / "accounts.json.damaged").read_bytes() == original
+
+
+@pytest.mark.parametrize("filename,category", [
+    ("accounts.json", "accounts"),
+    ("profiles.json", "profiles"),
+    ("toon_customizations.json", "toon looks"),
+    ("keymaps.json", "key sets"),
+    ("settings.json", "settings"),
+])
+def test_notice_names_the_players_data_before_the_file(stores, filename, category):
+    from utils.settings_recovery import SettingsRecovery
+    for count, detail in [(0, filename), (1, f"1 entry in {filename}"), (2, f"2 entries in {filename}")]:
+        recovery = SettingsRecovery(str(stores / filename))
+        recovery.mark_damaged()
+        recovery.skipped_entries(count)
+        subject = "Some of your" if count else "Your"
+        assert recovery.take_notice() == f"{subject} saved {category} couldn't be read ({detail})."
+        assert recovery.take_notice() is None
