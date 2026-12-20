@@ -31,8 +31,13 @@ def test_gui():
     run(lambda held=child: None)
 
 
+def drop():
+    obj = Receiver()
+    del obj
+
+
 def test_drop():
-    run(lambda: Receiver())
+    run(drop)
 
 
 def test_connect():
@@ -51,7 +56,7 @@ def test_connect():
 @pytest.fixture
 def cleanup():
     yield
-    run(lambda: Receiver())
+    run(drop)
 
 
 def test_late(cleanup):
@@ -79,8 +84,8 @@ import pytest
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_sessionfinish(session, exitstatus):
-    from test_trial import run, Receiver
-    run(lambda: Receiver())
+    from test_trial import run, drop
+    run(drop)
 """, encoding="utf-8")
     env = os.environ.copy()
     env.pop("TTMT_QOBJECT_TRACE", None)
