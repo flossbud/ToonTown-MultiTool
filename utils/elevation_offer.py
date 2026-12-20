@@ -76,23 +76,29 @@ def banner_shows(is_windows: bool, elevated: bool, dismissed: bool, games_above)
     return bool(is_windows and not elevated and not dismissed and games_above)
 
 
-def message(decision):
-    if decision.eligible:
-        return LINE
+def _refusal(decision):
+    problem = "MultiTool can’t send it keys or move its window."
+    advice = "Start the game without administrator rights"
     if decision.reason == elevation.SOURCE:
-        return ("MultiTool can’t restart as administrator from source. "
-                "Start the game without administrator rights, or install MultiTool for all users.")
+        return ("MultiTool can’t restart as administrator from source.",
+                advice + ", or install MultiTool for all users in Program Files.")
     if decision.reason == elevation.NOT_AN_ADMINISTRATOR:
-        return ("MultiTool can’t send it keys or move its window. "
-                "Start the game without administrator rights.")
-    return ("MultiTool can’t send it keys or move its window. "
-            "Start the game without administrator rights, or reinstall MultiTool for all users.")
+        return problem, advice + "."
+    return problem, advice + ", or reinstall MultiTool for all users in Program Files."
 
 
-def banner_text(decision):
+def message(decision):
+    return LINE if decision.eligible else " ".join(_refusal(decision))
+
+
+def banner_text(decision, *, advice_first=False):
     if decision.eligible:
         return BANNER_TEXT
-    return "A game is running as administrator. " + message(decision)
+    context = "A game is running as administrator."
+    problem, advice = _refusal(decision)
+    if advice_first:
+        return f"{advice} {context} {problem}"
+    return f"{context} {problem} {advice}"
 
 
 def _check_worker(launch, cancel, results):
