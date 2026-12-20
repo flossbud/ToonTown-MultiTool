@@ -1,6 +1,7 @@
 """Held keys and hook decisions when routing stops or a text field gets focus."""
 import sys
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -328,3 +329,61 @@ def test_paused_router_ignores_modifier_queued_before_suspension(keyboard):
     put(k.q, "keydown", "Shift_L", False)
     k.step()
     assert k.svc._typed_modifiers() == ["Shift_L"]
+
+
+@pytest.mark.parametrize("platform", ["win32", "darwin", "linux"])
+@pytest.mark.parametrize("same_owner", [True, False])
+@pytest.mark.parametrize("key, name, code", [("Shift_L", "shift_l", 0x38), ("Insert", "insert", 0x72)])
+def test_focus_move_releases_shift_and_actions_in_the_windows_we_pressed(
+        monkeypatch, tmp_path, platform, same_owner, key, name, code):
+    """Press in t1, move to t2 and release. Only t2 and t3 got our down."""
+    from services import key_events
+    from utils.held_key_registry import HoldKind
+
+    k = Keyboard(monkeypatch, tmp_path, platform)
+    k.km.update_set_key("ttr", 0, "map", "m")  # plain Shift, not a game control
+    k.windows.append("t3")
+    k.assignments.append(0)
+    k.svc.get_enabled_toons = lambda: [True] * 3
+    k.svc._on_active_window_changed_for_grabber(k.active)
+    if platform == "linux":
+        from utils.x11_movement_grabber import MovementKeyGrabber
+        k.hk._withheld_now = MovementKeyGrabber().withholds_now
+    owners = {"t1": 1, "t2": 2, "t3": 3}
+    k.svc._window_owner = owners.get
+
+    def feed(down):
+        callback = k.hk.on_global_key_press if down else k.hk.on_global_key_release
+        physical = SimpleNamespace(name=name, char=None)
+        if platform == "darwin":
+            q = k.quartz
+            kind = (q.kCGEventFlagsChanged if key == "Shift_L" else
+                    q.kCGEventKeyDown if down else q.kCGEventKeyUp)
+            event = _event(keycode=code, target_pid=101)
+            listener = SimpleNamespace(_handle_message=lambda *_: callback(physical))
+            k.hk._wrap_darwin_messages(listener)
+            listener._handle_message(None, kind, event, None, False)
+            assert k.hk._darwin_intercept(kind, event) is event
+        else:
+            if platform == "win32":
+                assert not k._hook(WM_KEYDOWN if down else WM_KEYUP, key)
+            callback(physical)
+        assert key_events.take(k.q) == ("keydown" if down else "keyup", key, False)
+
+    feed(True)
+    k.svc._press_marks[key] = False
+    k.svc._fsm_handle_keydown(key, time.monotonic(), *k._args(), k.windows)
+    kind = HoldKind.MODIFIER if key == "Shift_L" else HoldKind.ACTION
+    assert k.svc.holds.get(key).kind is kind
+    downs = [("keydown", w, key) for w in ("t2", "t3")]
+    assert k.sent == downs
+    k.active = "t2"
+    k.svc._on_active_window_changed_for_grabber(k.active)
+    k.svc._run_focus_moves(*k._args()[:2], k.windows)
+    if not same_owner:
+        owners["t3"] = 4  # a new game reused the old window id
+    feed(False)
+    k.svc._release_key(key, time.monotonic(), *k._args())
+    expected = ("t2", "t3") if same_owner else ("t2",)
+    assert k.sent == downs + [("keyup", w, key) for w in expected]
+    assert not k.svc.holds.contains(key)

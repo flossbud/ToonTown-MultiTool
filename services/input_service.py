@@ -426,10 +426,8 @@ class InputService(QObject):
         # docs/superpowers/specs/2026-06-02-focused-passthrough-delivery-design.md
         # Accessed from the run-loop thread (record on keydown, release on the
         # keyup flush) and, on focus change / shutdown, from the GUI/settings
-        # thread via _drain_focused_passthrough. Intentionally unguarded: dict
-        # set/pop are atomic under the GIL, and a focus-change drain racing a
-        # keydown can at worst send a paired keyup right after the keydown,
-        # which is the desired focus-away behavior (no corruption, no double-send).
+        # thread via _drain_focused_passthrough. The hold lock pairs each
+        # send with its target record before a focus change can drain it.
         self._focused_passthrough_sent: dict[str, tuple[str, str]] = {}
         # key -> the hook's decision for the press now down (True: withheld
         # from the window in front). Set at the press's key-down, used for
@@ -2562,9 +2560,9 @@ class InputService(QObject):
             self._send_via_backend("key", win, keysym)
 
     def _release_targets(self, entry, enabled, assignments):
-        """Compute key-up targets before serializing delivery. The recorded
-        movement pairs survive a keyset change. Only an unrecorded press
-        (legacy or acquired outside the movement router) is retranslated."""
+        """Release movement, modifiers and actions where we pressed them.
+        Focus, enabled windows and keysets can all change during a hold.
+        Only an unrecorded press needs the current routing as a fallback."""
         if entry.kind is HoldKind.MOVEMENT:
             if self.global_chat_active and not self._fsm_draining:
                 return ()
@@ -2581,7 +2579,7 @@ class InputService(QObject):
                 if on and win != active]
 
     def _dispatch_keyup_for_entry(self, entry, enabled, assignments, targets=None) -> None:
-        """Pair a recorded movement send only if its window is still there
+        """Pair a recorded send only if its window is still there
         and still has the same owner, including during a bulk drain."""
         if targets is None:
             targets = self._release_targets(entry, enabled, assignments)
