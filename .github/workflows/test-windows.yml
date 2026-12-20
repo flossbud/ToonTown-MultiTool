@@ -40,13 +40,7 @@ jobs:
           $cfg = "$env:RUNNER_TEMP\ttmt-float-cfg"
           New-Item -ItemType Directory -Force -Path $cfg | Out-Null
           Set-Content -Path "$cfg\settings.json" -Value '{ "start_in_float_ui_mode": true }'
-          $env:TTMT_CONFIG_DIR = $cfg
-          $env:PYTHON_KEYRING_BACKEND = 'keyring.backends.null.Keyring'
-          $env:TTMT_OVERLAY_TRACE = '1'
-          $env:TTMT_NO_VENV_REEXEC = '1'
-          # Float UI lives in the classic window, now behind the escape hatch.
-          $env:TTMT_NEXT_UI = '0'
-          $proc = Start-Process -FilePath python -ArgumentList 'main.py' -PassThru `
+          $proc = Start-Process -FilePath python -ArgumentList 'scripts/windows_source_smoke.py', 'float' -PassThru `
             -RedirectStandardOutput float-out.txt -RedirectStandardError float-err.txt
           Start-Sleep 25
           Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
@@ -70,11 +64,7 @@ jobs:
         run: |
           $cfg = "$env:RUNNER_TEMP\ttmt-launchpad-cfg"
           New-Item -ItemType Directory -Force -Path $cfg | Out-Null
-          $env:TTMT_CONFIG_DIR = $cfg
-          $env:PYTHON_KEYRING_BACKEND = 'keyring.backends.null.Keyring'
-          $env:TTMT_OVERLAY_TRACE = '1'
-          $env:TTMT_NO_VENV_REEXEC = '1'
-          $proc = Start-Process -FilePath python -ArgumentList 'main.py' -PassThru `
+          $proc = Start-Process -FilePath python -ArgumentList 'scripts/windows_source_smoke.py', 'launchpad' -PassThru `
             -RedirectStandardOutput launchpad-out.txt -RedirectStandardError launchpad-err.txt
           Start-Sleep 25
           Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
@@ -111,6 +101,9 @@ jobs:
           if (Test-Path exe-err.txt) { Get-Content exe-err.txt }
           Write-Host "--- EXE exit code: $($proc.ExitCode) ---"
           if ($proc.ExitCode -ne 0) { throw "EXE --self-check failed ($($proc.ExitCode))" }
+          if (-not (Select-String -Path exe-out.txt -SimpleMatch '[Startup] environment scrub complete' -Quiet)) {
+            throw 'Missing frozen startup environment stamp'
+          }
           # The web panels' browser engine: the frozen build has to carry one
           # that starts its helper process and renders a page. A timed wait,
           # so a helper that lingers cannot hang the job.

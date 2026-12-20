@@ -232,8 +232,8 @@ def test_ttmt_variables_survive_the_relaunch():
     param = win32_elevation.env_forward_param(parent)
     argv = ["main.py", "--debug", param, ELEVATION_RESTART_FLAG]
     child = {}
-    assert win32_elevation.restore_forwarded_env(argv, child, checked=True) == 2
-    assert child == {"TTMT_CONFIG_DIR": r"C:\cfg dir", "TTMT_UI_SCALE": "off"}
+    assert win32_elevation.restore_forwarded_env(argv, child, checked=True) == 1
+    assert child == {"TTMT_UI_SCALE": "off"}
     assert argv == ["main.py", "--debug", ELEVATION_RESTART_FLAG]   # flag consumed
 
 
@@ -244,10 +244,10 @@ def test_nothing_to_forward_adds_no_parameter():
 def test_the_list_of_what_is_carried():
     """What a player's own start may set (security audit, E3 check, 1)."""
     assert win32_elevation.ENV_FORWARDED == (
-        "TTMT_CONFIG_DIR", "TTMT_UI_SCALE", "TTMT_NEXT_UI", "TTMT_GRANDSTAND")
+        "TTMT_UI_SCALE", "TTMT_NEXT_UI", "TTMT_GRANDSTAND")
 
 
-NEVER_CARRIED = ["TTMT_INPUT_TRACE", "TTMT_INPUT_TRACE_FILE", "TTMT_CC_DEBUG",
+NEVER_CARRIED = ["TTMT_CONFIG_DIR", "TTMT_INPUT_TRACE", "TTMT_INPUT_TRACE_FILE", "TTMT_CC_DEBUG",
                  "TTMT_CLICK_DIAG", "TTMT_PERF_TRACE", "TTMT_OVERLAY_TRACE",
                  "TTMT_KA_TRACE", "TTMT_UI_SCALE_ACTIVE", "TTMT_WEB_PANELS_FAKE"]
 
@@ -268,7 +268,7 @@ def test_only_listed_names_can_be_restored():
     evil = base64.urlsafe_b64encode(json.dumps(
         {"PATH": "C:/evil", "PYTHONPATH": "C:/evil", "TTMT_OK": "1", "TTMT_N": 5,
          "TTMT_INPUT_TRACE": "1", "TTMT_INPUT_TRACE_FILE": "C:/Users/Public/k.log",
-         "ttmt_next_ui": "0"}
+         "ttmt_next_ui": "0", "TTMT_CONFIG_DIR": "C:/cfg"}
     ).encode()).decode()
     child = {}
     win32_elevation.restore_forwarded_env(["main.py", f"--elevation-env={evil}"], child, checked=True)
@@ -283,7 +283,7 @@ def test_garbage_is_ignored_and_removed(junk):
 
 
 def test_oversized_environment_is_not_forwarded():
-    assert win32_elevation.env_forward_param({"TTMT_CONFIG_DIR": "x" * 20000}) is None
+    assert win32_elevation.env_forward_param({"TTMT_UI_SCALE": "x" * 20000}) is None
 
 
 def test_stale_forwarded_env_is_not_passed_on_twice():
@@ -297,7 +297,9 @@ def test_the_restart_carries_the_environment(monkeypatch):
     monkeypatch.setattr(win32_elevation, "_shell_execute_runas",
                         lambda file, params, cwd: captured.update(params=params) or True)
     monkeypatch.setenv("TTMT_CONFIG_DIR", "C:/c")
+    monkeypatch.setenv("TTMT_NEXT_UI", "0")
     win32_elevation.relaunch_elevated(argv=[], on_success_shutdown=lambda: None)
     child = {}
     win32_elevation.restore_forwarded_env(["main.py"] + captured["params"], child, checked=True)
-    assert child.get("TTMT_CONFIG_DIR") == "C:/c"
+    assert "TTMT_CONFIG_DIR" not in child
+    assert child["TTMT_NEXT_UI"] == "0"

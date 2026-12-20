@@ -110,7 +110,7 @@ def test_a_source_run_from_a_venv_has_its_launcher_in_between():
 # ── restore_forwarded_env ──────────────────────────────────────────────────
 
 def _param():
-    return E.env_forward_param({"TTMT_CONFIG_DIR": r"C:\cfg"})
+    return E.env_forward_param({"TTMT_UI_SCALE": "off"})
 
 
 def test_not_checked_the_variables_are_dropped_unread(capsys):
@@ -123,7 +123,7 @@ def test_not_checked_the_variables_are_dropped_unread(capsys):
 def test_checked_the_variables_come_back():
     argv, child = ["main.py", _param()] + ARGV, {}
     assert E.restore_forwarded_env(argv, child, checked=True) == 1
-    assert child == {"TTMT_CONFIG_DIR": r"C:\cfg"}
+    assert child == {"TTMT_UI_SCALE": "off"}
 
 
 def test_on_its_own_it_checks_and_off_windows_drops(capsys):

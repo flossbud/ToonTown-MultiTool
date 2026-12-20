@@ -41,7 +41,7 @@ def test_a_build_with_no_standard_streams_gets_streams_to_nowhere(tmp_path):
     import subprocess
     import sys
     source = open(main.__file__, encoding="utf-8").read()
-    head = source[:source.index("# Windows: when this is the copy relaunched")]
+    head = source[:source.index('if __name__ == "__main__":')]
     assert "os.devnull" in head
     probe = tmp_path / "probe.py"
     probe.write_text(

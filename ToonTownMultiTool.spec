@@ -9,7 +9,7 @@ datas = [
     ('tools/wine_input_bridge/TTMTWineInputBridge.cs', 'tools/wine_input_bridge'),
 ]
 
-runtime_hooks = []
+runtime_hooks = ["packaging/rthook_startup_environment.py"]
 if sys.platform == "darwin":
     # Package the two source strings as constants in executable code.
     # System Python must never load either module from loose bundle data.

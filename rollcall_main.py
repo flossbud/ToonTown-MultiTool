@@ -10,6 +10,10 @@ up, "failed" if it did."""
 import os
 import sys
 
+if __name__ == "__main__":
+    from utils.startup_environment import scrub_startup_environment
+    scrub_startup_environment()
+
 EXIT_FAILED = 1
 EXIT_COULD_NOT_START = 3
 
