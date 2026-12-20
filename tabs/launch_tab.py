@@ -1569,7 +1569,8 @@ class LaunchTab(QWidget):
         if global_idx is None or game is None:
             return False
         updated = self.cred_manager.update_account(
-            global_idx, label=label, username=username, password=password)
+            global_idx, label=label, username=username, password=password,
+            on_v1_unreadable=self._warn_unreadable_v1)
         if updated is False:
             from utils.widgets.launchpad import popups
             win = self.window()
@@ -2275,6 +2276,8 @@ class LaunchTab(QWidget):
         report = self.cred_manager.delete_account(global_idx)
         if report is None:
             return False
+        if report.unreadable_v1:
+            self._warn_unreadable_v1()
         slot = self._slots[game].get(account_id)
         if slot is not None:
             if report.complete:
@@ -2306,6 +2309,11 @@ class LaunchTab(QWidget):
         self._render_current_view(game)
         self.refresh_theme()
         return True
+
+    def _warn_unreadable_v1(self) -> None:
+        from utils.widgets.launchpad import popups
+        win = self.window()
+        QTimer.singleShot(0, win, lambda: popups.when_free(win, lambda: popups.unreadable_v1(win)))
 
     def _tell_removal(self, name: str, report, not_revoked) -> None:
         """A delete that left something: one log line, then the popup (after

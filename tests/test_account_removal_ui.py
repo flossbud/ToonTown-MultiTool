@@ -369,3 +369,19 @@ def test_legacy_file_failure_leaves_a_retry_notice(stage, dialogs, monkeypatch, 
     assert tab._global_index_of(aid) is not None
     if action != "clear":
         assert saved(stage, aid)
+
+
+@pytest.mark.parametrize("action", ["classic-delete", "stage-delete", "forget"])
+def test_unreadable_legacy_file_warns_without_blocking_removal(action, request, dialogs, monkeypatch):
+    win = request.getfixturevalue("classic" if action == "classic-delete" else "stage")
+    tab = win.launch_tab
+    aid = add(win, "ttr", "one")
+    monkeypatch.setattr(tab.cred_manager, "_remove_v1_login", lambda uid: None)
+    if action == "forget":
+        win.accounts_backend.forget_login(aid)
+    else:
+        assert tab.delete_account_confirmed("ttr", aid)
+    settle_until(lambda: len(dialogs[1]) == 1)
+    assert not saved(win, aid)
+    body = dialogs[1][0]
+    assert "credentials.enc" in body and "read" in body and "by hand" in body

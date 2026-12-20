@@ -78,6 +78,7 @@ NOT_REMOVED_STILL_THERE = "it was still there after deleting"
 NOT_REMOVED_VAULT = "the vault is locked or damaged"
 NOT_REMOVED_COPIES = "a copy of the account list could not be cleaned up"
 NOT_CHECKED_COPIES = "copies of the account list could not be checked"
+UNREADABLE_V1 = "the old credentials.enc file could not be read"
 NOT_REMOVED_V1 = "the old credentials.enc file could not be updated"
 NOT_REMOVED_FILE = "the account list could not be saved"
 ACCOUNT_FILE_ERRORS = (NOT_CHECKED_COPIES, NOT_REMOVED_COPIES, NOT_REMOVED_FILE)
@@ -100,6 +101,7 @@ class RemovalReport:
 
     def __init__(self):
         self.account_id = ""
+        self.unreadable_v1 = False
         self.no_keyring = False
         self.copies = CopyCleanup()
         self.tokens: dict[str, str] = {}
@@ -404,10 +406,30 @@ class CredentialsManager:
             raise ValueError("Invalid v1 account list")
         return cipher, source, rows
 
-    def _remove_v1_login(self, account_id: str) -> bool:
+    @staticmethod
+    def _v1_present(path: str) -> bool:
+        """Remove only an empty file or a completed zero overwrite left by
+        an interrupted migration. Check the entire file before unlinking."""
+        try:
+            info = os.lstat(path)
+        except FileNotFoundError:
+            return False
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise OSError("Unsafe legacy file")
+        with open(path, "rb") as source:
+            while chunk := source.read(65536):
+                if any(chunk):
+                    return True
+        if not os.path.samestat(info, os.lstat(path)):
+            raise OSError("Legacy file changed")
+        os.unlink(path)
+        return False
+
+    def _remove_v1_login(self, account_id: str) -> bool | None:
         """Retire a published row before deleting its account or forgetting it.
-        Re-encryption changes the ciphertext. Keep the original namespace and
-        leave an empty slot so every surviving row keeps its original id."""
+        None means preserve an unreadable original and warn. False means a
+        readable copy could still restore this login, so the operation stops.
+        Keep the original namespace and an empty slot for stable row ids."""
         if sys.platform != "linux":
             return True
         path = os.path.join(os.path.dirname(self._path), "credentials.enc")
@@ -415,16 +437,15 @@ class CredentialsManager:
             return False
         try:
             try:
-                info = os.lstat(path)
-            except FileNotFoundError:
-                return True
-            # Only v1 moves use UUIDv5. A broken file must not prevent
-            # removal of an unrelated account added by the current app.
-            if uuid.UUID(account_id).version != 5:
-                return True
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                return False
-            cipher, source, rows = self._read_v1(path)
+                if not self._v1_present(path):
+                    return True
+                # Only v1 moves use UUIDv5.
+                if uuid.UUID(account_id).version != 5:
+                    return True
+                cipher, source, rows = self._read_v1(path)
+            except Exception as exc:
+                _dbg(f"[Credentials] v1 read failed: {type(exc).__name__}")
+                return None
             for index, row in enumerate(rows):
                 if row is not None and str(uuid.uuid5(source, str(index))) == account_id:
                     rows[index] = None
@@ -433,7 +454,7 @@ class CredentialsManager:
                         out.write(cipher.encrypt(data))
                     break
             return True
-        except Exception as exc:  # unreadable, malformed or unwritable
+        except Exception as exc:  # rewrite failed
             _dbg(f"[Credentials] v1 removal failed: {type(exc).__name__}")
             return False
         finally:
@@ -441,16 +462,11 @@ class CredentialsManager:
 
     def _migrate_from_v1(self, config_dir):
         old_path = os.path.join(config_dir, "credentials.enc")
-        if not os.path.exists(old_path):
-            return
-
-        import sys
-        if sys.platform == "win32":
-            # v1 was Linux-only, so just clean up if file exists
-            try:
-                os.remove(old_path)
-            except OSError as e:
-                _dbg(f"[CredentialsManager] Failed to remove legacy v1 file: {e}")
+        try:
+            if not self._v1_present(old_path) or sys.platform == "win32":
+                return
+        except OSError as exc:
+            _dbg(f"[Credentials] v1 file unavailable: {type(exc).__name__}")
             return
 
         if not self.keyring_available:
@@ -562,20 +578,21 @@ class CredentialsManager:
         if os.path.lexists(path) and self._shred(path):
             _dbg("[CredentialsManager] Removed credentials.enc.migrated (left by an older version).")
 
-    def _remove_v1_files(self) -> bool:
-        """Clear: the v1 password file goes too, migrated or not (one whose
-        migration never ran holds saved passwords as well). A file that cannot
-        be removed is logged, and the next start tries again."""
+    def _remove_v1_files(self) -> bool | None:
+        """Clear also removes unmigrated passwords. Preserve a nonempty
+        original we cannot read and report it for manual review."""
         config_dir = os.path.dirname(self._path)
-        removed = True
-        for name in ("credentials.enc.migrated", "credentials.enc"):
-            path = os.path.join(config_dir, name)
-            # _shred accepts a missing file but reports e.g. a permission
-            # denial that an existence check would mistake for absence.
-            if not self._shred(path):
-                removed = False
         self._deferred_v1_migration = False
-        return removed
+        removed = self._shred(os.path.join(config_dir, "credentials.enc.migrated"))
+        path = os.path.join(config_dir, "credentials.enc")
+        try:
+            if not self._v1_present(path):
+                return removed
+            self._read_v1(path)
+        except Exception as exc:
+            _dbg(f"[Credentials] v1 clear read failed: {type(exc).__name__}")
+            return None
+        return self._shred(path) and removed
 
     def _password_is_stored(self, account_id: str, password: str) -> bool:
         """The password reads back from where it is kept between sessions
@@ -1615,7 +1632,7 @@ class CredentialsManager:
         return True
 
     def update_account(self, index: int, label: str = None, username: str = None,
-                       password: str = None) -> bool:
+                       password: str = None, *, on_v1_unreadable=None) -> bool:
         """Update specific fields of an account.
 
         password=None: do not touch the stored password.
@@ -1631,8 +1648,12 @@ class CredentialsManager:
             a = self._accounts[index]
             game = a.get("game", "ttr")
 
-            if password == "" and not self._remove_v1_login(a.get("id")):
-                return False
+            if password == "":
+                retired = self._remove_v1_login(a.get("id"))
+                if retired is False:
+                    return False
+                if retired is None and on_v1_unreadable is not None:
+                    on_v1_unreadable()
 
             # Detect CC-credential mutations that invalidate any stored token.
             # An empty password ("") is treated as "no change for token
@@ -1692,7 +1713,9 @@ class CredentialsManager:
         a = self._accounts[index]
         report = RemovalReport()
         report.account_id = a.get("id") or ""
-        if not self._remove_v1_login(report.account_id):
+        retired = self._remove_v1_login(report.account_id)
+        report.unreadable_v1 = retired is None
+        if retired is False:
             report.note(report.account_id, NOT_REMOVED_V1)
             return report
         calls = _RemovalCalls(REMOVAL_TIMEOUT_S)
@@ -1954,8 +1977,9 @@ class CredentialsManager:
             report.note("", NOT_REMOVED_V1)
             return report
         try:
-            if not self._remove_v1_files():
-                report.note("", NOT_REMOVED_V1)
+            retired = self._remove_v1_files()
+            if not retired:
+                report.note("", UNREADABLE_V1 if retired is None else NOT_REMOVED_V1)
         finally:
             self._v1_lock.release()
         calls = _RemovalCalls(REMOVAL_TIMEOUT_S)

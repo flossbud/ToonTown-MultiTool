@@ -260,3 +260,38 @@ def test_multiple_deletions_before_probe_keep_the_last_rows_id(unfinished):
     last = str(uuid.uuid5(source, "2"))
     assert [a.id for a in again.get_accounts_metadata()] == [last]
     assert again._get_password(last) == "third"
+
+
+@pytest.mark.parametrize("action", ["delete", "forget"])
+@pytest.mark.parametrize("contents", [b"", bytes(5000), b"cut short"])
+def test_unusable_v1_file_does_not_block_removal(unfinished, ring, contents, action):
+    cm, path = unfinished
+    path.write_bytes(contents)
+    warnings = []
+    if action == "delete":
+        report = cm.delete_account(0)
+        assert report.complete
+        assert report.unreadable_v1 == bool(any(contents))
+    else:
+        assert cm.update_account(0, password="", on_v1_unreadable=lambda: warnings.append(1))
+        assert len(warnings) == int(any(contents))
+    assert "first" not in ring.store.values()
+    if any(contents):
+        assert path.read_bytes() == contents
+    else:
+        assert not path.exists()
+
+
+def test_start_cleans_an_interrupted_zero_overwrite_before_the_wallet_probe(ring, tmp_path):
+    from utils.credentials_manager import CredentialsManager
+    path = tmp_path / "credentials.enc"
+    path.write_bytes(bytes(10000))
+    CredentialsManager()
+    assert not path.exists()
+
+
+def test_clear_preserves_a_nonempty_unreadable_original(unfinished):
+    cm, path = unfinished
+    path.write_bytes(b"truncated")
+    assert not cm.clear_passwords().complete
+    assert path.read_bytes() == b"truncated"
