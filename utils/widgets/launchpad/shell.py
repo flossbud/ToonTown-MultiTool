@@ -19,6 +19,7 @@ from PySide6.QtCore import QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFontMetricsF, QPainterPath
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
+from utils.widget_text import qt_text
 from utils import toonkit as tk
 from utils.toonkit import tokens as T
 
@@ -133,9 +134,9 @@ class NoticeStrip(tk.ToonWidget):
     def _refresh_tooltip(self) -> None:
         shown = self.text()
         if self._tooltip:
-            self.setToolTip(self._tooltip)
+            self.setToolTip(qt_text(self._tooltip))
         elif shown != self._text:
-            self.setToolTip(self._text)
+            self.setToolTip(qt_text(self._text))
         else:
             self.setToolTip("")
 

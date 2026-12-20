@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (
     QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout,
 )
 
+from utils.widget_text import plain_label
 from utils.theme_manager import is_dark_palette
 from utils.widgets.modal_colors import (
     SECTION_OBJECT_NAME, modal_colors, surface_stylesheet,
@@ -69,12 +70,12 @@ class AccountEditor(QDialog):
         hdr_lay = QVBoxLayout(hdr)
         hdr_lay.setContentsMargins(18, 14, 18, 12)
         hdr_lay.setSpacing(2)
-        self.title_label = QLabel(title)
+        self.title_label = plain_label(title)
         self.title_label.setStyleSheet(
             f"background: transparent; color: {col['title']};"
             " font-weight: 700; font-size: 15px;")
         hdr_lay.addWidget(self.title_label)
-        self.subline = QLabel(_GAME_NAMES[game])
+        self.subline = plain_label(_GAME_NAMES[game])
         self.subline.setStyleSheet(
             f"background: transparent; color: {col['muted']}; font-size: 12px;")
         hdr_lay.addWidget(self.subline)
@@ -90,7 +91,7 @@ class AccountEditor(QDialog):
         def labeled_input(lab_text: str, initial: str = "", password: bool = False):
             box = QVBoxLayout()
             box.setSpacing(3)
-            l = QLabel(lab_text)
+            l = plain_label(lab_text)
             l.setStyleSheet(f"background: transparent; color: {col['muted']};"
                             " font-size: 10px; font-weight: 600;"
                             " text-transform: uppercase; letter-spacing: 0.05em;")

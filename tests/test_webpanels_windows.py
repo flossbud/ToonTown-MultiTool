@@ -16,6 +16,7 @@ from PySide6.QtGui import QColor, QImage, QPainter, QRegion
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
 
+from utils.widget_text import tooltip_words
 from services.toon_session_fake import DEMO_KEYSET_IDS, FakeToonSession
 from utils import settings_keys as sk
 from utils.overlay import key_session
@@ -82,7 +83,7 @@ def test_a_long_address_ends_in_an_ellipsis_and_keeps_the_rest_in_its_tooltip(qa
     label.resize(60, 16)
     label.set_full_text("toonhq.org/groups/a-very-long-path/that-goes-on")
     assert label.text().endswith("…") and len(label.text()) < 30
-    assert label.toolTip() == "toonhq.org/groups/a-very-long-path/that-goes-on"
+    assert tooltip_words(label) == "toonhq.org/groups/a-very-long-path/that-goes-on"
     label.resize(600, 16)
     assert label.text() == label.full_text()
 
@@ -156,7 +157,7 @@ def test_the_header_runs_emblem_name_address_then_back_and_four_buttons(qapp):
     assert card.address.geometry().right() < card.back_button.geometry().x()
     assert card.close_button.geometry().right() + 1 == int(c.right() - 2 - 5)
     assert card.address.full_text() == "ttrtracker.com"
-    assert [b.toolTip() for b in buttons] == [
+    assert [tooltip_words(b) for b in buttons] == [
         "Back", "Expand over the whole game window", "Pop out to its own window",
         "Open in browser", "Close (Esc)"]
     assert not card.back_button.isEnabled()                 # nowhere to go yet
@@ -176,8 +177,8 @@ def test_expanded_the_card_is_all_of_its_window_and_shrink_takes_expands_place(q
     assert card.shape_region() == QRegion(0, 0, 1280, 694)  # square: no caret
     assert card.card_rect().right() - card.expand_button.geometry().x() == from_right
     assert card.expand_button.glyph() == G.SHRINK
-    assert card.expand_button.toolTip() == "Shrink back under the strip (Esc)"
-    assert card.close_button.toolTip() == "Close"           # Esc shrinks it first
+    assert tooltip_words(card.expand_button) == "Shrink back under the strip (Esc)"
+    assert tooltip_words(card.close_button) == "Close"           # Esc shrinks it first
     image = QImage(card.size(), QImage.Format_ARGB32_Premultiplied)
     image.fill(Qt.transparent)
     card.render(image)
@@ -187,8 +188,8 @@ def test_expanded_the_card_is_all_of_its_window_and_shrink_takes_expands_place(q
     card.set_card_size(656, 403)
     assert card.card_rect().top() == 8 and card.sizeHint() == QSize(656 + 36, 8 + 403 + 18)
     assert card.expand_button.glyph() == G.EXPAND
-    assert card.expand_button.toolTip() == "Expand over the whole game window"
-    assert card.close_button.toolTip() == "Close (Esc)"
+    assert tooltip_words(card.expand_button) == "Expand over the whole game window"
+    assert tooltip_words(card.close_button) == "Close (Esc)"
 
 
 def test_the_caret_stays_on_the_card(qapp):
@@ -250,7 +251,7 @@ def test_the_popped_window_title_bar_and_its_controls(qapp):
     t = win.title
     assert t.height() == 38 and win.chrome is not None
     assert win.windowFlags() & Qt.FramelessWindowHint
-    assert t.dock.toolTip() == "Dock back under the strip" and t.dock.text() == "Dock"
+    assert tooltip_words(t.dock) == "Dock back under the strip" and t.dock.text() == "Dock"
     assert t.address.full_text() == "toonhq.org/groups"
     # Back: first in the button group, the size of Open in browser, off.
     order = [t.layout().indexOf(x) for x in (t.address, t.back, t.dock, t.browser)]
@@ -868,14 +869,14 @@ def test_back_in_a_docked_window_follows_its_page(world):
     back, page = d.card.back_button, w.web.page_widget(HQ1)
     assert not back.isEnabled()
     page.set_path("/invasions/")
-    assert back.isEnabled() and back.toolTip() == "Back"
+    assert back.isEnabled() and tooltip_words(back) == "Back"
     QTest.mouseClick(back, Qt.LeftButton)
     settle()
     assert page.url().toString() == GROUPS and d.card.address.full_text() == "toonhq.org/groups"
     assert not back.isEnabled()
     # A sign-in page that replaced the history: Back still reaches ToonHQ.
     page.navigate(GOOGLE, replace=True)
-    assert back.isEnabled() and back.toolTip() == back.accessibleName() == "Back to ToonHQ"
+    assert back.isEnabled() and tooltip_words(back) == back.accessibleName() == "Back to ToonHQ"
     QTest.mouseClick(back, Qt.LeftButton)
     settle()
     assert page.url().toString() == GROUPS
@@ -936,7 +937,7 @@ def test_back_in_a_popped_window_by_its_button_the_mouse_and_the_key(world):
     settle()
     assert page.url().toString() == GROUPS and not back.isEnabled()
     page.navigate(GOOGLE, replace=True)
-    assert back.toolTip() == "Back to ToonHQ"
+    assert tooltip_words(back) == "Back to ToonHQ"
     spot = page.mapTo(win, QPoint(40, 40))
     QTest.mousePress(win.windowHandle(), Qt.BackButton, Qt.NoModifier, spot)
     QTest.mouseRelease(win.windowHandle(), Qt.BackButton, Qt.NoModifier, spot)

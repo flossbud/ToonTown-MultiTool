@@ -8,9 +8,10 @@ from __future__ import annotations
 from PySide6.QtCore import (QEasingCurve, QPoint, QPointF, QRect, QSize, Qt,
                             QVariantAnimation)
 from PySide6.QtGui import QColor, QPainter, QPalette
-from PySide6.QtWidgets import (QHBoxLayout, QLabel, QLayout, QLineEdit,
+from PySide6.QtWidgets import (QHBoxLayout, QLayout, QLineEdit,
                                QPushButton, QVBoxLayout, QWidget)
 
+from utils.widget_text import plain_label
 from utils.color_math import alpha
 from utils.icon_factory import make_nav_terminal
 from utils.theme_manager import get_v2_tokens
@@ -215,7 +216,7 @@ class LogsCard(LogsLogic, QWidget):
         srl.setContentsMargins(0, 0, 0, 0)
         srl.setSpacing(6)
         self.dot = _StatusDot(status_row)
-        self.status = QLabel(status_row)
+        self.status = plain_label(parent=status_row)
         srl.addWidget(self.dot)
         srl.addWidget(self.status)
         srl.addStretch()

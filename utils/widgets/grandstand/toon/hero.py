@@ -22,6 +22,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QLabel, QWidget
 
+from utils.widget_text import plain_label
 from utils import toonkit as tk
 from utils.toon_silhouette import paint_race_silhouette
 from utils.toonkit import tokens as T
@@ -154,7 +155,7 @@ class ToonHeroStage(HeroStage):
         self.names = _PartyLine(self.copy)
         self.play_button = tk.SoftKey("Select a Toon", tone="play", size="play",
                                       icon="play", parent=self.copy)
-        self.blocked_label = QLabel(self.copy)
+        self.blocked_label = plain_label(parent=self.copy)
         self.blocked_label.setWordWrap(True)
         self.blocked_button = tk.SoftKey("", tone="hero", size="sheet", parent=self.copy)
 

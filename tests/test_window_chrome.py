@@ -5,6 +5,7 @@ import pytest
 from PySide6.QtCore import Qt, QSize, QPoint
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QApplication
+from utils.widget_text import tooltip_words
 from utils.widgets.window_chrome import resize_edge_for_pos, maximize_glyph
 
 
@@ -41,7 +42,7 @@ def test_traffic_dot_properties(qapp):
                       accessible_name="Close")
     assert dot.size() == QSize(22, 22)            # comfortable hit area
     assert dot.accessibleName() == "Close"
-    assert dot.toolTip() == "Close"
+    assert tooltip_words(dot) == "Close"
     assert dot._dot_color == QColor("#ff5f56")
     assert dot._glyph == "×"
 

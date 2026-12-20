@@ -18,6 +18,7 @@ from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, QSize, Qt, 
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
+from utils.widget_text import qt_text
 from utils import toonkit as tk
 from utils.toonkit import tokens as T
 from utils.widgets.grandstand.look_paint import paint_look_panel
@@ -219,7 +220,7 @@ class LookSwatch(_Pressable):
         self.entry = dict(entry or {})
         self._on = False
         self.setAccessibleName(f"Look: {name}")
-        self.setToolTip(name)
+        self.setToolTip(qt_text(name))
 
     # One of a group: a radio button, checked when it is the toon's look.
     a11y_role = tk.a11y.Role.RadioButton
@@ -375,14 +376,14 @@ class ColorWell(_Pressable):
         self._open = False
         self.setFixedSize(WELL_W, WELL_H + TILE_LIP)
         self.setAccessibleName(label)
-        self.setToolTip(label)
+        self.setToolTip(qt_text(label))
 
     def sizeHint(self) -> QSize:                       # noqa: N802
         return QSize(WELL_W, WELL_H + TILE_LIP)
 
     def set_color(self, color) -> None:
         self._color = QColor(color)
-        self.setToolTip(f"{self._label}: {self._color.name()}")
+        self.setToolTip(qt_text(f"{self._label}: {self._color.name()}"))
         self.update()
 
     def color(self) -> str:
@@ -430,7 +431,7 @@ class _Swatch(_Pressable):
         self._on = False
         self.setFixedSize(SW_D, SW_D)
         self.setAccessibleName(SWATCH_NAMES.get(color, color))
-        self.setToolTip(color)
+        self.setToolTip(qt_text(color))
 
     a11y_role = tk.a11y.Role.RadioButton
 
@@ -581,7 +582,7 @@ class PoseTile(_Pressable):
         self._art: Optional[QPixmap] = None
         self._squash = 0.0
         self.setAccessibleName(f"Pose: {label}")
-        self.setToolTip(label)
+        self.setToolTip(qt_text(label))
 
     a11y_role = tk.a11y.Role.RadioButton
 

@@ -14,10 +14,11 @@ from PySide6.QtGui import (
     QColor, QLinearGradient, QPainter, QPainterPath, QPixmap,
 )
 from PySide6.QtWidgets import (
-    QFrame, QGraphicsDropShadowEffect, QLabel, QPushButton, QVBoxLayout,
+    QFrame, QGraphicsDropShadowEffect, QPushButton, QVBoxLayout,
     QWidget,
 )
 
+from utils.widget_text import plain_label
 from utils.asset_paths import asset_path
 from utils.widgets.grandstand import palette as gp
 from utils.widgets.grandstand.game_selector import ART
@@ -96,11 +97,11 @@ class HeroStage(QFrame):
         col.setSpacing(10)
         col.addStretch()
 
-        self.greeting = QLabel(self.copy)
+        self.greeting = plain_label(parent=self.copy)
         self.greeting.setWordWrap(True)
         col.addWidget(self.greeting)
 
-        self.names = QLabel(self.copy)
+        self.names = plain_label(parent=self.copy)
         self.names.setWordWrap(True)
         self.names.setFixedHeight(32)
         col.addWidget(self.names)
@@ -110,7 +111,7 @@ class HeroStage(QFrame):
         self.play_button.setCursor(Qt.PointingHandCursor)
         col.addWidget(self.play_button, 0, Qt.AlignLeft)
 
-        self.blocked_label = QLabel(self.copy)
+        self.blocked_label = plain_label(parent=self.copy)
         self.blocked_label.setWordWrap(True)
         col.addWidget(self.blocked_label)
 

@@ -18,7 +18,7 @@ import tempfile
 import webbrowser
 from typing import Optional
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, Qt, Signal
 
 from utils import build_flavor, install_method
 from utils.install_method import InstallMethod
@@ -236,6 +236,7 @@ class UpdateRunner(QObject):
         else:
             from PySide6.QtWidgets import QMessageBox
             box = QMessageBox(self._parent)
+            box.setTextFormat(Qt.PlainText)
             box.setWindowTitle("Install update")
             box.setText(f"Install {info.get('tag_name', 'update')} now?")
             box.setInformativeText(
@@ -327,6 +328,7 @@ class UpdateRunner(QObject):
             popups.copy_command(self._parent, title, command, note)
             return
         box = QMessageBox(self._parent)
+        box.setTextFormat(Qt.PlainText)
         box.setWindowTitle(title)
         box.setText(note)
         box.setDetailedText(command)

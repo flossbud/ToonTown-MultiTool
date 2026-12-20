@@ -19,12 +19,15 @@ PickerCard
 
 from __future__ import annotations
 
+from html import escape
+
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QFontMetrics, QLinearGradient, QPainter
 from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget,
 )
 
+from utils.widget_text import plain_label, qt_text
 from utils.launcher_chip import (
     LAUNCHER_CHIP_LABEL,
     chip_style_for,
@@ -67,7 +70,7 @@ class PickerChip:
             f'color:#fff; font-weight:800; letter-spacing:0.5px; '
             f'padding:2px 6px; border-radius:5px; '
             f'font-size:10px; line-height:{height_px}px;'
-            f'">{label}</span>'
+            f'">{escape(label)}</span>'
         )
 
 
@@ -81,15 +84,16 @@ class ElidedLabel(QLabel):
 
     def __init__(self, text: str = "", parent=None):
         super().__init__(parent)
+        self.setTextFormat(Qt.PlainText)
         self._full_text = text
-        self.setToolTip(text)
+        self.setToolTip(qt_text(text))
 
     def full_text(self) -> str:
         return self._full_text
 
     def set_full_text(self, text: str) -> None:
         self._full_text = text
-        self.setToolTip(text)
+        self.setToolTip(qt_text(text))
         self.update()
 
     def paintEvent(self, _event) -> None:
@@ -125,6 +129,7 @@ class PickerCard(QFrame):
         name: str,
         path: str | None = None,
         sub: str | None = None,
+        sub_color: str | None = None,
         active: bool = False,
         stale: bool = False,
         parent: QWidget | None = None,
@@ -144,7 +149,7 @@ class PickerCard(QFrame):
         outer.setContentsMargins(15, 13, 15, 13)
         outer.setSpacing(14)
 
-        chip = QLabel(PickerChip.label_for(chip_slug))
+        chip = plain_label(PickerChip.label_for(chip_slug))
         chip.setObjectName("picker_chip")
         chip.setAlignment(Qt.AlignCenter)
         chip.setMinimumWidth(64)
@@ -164,7 +169,7 @@ class PickerCard(QFrame):
         text_col = QVBoxLayout()
         text_col.setContentsMargins(0, 0, 0, 0)
         text_col.setSpacing(2)
-        self._name_label = QLabel(name)
+        self._name_label = plain_label(name)
         self._name_label.setObjectName("picker_card_name")
         text_col.addWidget(self._name_label)
 
@@ -175,9 +180,14 @@ class PickerCard(QFrame):
             self._path_label.setObjectName("picker_card_path")
             text_col.addWidget(self._path_label)
         elif sub is not None:
-            self._sub_label = QLabel(sub)
+            self._sub_label = QLabel()
             self._sub_label.setObjectName("picker_card_sub")
             self._sub_label.setTextFormat(Qt.RichText)
+            text = escape(sub)
+            if sub_color:
+                text = (f'<span style="color:{escape(sub_color)}; font-weight:700; '
+                        f'letter-spacing:0.5px; font-size:10px;">{text}</span>')
+            self._sub_label.setText(text)
             text_col.addWidget(self._sub_label)
         outer.addLayout(text_col, 1)
 

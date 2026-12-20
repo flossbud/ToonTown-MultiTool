@@ -17,10 +17,11 @@ from typing import Optional
 from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtGui import QColor, QPixmap, QWindow
 from PySide6.QtWidgets import (
-    QApplication, QFrame, QHBoxLayout, QLabel, QScrollArea, QVBoxLayout,
+    QApplication, QFrame, QHBoxLayout, QScrollArea, QVBoxLayout,
     QWidget,
 )
 
+from utils.widget_text import plain_label
 from utils import cc_race_assets
 from utils.rendition_poses import POSE_NAMES
 from utils.toon_renders import ToonRenders
@@ -155,7 +156,7 @@ class AppearanceSheet(QWidget):
         scope.setContentsMargins(0, 0, 0, 0)
         scope.setSpacing(7)
         self.scope_dot = ScopeDot(self.appbar)
-        self.scope = QLabel(SCOPE, self.appbar)
+        self.scope = plain_label(SCOPE, self.appbar)
         scope.addWidget(self.scope_dot, 0, Qt.AlignVCenter)
         scope.addWidget(self.scope, 0, Qt.AlignVCenter)
         bar.addLayout(scope)
@@ -193,10 +194,10 @@ class AppearanceSheet(QWidget):
         self.canvas = FramingCanvas(self.stage)
         self.canvas.framing_dragged.connect(self._on_canvas_dragged)
         stage.addWidget(self.canvas, 0, Qt.AlignHCenter)
-        self.tag = QLabel(self.stage)
+        self.tag = plain_label(parent=self.stage)
         self.tag.setAlignment(Qt.AlignCenter)
         stage.addWidget(self.tag, 0, Qt.AlignHCenter)
-        self.hint = QLabel(HINT.upper(), self.stage)
+        self.hint = plain_label(HINT.upper(), self.stage)
         self.hint.setAlignment(Qt.AlignCenter)
         self.hint.setWordWrap(True)
         stage.addWidget(self.hint)
@@ -282,7 +283,7 @@ class AppearanceSheet(QWidget):
         self.pose_strip = PoseStrip(self.controls)
         self.pose_strip.pose_clicked.connect(self._on_pose_clicked)
         self.standin = StandIn(self.controls)
-        self.waiting = QLabel(self.controls)
+        self.waiting = plain_label(parent=self.controls)
         self.waiting.setWordWrap(True)
         pose_group = QVBoxLayout()
         pose_group.setContentsMargins(0, 0, 0, 0)

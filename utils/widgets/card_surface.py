@@ -19,6 +19,7 @@ from PySide6.QtCore import QEasingCurve, QRectF, Qt, QVariantAnimation, Signal
 from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget, QFrame
 
+from utils.widget_text import plain_label
 from utils.card_dim import dim_color, lerp_color
 from utils.color_math import darken_rgb, lighten_rgb, with_alpha
 from utils.theme_manager import V2_ACCENTS, get_v2_tokens
@@ -61,7 +62,7 @@ class CardSurface(QFrame):
         text_col = QVBoxLayout()
         text_col.setSpacing(3)
         self._text_col = text_col
-        self.title_label = QLabel(title)
+        self.title_label = plain_label(title)
         self.title_label.setStyleSheet("background: transparent; border: none;")
         text_col.addWidget(self.title_label)
         self.sub_label = None
@@ -205,7 +206,7 @@ class CardSurface(QFrame):
     # ── internals ───────────────────────────────────────────────────────
     def _ensure_sub(self) -> QLabel:
         if self.sub_label is None:
-            self.sub_label = QLabel()
+            self.sub_label = plain_label()
             self.sub_label.setWordWrap(True)
             self.sub_label.setStyleSheet("background: transparent; border: none;")
             self._text_col.addWidget(self.sub_label)

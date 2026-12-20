@@ -5,10 +5,11 @@ from __future__ import annotations
 import os
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QDialog, QHBoxLayout, QLabel, QPushButton, QScrollArea,
+    QDialog, QHBoxLayout, QPushButton, QScrollArea,
     QVBoxLayout, QWidget,
 )
 
+from utils.widget_text import plain_label
 from services.wine_runtimes import WineInstall, install_signature
 from utils.widgets.picker_card import PickerCard
 
@@ -86,7 +87,7 @@ class CCInstallPickerDialog(QDialog):
         outer.setContentsMargins(18, 18, 18, 18)
         outer.setSpacing(12)
 
-        intro = QLabel(INTRO)
+        intro = plain_label(INTRO)
         intro.setObjectName("picker_intro")
         intro.setWordWrap(True)
         outer.addWidget(intro)

@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 )
 
 import utils.motion as motion
+from utils.widget_text import plain_label, qt_text
 from utils.credential_copy import KEYRING_WARNING_COPY, MACOS_VAULT_COPY
 from utils.effects_flags import effects_disabled
 from utils.widgets.grandstand import appearance_sheet as appearance
@@ -134,13 +135,14 @@ class _AdvisoryLabel(QLabel):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self.setTextFormat(Qt.PlainText)
         self._full_text = ""
         self.setWordWrap(False)
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
 
     def set_copy(self, text: str, tooltip: str) -> None:
         self._full_text = text
-        self.setToolTip(tooltip)
+        self.setToolTip(qt_text(tooltip))
         super().setText(text)
         if self.isVisible():
             self._elide()
@@ -848,7 +850,7 @@ class GrandstandView(QWidget):
         outgoing = self.pages.currentWidget()
         snapshot = outgoing.grab()
         self.pages.setCurrentIndex(index)
-        proxy = QLabel(self.pages)
+        proxy = plain_label(parent=self.pages)
         proxy.setObjectName("gs_page_proxy")
         proxy.setPixmap(snapshot)
         proxy.setAlignment(Qt.AlignTop | Qt.AlignLeft)

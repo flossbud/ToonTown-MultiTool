@@ -16,6 +16,7 @@ from __future__ import annotations
 from PySide6.QtCore import QRectF, QSize, Qt, QTimer
 from PySide6.QtWidgets import QHBoxLayout, QWidget
 
+from utils.widget_text import qt_text
 from utils import toonkit as tk
 from utils.toonkit import tokens as T
 from utils.widgets.grandstand.card_shelf import ADD_TOOLTIP, CardShelf
@@ -160,7 +161,7 @@ class ToonCardShelf(CardShelf):
     def _make_add_tile(self):
         tile = tk.AddKey("", icon="plus", radius=20, vertical=True)
         tile.setParent(self._strip)
-        tile.setToolTip(ADD_TOOLTIP)
+        tile.setToolTip(qt_text(ADD_TOOLTIP))
         tile.setAccessibleName(ADD_TOOLTIP)
         return tile
 

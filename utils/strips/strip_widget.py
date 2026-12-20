@@ -14,6 +14,7 @@ from PySide6.QtCore import (QAbstractAnimation, QEvent, QObject, QPointF, QRect,
 from PySide6.QtGui import QColor, QCursor, QPainter, QPixmap
 from PySide6.QtWidgets import QSizePolicy, QToolTip, QWidget
 
+from utils.widget_text import qt_text
 from utils import settings_keys as sk
 from utils.asset_paths import asset_path
 from utils.strips import layout as L
@@ -1055,14 +1056,14 @@ class StripWidget(QWidget):
                 busy = self._dragging or self._resizing
                 text = "" if busy else (HANDLE_TIP if on_handle else GRIP_TIP)
                 if text:
-                    QToolTip.showText(event.globalPos(), text, self)
+                    QToolTip.showText(event.globalPos(), qt_text(text), self)
                 else:
                     QToolTip.hideText()
                 return True
             block = self._hit(event.pos())
             text = self.tooltip_for(block) if block else ""
             if text:
-                QToolTip.showText(event.globalPos(), text, self)
+                QToolTip.showText(event.globalPos(), qt_text(text), self)
             else:
                 QToolTip.hideText()
             return True

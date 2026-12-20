@@ -14,6 +14,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QPushButton, QWidget
 
 from tests._render_fixtures import complete_set
+from utils.widget_text import tooltip_words
 from utils.toon_renders import PREVIOUS_LOOK_TOOLTIP, ToonRenders
 from utils.widgets.grandstand import palette as gp
 from utils.widgets.grandstand.model import RosterEntry
@@ -447,7 +448,7 @@ def test_previous_look_is_shown_with_the_tooltip(render_cache, qapp):
     c = RosterCard()
     c.set_entry(_entry())
     assert c.portrait_tier() == "previous"
-    assert c.toolTip() == PREVIOUS_LOOK_TOOLTIP
+    assert tooltip_words(c) == PREVIOUS_LOOK_TOOLTIP
 
 
 def test_a_persisting_silhouette_says_the_origin_has_not_drawn_the_toon(render_cache, qapp):
@@ -462,7 +463,7 @@ def test_a_persisting_silhouette_says_the_origin_has_not_drawn_the_toon(render_c
     store.note_dna("ttr", "Flossbud", "7400")           # the hook reported the outfit
     c.set_entry(_entry())
     assert c.portrait_pixmap() is None
-    assert c.toolTip() == AWAITING_RENDER_TOOLTIP.format(name="Flossbud")
+    assert tooltip_words(c) == AWAITING_RENDER_TOOLTIP.format(name="Flossbud")
     complete_set(store, "ttr", "Flossbud", "7400", "#00ff00")
     pf.set_promoted.emit("ttr", "Flossbud")
     assert c.portrait_pixmap() is not None and c.toolTip() == ""

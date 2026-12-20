@@ -12,6 +12,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
 
 import utils.motion as app_motion
+from utils.widget_text import tooltip_words
 from utils import toonkit as tk
 from utils.toonkit import tokens as T
 from utils.widgets.launchpad import logs_toon as lt
@@ -113,9 +114,9 @@ def test_status_line_says_what_is_shown(qapp):
     QTest.mouseClick(logs.chips()[0], Qt.LeftButton)
     QTest.mouseClick(logs.follow_btn, Qt.LeftButton)
     assert logs.status.text() == "Logging on · 5 lines · paused"
-    assert logs.follow_btn.toolTip() == "Resume auto-scroll"
+    assert tooltip_words(logs.follow_btn) == "Resume auto-scroll"
     QTest.mouseClick(logs.follow_btn, Qt.LeftButton)
-    assert logs.pane.is_following() and logs.follow_btn.toolTip() == "Pause auto-scroll"
+    assert logs.pane.is_following() and tooltip_words(logs.follow_btn) == "Pause auto-scroll"
 
 
 def test_status_line_shortens_rather_than_cut_a_word(qapp):
@@ -222,7 +223,7 @@ def test_a_click_copies_the_line(qapp):
     QTest.mouseClick(logs.pane.view.viewport(), Qt.LeftButton, pos=rect.center())
     assert QApplication.clipboard().text() == "[21:35:02] [TTR API] Login OK · cookie issued"
     assert logs.pane.delegate._copied is not None
-    assert logs.pane.view.toolTip() == "Click to copy line"
+    assert tooltip_words(logs.pane.view) == "Click to copy line"
 
 
 def test_scrolling_away_pauses_and_the_jump_key_comes_back(qapp):
@@ -233,7 +234,7 @@ def test_scrolling_away_pauses_and_the_jump_key_comes_back(qapp):
     assert pane.is_following() and bar.maximum() > 0 and not pane.jump_pill.isVisible()
     bar.setValue(bar.maximum())
     bar.setValue(0)                                             # scrolled up
-    assert not pane.is_following() and logs.follow_btn.toolTip() == "Resume auto-scroll"
+    assert not pane.is_following() and tooltip_words(logs.follow_btn) == "Resume auto-scroll"
     logs.model.append(make_line("[Input] newer", now=NOW))
     logs.model.append(make_line("[Input] newest", now=NOW))
     qapp.processEvents()

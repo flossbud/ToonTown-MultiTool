@@ -7,6 +7,7 @@ os.environ.setdefault("TTMT_NO_VENV_REEXEC", "1")
 import pytest
 from PySide6.QtGui import QFontMetrics
 
+from utils.widget_text import tooltip_words
 from utils.widgets.grandstand.model import RosterEntry
 from utils.widgets.grandstand.roster_card import (
     ACTION_MAP, URGENT_STATES, RosterCard,
@@ -140,7 +141,7 @@ def test_footer_text_always_fits_its_box(card, qapp):
 def test_a_clipped_summary_is_still_reachable(card):
     """Eliding may shorten what is drawn; it must not lose the message."""
     card.set_state("failed", "y" * 40)
-    assert card.footer.toolTip() == "y" * 40
+    assert tooltip_words(card.footer) == "y" * 40
 
 
 def test_the_longest_action_label_fits_between_the_chips(card):

@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from utils.widget_text import plain_label
 from utils.shared_widgets import ElidingLabel
 from .game_meta import set_accent
 from .palette import (
@@ -41,7 +42,9 @@ class _Keycap(QLabel):
     applied by the owning SetListItem (theme + selection state), not here."""
 
     def __init__(self, text: str, parent=None):
-        super().__init__(text, parent)
+        super().__init__(parent)
+        self.setTextFormat(Qt.PlainText)
+        self.setText(text)
         self.setAlignment(Qt.AlignCenter)
         self.setFixedHeight(19)
         self.setMinimumWidth(19)
@@ -72,7 +75,7 @@ class SetListItem(QWidget):
         top = QHBoxLayout()
         top.setContentsMargins(0, 0, 0, 0)
         top.setSpacing(8)
-        badge = QLabel(str(index + 1))
+        badge = plain_label(str(index + 1))
         badge.setFixedSize(20, 20)
         badge.setAlignment(Qt.AlignCenter)
         badge.setStyleSheet(
@@ -224,7 +227,7 @@ class SetListPanel(QFrame):
         self._dot = QLabel()
         self._dot.setFixedSize(7, 7)
         header.addWidget(self._dot, 0)
-        self._header_label = QLabel()
+        self._header_label = plain_label()
         self._header_label.setStyleSheet(
             "background: transparent; border: none; color: %s; "
             "font-size: 10px; font-weight: 700; letter-spacing: 0.9px;"

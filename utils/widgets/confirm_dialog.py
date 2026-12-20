@@ -4,9 +4,10 @@ should always confirm)."""
 from __future__ import annotations
 
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout,
+    QCheckBox, QDialog, QFrame, QHBoxLayout, QPushButton, QVBoxLayout,
 )
 
+from utils.widget_text import plain_label
 from utils.theme_manager import is_dark_palette
 from utils.widgets.modal_colors import (
     SECTION_OBJECT_NAME, modal_colors, surface_stylesheet,
@@ -47,7 +48,7 @@ class ConfirmDialog(QDialog):
         hdr_lay = QVBoxLayout(hdr)
         hdr_lay.setContentsMargins(18, 14, 18, 10)
         hdr_lay.setSpacing(2)
-        self.title_label = QLabel(title)
+        self.title_label = plain_label(title)
         self.title_label.setStyleSheet(
             f"background: transparent; color: {col['title']};"
             " font-weight: 700; font-size: 14px;")
@@ -61,7 +62,7 @@ class ConfirmDialog(QDialog):
         body_lay = QVBoxLayout(body_frame)
         body_lay.setContentsMargins(18, 4, 18, 14)
         body_lay.setSpacing(10)
-        self.body_label = body_label = QLabel(body)
+        self.body_label = body_label = plain_label(body)
         body_label.setWordWrap(True)
         body_label.setStyleSheet(
             f"background: transparent; color: {col['body']}; font-size: 13px;")

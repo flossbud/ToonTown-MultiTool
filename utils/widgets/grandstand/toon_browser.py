@@ -13,12 +13,13 @@ from typing import Optional
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPixmap
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QLayout, QScrollArea, QToolButton,
+    QFrame, QHBoxLayout, QLayout, QScrollArea, QToolButton,
     QVBoxLayout, QWidget,
 )
 
 QWIDGETSIZE_MAX = 16777215      # Qt's "no maximum"; PySide does not export it
 
+from utils.widget_text import plain_label, qt_text
 from utils.toon_customization_resolve import resolve_accent
 from utils.toon_renders import AWAITING_RENDER_TOOLTIP, ToonRenders
 from utils.toon_silhouette import paint_race_silhouette
@@ -104,11 +105,11 @@ class _ToonCard(QFrame):
         self.ribbon.setText(RIBBON_CHECK if checked else RIBBON_PLUS)
         self.ribbon.clicked.connect(self._on_ribbon_clicked)
 
-        self.name = QLabel(rec.toon_name, self)
+        self.name = plain_label(rec.toon_name, self)
         self.name.setGeometry(10, 146, CARD_W - 20, 18)
-        self.species = QLabel(rec.species or "", self)
+        self.species = plain_label(rec.species or "", self)
         self.species.setGeometry(10, 164, CARD_W - 20, 14)
-        self.laff = QLabel(laff_line(rec), self)
+        self.laff = plain_label(laff_line(rec), self)
         self.laff.setGeometry(10, 180, CARD_W - 20, 14)
 
         self._load()
@@ -150,7 +151,7 @@ class _ToonCard(QFrame):
         if (self._pixmap is None and self._wants_render()
                 and self._renders.awaiting_render(self._game, self._rec.toon_name)):
             tip = AWAITING_RENDER_TOOLTIP.format(name=self._rec.toon_name)
-        self.setToolTip(tip)
+        self.setToolTip(qt_text(tip))
         self.update()
 
     def _on_render_landed(self, game: str, name: str, pose: str) -> None:
@@ -302,8 +303,8 @@ class ToonBrowser(QFrame):
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(6)
         col.addStretch(1)
-        self.empty_title = QLabel(self.empty)
-        self.empty_body = QLabel(self.empty)
+        self.empty_title = plain_label(parent=self.empty)
+        self.empty_body = plain_label(parent=self.empty)
         for label in (self.empty_title, self.empty_body):
             label.setWordWrap(True)
             label.setAlignment(Qt.AlignCenter)

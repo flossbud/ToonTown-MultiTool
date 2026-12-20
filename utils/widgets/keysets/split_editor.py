@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget,
 )
 
+from utils.widget_text import plain_label
 from utils import logical_actions
 from utils.color_math import with_alpha
 from utils.widgets.pill_controls import PillButton
@@ -154,7 +155,7 @@ class FieldRow(QFrame):
         h = QHBoxLayout(self)
         h.setContentsMargins(11, 5, 11, 5)
         h.setSpacing(12)
-        self._label = QLabel(label_text)
+        self._label = plain_label(label_text)
         self._label.setStyleSheet(
             "background: transparent; border: none; color: %s; "
             "font-size: 13px; font-weight: 600;" % card_ink(self._editor._is_dark))
@@ -221,7 +222,7 @@ class FieldRow(QFrame):
 
 # ── section label ────────────────────────────────────────────────────────────
 def _section_label(text: str, is_dark: bool) -> QLabel:
-    lbl = QLabel(text.upper())
+    lbl = plain_label(text.upper())
     f = QFont()
     f.setPixelSize(10)
     f.setWeight(QFont.Bold)
@@ -304,7 +305,7 @@ class SplitEditor(QWidget):
         title_row.addWidget(self._pencil, 0)
         title_row.addStretch(1)
         title_col.addLayout(title_row)
-        self._sub = QLabel("")
+        self._sub = plain_label("")
         title_col.addWidget(self._sub)
         header.addLayout(title_col, 1)
 
@@ -334,12 +335,12 @@ class SplitEditor(QWidget):
         cv.addLayout(grid)
         cv.addSpacing(8)
 
-        self._conflict_banner = QLabel(_CONFLICT_TEXT)
+        self._conflict_banner = plain_label(_CONFLICT_TEXT)
         self._conflict_banner.setWordWrap(True)
         self._conflict_banner.setVisible(False)
         cv.addWidget(self._conflict_banner)
 
-        self._helper = QLabel(_HELPER_TEXT)
+        self._helper = plain_label(_HELPER_TEXT)
         self._helper.setWordWrap(True)
         self._helper.setVisible(False)
         cv.addWidget(self._helper)

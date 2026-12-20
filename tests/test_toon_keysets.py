@@ -11,6 +11,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QWidget
 
 import utils.motion as app_motion
+from utils.widget_text import tooltip_words
 from utils import logical_actions
 from utils import toonkit as tk
 from utils.keymap_manager import KeymapManager
@@ -93,7 +94,7 @@ def test_keyset_one_is_pinned(qapp, km):
     assert not one.grip.is_active() and two.grip.is_active()
     assert not one.delete_key.isEnabled() and two.delete_key.isEnabled()
     fixed = "Keyset 1 cannot be modified or deleted"
-    assert one.delete_key.toolTip() == fixed and one.grip.toolTip() == fixed
+    assert tooltip_words(one.delete_key) == fixed and tooltip_words(one.grip) == fixed
     assert one.hide_key.isEnabled()
 
 
@@ -268,7 +269,7 @@ def test_a_locked_base_set_cannot_be_rebound(qapp, km):
     _flush(qapp)
     key = s.board().keys["forward"]
     before = km.get_set("ttr", 0)["forward"]
-    assert key.is_locked() and key.toolTip() == model.LOCK_TIP
+    assert key.is_locked() and tooltip_words(key) == model.LOCK_TIP
     QTest.mouseClick(key, Qt.LeftButton)
     _press(key, Qt.Key_Q, "q")
     assert not key.is_listening() and km.get_set("ttr", 0)["forward"] == before

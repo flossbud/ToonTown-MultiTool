@@ -15,6 +15,7 @@ from PySide6.QtGui import QImage, QKeyEvent, QKeySequence, QRegion
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QStyleFactory, QWidget
 
+from utils.widget_text import tooltip_words
 from utils import app_style
 from utils.webpanels.panels import (BACK_HISTORY, BACK_START, FakeWebPanels, WebPanels,
                                     same_page)
@@ -140,12 +141,12 @@ def test_the_button_says_where_it_goes_and_is_off_with_nowhere_to_go(qapp):
     b = BackButton("ToonHQ")
     assert b.size().width() == b.size().height() == 24
     assert not b.isEnabled() and b.focusPolicy() == Qt.NoFocus
-    assert b.toolTip() == b.accessibleName() == "Back"
+    assert tooltip_words(b) == b.accessibleName() == "Back"
     b.set_kind(BACK_HISTORY)
     assert b.isEnabled() and b.focusPolicy() == Qt.TabFocus
-    assert b.toolTip() == b.accessibleName() == "Back"
+    assert tooltip_words(b) == b.accessibleName() == "Back"
     b.set_kind(BACK_START)
-    assert b.toolTip() == b.accessibleName() == "Back to ToonHQ"
+    assert tooltip_words(b) == b.accessibleName() == "Back to ToonHQ"
     b.set_kind("")
     assert not b.isEnabled() and b.focusPolicy() == Qt.NoFocus
     assert BackButton("TTR Tracker", size=28).width() == 28

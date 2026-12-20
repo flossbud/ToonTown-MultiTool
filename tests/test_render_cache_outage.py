@@ -12,6 +12,7 @@ import pytest
 from PySide6.QtGui import QColor
 
 from tests._render_fixtures import complete_set, real_png
+from utils.widget_text import tooltip_words
 from utils.recent_toons import RecentToonsStore
 from utils.rendition_poses import DownloadError
 from utils.render_prefetcher import RenderPrefetcher
@@ -100,7 +101,7 @@ def test_a_known_toon_keeps_its_previous_look_through_an_outage(world, qapp):
     card.set_entry(_entry("Hiro", "new-outfit"))
     assert card.portrait_pixmap() is not None               # NOT a silhouette
     assert card.portrait_tier() == "previous"
-    assert card.toolTip() == PREVIOUS_LOOK_TOOLTIP
+    assert tooltip_words(card) == PREVIOUS_LOOK_TOOLTIP
     origin.recover()
     pf.fire_probe_now()
     _drain(qapp, pf)

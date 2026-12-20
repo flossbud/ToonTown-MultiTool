@@ -12,6 +12,7 @@ from PySide6.QtGui import QColor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QWidget
 
+from utils.widget_text import tooltip_words
 from utils.extras.flow import ENV, ExtrasFlow
 from utils.webpanels import state as S
 from utils.webpanels.panels import SETUP_SLOT
@@ -313,13 +314,13 @@ def test_back_is_first_in_the_address_row_and_follows_the_page(qapp, made):
     assert not back.isEnabled() and back.focusPolicy() == Qt.NoFocus
     page.set_path("/invasions/")
     assert step.address.address() == "https://toonhq.org/invasions/"
-    assert back.isEnabled() and back.toolTip() == back.accessibleName() == "Back"
+    assert back.isEnabled() and tooltip_words(back) == back.accessibleName() == "Back"
     assert back.focusPolicy() == Qt.TabFocus                  # Tab reaches it here
     QTest.mouseClick(back, Qt.LeftButton)
     assert page.url().toString() == GROUPS and not back.isEnabled()
     # The player's slip: Google's sign-in, which leaves no history behind.
     page.navigate(GOOGLE, replace=True)
-    assert back.toolTip() == "Back to ToonHQ"
+    assert tooltip_words(back) == "Back to ToonHQ"
     QTest.mouseClick(back, Qt.LeftButton)
     assert page.url().toString() == GROUPS
     assert step.address.address() == GROUPS

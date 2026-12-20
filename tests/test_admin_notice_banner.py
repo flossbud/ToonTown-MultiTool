@@ -2,6 +2,7 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication
+from utils.widget_text import tooltip_words
 from utils.widgets.admin_notice_banner import AdminNoticeBanner, BANNER_TEXT
 
 
@@ -54,4 +55,4 @@ def test_label_elides_at_narrow_width_and_tooltip_is_full():
     b._label.setFixedWidth(180)
     b._refresh_label()
     assert len(b._label.text()) <= len(BANNER_TEXT)   # elided or fits, never longer
-    assert b._label.toolTip() == BANNER_TEXT
+    assert tooltip_words(b._label) == BANNER_TEXT

@@ -25,9 +25,10 @@ from PySide6.QtGui import (
     QColor, QFontMetrics, QLinearGradient, QPainter, QPen, QPixmap,
 )
 from PySide6.QtWidgets import (
-    QApplication, QFrame, QLabel, QPushButton, QToolButton, QWidget,
+    QApplication, QFrame, QPushButton, QToolButton, QWidget,
 )
 
+from utils.widget_text import plain_label, qt_text
 from utils.shared_widgets import PulsingDot
 from utils.toon_renders import AWAITING_RENDER_TOOLTIP, PREVIOUS_LOOK_TOOLTIP, ToonRenders
 from utils.toon_silhouette import paint_race_silhouette
@@ -350,19 +351,19 @@ class RosterCard(QFrame):
                                     on_focus=self._refresh_controls)
         self.gear.setObjectName("card_gear")
         self.gear.setText("⚙")
-        self.gear.setToolTip(GEAR_TOOLTIP)
-        self.pencil.setToolTip(PENCIL_TOOLTIP)
+        self.gear.setToolTip(qt_text(GEAR_TOOLTIP))
+        self.pencil.setToolTip(qt_text(PENCIL_TOOLTIP))
         self.gear.clicked.connect(lambda: self._emit(self.gear_clicked))
 
-        self.name = QLabel(self)
+        self.name = plain_label(parent=self)
         self.name.setObjectName("card_name")
-        self.user = QLabel(self)
+        self.user = plain_label(parent=self)
         self.user.setObjectName("card_user")
-        self.footer = QLabel(self)
+        self.footer = plain_label(parent=self)
         self.footer.setObjectName("card_footer")
         # The footer's right half: how many toons the account has been seen
         # with. It gives way to a status that needs the whole line.
-        self.count = QLabel(self)
+        self.count = plain_label(parent=self)
         self.count.setObjectName("card_count")
         self.count.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         # Takes the status line's place on a card whose sign-in was rejected.
@@ -467,7 +468,7 @@ class RosterCard(QFrame):
                 font.setFamily("monospace")
             fitted = QFontMetrics(font).elidedText(text, Qt.ElideRight, label.width())
             label.setText(fitted)
-            label.setToolTip(text if fitted != text else "")
+            label.setToolTip(qt_text(text if fitted != text else ""))
 
     # ── inbound ────────────────────────────────────────────────────────────
 
@@ -486,7 +487,7 @@ class RosterCard(QFrame):
         has_toon = entry.toon_name is not None
         self.pencil.setEnabled(has_toon)
         self.pencil.setToolTip(
-            PENCIL_TOOLTIP if has_toon else PENCIL_NO_TOON_TOOLTIP)
+            qt_text(PENCIL_TOOLTIP if has_toon else PENCIL_NO_TOON_TOOLTIP))
         self.pencil.setCursor(
             Qt.PointingHandCursor if has_toon else Qt.ArrowCursor)
         self._load_portrait()
@@ -636,7 +637,7 @@ class RosterCard(QFrame):
 
     def _show_portrait(self, hit: Optional[tuple[QPixmap, str]]) -> None:
         self._pixmap, self._tier = hit if hit is not None else (None, None)
-        self.setToolTip(self._portrait_tooltip())
+        self.setToolTip(qt_text(self._portrait_tooltip()))
 
     def _portrait_tooltip(self) -> str:
         if self._tier == "previous":
@@ -781,7 +782,7 @@ class RosterCard(QFrame):
         self.footer.setText(metrics.elidedText(
             text, Qt.ElideRight, self.footer.width() if width is None else width))
         tooltip = text if full_text is None else full_text
-        self.footer.setToolTip(tooltip if tooltip else "")
+        self.footer.setToolTip(qt_text(tooltip if tooltip else ""))
 
     def _place_footer(self, text: str, full_text: str, fix: bool) -> None:
         """The footer line: the status (or the Fix login pill) on the left,

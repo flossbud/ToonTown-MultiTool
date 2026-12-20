@@ -4,7 +4,8 @@ from __future__ import annotations
 import time
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QWidget)
+    QDialog, QVBoxLayout, QHBoxLayout, QPushButton, QWidget)
+from utils.widget_text import plain_label
 from utils import macos_clt
 from utils import macos_permissions as mp
 
@@ -72,15 +73,15 @@ class MacOSPermissionsDialog(QDialog):
         self._clt_cache = None  # (monotonic_ts, present): TTL-cache the xcode-select fork
         lay = QVBoxLayout(self)
         if not location_ok:
-            warn = QLabel(MOVE_WARNING)
+            warn = plain_label(MOVE_WARNING)
             warn.setWordWrap(True)
             lay.addWidget(warn)
-        intro = QLabel(INTRO)
+        intro = plain_label(INTRO)
         intro.setWordWrap(True)
         lay.addWidget(intro)
         for perm in mp.PermissionManager.PERMS:
             row = QWidget(); h = QHBoxLayout(row)
-            name = QLabel(_LABELS[perm]); status = QLabel("…")
+            name = plain_label(_LABELS[perm]); status = plain_label("…")
             btn = QPushButton("Grant")
             btn.setEnabled(location_ok)
             btn.clicked.connect(lambda _=False, p=perm: self._on_grant(p))
@@ -93,11 +94,11 @@ class MacOSPermissionsDialog(QDialog):
         clt_row = QWidget(); ch = QHBoxLayout(clt_row)
         left = QWidget(); lv = QVBoxLayout(left)
         lv.setContentsMargins(0, 0, 0, 0); lv.setSpacing(0)
-        clt_name = QLabel(CLT_NAME)
-        clt_helper = QLabel(CLT_HELPER)
+        clt_name = plain_label(CLT_NAME)
+        clt_helper = plain_label(CLT_HELPER)
         clt_helper.setStyleSheet("color: gray; font-size: 11px;")
         lv.addWidget(clt_name); lv.addWidget(clt_helper)
-        self._clt_status = QLabel("…")
+        self._clt_status = plain_label("…")
         self._clt_btn = QPushButton("Install")
         self._clt_btn.clicked.connect(self._on_clt_install)
         ch.addWidget(left); ch.addStretch(1)

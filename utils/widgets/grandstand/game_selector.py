@@ -10,8 +10,9 @@ from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import (
     QBrush, QColor, QImage, QLinearGradient, QPainter, QPainterPath, QPixmap,
 )
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QVBoxLayout, QWidget
 
+from utils.widget_text import plain_label
 from utils.asset_paths import asset_path
 from utils.widgets.grandstand import palette as gp
 
@@ -72,7 +73,7 @@ class GameCard(QFrame):
         row.setContentsMargins(14, 0, 14, 0)
         row.setSpacing(12)
 
-        self._logo = QLabel(self)
+        self._logo = plain_label(parent=self)
         pm = QPixmap(asset_path(LOGO[game]))
         if not pm.isNull():
             self._logo.setPixmap(pm.scaled(
@@ -87,8 +88,8 @@ class GameCard(QFrame):
         col = QVBoxLayout()
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(2)
-        self._name = QLabel(NAME[game], self)
-        self._meta = QLabel("NO ACCOUNTS", self)
+        self._name = plain_label(NAME[game], self)
+        self._meta = plain_label("NO ACCOUNTS", self)
         col.addWidget(self._name)
         col.addWidget(self._meta)
         row.addLayout(col, 1)

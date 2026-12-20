@@ -16,6 +16,7 @@ from PySide6.QtCore import QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import QLineEdit, QSizePolicy
 
+from utils.widget_text import qt_text
 from utils.theme_manager import is_dark_palette
 from utils.toonkit import a11y, fonts, icons, paint
 from utils.toonkit import tokens as T
@@ -55,7 +56,7 @@ class FieldKey(ToonWidget):
         self.update()
 
     def set_tooltip(self, text: str) -> None:
-        self.setToolTip(text)
+        self.setToolTip(qt_text(text))
         self.setAccessibleName(text)
 
     def click(self) -> None:

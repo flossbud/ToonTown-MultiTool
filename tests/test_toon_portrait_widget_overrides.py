@@ -3,6 +3,7 @@ and its reads from the per-toon render cache (ToonRenders)."""
 
 from __future__ import annotations
 
+from utils.widget_text import tooltip_words
 import os
 import sys
 
@@ -273,7 +274,7 @@ def test_a_badge_with_nothing_drawn_yet_says_so(render_cache):
     w = ToonPortraitWidget(1)
     w.set_game("ttr"); w.set_toon("Roboroni", "dnaR")
     assert w.portrait_tier() is None
-    assert w.toolTip() == AWAITING_RENDER_TOOLTIP.format(name="Roboroni")
+    assert tooltip_words(w) == AWAITING_RENDER_TOOLTIP.format(name="Roboroni")
     complete_set(store, "ttr", "Roboroni", "dnaR")
     pf.set_promoted.emit("ttr", "Roboroni")
     assert w.portrait_tier() == "current" and w.toolTip() == ""
@@ -294,7 +295,7 @@ def test_previous_look_sets_the_tooltip_and_current_clears_it(render_cache):
     store.note_dna("ttr", "Hiro", "dna2")        # the hook discovered a new outfit
     w.set_toon("Hiro", "dna2")                   # the tab's next tick: candidate pending
     assert w.portrait_tier() == "previous"
-    assert w.toolTip() == PREVIOUS_LOOK_TOOLTIP
+    assert tooltip_words(w) == PREVIOUS_LOOK_TOOLTIP
     complete_set(store, "ttr", "Hiro", "dna2")
     pf.set_promoted.emit("ttr", "Hiro")
     assert w.portrait_tier() == "current" and w.toolTip() == ""

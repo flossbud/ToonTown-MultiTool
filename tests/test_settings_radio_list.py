@@ -3,6 +3,7 @@
 Run: TTMT_NO_VENV_REEXEC=1 QT_QPA_PLATFORM=offscreen ./venv/bin/python -m pytest \
     tests/test_settings_radio_list.py -p no:cacheprovider -v
 """
+from utils.widget_text import tooltip_words
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
@@ -212,7 +213,7 @@ def test_descriptions_elide_at_narrow_width(app):
         desc = rl._rows[0].desc
         assert desc.text() != desc.fullText()       # elided
         assert desc.text().endswith("…")
-        assert desc.toolTip() == desc.fullText()    # full text recoverable
+        assert tooltip_words(desc) == desc.fullText()    # full text recoverable
         # The widget never demands more than its given width.
         assert rl.minimumSizeHint().width() <= 160
     finally:

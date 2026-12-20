@@ -13,9 +13,10 @@ from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QUrl, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
-from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QLineEdit,
+from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLineEdit,
                                QPushButton, QVBoxLayout, QWidget)
 
+from utils.widget_text import plain_label
 from utils.strips import paint, tokens
 
 STRIPE_A, STRIPE_B = "#eceef2", "#e3e6ec"
@@ -49,13 +50,13 @@ class FakePage(QWidget):
         lay.setContentsMargins(24, 24, 24, 24)
         lay.setSpacing(8)
         lay.addStretch(1)
-        self.where = QLabel(self)
+        self.where = plain_label(parent=self)
         self.where.setFont(paint.strip_font(11, 700, tokens.MONO_FAMILIES))
         self.where.setAlignment(Qt.AlignCenter)
         self.where.setStyleSheet(f"color: {INK}; background: transparent;")
         lay.addWidget(self.where)
         which = f" · {instance}" if instance else ""
-        note = QLabel(f"live website · placeholder (fake engine){which}", self)
+        note = plain_label(f"live website · placeholder (fake engine){which}", self)
         note.setFont(mono)
         note.setAlignment(Qt.AlignCenter)
         note.setStyleSheet(f"color: {INK}; background: transparent;")
@@ -86,7 +87,7 @@ class FakePage(QWidget):
                                  "QLineEdit:focus { border: 2px solid #0077ff; }")
         self.field.installEventFilter(self)
         lay.addWidget(self.field, 0, Qt.AlignHCenter)
-        self.focus_line = QLabel(self)
+        self.focus_line = plain_label(parent=self)
         self.focus_line.setFont(mono)
         self.focus_line.setAlignment(Qt.AlignCenter)
         self.focus_line.setStyleSheet(f"color: {INK}; background: transparent;")

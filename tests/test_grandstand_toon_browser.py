@@ -11,6 +11,7 @@ from PySide6.QtGui import QColor
 from PySide6.QtTest import QTest
 
 from tests._render_fixtures import complete_set
+from utils.widget_text import tooltip_words
 from utils.recent_toons import ToonRecord
 from utils.toon_renders import AWAITING_RENDER_TOOLTIP
 from utils.widgets.grandstand import palette as gp
@@ -155,7 +156,7 @@ def test_a_cold_card_shows_the_silhouette_and_says_why(browser, render_cache):
     _open(browser)
     card = browser.card_for("Flossbud")
     assert card.portrait_pixmap() is None
-    assert card.toolTip() == AWAITING_RENDER_TOOLTIP.format(name="Flossbud")
+    assert tooltip_words(card) == AWAITING_RENDER_TOOLTIP.format(name="Flossbud")
     complete_set(store, "ttr", "Flossbud", "7400", "#00ff00")
     pf.render_landed.emit("ttr", "Flossbud", "head")           # not our pose
     assert card.portrait_pixmap() is None

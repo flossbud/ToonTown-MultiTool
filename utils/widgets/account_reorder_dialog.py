@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 import utils.motion as motion
+from utils.widget_text import plain_label
 from utils.asset_paths import asset_path as _asset_path
 from utils.color_math import alpha as css_alpha
 from utils.color_math import darken_rgb, lighten_rgb, with_alpha
@@ -183,7 +184,7 @@ class _ReorderRow(QFrame):
         self.handle.setAccessibleName("Drag to reorder")
         lay.addWidget(self.handle)
 
-        self.badge = QLabel(str(index + 1))
+        self.badge = plain_label(str(index + 1))
         self.badge.setObjectName("reorder_badge")
         self.badge.setFixedSize(BADGE_SIZE, BADGE_SIZE)
         self.badge.setAlignment(Qt.AlignCenter)
@@ -199,10 +200,10 @@ class _ReorderRow(QFrame):
         username = (account.get("username") or "").strip()
         text_col = QVBoxLayout()
         text_col.setSpacing(0)
-        self.title = QLabel(label or username or "(unnamed)")
+        self.title = plain_label(label or username or "(unnamed)")
         self.title.setObjectName("reorder_title")
         text_col.addWidget(self.title)
-        self.subtitle = QLabel(username if label else "")
+        self.subtitle = plain_label(username if label else "")
         self.subtitle.setObjectName("reorder_subtitle")
         self.subtitle.setVisible(bool(label and username))
         text_col.addWidget(self.subtitle)
@@ -300,7 +301,7 @@ class AccountReorderDialog(QDialog):
         # generic "Reorder accounts") because test_cc_game_title_and_accent
         # asserts the game name appears in title_label.text(); the logo
         # portrait to its left carries the same identity visually.
-        self.title_label = QLabel(f"Reorder {_GAME_NAMES[game]} accounts")
+        self.title_label = plain_label(f"Reorder {_GAME_NAMES[game]} accounts")
         self.title_label.setObjectName("reorder_dialog_title")
         head_text.addWidget(self.title_label)
         self.help_label = QLabel("Drag a row or use the arrows. Numbers match the launcher order.")
@@ -430,7 +431,7 @@ class AccountReorderDialog(QDialog):
         row = self._dragged_row
 
         pm = row.grab()
-        self._ghost = QLabel(self)
+        self._ghost = plain_label(parent=self)
         self._ghost.setPixmap(pm)
         self._ghost.setFixedSize(pm.size())
         self._ghost.setAttribute(Qt.WA_TransparentForMouseEvents, True)

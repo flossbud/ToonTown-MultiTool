@@ -12,6 +12,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QWidget
 
+from utils.widget_text import qt_text
 from utils.cc_badge_paint import complementary_bg_color, paint_cc_badge
 from utils.color_math import darken_rgb
 from utils.toon_customization_resolve import (
@@ -127,7 +128,7 @@ class CardPreviewWidget(QWidget):
         says the last complete look is standing in for a pending outfit."""
         from utils.toon_renders import PREVIOUS_LOOK_TOOLTIP
         self._pose_pixmap, self._pose_tier = hit if hit else (None, None)
-        self.setToolTip(PREVIOUS_LOOK_TOOLTIP if self._pose_tier == "previous" else "")
+        self.setToolTip(qt_text(PREVIOUS_LOOK_TOOLTIP if self._pose_tier == "previous" else ""))
 
     def _refresh_pose_pixmap(self) -> None:
         """Sync read of the live pose, clear-or-replace. A miss is not

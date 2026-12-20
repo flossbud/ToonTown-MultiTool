@@ -44,6 +44,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from utils.widget_text import plain_label
 from utils.icon_factory import make_x_icon
 from utils.motion import reduced_motion_enabled
 
@@ -142,7 +143,7 @@ class _Panel(QFrame):
         row.setContentsMargins(16, 0, 8, 0)
         row.setSpacing(8)
 
-        self.title_label = QLabel("Customize")
+        self.title_label = plain_label("Customize")
         self.title_label.setStyleSheet(
             "color: #e8e8f0; font-size: 15px; font-weight: 600;"
         )

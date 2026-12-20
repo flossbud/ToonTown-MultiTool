@@ -9,6 +9,7 @@ import sys
 import time
 
 # Backward compatibility: icon generators moved to utils.icon_factory
+from utils.widget_text import plain_label
 from utils.icon_factory import *  # noqa: F401,F403
 
 # Backward compatibility: SmoothProgressBar moved to utils.shared_widgets
@@ -56,7 +57,7 @@ def apply_card_shadow(widget, is_dark: bool, blur: float = 18, offset_y: float =
 
 def make_section_label(text: str, c: dict) -> QLabel:
     """Return a styled section header QLabel (uppercase, small, muted)."""
-    lbl = QLabel(text.upper())
+    lbl = plain_label(text.upper())
     lbl.setStyleSheet(
         f"font-size: 10px; font-weight: 600; color: {c['text_muted']}; "
         f"background: transparent; border: none; letter-spacing: 0.8px;"

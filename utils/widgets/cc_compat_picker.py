@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
+from utils.widget_text import plain_label
 from services.steam_proton_tools import ProtonTool
 from utils.widgets.picker_card import PickerCard
 
@@ -53,15 +54,6 @@ def initial_index(tools, current_override: str) -> int:
     return 0
 
 
-def _format_sub(source: str) -> str:
-    tag = source_tag(source)
-    color = _SOURCE_TAG_COLOR.get(tag, "#888888")
-    return (
-        f'<span style="color:{color}; font-weight:700; '
-        f'letter-spacing:0.5px; font-size:10px;">{tag}</span>'
-    )
-
-
 class CCCompatPickerDialog(QDialog):
     """Modal: pick "Use Steam's selection" (AUTO card) or a specific Proton."""
 
@@ -86,7 +78,7 @@ class CCCompatPickerDialog(QDialog):
         outer.setContentsMargins(18, 18, 18, 18)
         outer.setSpacing(12)
 
-        intro = QLabel(INTRO)
+        intro = plain_label(INTRO)
         intro.setObjectName("picker_intro")
         intro.setWordWrap(True)
         outer.addWidget(intro)
@@ -126,10 +118,12 @@ class CCCompatPickerDialog(QDialog):
             col.addWidget(section)
 
             for i, tool in enumerate(tools, start=1):
+                tag = source_tag(tool.source)
                 card = PickerCard(
                     chip_slug="proton",
                     name=tool.nickname,
-                    sub=_format_sub(tool.source),
+                    sub=tag,
+                    sub_color=_SOURCE_TAG_COLOR.get(tag, "#888888"),
                 )
                 card.clicked.connect(lambda i=i: self._on_card_clicked(i))
                 card.doubleClicked.connect(lambda i=i: self._on_card_double_clicked(i))

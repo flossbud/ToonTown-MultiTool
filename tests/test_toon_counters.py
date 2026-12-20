@@ -6,6 +6,7 @@ Run via pytest with QT_QPA_PLATFORM=offscreen."""
 
 from __future__ import annotations
 
+from utils.widget_text import tooltip_words
 import os
 import sys
 
@@ -166,9 +167,9 @@ def test_bank_and_tokens_land_in_labels_with_thousands_separators(tab):
     assert not tab.bean_labels[0].isHidden()
     assert not tab.bank_labels[0].isHidden()
     assert not tab.token_labels[0].isHidden()
-    assert tab.bean_labels[0].toolTip() == "Jellybeans on hand"
-    assert tab.bank_labels[0].toolTip() == "Jellybeans in the bank"
-    assert tab.token_labels[0].toolTip() == "Cartoonival Tokens"
+    assert tooltip_words(tab.bean_labels[0]) == "Jellybeans on hand"
+    assert tooltip_words(tab.bank_labels[0]) == "Jellybeans in the bank"
+    assert tooltip_words(tab.token_labels[0]) == "Cartoonival Tokens"
 
 
 def test_token_cell_keys_off_presence_not_value(tab):

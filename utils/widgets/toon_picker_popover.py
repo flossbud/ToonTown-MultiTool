@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout,
 )
 
+from utils.widget_text import plain_label
 from utils.color_math import alpha as css_alpha
 from utils.color_math import lighten_rgb, with_alpha
 from utils.recent_toons import ToonRecord
@@ -128,7 +129,7 @@ class _Row(QFrame):
         layout.setContentsMargins(9, 6, 9, 6)
         layout.setSpacing(8)
 
-        face = QLabel(self)
+        face = plain_label(parent=self)
         face.setFixedSize(FACE_SIZE, FACE_SIZE)
         face.setStyleSheet("background: transparent;")
         face.setPixmap(_face_pixmap(rec, t, customizations))

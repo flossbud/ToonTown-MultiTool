@@ -10,6 +10,7 @@ os.environ.setdefault("TTMT_NO_VENV_REEXEC", "1")
 import pytest
 from PySide6.QtCore import Qt
 
+from utils.widget_text import tooltip_words
 from tabs.launch_tab import LaunchTab
 from utils.credential_copy import KEYRING_WARNING_COPY
 from utils.widgets.grandstand.card_shelf import CardShelf
@@ -147,7 +148,7 @@ def test_the_advisory_strip_never_widens_the_view(view, qapp):
 
 def test_the_full_advisory_copy_is_still_reachable(view):
     view.set_credential_state("advisory", "")
-    assert view.advisory_label.toolTip() == KEYRING_WARNING_COPY.body
+    assert tooltip_words(view.advisory_label) == KEYRING_WARNING_COPY.body
 
 
 def test_advisory_copy_elides_when_a_hidden_view_is_reshown(view, qapp):
@@ -161,7 +162,7 @@ def test_advisory_copy_elides_when_a_hidden_view_is_reshown(view, qapp):
     qapp.processEvents()
     assert view.advisory_label.text().endswith("…")
     assert view.advisory_label.text() != long_copy
-    assert view.advisory_label.toolTip() == long_copy
+    assert tooltip_words(view.advisory_label) == long_copy
 
 
 def test_advisory_elision_tracks_the_available_width(view, qapp):
@@ -972,6 +973,9 @@ class _FakeMessageBox:
     def setText(self, *_):
         pass
 
+    def setTextFormat(self, *_):
+        pass
+
     def setInformativeText(self, *_):
         pass
 
@@ -1359,7 +1363,7 @@ def test_a_toonless_account_has_no_look_to_edit(monkeypatch, qapp):
     try:
         card = tab.grandstand.shelf.card_for("a")
         assert card.pencil.isEnabled() is False
-        assert card.pencil.toolTip() == PENCIL_NO_TOON_TOOLTIP
+        assert tooltip_words(card.pencil) == PENCIL_NO_TOON_TOOLTIP
         card.edit_clicked.emit("a")
         assert seen == []
         assert EditorStub.opened == []

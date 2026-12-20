@@ -109,6 +109,9 @@ class _OpenLauncherBox:
     def setText(self, *_):
         pass
 
+    def setTextFormat(self, *_):
+        pass
+
     def setInformativeText(self, *_):
         pass
 

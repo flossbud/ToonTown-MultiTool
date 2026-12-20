@@ -8,9 +8,10 @@ from typing import Optional
 
 from PySide6.QtCore import Qt, Signal, QSize
 from PySide6.QtGui import QFontMetrics, QColor
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QPushButton
 
 from utils.icon_factory import make_x_icon
+from utils.widget_text import plain_label
 
 
 BANNER_TEXT = "⬆  A new update is available - click to update"
@@ -36,7 +37,7 @@ class UpdateBanner(QFrame):
         layout.setContentsMargins(12, 0, 6, 0)
         layout.setSpacing(8)
 
-        self._label = QLabel("")
+        self._label = plain_label("")
         self._label.setObjectName("update_banner_label")
         self._label.setTextInteractionFlags(Qt.NoTextInteraction)
         self._label.setCursor(Qt.PointingHandCursor)

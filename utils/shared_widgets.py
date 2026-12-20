@@ -22,6 +22,8 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import QColor, QPainter, QPen, QFont, QRadialGradient, QFontMetrics
 
+from utils.widget_text import qt_text
+
 
 def repolish(widget) -> None:
     """Re-evaluate a widget's QSS after a dynamic property change.
@@ -354,7 +356,7 @@ class PulsingDot(QWidget):
         self.update()
 
     def set_state(self, state: str, tooltip: str = ""):
-        self.setToolTip(tooltip)
+        self.setToolTip(qt_text(tooltip))
         if state == "active":
             self.set_color("#56c856", pulse=True)
         elif state == "keep_alive":
@@ -555,6 +557,7 @@ class ElidingLabel(QLabel):
     def __init__(self, text: str = "", mode: Qt.TextElideMode = Qt.ElideRight,
                  min_visible_chars: int = 4, parent=None):
         super().__init__(parent)
+        self.setTextFormat(Qt.PlainText)
         self._full_text = text
         self._elide_mode = mode
         self._min_visible_chars = max(1, min_visible_chars)
@@ -589,7 +592,7 @@ class ElidingLabel(QLabel):
             super().setText(self._full_text)
         else:
             super().setText(fm.elidedText(self._full_text, self._elide_mode, available))
-        self.setToolTip(self._full_text if self.text() != self._full_text else "")
+        self.setToolTip(qt_text(self._full_text if self.text() != self._full_text else ""))
 
 
 # ── Settings Radio List ──────────────────────────────────────────────────────

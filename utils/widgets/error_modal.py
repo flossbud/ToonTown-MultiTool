@@ -7,10 +7,11 @@ from datetime import datetime
 import shiboken6
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (
-    QDialog, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton,
+    QDialog, QFrame, QHBoxLayout, QPlainTextEdit, QPushButton,
     QVBoxLayout,
 )
 
+from utils.widget_text import plain_label
 from utils.clipboard import copy_text
 from utils.theme_manager import is_dark_palette
 from utils.widgets.modal_colors import (
@@ -47,12 +48,12 @@ class ErrorModal(QDialog):
         hdr_lay = QVBoxLayout(hdr)
         hdr_lay.setContentsMargins(18, 14, 18, 10)
         hdr_lay.setSpacing(2)
-        self.title_label = QLabel(f"Launch failed: {account_name}")
+        self.title_label = plain_label(f"Launch failed: {account_name}")
         self.title_label.setStyleSheet(
             f"background: transparent; color: {col['title']};"
             " font-weight: 700; font-size: 14px;")
         hdr_lay.addWidget(self.title_label)
-        self.subline = sub = QLabel(f"{_GAME_NAMES.get(game, game.upper())} · {datetime.now():%Y-%m-%d %H:%M}")
+        self.subline = sub = plain_label(f"{_GAME_NAMES.get(game, game.upper())} · {datetime.now():%Y-%m-%d %H:%M}")
         sub.setStyleSheet(
             f"background: transparent; color: {col['muted']}; font-size: 11px;")
         hdr_lay.addWidget(sub)
