@@ -13,7 +13,7 @@ import sys
 import threading
 from dataclasses import dataclass
 from PySide6.QtWidgets import (
-    QDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QPushButton,
+    QDialog, QFrame, QHBoxLayout, QInputDialog, QLineEdit, QPushButton,
     QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
 from PySide6.QtCore import Qt, QObject, Signal, QThread, Slot, QTimer
@@ -250,11 +250,11 @@ class KeyringPendingBanner(QFrame):
         layout.setContentsMargins(16, 12, 16, 12)
         layout.setSpacing(8)
 
-        self.header_label = QLabel("⏳  Checking credential storage...")
+        self.header_label = plain_label("⏳  Checking credential storage...")
         self.header_label.setWordWrap(True)
         layout.addWidget(self.header_label)
 
-        self.body_label = QLabel(
+        self.body_label = plain_label(
             "Waiting for your wallet to respond. You may need to enter\n"
             "your wallet password in the dialog that appeared."
         )
@@ -302,7 +302,8 @@ class KeyringWarningBanner(QFrame):
         self.fix_label.setWordWrap(True)
         layout.addWidget(self.fix_label)
 
-        self.link_label = QLabel("")
+        self.link_label = plain_label()
+        self.link_label.setTextFormat(Qt.RichText)
         self.link_label.setTextInteractionFlags(Qt.TextBrowserInteraction)
         self.link_label.linkActivated.connect(open_url)
         self.link_label.setVisible(sys.platform not in ("win32", "darwin"))
@@ -310,7 +311,7 @@ class KeyringWarningBanner(QFrame):
             self.link_label.setText(f'<a href="{LINUX_KEYRING_HELP_URL}">Open Secret Service setup resources</a>')
             layout.addWidget(self.link_label)
 
-        self.legacy_label = QLabel(
+        self.legacy_label = plain_label(
             "A previous insecure credential file was found and deleted. Please re-enter your passwords."
         )
         self.legacy_label.setWordWrap(True)

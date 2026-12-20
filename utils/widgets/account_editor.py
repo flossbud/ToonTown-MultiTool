@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
-    QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout,
+    QDialog, QFrame, QHBoxLayout, QLineEdit, QPushButton, QVBoxLayout,
 )
 
 from utils.widget_text import plain_label
@@ -105,7 +105,7 @@ class AccountEditor(QDialog):
                 f" color: {col['input_text']}; font-size: 12px; }}"
             )
             box.addWidget(inp)
-            err = QLabel("")
+            err = plain_label("")
             err.setStyleSheet(f"background: transparent; color: {col['error']};"
                               " font-size: 10px; font-weight: 600;")
             err.setVisible(False)

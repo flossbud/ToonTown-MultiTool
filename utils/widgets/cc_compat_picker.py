@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QDialog, QHBoxLayout, QLabel, QPushButton, QScrollArea,
+    QDialog, QHBoxLayout, QPushButton, QScrollArea,
     QVBoxLayout, QWidget,
 )
 
@@ -113,7 +113,7 @@ class CCCompatPickerDialog(QDialog):
 
         # Section label + per-Proton cards (only when there are tools).
         if tools:
-            section = QLabel("OR PICK A SPECIFIC PROTON VERSION")
+            section = plain_label("OR PICK A SPECIFIC PROTON VERSION")
             section.setObjectName("picker_section_label")
             col.addWidget(section)
 

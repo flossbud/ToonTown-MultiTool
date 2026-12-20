@@ -111,9 +111,9 @@ class _GloveSprite:
     clipping, no CGS shape op)."""
 
     def __init__(self, pixmap):
-        from PySide6.QtWidgets import QLabel
+        from utils.widget_text import plain_label
 
-        self.label = QLabel()
+        self.label = plain_label()
         self.label.setPixmap(pixmap)
         self.label.setFixedSize(pixmap.deviceIndependentSize().toSize())
         self.label.hide()

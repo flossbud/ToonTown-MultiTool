@@ -12,7 +12,8 @@ from typing import Optional
 
 from PySide6.QtCore import QRect, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPainter
-from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QScrollArea, QVBoxLayout, QWidget
+from utils.widget_text import plain_label
 
 from utils import cc_race_assets
 from utils.cc_badge_paint import paint_cc_badge
@@ -148,7 +149,7 @@ class RaceIconGridWidget(QWidget):
         self._auto_tile.clicked_stem.connect(lambda _stem: self.select_auto())
         layout.addWidget(self._auto_tile)
 
-        lbl = QLabel("Auto")
+        lbl = plain_label("Auto")
         lbl.setStyleSheet("color: #c8c8d0; font-size: 12px; font-weight: 600;")
         layout.addWidget(lbl, 1)
         return row

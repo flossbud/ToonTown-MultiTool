@@ -154,6 +154,9 @@ class _FakeBox:
         self.executed = False
         _FakeBox.instances.append(self)
 
+    def setTextFormat(self, fmt):
+        self.text_format = fmt
+
     def setIcon(self, icon):
         self.icon = icon
 
@@ -203,6 +206,7 @@ def test_dialog_fires_once_when_sleep_blocked_false(monkeypatch):
     )
     assert len(_FakeBox.instances) == 1
     assert _FakeBox.instances[0].executed is True
+    assert _FakeBox.instances[0].text_format == main_mod.Qt.PlainText
     assert obj._sleep_warning_shown is True
 
     # Second failing status must NOT show another dialog.

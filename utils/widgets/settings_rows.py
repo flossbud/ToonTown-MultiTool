@@ -1286,6 +1286,7 @@ class SettingsRowsMixin:
         if popups.can_ask(self._dialog_parent()):
             return popups.confirm_xdotool(self._dialog_parent())
         dlg = QMessageBox(self._dialog_parent())
+        dlg.setTextFormat(Qt.PlainText)
         dlg.setWindowTitle("Warning: xdotool on GNOME Wayland")
         dlg.setIcon(QMessageBox.Warning)
         dlg.setText(
@@ -1313,6 +1314,7 @@ class SettingsRowsMixin:
                 self.clear_credentials_requested.emit()
             return
         dlg = QMessageBox(self._dialog_parent())
+        dlg.setTextFormat(Qt.PlainText)
         dlg.setWindowTitle("Clear Stored Credentials")
         dlg.setIcon(QMessageBox.Warning)
         dlg.setText(

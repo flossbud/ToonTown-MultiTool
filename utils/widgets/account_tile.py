@@ -19,9 +19,10 @@ from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from utils.error_summary import summarize_error  # noqa: F401 (moved; kept importable here)
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QStyle,
+    QFrame, QHBoxLayout, QPushButton, QSizePolicy, QStyle,
     QStyleOption, QVBoxLayout, QWidget,
 )
+from utils.widget_text import plain_label
 
 import utils.motion as motion
 from utils.color_math import alpha as _alpha, with_alpha
@@ -133,7 +134,7 @@ class AccountTile(QFrame):
         self.name_label = ElidingLabel("")
         self.name_label.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         text_col.addWidget(self.name_label)
-        self.sub_label = QLabel("")
+        self.sub_label = plain_label("")
         self.sub_label.setTextFormat(Qt.RichText)
         # Ignored horizontal policy: the sub line never pushes the status pill
         # off the row - it takes whatever width the column is given and clips.

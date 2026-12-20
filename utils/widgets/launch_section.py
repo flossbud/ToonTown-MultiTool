@@ -8,8 +8,9 @@ from __future__ import annotations
 from PySide6.QtCore import QPropertyAnimation, QTimer, Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QGridLayout, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget,
+    QGridLayout, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget,
 )
+from utils.widget_text import plain_label
 
 from utils.widgets.page_pager import PagePager
 
@@ -125,7 +126,7 @@ class LaunchSection(QWidget):
         # Chevron state indicator. Text is swapped between ▾ (expanded)
         # and ▸ (collapsed); no rotation animation - the height tween
         # carries the motion. Styled in apply_theme.
-        self._chev = QLabel("▾")
+        self._chev = plain_label("▾")
         self._chev.setObjectName("section_chev")
         self._chev.setAlignment(Qt.AlignCenter)
         self._chev.setFixedWidth(22)
@@ -173,7 +174,7 @@ class LaunchSection(QWidget):
 
         # Soft hint shown on a reserved (empty) landing page when the game
         # has accounts on other pages. Occupies the grid area.
-        self.empty_page_hint = QLabel("No accounts on this page yet")
+        self.empty_page_hint = plain_label("No accounts on this page yet")
         self.empty_page_hint.setObjectName("empty_page_hint")
         self.empty_page_hint.setAlignment(Qt.AlignCenter)
         self.empty_page_hint.setVisible(False)

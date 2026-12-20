@@ -159,7 +159,7 @@ class _CardSection(QWidget):
         outer.setContentsMargins(8, 8, 8, 8)
         outer.setSpacing(6)
 
-        accent_label = QLabel("Accent")
+        accent_label = plain_label("Accent")
         accent_label.setStyleSheet("color: #c8c8d8; font-weight: bold;")
         outer.addWidget(accent_label)
 
@@ -637,7 +637,7 @@ class _PoseAdjustView(QWidget):
         outer.addLayout(nudge)
 
         # Zoom slider
-        zoom_label = QLabel("Zoom")
+        zoom_label = plain_label("Zoom")
         zoom_label.setStyleSheet("color: #9a9aa8; font-size: 10px;")
         outer.addWidget(zoom_label)
         zoom_row = QHBoxLayout()
@@ -652,7 +652,7 @@ class _PoseAdjustView(QWidget):
         outer.addLayout(zoom_row)
 
         # Rotate slider
-        rot_label = QLabel("Rotate")
+        rot_label = plain_label("Rotate")
         rot_label.setStyleSheet("color: #9a9aa8; font-size: 10px;")
         outer.addWidget(rot_label)
         rot_row = QHBoxLayout()
@@ -667,7 +667,7 @@ class _PoseAdjustView(QWidget):
         outer.addLayout(rot_row)
 
         # Silhouette outline section
-        outline_label = QLabel("Outline (toon)")
+        outline_label = plain_label("Outline (toon)")
         outline_label.setStyleSheet("color: #9a9aa8; font-size: 10px;")
         outer.addWidget(outline_label)
         self._sil_outline_color_row = ColorWell(None, saved_store=saved_store)
@@ -682,7 +682,7 @@ class _PoseAdjustView(QWidget):
         outer.addWidget(self._sil_outline_chip)
 
         # Silhouette shadow section
-        shadow_label = QLabel("Shadow (toon)")
+        shadow_label = plain_label("Shadow (toon)")
         shadow_label.setStyleSheet("color: #9a9aa8; font-size: 10px;")
         outer.addWidget(shadow_label)
         self._sil_shadow_color_row = ColorWell(None, saved_store=saved_store)
@@ -900,7 +900,7 @@ class _PoseSection(QWidget):
         outer.addWidget(body, 1)
 
         if not self._dna:
-            self._placeholder_label = QLabel(
+            self._placeholder_label = plain_label(
                 "Log into this toon to see pose options."
             )
             self._placeholder_label.setStyleSheet("color: #9a9aa8; padding: 24px;")
@@ -1001,7 +1001,7 @@ class _PoseSection(QWidget):
         header_w = QWidget()
         header = QHBoxLayout(header_w)
         header.setContentsMargins(8, 8, 8, 4)
-        title = QLabel("Pose")
+        title = plain_label("Pose")
         title.setStyleSheet("color: #c8c8d8; font-weight: bold;")
         header.addWidget(title)
         header.addStretch(1)

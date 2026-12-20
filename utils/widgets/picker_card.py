@@ -180,7 +180,7 @@ class PickerCard(QFrame):
             self._path_label.setObjectName("picker_card_path")
             text_col.addWidget(self._path_label)
         elif sub is not None:
-            self._sub_label = QLabel()
+            self._sub_label = plain_label()
             self._sub_label.setObjectName("picker_card_sub")
             self._sub_label.setTextFormat(Qt.RichText)
             text = escape(sub)
@@ -192,11 +192,11 @@ class PickerCard(QFrame):
         outer.addLayout(text_col, 1)
 
         if active and not stale:
-            pill = QLabel("ACTIVE")
+            pill = plain_label("ACTIVE")
             pill.setObjectName("picker_active_pill")
             outer.addWidget(pill, 0, Qt.AlignVCenter)
         if stale:
-            pill = QLabel("MISSING")
+            pill = plain_label("MISSING")
             pill.setObjectName("picker_missing_pill")
             outer.addWidget(pill, 0, Qt.AlignVCenter)
 

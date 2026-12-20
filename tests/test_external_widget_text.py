@@ -195,13 +195,83 @@ def _fixed(expr):
     return False
 
 
-# The only labels constructed with a constant and then given dynamic
-# markup. A fixed project link and two escaped subtitles tested above.
+# Every switch to rich text and both callers of CardSurface's rich subtitle.
+# Links and the warning are fixed copy. Other insertions are escaped or
+# internal counts and palette colors. Exercise the escaped cases above.
 _MARKUP = {
+    ("tabs/credits_tab.py", "self.footer_links"),
     ("tabs/launch_tab.py", "self.link_label"),
+    ("tabs/multitoon/_feature_popover.py", "self._tos_label"),
+    ("utils/webpanels/window.py", "label"),
     ("utils/widgets/account_tile.py", "self.sub_label"),
     ("utils/widgets/picker_card.py", "self._sub_label"),
+    ("utils/widgets/card_surface.py", "lbl"),
+    ("utils/widgets/launch_section.py", "self.card.set_sub"),
+    ("utils/widgets/settings_rows.py", "panel.set_sub"),
 }
+
+
+def _checked(expr):
+    return _fixed(expr) or (isinstance(expr, ast.Call) and ast.unparse(expr.func) == "qt_text")
+
+
+def _unsafe_sites(source, rel):
+    tree = ast.parse(source)
+    aliases = {a.asname: a.name for a in ast.walk(tree) if isinstance(a, ast.alias) and a.asname}
+
+    def name(expr):
+        last = ast.unparse(expr).split(".")[-1]
+        return aliases.get(last, last)
+
+    # A hand-built box must select PlainText before receiving any copy.
+    plain_boxes = set()
+    blocks = (body for node in ast.walk(tree) for _, body in ast.iter_fields(node)
+              if isinstance(body, list) and body and isinstance(body[0], ast.stmt))
+    for body in blocks:
+        for first, second in zip(body, body[1:]):
+            if (isinstance(first, ast.Assign) and isinstance(first.value, ast.Call)
+                    and len(first.targets) == 1 and len(first.value.args) <= 1
+                    and not first.value.keywords
+                    and ast.unparse(second) == ast.unparse(first.targets[0]) + ".setTextFormat(Qt.PlainText)"):
+                plain_boxes.add(first.value)
+
+    for n in ast.walk(tree):
+        if isinstance(n, ast.ClassDef) and any(name(b) == "QLabel" for b in n.bases):
+            init = next((m for m in n.body if isinstance(m, ast.FunctionDef) and m.name == "__init__"), None)
+            if not init or "self.setTextFormat(Qt.PlainText)" not in ast.unparse(init):
+                yield n.lineno, n.name
+        if not isinstance(n, ast.Call):
+            continue
+        method = name(n.func)
+        call = ast.unparse(n.func)
+        if method == "QLabel" or (method == "QMessageBox" and n not in plain_boxes):
+            yield n.lineno, call
+        if not isinstance(n.func, ast.Attribute):
+            continue
+        owner = n.func.value
+        if method == "setTextFormat" and (not n.args or ast.unparse(n.args[0]) != "Qt.PlainText"):
+            if (rel, ast.unparse(owner)) not in _MARKUP:
+                yield n.lineno, call
+        if method == "set_sub" and any(k.arg == "rich_text" for k in n.keywords):
+            if (rel, call) not in _MARKUP:
+                yield n.lineno, call
+        if method == "setProperty" and n.args and isinstance(n.args[0], ast.Constant):
+            if n.args[0].value in ("text", "toolTip"):
+                yield n.lineno, call
+        if ((name(owner) == "QMessageBox" and method in
+             {"about", "critical", "information", "question", "warning"})
+                or (name(owner) == "QInputDialog" and method.startswith("get"))):
+            msg = n.args[2] if len(n.args) > 2 else next(
+                (k.value for k in n.keywords if k.arg in ("text", "label")), None)
+            if not _checked(msg):
+                yield n.lineno, call
+        if method in {"setToolTip", "showText", "setStatusTip", "setWhatsThis"}:
+            if rel == "utils/widgets/launchpad/tray.py" and method == "setToolTip":
+                continue  # Native QSystemTrayIcon always uses plain text.
+            index = 1 if method == "showText" else -1
+            text = n.args[index] if n.args and len(n.args) > index else None
+            if not _checked(text):
+                yield n.lineno, call
 
 
 def test_external_text_uses_checked_widget_paths():
@@ -214,49 +284,27 @@ def test_external_text_uses_checked_widget_paths():
         if rel == "utils/widget_text.py":
             continue
         source = path.read_text(encoding="utf-8")
-        if not any(term in source for term in ("QLabel", "ToolTip", "showText", "QMessageBox",
-                                               "QInputDialog", "setStatusTip", "setWhatsThis",
-                                               "setInformativeText")):
-            continue
-        tree = ast.parse(source)
-        written = {ast.unparse(n.func.value) for n in ast.walk(tree)
-                   if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
-                   and n.func.attr == "setText" and n.args and not _fixed(n.args[0])}
-        for n in ast.walk(tree):
-            # Include labels created empty and populated later.
-            if (isinstance(n, (ast.Assign, ast.AnnAssign)) and isinstance(n.value, ast.Call)
-                    and ast.unparse(n.value.func).split(".")[-1] == "QLabel"):
-                for target in n.targets if isinstance(n, ast.Assign) else [n.target]:
-                    name = ast.unparse(target)
-                    if name in written and (rel, name) not in _MARKUP:
-                        issues.append((rel, n.lineno, name))
-            if isinstance(n, ast.ClassDef) and any(ast.unparse(b) == "QLabel" for b in n.bases):
-                if "setTextFormat(Qt.PlainText)" not in ast.unparse(n):
-                    issues.append((rel, n.lineno, n.name))
-            if isinstance(n, ast.FunctionDef):
-                # An informative label follows its message box's text format.
-                body = ast.unparse(n)
-                if ".setInformativeText(" in body and ".setTextFormat(Qt.PlainText)" not in body:
-                    issues.append((rel, n.lineno, n.name))
-            if not isinstance(n, ast.Call) or not n.args:
-                continue
-            call = ast.unparse(n.func)
-            if call in {"QMessageBox.warning", "QMessageBox.information", "QMessageBox.question",
-                        "QInputDialog.getText"}:
-                if not _fixed(n.args[2]) and not ast.unparse(n.args[2]).startswith("qt_text("):
-                    issues.append((rel, n.lineno, call))
-            method = call.split(".")[-1]
-            if method not in {"setToolTip", "showText", "QLabel", "setStatusTip", "setWhatsThis"}:
-                continue
-            if rel == "utils/widgets/launchpad/tray.py" and method == "setToolTip":
-                continue  # QSystemTrayIcon uses the native plain-text API.
-            arg = n.args[1 if method == "showText" else 0]
-            if _fixed(arg):
-                continue
-            if method != "QLabel" and isinstance(arg, ast.Call) and ast.unparse(arg.func) == "qt_text":
-                continue
-            issues.append((rel, n.lineno, ast.unparse(n.func)))
+        if any(term in source for term in ("QLabel", "ToolTip", "showText", "QMessageBox",
+                                           "QInputDialog", "setStatusTip", "setWhatsThis",
+                                           "setTextFormat", "setProperty", "rich_text")):
+            issues.extend((rel, *issue) for issue in _unsafe_sites(source, rel))
     assert not issues, issues
+
+
+@pytest.mark.parametrize("source", [
+    "def make(): return QLabel('')",
+    "labels = [QLabel()]",
+    "return QtWidgets.QLabel()",
+    "label = plain_label(); label.setTextFormat(Qt.RichText)",
+    "box = QMessageBox(parent); box.setText(name)",
+    "QMessageBox.critical(parent, 'Error', msg)",
+    "class Label(QtWidgets.QLabel): pass",
+    "item.setToolTip(0, name)",
+    "w.setProperty('toolTip', name)",
+    "w.setProperty('text', name)",
+])
+def test_guard_refuses_implicit_or_unreviewed_markup(source):
+    assert list(_unsafe_sites(source, "utils/example.py"))
 
 
 def test_toon_hero_greeting_is_plain_before_the_first_update(qapp, marker):
