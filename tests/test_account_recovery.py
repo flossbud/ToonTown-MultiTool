@@ -6,6 +6,7 @@ import stat
 
 import pytest
 
+from tests.test_credentials_removal_report import ring  # noqa: F401
 from utils.credentials_manager import CredentialsManager, NO_SAVED_PASSWORD_KEY
 
 
@@ -14,10 +15,8 @@ SECOND = {"id": "b", "username": "two", "game": "ttr"}
 
 
 @pytest.fixture
-def accounts(tmp_path, monkeypatch):
-    monkeypatch.setenv("TTMT_CONFIG_DIR", str(tmp_path))
+def accounts(tmp_path, monkeypatch, ring):
     monkeypatch.setattr(CredentialsManager, "_init_macos_vault", lambda self: None)
-    monkeypatch.setattr(CredentialsManager, "_remove_password", lambda *args: None)
     path = tmp_path / "accounts.json"
     path.write_text(json.dumps([FIRST, SECOND]))
     return path
