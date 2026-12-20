@@ -252,3 +252,59 @@ def test_restoring_a_surviving_row_does_not_reenable_trash_for_a_running_game(
     row = stage.accounts_sheet.row(aid)
     assert row.account.running and row.isEnabled() and row.gear.isEnabled()
     assert not row.trash.isEnabled()
+
+
+@pytest.mark.parametrize("window", ["classic", "stage"])
+@pytest.mark.parametrize("failure", ["folder", "readback", "no-login"])
+def test_the_notice_and_logs_say_only_what_was_verified(
+        request, window, failure, dialogs, monkeypatch, qapp):
+    from utils.widgets.launchpad.header import SHEET_ACCOUNTS
+    win = request.getfixturevalue(window)
+    tab = win.launch_tab
+    aid = add(win, "ttr", "first", password="" if failure == "no-login" else "pw")
+    if window == "stage":
+        win.open_sheet(SHEET_ACCOUNTS)
+        button = win.accounts_sheet.row(aid).trash
+    else:
+        tab._open_account_sheet("ttr", aid)
+        button = tab.grandstand.account_sheet.remove_button
+    qapp.processEvents()
+    folder = Path(tab.cred_manager.recovery.path).parent
+    log, debug = [], []
+    monkeypatch.setattr(tab, "log", lambda line, *a, **kw: log.append(line))
+    monkeypatch.setattr(cm, "_dbg", debug.append)
+    if failure == "folder":
+        original = os.listdir
+
+        def listing(path="."):
+            if str(path) == str(folder):
+                raise PermissionError
+            return original(path)
+
+        monkeypatch.setattr(os, "listdir", listing)
+    elif failure == "readback":
+        def unavailable(service, user):
+            raise RuntimeError("test service unavailable")
+
+        monkeypatch.setattr(win.keyring, "get_password", unavailable)
+    else:
+        assert not saved(win, aid)
+        block_copy(win)
+    click(button)
+    questions, notices = dialogs
+    settle_until(lambda: len(notices) == 1)
+    assert len(questions) == 1 and not saved(win, aid)
+    line = next(line for line in log if line.startswith("[Credentials] Delete:"))
+    assert aid[:8] in line and "accounts.json" not in line
+    assert tab._global_index_of(aid) is not None
+    body = notices[0]
+    if failure == "folder":
+        assert "could not be checked" in body and "could not be checked" in line
+        assert "could not be cleaned" not in body
+    elif failure == "readback":
+        for words in (body, line, " ".join(debug)):
+            assert "could not be confirmed" in words
+            assert "still saved" not in words and "still stored" not in words
+    else:
+        assert "login was removed" not in body and "no saved login" in body
+        assert "accounts.json.damaged.7" in body

@@ -2245,10 +2245,7 @@ class LaunchTab(QWidget):
         vault = any(why == NOT_REMOVED_VAULT for why in report.not_removed.values())
         parts = []
         if report.not_removed:
-            state = "still listed" if report.account_only_remains else "still stored"
-            parts.append(f"{len(report.not_removed)} {state} ("
-                         + "; ".join(f"{i[:8]}: {why}" for i, why in report.not_removed.items())
-                         + ")")
+            parts.append(report.failure_log())
         if not_revoked:
             parts.append(f"Corporate Clash did not confirm {len(not_revoked)} sign-out(s) ("
                          + ", ".join(i[:8] for i in not_revoked) + ")")
