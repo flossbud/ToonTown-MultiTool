@@ -189,7 +189,7 @@ class _DrainRoutes(dict):
     def __init__(self, routes):
         super().__init__(routes)
         self.silent = set()
-        self.missed = []
+        self.missed = {}
 
     def release(self, win, keysym):
         bridge, index, active = self[win]
@@ -201,12 +201,12 @@ class _DrainRoutes(dict):
             self.silent.add(helper)
         if not self.missed:
             after_delivery(self._report)
-        self.missed.append(f"{win}/{keysym}")
+        self.missed[win] = self.missed.get(win, 0) + 1
         return False  # try the ordinary fallback for every affected pair
 
     def _report(self):
         print("[Input] Wine helper did not answer, falling back for key-ups in "
-              + ", ".join(self.missed))
+              + ", ".join(f"{win} ({count})" for win, count in self.missed.items()))
 
 
 class InputService(QObject):

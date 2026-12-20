@@ -165,7 +165,7 @@ def test_focus_churn_abandons_only_that_target_after_three_reads(rig, monkeypatc
             publish(wm, "w2" if len(flips) % 2 else "w1")
         return blocked
 
-    monkeypatch.setattr(input_service, "_ITRACE", True)
+    monkeypatch.setattr(input_service.input_trace, "ENABLED", True)
     monkeypatch.setattr(input_service, "_itrace", lambda tag, line: trace.append(line))
     monkeypatch.setattr(svc, "_line_blocks", move)
     assert not svc._press_window(hold, "w1", "Up")
