@@ -356,7 +356,7 @@ def test_legacy_file_failure_leaves_a_retry_notice(stage, dialogs, monkeypatch, 
     cmgr = tab.cred_manager
     aid = add(stage, "ttr", "one")
     monkeypatch.setattr(cmgr, "_remove_v1_login", lambda uid: False)
-    monkeypatch.setattr(cmgr, "_remove_v1_files", lambda: False)
+    monkeypatch.setattr(cmgr, "_remove_v1_files", lambda report: False)
     if action == "delete":
         assert not tab.delete_account_confirmed("ttr", aid)
     elif action == "forget":

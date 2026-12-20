@@ -231,7 +231,7 @@ def test_failed_v1_rewrite_preserves_the_original_and_allows_retry(
 
 def test_clear_reports_a_v1_file_it_cannot_remove(unfinished, monkeypatch):
     cm, path = unfinished
-    monkeypatch.setattr(cm, "_shred", lambda name: False)
+    monkeypatch.setattr(cm, "_shred", lambda name, **kwargs: False)
     report = cm.clear_passwords()
     assert path.exists() and not report.complete
     assert "credentials.enc" in report.failure_log()
@@ -408,3 +408,22 @@ def test_symlink_moves_legacy_logins_without_overwriting_the_target(ring, tmp_pa
     again = _restart()
     assert [a.password for a in again.get_accounts()] == ["secret"]
     assert target.read_bytes() == original and not path.is_symlink()
+
+
+@pytest.mark.parametrize("name", ["credentials.enc", "credentials.enc.migrated"])
+@pytest.mark.parametrize("link", [os.link, os.symlink])
+def test_clear_warns_about_the_other_copy_without_overwriting_it(unfinished, name, link):
+    from utils.widgets.launchpad.popups import removal_lines
+    cm, path = unfinished
+    backup = path.with_name("backup")
+    original = path.read_bytes()
+    path.rename(backup)
+    linked = path.with_name(name)
+    link(backup, linked)
+    report = cm.clear_passwords()
+    assert not linked.exists() and backup.read_bytes() == original
+    assert not report.complete
+    notice = " ".join(removal_lines(list(report.not_removed.items()), [],
+                                    again="clear again", vault=False))
+    assert "another copy" in notice.lower() and "old password file" in notice
+    assert "Unlock your keyring" not in notice and str(backup) not in notice
