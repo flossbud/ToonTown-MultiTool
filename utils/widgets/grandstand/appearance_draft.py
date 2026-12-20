@@ -25,7 +25,7 @@ from typing import Optional
 
 from PySide6.QtGui import QColor
 
-from utils.rendition_poses import POSE_NAMES
+from utils.toon_poses import POSE_LABELS, POSE_NAMES
 from utils.toon_customization_resolve import (
     resolve_accent, resolve_portrait_brush, resolve_portrait_pattern,
     resolve_portrait_transform, resolve_pose,
@@ -39,23 +39,6 @@ from utils.widgets.grandstand.model import (
 FILL_SOLID = "solid"
 FILL_GRADIENT = "gradient"
 DEFAULT_POSE = "portrait"
-
-# Handoff §8: human names only, never the API string.
-POSE_LABELS = {
-    "portrait": "Portrait",
-    "portrait-delighted": "Delighted",
-    "portrait-grin": "Grin",
-    "portrait-thinking": "Thinking",
-    "portrait-surprise": "Surprised",
-    "portrait-sleep": "Sleepy",
-    "portrait-fall": "Falling",
-    "portrait-birthday": "Birthday",
-    "head": "Head",
-    "waving": "Waving",
-    "crying": "Crying",
-    "cake-topper": "Cake topper",
-    "laffmeter": "Laff meter",
-}
 
 # The pattern chips (handoff §4.2). The store knows five more; one of those
 # is offered only while it is the stored pattern (see pattern_choices).

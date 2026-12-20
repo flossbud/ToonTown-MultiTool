@@ -4,7 +4,7 @@ resolver helpers, never touches the manager."""
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from PySide6.QtCore import QRect, QRectF, QSize, Qt
 from PySide6.QtGui import (
@@ -25,6 +25,9 @@ from utils.toon_customization_resolve import (
 )
 from utils.toon_pattern_assets import tinted_pattern_pixmap
 import utils.portrait_effects as portrait_effects
+
+if TYPE_CHECKING:
+    from utils.toon_renders import Portrait
 
 
 _PREVIEW_W = 300
@@ -112,23 +115,23 @@ class CardPreviewWidget(QWidget):
         from utils.toon_customization_resolve import resolve_pose
         return resolve_pose(self._draft, "portrait")
 
-    def _read_pose(self) -> Optional[tuple[QPixmap, str]]:
-        """One contained sync read of the live pose: (pixmap, tier) or None.
+    def _read_pose(self) -> Optional[Portrait]:
+        """One contained sync read of the live pose.
         A cache failure reads as a miss."""
         if self._renders is None:
             return None
         try:
-            return self._renders.pixmap_for(self._game, self._toon_name, self._current_pose())
+            return self._renders.portrait_for(self._game, self._toon_name, self._current_pose())
         except Exception as exc:                 # noqa: BLE001
             print(f"[ToonRenders] preview read failed: {exc}")
             return None
 
-    def _show_pose(self, hit: Optional[tuple[QPixmap, str]]) -> None:
+    def _show_pose(self, hit: Optional[Portrait]) -> None:
         """Apply a read: the pixmap, and the facade's tooltip when the tier
         says the last complete look is standing in for a pending outfit."""
-        from utils.toon_renders import PREVIOUS_LOOK_TOOLTIP
-        self._pose_pixmap, self._pose_tier = hit if hit else (None, None)
-        set_tooltip(self, PREVIOUS_LOOK_TOOLTIP if self._pose_tier == "previous" else "")
+        self._pose_pixmap = hit.pixmap if hit else None
+        self._pose_tier = hit.tier if hit else None
+        set_tooltip(self, hit.hint if hit else "")
 
     def _refresh_pose_pixmap(self) -> None:
         """Sync read of the live pose, clear-or-replace. A miss is not

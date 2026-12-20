@@ -482,6 +482,24 @@ def test_each_tile_and_the_canvas_show_their_own_render(host, render_cache):
     assert editor.pose_header.note_text() == "Waving · Multitoon and the radial menu"
 
 
+def test_refused_pose_is_unavailable_in_the_strip_but_the_canvas_shows_this_outfit(
+        host, render_cache):
+    from tests._render_fixtures import complete_set
+    from utils.widget_text import tooltip_words
+    facade, store, _ = render_cache
+    complete_set(store, "ttr", "Flossbud", "74000001", "#ff0000")
+    complete_set(store, "ttr", "Flossbud", DNA, "#00ff00", refused={"waving"})
+    editor = _mount(host, _draft({"pose": "waving"}))
+    tile = editor.pose_strip.tile("waving")
+    assert tile.is_selected() and editor.draft().pose == "waving"
+    assert not tile.isEnabled() and tile.pixmap() is None
+    assert "unavailable" in tooltip_words(tile).lower()
+    assert _pixel(editor.canvas.art()) == QColor("#00ff00")
+    facade.discovered("ttr", "Flossbud", "74000001")
+    assert tile.isEnabled() and tile.is_selected()
+    assert _pixel(tile.pixmap()) == QColor("#ff0000")
+
+
 def test_only_a_pose_change_reads_a_render(host, render_cache, monkeypatch):
     """Repaint discipline (handoff §5): colour and framing edits restyle the
     canvas in place. Nothing but a pose change may go back to the cache."""
@@ -489,13 +507,13 @@ def test_only_a_pose_change_reads_a_render(host, render_cache, monkeypatch):
     _land_poses(store, "ttr", "Flossbud", DNA)
     editor = _mount(host, _draft())
     reads = []
-    real = facade.pixmap_for
+    real = facade.portrait_for
 
     def counting(game, name, pose):
         reads.append(pose)
         return real(game, name, pose)
 
-    monkeypatch.setattr(facade, "pixmap_for", counting)
+    monkeypatch.setattr(facade, "portrait_for", counting)
     QTest.mouseClick(editor.looks.swatches[2], Qt.LeftButton)
     QTest.mouseClick(editor.fill_chips.chip(FILL_SOLID), Qt.LeftButton)
     QTest.mouseClick(editor.pattern_chips.chip("stars"), Qt.LeftButton)
@@ -525,7 +543,7 @@ def test_a_landed_render_fills_its_tile_and_the_canvas_and_never_clears(
     assert _pixel(editor.canvas.art()) == QColor(POSE_COLOURS["portrait"])
     # Nor does a landing the store cannot serve yet (a newer outfit's file):
     # what is showing is still what the store would serve.
-    monkeypatch.setattr(facade, "pixmap_for", lambda game, name, pose: None)
+    monkeypatch.setattr(facade, "portrait_for", lambda game, name, pose: None)
     facade.render_landed.emit("ttr", "Flossbud", "portrait")
     assert _pixel(editor.canvas.art()) == QColor(POSE_COLOURS["portrait"])
     assert _pixel(editor.pose_strip.tile("portrait").pixmap()) == QColor(

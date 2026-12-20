@@ -305,6 +305,23 @@ def test_an_alpha2_players_host_is_the_last_launched_accounts_toon(qapp, capsys)
     assert settings.writes == []
 
 
+def test_an_open_chooser_replaces_the_old_host_when_waving_is_refused(qapp, render_cache):
+    from tests._render_fixtures import complete_set
+    facade, store, _ = render_cache
+    settings = _Settings({"recent_toons": {"_v": 2, "accounts": {
+        "a": {"toons": [{"toon_name": "Hiro", "game": "ttr", "dna": "74000001",
+                         "played_at": 1}]}}}})
+    complete_set(store, "ttr", "Hiro", "74000001", "#ff0000")
+    flow, _ = _flow(settings, force="dry")
+    flow.start()
+    host = flow.widget.host
+    assert host.toon_image().pixelColor(0, 0).name() == "#ff0000"
+    complete_set(store, "ttr", "Hiro", "74000002", "#00ff00", refused={"waving"})
+    facade.set_promoted.emit("ttr", "Hiro")
+    assert host.toon_image().pixelColor(0, 0).name() == "#00ff00"
+    flow.widget.close()
+
+
 def test_a_new_player_has_the_default_host(qapp, capsys):
     flow, _ = _flow(_Settings(), force="dry")
     capsys.readouterr()

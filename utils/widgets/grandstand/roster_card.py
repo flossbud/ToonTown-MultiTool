@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (
 
 from utils.widget_text import plain_label, set_tooltip
 from utils.shared_widgets import PulsingDot
-from utils.toon_renders import AWAITING_RENDER_TOOLTIP, PREVIOUS_LOOK_TOOLTIP, ToonRenders
+from utils.toon_renders import AWAITING_RENDER_TOOLTIP, Portrait, ToonRenders
 from utils.toon_silhouette import paint_race_silhouette
 from utils.error_summary import summarize_error
 from utils import cc_race_assets
@@ -332,6 +332,7 @@ class RosterCard(QFrame):
         self._renders.render_landed.connect(self._on_render_landed)
         self._renders.set_promoted.connect(self._on_set_promoted)
         self._tier: Optional[str] = None
+        self._portrait: Optional[Portrait] = None
 
         self.ribbon = self._make_chip("ribbon", CHIP, on_focus=self._refresh_controls)
         self.ribbon.setObjectName("card_ribbon")
@@ -591,7 +592,8 @@ class RosterCard(QFrame):
 
     def art_frame(self) -> QRectF:
         e = self._entry
-        return art_frame(self._layout.art, self.requested_pose(),
+        shown = self._portrait.pose if self._portrait else None
+        return art_frame(self._layout.art, shown or self.requested_pose(),
                          e.species if e is not None else None,
                          e.portrait_mode if e is not None else PORTRAIT_RENDER)
 
@@ -620,27 +622,26 @@ class RosterCard(QFrame):
         landed of its newest outfit), or None when nothing is drawn."""
         return self._tier
 
-    def _read_portrait(self) -> Optional[tuple[QPixmap, str]]:
-        """One sync read of this entry's render in its saved pose: (pixmap,
-        tier) or None. While the saved pose has not landed the stage's pose
-        stands in (asked for, so it lands too), so a card is not left blank
-        by one missing file; the saved pose replaces it when it lands."""
+    def _read_portrait(self) -> Optional[Portrait]:
+        """Use the stage pose only while the saved pose is still loading."""
         if not self._wants_render():
             return None
         e = self._entry
         pose = self.requested_pose()
-        hit = self._renders.pixmap_for(e.game, e.toon_name, pose)
+        hit = self._renders.portrait_for(e.game, e.toon_name, pose)
         if hit is None and pose != STAGE_POSE:
-            hit = self._renders.pixmap_for(e.game, e.toon_name, STAGE_POSE)
+            hit = self._renders.portrait_for(e.game, e.toon_name, STAGE_POSE)
         return hit
 
-    def _show_portrait(self, hit: Optional[tuple[QPixmap, str]]) -> None:
-        self._pixmap, self._tier = hit if hit is not None else (None, None)
+    def _show_portrait(self, hit: Optional[Portrait]) -> None:
+        self._portrait = hit
+        self._pixmap = hit.pixmap if hit else None
+        self._tier = hit.tier if hit else None
         set_tooltip(self, self._portrait_tooltip())
 
     def _portrait_tooltip(self) -> str:
-        if self._tier == "previous":
-            return PREVIOUS_LOOK_TOOLTIP
+        if self._portrait:
+            return self._portrait.hint
         e = self._entry
         if self._pixmap is None and self._wants_render() and e is not None \
                 and self._renders.awaiting_render(e.game, e.toon_name):

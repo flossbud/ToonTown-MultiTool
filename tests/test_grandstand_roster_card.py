@@ -434,7 +434,7 @@ def test_species_mode_never_consults_the_render_cache(render_cache, qapp, monkey
     facade, store, pf = render_cache
     complete_set(store, "cc", "Flossbud", "74000000")
     asked = []
-    monkeypatch.setattr(facade, "pixmap_for", lambda *a: asked.append(a))
+    monkeypatch.setattr(facade, "portrait_for", lambda *a: asked.append(a))
     c = RosterCard()
     c.set_entry(_entry(game="cc", species="bear", mode="species"))
     assert asked == []
@@ -579,7 +579,7 @@ def test_a_card_with_no_toon_name_never_reads_the_facade(render_cache, qapp, mon
     (mirrors card_preview_widget's guard)."""
     facade, store, pf = render_cache
     asked = []
-    monkeypatch.setattr(facade, "pixmap_for", lambda *a: asked.append(a))
+    monkeypatch.setattr(facade, "portrait_for", lambda *a: asked.append(a))
     c = RosterCard()
     c.set_entry(RosterEntry(
         account_id="a", game="ttr", label="Gag alt", username="demouser",

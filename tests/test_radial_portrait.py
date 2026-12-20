@@ -97,7 +97,7 @@ def test_render_account_portrait_survives_a_cache_failure(render_cache, monkeypa
     def _boom(*a, **k):
         raise RuntimeError("cache exploded")
 
-    monkeypatch.setattr(facade, "pixmap_for", _boom)
+    monkeypatch.setattr(facade, "portrait_for", _boom)
     monkeypatch.setattr(facade, "discovered", _boom)
     r = render_account_portrait("ttr", "Hiro", "74000001", None, 64)
     assert r.status == "no_pose"

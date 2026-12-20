@@ -111,6 +111,72 @@ def test_a_known_toon_keeps_its_previous_look_through_an_outage(world, qapp):
     assert card.toolTip() == ""
 
 
+@pytest.mark.parametrize("alternate", ["crying", "portrait", None])
+def test_a_refused_pose_keeps_the_current_outfit_and_frames_the_pose_shown(world, alternate):
+    from dataclasses import replace
+    from utils.widgets.grandstand.crew_lineup import BUST, STANDING
+    from utils.widgets.grandstand.model import lineup_entries
+    from utils.widgets.grandstand.roster_card import art_frame
+    from utils.widgets.grandstand.toon.hero import ToonCrewLineup
+
+    facade, store, pf, origin = world
+    complete_set(store, "ttr", "Hiro", "74000009", "#ff0000")
+    dna = "7400000a"
+    refused = {"waving"} if alternate == "crying" else {"waving", "crying", "cake-topper"}
+    complete_set(store, "ttr", "Hiro", dna, "#00ff00", refused=refused)
+    if alternate is None:
+        for pose in set(store.poses) - refused:
+            os.remove(store.path_for("ttr", "Hiro", dna, pose))
+    entry = replace(_entry("Hiro", dna), pose="waving")
+    card, crew = RosterCard(), ToonCrewLineup()
+    card.set_entry(entry)
+    crew.set_entries(lineup_entries([entry], [entry.account_id], saved_pose=True))
+    slot = crew.slot_for(entry.account_id)
+    assert slot.pose == card.requested_pose() == "waving"
+    hint = "This pose isn't available for this outfit."
+    if alternate:
+        assert card.portrait_tier() == "current"
+        assert _pixel(card.portrait_pixmap()) == _pixel(slot.pixmap) == QColor("#00ff00")
+        assert card.art_frame() == art_frame(card._layout.art, alternate, entry.species)
+        assert slot.size == (BUST if alternate == "portrait" else STANDING)
+        hint += f" Showing {alternate.title()}."
+    else:
+        assert card.portrait_pixmap() is slot.pixmap is None
+    assert tooltip_words(card) == hint
+    assert pf.pending_count == pf.in_flight_count == origin.calls == 0
+
+    # An exact render returning later takes its place without editing the selection.
+    real_png(store.path_for("ttr", "Hiro", dna, "waving"), "#0000ff")
+    assert store.mark_landed("ttr", "Hiro", dna, "waving")
+    facade.render_landed.emit("ttr", "Hiro", "waving")
+    assert _pixel(card.portrait_pixmap()) == _pixel(slot.pixmap) == QColor("#0000ff")
+    assert slot.size == STANDING and not tooltip_words(card)
+
+
+def test_a_repaired_substitute_replaces_the_silhouette_for_a_refused_pose(world, qapp):
+    from dataclasses import replace
+    from utils.widgets.grandstand.model import lineup_entries
+    from utils.widgets.grandstand.toon.hero import ToonCrewLineup
+
+    _, store, pf, origin = world
+    name, dna = "Flossbud", "7400000a"
+    complete_set(store, "ttr", name, "74000009", "#ff0000")
+    complete_set(store, "ttr", name, dna, refused=set(store.poses) - {"head"})
+    os.remove(store.path_for("ttr", name, dna, "head"))
+    entry = replace(_entry(name, dna), pose="waving")
+    card, crew = RosterCard(), ToonCrewLineup()
+    card.set_entry(entry)
+    crew.set_entries(lineup_entries([entry], [entry.account_id], saved_pose=True))
+    slot = crew.slot_for(entry.account_id)
+    assert card.portrait_pixmap() is slot.pixmap is None
+    origin.recover()
+    pf.sweep([("ttr", name, dna)])
+    _drain(qapp, pf)
+    assert origin.asked == [(dna, "head")]
+    assert tooltip_words(card) == "This pose isn't available for this outfit. Showing Head."
+    assert _pixel(card.portrait_pixmap()) == _pixel(slot.pixmap) == QColor("#00ff00")
+
+
 def test_a_never_seen_toon_shows_a_silhouette_then_completes_on_recovery(world, qapp):
     facade, store, pf, origin = world
     facade.discovered("ttr", "Blue Cat", "7400000b")

@@ -559,11 +559,12 @@ def test_a_removed_row_slides_out_before_it_goes_and_a_new_one_drops_in(qapp, mo
         _dispose(s, qapp)
 
 
+@pytest.mark.parametrize("refused", [(), ("head", "portrait")])
 def test_open_account_pictures_update_on_a_cached_outfit_change(
-        qapp, still, render_cache, monkeypatch):
+        qapp, still, render_cache, monkeypatch, refused):
     from tests._render_fixtures import complete_set
     facade, store, _ = render_cache
-    complete_set(store, "ttr", "Flossbud", "74000002", "#00ff00")
+    complete_set(store, "ttr", "Flossbud", "74000002", "#00ff00", refused=refused)
     complete_set(store, "ttr", "Flossbud", "74000001", "#ff0000")
     backend = FakeAccountsBackend.demo()
     backend.main_toon = lambda game: backend.account("t1").primary

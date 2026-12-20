@@ -262,7 +262,10 @@ class RenderPrefetcher(QObject):
                     if self._open:
                         self._close_breaker()
                     self.render_landed.emit(game, name, pose)
-                    self._promote(game, name)
+                    # A repaired substitute can restore a silhouette in a
+                    # widget that normally listens only for its chosen pose.
+                    changed = self._store.needs_substitutes(game, name, dna)
+                    self._promote(game, name, changed=changed)
                     deferred = self._canaries.pop((game, name, dna), None)
                     if deferred is not None:
                         # The origin draws this outfit: release the rest.
@@ -273,16 +276,15 @@ class RenderPrefetcher(QObject):
 
         if err.kind not in BREAKER_KINDS:          # a 4xx: the server refused this pose
             if not stale:
-                self._store.mark_failed(game, name, dna, pose)
+                changed = self._store.mark_failed(game, name, dna, pose)
                 deferred = self._canaries.pop((game, name, dna), None)
                 if deferred is not None:
                     # A refusal is an answer: the origin knows this outfit,
                     # it just will not draw this pose. Try the others.
                     self._enqueue_missing(game, name, dna, deferred)
-                # A refused pose counts towards completeness (the origin will
-                # never render it), so this may be the result that completes
-                # the set -- or the one that proves the whole outfit is dead.
-                self._promote(game, name)
+                # A refusal may complete a candidate, or change a current
+                # pose from temporarily missing to unavailable during repair.
+                self._promote(game, name, changed=changed)
             self._consecutive = 0
             if self._open:
                 self.fire_probe_now()               # answered ⇒ probe the next item now
@@ -304,7 +306,7 @@ class RenderPrefetcher(QObject):
         else:
             self._pump()
 
-    def _promote(self, game: str, name: str) -> None:
+    def _promote(self, game: str, name: str, *, changed: bool = False) -> None:
         """Try to promote; announce a change of served look. `promote_if_complete`
         returns False both when nothing changed and when it abandoned a dead
         (all-refused) candidate -- and the second case changes what consumers
@@ -312,7 +314,7 @@ class RenderPrefetcher(QObject):
         announced the same way as a promotion."""
         had = self._store.candidate_dna(game, name)
         promoted = self._store.promote_if_complete(game, name)
-        if promoted or (had and not self._store.candidate_dna(game, name)):
+        if changed or promoted or (had and not self._store.candidate_dna(game, name)):
             self.set_promoted.emit(game, name)
 
     def _enqueue_silently(self, key: _Key) -> None:

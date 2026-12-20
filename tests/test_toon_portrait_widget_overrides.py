@@ -223,8 +223,8 @@ def test_set_toon_reads_the_new_toon_not_a_half_updated_key(render_cache, monkey
     w.set_game("ttr"); w.set_toon("Hiro", "74000001")
     assert w._pixmap.toImage().pixelColor(0, 0).name() == "#ff0000"
     reads: list[tuple] = []
-    real = facade.pixmap_for
-    monkeypatch.setattr(facade, "pixmap_for",
+    real = facade.portrait_for
+    monkeypatch.setattr(facade, "portrait_for",
                         lambda g, n, pose: (reads.append((g, n, pose)), real(g, n, pose))[1])
     w.set_toon("Blue", "74000002")
     assert reads == [("ttr", "Blue", w._pose)]
@@ -242,7 +242,7 @@ def test_set_toon_is_a_noop_for_an_unchanged_key(render_cache, monkeypatch):
     w = ToonPortraitWidget(1)
     w.set_game("ttr"); w.set_toon("Hiro", "74000001")
     reads: list[tuple] = []
-    monkeypatch.setattr(facade, "pixmap_for", lambda *a: reads.append(a))
+    monkeypatch.setattr(facade, "portrait_for", lambda *a: reads.append(a))
     w.set_toon("Hiro", "74000001")
     assert reads == [] and w._pixmap is not None
 
@@ -330,7 +330,7 @@ def test_portrait_widget_survives_a_cache_failure(render_cache, monkeypatch):
     def _boom(*a, **k):
         raise RuntimeError("cache exploded")
 
-    monkeypatch.setattr(facade, "pixmap_for", _boom)
+    monkeypatch.setattr(facade, "portrait_for", _boom)
     monkeypatch.setattr(facade, "discovered", _boom)
     w = ToonPortraitWidget(1)
     w.set_game("ttr"); w.set_toon_name("Hiro")

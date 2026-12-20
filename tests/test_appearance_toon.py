@@ -52,7 +52,7 @@ class FakeLooks(at.AppearanceBackend):
     def is_starred(self, game, account_id):
         return account_id == "a1"
 
-    def pixmap(self, game, toon_name, pose):
+    def portrait(self, game, toon_name, pose):
         return None
 
 
@@ -436,11 +436,32 @@ def test_the_palette_comes_in_at_once_under_reduced_motion(sheet, qapp):
 
 
 
+def test_refused_pose_keeps_selection_but_only_the_preview_shows_the_substitute(
+        sheet, render_cache, monkeypatch):
+    from tests._render_fixtures import complete_set
+    from utils.widget_text import tooltip_words
+    facade, store, _ = render_cache
+    monkeypatch.setattr(sheet.backend, "portrait", at.AppearanceBackend().portrait)
+    complete_set(store, "ttr", "Flossbud", "74000001", "#ff0000")
+    sheet.load(_draft({"pose": "waving"}, dna="74000001"))
+    complete_set(store, "ttr", "Flossbud", "74000002", "#00ff00", refused={"waving"})
+    facade.set_promoted.emit("ttr", "Flossbud")
+    tile = sheet.poses.tile("waving")
+    assert tile.is_on() and sheet.draft().pose == "waving"
+    assert not tile.isEnabled() and not tile.has_art()
+    assert "unavailable" in tooltip_words(tile).lower()
+    assert sheet.framing.disc._art.toImage().pixelColor(0, 0).name() == "#00ff00"
+    assert not sheet.backend.writes
+    facade.discovered("ttr", "Flossbud", "74000001")
+    assert tile.isEnabled() and tile.has_art() and tile.is_on()
+    assert tooltip_words(tile) == "Waving"
+
+
 def test_a_cached_outfit_updates_the_open_pose_picker_without_editing_the_draft(
         sheet, render_cache, monkeypatch):
     from tests._render_fixtures import complete_set
     facade, store, _ = render_cache
-    monkeypatch.setattr(sheet.backend, "pixmap", at.AppearanceBackend().pixmap)
+    monkeypatch.setattr(sheet.backend, "portrait", at.AppearanceBackend().portrait)
     complete_set(store, "ttr", "Flossbud", "74000002", "#00ff00")
     complete_set(store, "ttr", "Flossbud", "74000001", "#ff0000")
     sheet.load(_draft(dna="74000001"))

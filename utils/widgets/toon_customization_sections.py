@@ -7,7 +7,7 @@ No behavior change.
 
 from __future__ import annotations
 
-from typing import Final, Optional
+from typing import TYPE_CHECKING, Final, Optional
 
 from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPixmap
@@ -29,6 +29,9 @@ from utils.toon_pattern_assets import PATTERN_NAMES
 from utils.widgets.color_constants import PRESET_SWATCHES
 from utils.widgets.color_well import ColorWell
 from utils.widgets.pose_thumb_states import paint_shimmer, paint_failed_mark
+
+if TYPE_CHECKING:
+    from utils.toon_renders import Portrait
 
 # The five primary poses shown in the collapsed pose row. Must all be members
 # of utils.rendition_poses.POSE_NAMES.
@@ -345,13 +348,19 @@ class _PoseTile(QFrame):
     def has_pixmap(self) -> bool:
         return self._pixmap is not None and not self._pixmap.isNull()
 
-    def set_pixmap(self, pixmap: Optional[QPixmap]) -> None:
+    def set_pixmap(self, pixmap: Optional[QPixmap], *, refused: bool = False) -> None:
         """Provide (or clear) the thumbnail pixmap.
 
         If *pixmap* is a valid, non-null pixmap: transition to loaded.
         If *pixmap* is None or null: reset to loading (restart shimmer +
         timeout), used by the refresh flow.
         """
+        self.setEnabled(not refused)
+        set_tooltip(self, f"{self.pose} is unavailable for this outfit." if refused else self.pose)
+        if refused:
+            self._pixmap = None
+            self.set_failed()
+            return
         if pixmap is not None and not pixmap.isNull():
             self._pixmap = pixmap
             self._state = self._ST_LOADED
@@ -385,6 +394,8 @@ class _PoseTile(QFrame):
 
     def _handle_click(self) -> None:
         """Apply the click action appropriate for the current state."""
+        if not self.isEnabled():
+            return
         if self._state == self._ST_FAILED:
             # A broken thumbnail offers retry, not selection.
             self._enter_loading()
@@ -1108,7 +1119,7 @@ class _PoseSection(QWidget):
                     break
         self.pose_changed.emit(pose)
 
-    def _pixmap_from_cache(self, pose: str) -> Optional[QPixmap]:
+    def _portrait_from_cache(self, pose: str) -> Optional[Portrait]:
         """Sync read of one pose. None is not "loading": nothing on disk
         leaves the tile in its own pending state (shimmer, then the tile's
         own timeout), and the cache's signals fill it when art arrives. A
@@ -1116,14 +1127,14 @@ class _PoseSection(QWidget):
         if self._renders is None:
             return None
         try:
-            hit = self._renders.pixmap_for(self._game, self._toon_name, pose)
+            return self._renders.portrait_for(self._game, self._toon_name, pose)
         except Exception as exc:                 # noqa: BLE001
             print(f"[ToonRenders] pose tile read failed: {exc}")
             return None
-        return hit[0] if hit else None
 
-    def _show(self, tile: "_PoseTile", pm: QPixmap) -> None:
-        tile.set_pixmap(pm)
+    def _show(self, tile: "_PoseTile", hit: Optional[Portrait]) -> None:
+        pm = hit.pixmap if hit else None
+        tile.set_pixmap(pm, refused=bool(hit and hit.refused))
         if tile.pose == self._current_pose and self._adjust_view is not None:
             self._adjust_view.set_pixmap(pm)
 
@@ -1132,11 +1143,7 @@ class _PoseSection(QWidget):
         path (set-entry, promotion, refresh): a miss sends the tile to its
         pending state."""
         for t in self._tiles:
-            pm = self._pixmap_from_cache(t.pose)
-            if pm is None:
-                t.set_pixmap(None)               # the tile shows its own pending state
-            else:
-                self._show(t, pm)
+            self._show(t, self._portrait_from_cache(t.pose))
 
     def _on_render_landed(self, game: str, name: str, pose: str) -> None:
         # The facade is process-wide, so this fires for every toon. Only a
@@ -1148,9 +1155,9 @@ class _PoseSection(QWidget):
             return
         for t in self._tiles:
             if t.pose == pose:
-                pm = self._pixmap_from_cache(pose)
-                if pm is not None:
-                    self._show(t, pm)
+                hit = self._portrait_from_cache(pose)
+                if hit is not None:
+                    self._show(t, hit)
                 break
 
     def _on_set_promoted(self, game: str, name: str) -> None:

@@ -147,21 +147,20 @@ class ExtrasFlow(QObject):
             renders = ToonRenders.instance()
         except Exception:  # noqa: BLE001
             return
-        game, name = record.game, record.toon_name
+        self._host = record.game, record.toon_name
+        self._renders = renders
+        renders.render_landed.connect(self._refresh_host)
+        renders.set_promoted.connect(self._refresh_host)
+        self._refresh_host(*self._host)
 
-        def apply(*_args) -> None:
-            if self.widget is None:
-                return
-            hit = renders.pixmap_for(game, name, "waving")
-            if hit is not None:
-                self.widget.set_toon(hit[0].toImage())
-
-        def landed(g, n, pose) -> None:
-            if (g, n, pose) == (game, name, "waving"):
-                apply()
-
-        renders.render_landed.connect(landed)
-        apply()
+    def _refresh_host(self, game: str, name: str, pose: str = "waving") -> None:
+        # A promotion or refusal can change what stands in for waving
+        # without a waving file ever arriving.
+        if pose != "waving" or (game, name) != self._host or not _alive(self.widget):
+            return
+        hit = self._renders.portrait_for(game, name, pose)
+        if hit is not None:
+            self.widget.set_toon(hit.pixmap.toImage() if hit.pixmap else None)
 
     # -- Continue ----------------------------------------------------------
 

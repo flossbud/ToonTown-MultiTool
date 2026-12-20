@@ -585,18 +585,49 @@ def test_the_legacy_flat_file_is_used(tmp_path):
     assert pick.stamp == "cached pick=played_at" and pick.toon.name == "Hector"
 
 
+@pytest.mark.parametrize("substitute", ["crying", "portrait", None])
+def test_refused_waving_never_tries_the_flat_file_or_the_network(tmp_path, monkeypatch, substitute):
+    from tests._render_fixtures import complete_set
+    from utils.toon_render_store import ToonRenderStore
+    config = _settings(tmp_path, _recent(_rec("Hector", 5)))
+    cache = tmp_path / "rendition_cache"
+    store = ToonRenderStore(str(cache))
+    complete_set(store, "ttr", "Hector", "74000001", "#ff0000")
+    complete_set(store, "ttr", "Hector", DNA, "#00ff00", refused={"waving", "cake-topper"})
+    if substitute != "crying":
+        os.remove(store.path_for("ttr", "Hector", DNA, "crying"))
+    if not substitute:
+        for file in Path(store.toon_dir("ttr", "Hector"), DNA).glob("*.png"):
+            file.unlink()
+
+    read = toons._read_png
+    reads = []
+
+    def record(path):
+        reads.append(Path(path))
+        return read(path)
+
+    monkeypatch.setattr(toons, "_read_png", record)
+    pick = toons.pick(config, fetch=pytest.fail)
+    if substitute:
+        assert reads == [Path(store.toon_dir("ttr", "Hector"), DNA, substitute + ".png")]
+        assert pick.source == "cached" and pick.data == reads[0].read_bytes()
+    else:
+        assert not reads and pick.source == "default" and not pick.data
+
+
 def test_the_render_store_comes_first(tmp_path, monkeypatch):
     config = _settings(tmp_path, _recent(_rec("Hector", 5)))
     stored = tmp_path / "store.png"
     stored.write_bytes(_png("#00ff00"))
 
     class Store:
-        def __init__(self, root, poses):
-            assert root == os.path.join(config, "rendition_cache") and poses == ("waving",)
+        def __init__(self, root):
+            assert root == os.path.join(config, "rendition_cache")
 
-        def lookup(self, game, name, pose):
+        def render_options(self, game, name, pose):
             assert (game, name, pose) == ("ttr", "Hector", "waving")
-            return (str(stored), {})
+            yield str(stored), "current", pose
 
     monkeypatch.setattr("utils.toon_render_store.ToonRenderStore", Store)
     pick = toons.pick(config, fetch=pytest.fail)

@@ -20,6 +20,7 @@ from PySide6.QtGui import QColor
 
 from utils.cc_race_assets import asset_stem_for_species
 from utils.toon_customization_resolve import resolve_accent, resolve_pose
+from utils.toon_poses import FULL_BODY_POSES
 from utils.widgets.grandstand.palette import game_accent
 
 # Portrait capability is a property of the *game*, not the account: Toontown
@@ -30,10 +31,6 @@ PORTRAIT_SPECIES = "species"
 PORTRAIT_WAITING = "waiting"
 
 _GAME_PORTRAITS = {"ttr": "rendition", "cc": "species"}
-
-# Poses that draw a whole toon standing on the hero floor; everything else is a
-# bust that sits lower and smaller (handoff §8).
-FULL_BODY_POSES = frozenset({"waving", "crying", "cake-topper"})
 
 # The small portraits outside the shelf (the account sheet's toon row) draw
 # one pose for every toon. The shelf's tall cards do not: each draws its

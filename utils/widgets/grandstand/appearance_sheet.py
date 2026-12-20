@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
 from utils.widget_text import plain_label
 from utils import cc_race_assets
 from utils.rendition_poses import POSE_NAMES
-from utils.toon_renders import ToonRenders
+from utils.toon_renders import Portrait, ToonRenders
 from utils.widgets.grandstand import palette as gp
 from utils.widgets.grandstand.account_sheet import GAME_NAMES
 from utils.widgets.grandstand.appearance_controls import (
@@ -437,12 +437,15 @@ class AppearanceSheet(QWidget):
 
     # ── art (a cache consumer: reads, never writes) ────────────────────────
 
-    def _read(self, pose: str) -> Optional[QPixmap]:
+    def _read(self, pose: str) -> Optional[Portrait]:
         d = self._draft
         if d is None or d.mode != PORTRAIT_RENDER:
             return None
-        hit = self._renders.pixmap_for(d.game, d.toon_name, pose)
-        return hit[0] if hit is not None else None
+        return self._renders.portrait_for(d.game, d.toon_name, pose)
+
+    def _show_tile(self, pose: str, hit: Optional[Portrait]) -> None:
+        self.pose_strip.set_pixmap(pose, hit.pixmap if hit else None,
+                                   refused=bool(hit and hit.refused))
 
     def _species_art(self) -> Optional[QPixmap]:
         """The race icon production paints: the user's own choice
@@ -463,7 +466,8 @@ class AppearanceSheet(QWidget):
         if d is None:
             self.canvas.set_art(None, 1.0, False)
         elif d.mode == PORTRAIT_RENDER:
-            self.canvas.set_art(self._read(d.pose), 1.0, True)
+            hit = self._read(d.pose)
+            self.canvas.set_art(hit.pixmap if hit else None, 1.0, True)
         elif d.mode == PORTRAIT_SPECIES:
             self.canvas.set_art(self._species_art(), ART_INSET, False)
         else:
@@ -474,9 +478,10 @@ class AppearanceSheet(QWidget):
         if d is None:
             return
         if d.mode == PORTRAIT_RENDER:
-            self.looks.set_art(self._read(CARD_POSE), HEAD_SCALE, HEAD_SHIFT)
+            head = self._read(CARD_POSE)
+            self.looks.set_art(head.pixmap if head else None, HEAD_SCALE, HEAD_SHIFT)
             for pose in POSE_NAMES:
-                self.pose_strip.set_pixmap(pose, self._read(pose))
+                self._show_tile(pose, self._read(pose))
         elif d.mode == PORTRAIT_SPECIES:
             self.looks.set_art(self._species_art(), ART_INSET, 0.0)
         else:
@@ -494,10 +499,11 @@ class AppearanceSheet(QWidget):
             self.switcher.refresh_portraits()
         if name != d.toon_name or d.mode != PORTRAIT_RENDER:
             return
-        pm = self._read(pose)
-        if pm is None:
+        hit = self._read(pose)
+        if hit is None or hit.pixmap is None:
             return                      # a landing never clears
-        self.pose_strip.set_pixmap(pose, pm)
+        self._show_tile(pose, hit)
+        pm = hit.pixmap
         if pose == d.pose:
             self.canvas.set_art(pm, 1.0, True)
         if pose == CARD_POSE:

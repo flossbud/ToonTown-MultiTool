@@ -5,6 +5,7 @@ import queue
 import sys
 import threading
 import time
+from typing import TYPE_CHECKING
 
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel,
@@ -38,6 +39,9 @@ from utils.widgets.scale_press import ScalePushButton
 from tabs.multitoon._feature_pill import FeaturePill
 from tabs.multitoon._feature_popover import FeatureDiscoveryPopover, prefer_above
 from utils.card_dim import dim_color, dim_pixmap, lerp_color
+
+if TYPE_CHECKING:
+    from utils.toon_renders import Portrait
 
 
 # ── Custom Widgets ─────────────────────────────────────────────────────────
@@ -89,7 +93,7 @@ class ToonPortraitWidget(QWidget):
     falls back to a colored circle with the slot number.
 
     A badge is a READER of the per-toon render cache (ToonRenders): it asks
-    `pixmap_for(game, name, pose)` and repaints on `render_landed` /
+    `portrait_for(game, name, pose)` and repaints on `render_landed` /
     `set_promoted`. It never writes to the store. Discovery - telling the
     cache "this toon wears this DNA" - has exactly one source: the capture
     hook in `_capture_account_toon`, which owns the atomic (wid, name, dna)
@@ -259,30 +263,30 @@ class ToonPortraitWidget(QWidget):
         downloads), or None when nothing is drawn."""
         return self._tier
 
-    def _read_from_cache(self) -> "tuple[QPixmap, str] | None":
-        """One contained sync read of (game, name, pose): (pixmap, tier) or
-        None. A cache failure reads as a miss."""
+    def _read_from_cache(self) -> Portrait | None:
+        """One contained sync read of the selected pose. A cache failure reads as a miss."""
         if not (self._dna and self._game in ("cc", "ttr") and self._toon_name):
             return None
         try:
-            return self._renders.pixmap_for(self._game, self._toon_name, self._pose)
+            return self._renders.portrait_for(self._game, self._toon_name, self._pose)
         except Exception as exc:                 # noqa: BLE001
             print(f"[ToonRenders] portrait read failed: {exc}")
             return None
 
-    def _show(self, hit: "tuple[QPixmap, str] | None") -> None:
+    def _show(self, hit: Portrait | None) -> None:
         """Apply a read. `_loading` is never set from here - nothing in the
         cache world would ever clear it, so a permanently failing download
         would leave the ellipsis up forever. Tier "previous" (the last
         complete look shown while a newer outfit downloads) carries the
         facade's tooltip."""
-        from utils.toon_renders import AWAITING_RENDER_TOOLTIP, PREVIOUS_LOOK_TOOLTIP
-        self._pixmap, self._tier = hit if hit is not None else (None, None)
+        from utils.toon_renders import AWAITING_RENDER_TOOLTIP
+        self._pixmap = hit.pixmap if hit else None
+        self._tier = hit.tier if hit else None
         self._loading = False
         self._dim_cache = None   # content changes -> rebuild dim
-        if self._tier == "previous":
-            tip = PREVIOUS_LOOK_TOOLTIP
-        elif hit is None and self._toon_name and self._game in ("cc", "ttr") \
+        if hit:
+            tip = hit.hint
+        elif self._toon_name and self._game in ("cc", "ttr") \
                 and self._renders.awaiting_render(self._game, self._toon_name):
             tip = AWAITING_RENDER_TOOLTIP.format(name=self._toon_name)
         else:

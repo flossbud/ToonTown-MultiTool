@@ -1,5 +1,5 @@
 """Which toon the updater shows (updater handoff, section 5): the toon this
-PC last played, waving, or the bundled default.
+PC last played, waving where available, or the bundled default.
 
 Everything here only reads, and every step may find its file missing or
 malformed; each miss ends at the default toon with the reason, which goes
@@ -13,7 +13,8 @@ into the window's stamp:
    (``pick=played_at|legacy-order|primary``).
 2. The app's render cache: the per-toon store (utils/toon_render_store.py,
    whose readers create nothing on disk), then the legacy flat file
-   ``<dna>__waving__512.png``.
+   ``<dna>__waving__512.png``. If Rendition refused waving, stay within
+   that outfit or show the default. Skip both the flat file and the fetch.
 3. The render service, once, with a short timeout. Never written to the
    cache: the updater leaves the app's files as it found them.
 
@@ -47,6 +48,7 @@ NO_CONFIG = "no-config"
 NO_TOON = "no-toon"
 CC_TOON = "cc-toon"
 NO_DNA = "no-dna"
+POSE_UNAVAILABLE = "pose-unavailable"
 FETCH_FAILED = "fetch-failed"
 TIMEOUT = "timeout"
 BAD_IMAGE = "bad-image"
@@ -117,18 +119,20 @@ def _read_png(path: str) -> bytes:
     return data if valid_png(data) else b""
 
 
-def cached_render(config_dir: str, toon: LastToon) -> bytes:
-    """The waving render the app has on disk for ``toon``, or b""."""
+def cached_render(config_dir: str, toon: LastToon) -> bytes | None:
+    """Cached art, b"" for a miss, or None for a refusal with no substitute."""
     root = os.path.join(config_dir, "rendition_cache")
     try:
         from utils.toon_render_store import ToonRenderStore
-        hit = ToonRenderStore(root, poses=(POSE,)).lookup(toon.game, toon.name, POSE)
+        store = ToonRenderStore(root)
+        for path, _tier, _shown in store.render_options(toon.game, toon.name, POSE):
+            if path is None:
+                return None
+            data = _read_png(path)
+            if data:
+                return data
     except Exception:  # noqa: BLE001 (a malformed manifest: try the old file)
-        hit = None
-    if hit is not None:
-        data = _read_png(hit[0])
-        if data:
-            return data
+        pass
     if is_render_dna(toon.dna):
         return _read_png(os.path.join(root, f"{toon.dna}__{POSE}__512.png"))
     return b""
@@ -162,6 +166,8 @@ def pick(config_dir: str, *, network: bool = True, fetch=fetch_render) -> ToonPi
     if toon.game != "ttr":
         return default(CC_TOON, toon, rule)
     data = cached_render(config_dir, toon)
+    if data is None:
+        return default(POSE_UNAVAILABLE, toon, rule)
     if data:
         return ToonPick("cached", "", data, toon, rule)
     if not is_render_dna(toon.dna):

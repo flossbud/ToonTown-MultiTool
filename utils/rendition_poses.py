@@ -28,11 +28,12 @@ import os
 import ssl
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from typing import Final, Optional
+from typing import Optional
 
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QImage, QPixmap
 
+from utils.toon_poses import POSE_NAMES as POSE_NAMES
 from utils.ttr_dna import is_render_dna
 
 
@@ -63,22 +64,6 @@ def _ssl_context() -> ssl.SSLContext:
                     _ssl_ctx = ssl.create_default_context()
     return _ssl_ctx
 
-
-POSE_NAMES: Final = (
-    "portrait",
-    "portrait-delighted",
-    "portrait-grin",
-    "portrait-thinking",
-    "portrait-surprise",
-    "portrait-sleep",
-    "portrait-fall",
-    "portrait-birthday",
-    "head",
-    "waving",
-    "crying",
-    "cake-topper",
-    "laffmeter",
-)
 
 _TTL_SECONDS = 24 * 60 * 60
 _MAX_WORKERS = 3

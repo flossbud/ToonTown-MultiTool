@@ -353,22 +353,13 @@ class ToonCrewLineup(CrewLineup):
 
     SLOTS = SLOTS
     ROT = ROT
+    PENDING_POSE = STAGE_POSE
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._fx: dict[int, dict] = {}
         self._leaving: list = []
         self._shadows: dict = {}
-
-    def _read_render(self, slot) -> Optional[QPixmap]:
-        """The saved pose; the stage's pose stands in until it lands (as on
-        the card), so a figure is not left blank by one missing file."""
-        hit = super()._read_render(slot)
-        if hit is None and slot.pose != STAGE_POSE and slot.treatment in ("bust", "standing") \
-                and slot.dna and slot.toon_name:
-            got = self._renders.pixmap_for(slot.game, slot.toon_name, STAGE_POSE)
-            hit = got[0] if got else None
-        return hit
 
     # ── motion ──────────────────────────────────────────────────────────
     @staticmethod
@@ -482,7 +473,7 @@ class ToonCrewLineup(CrewLineup):
     def figure_box(self, slot) -> QRectF:
         """Where a toon stands at rest, before its tilt."""
         fx = self._fx.get(id(slot), {})
-        w, h, bottom = self.metrics(slot.treatment)
+        w, h, bottom = self.metrics(slot.display_treatment)
         right = fx.get("right", slot.target_right)
         if slot.treatment == "cameo":
             right += CAMEO_RIGHT

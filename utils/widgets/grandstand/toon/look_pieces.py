@@ -590,8 +590,10 @@ class PoseTile(_Pressable):
         state.checkable = True
         state.checked = self._on
 
-    def set_art(self, art: Optional[QPixmap]) -> None:
-        self._art = art if art is not None and not art.isNull() else None
+    def set_art(self, art: Optional[QPixmap], *, refused: bool = False) -> None:
+        self.setEnabled(not refused)
+        set_tooltip(self, f"{self.label} is unavailable for this outfit." if refused else self.label)
+        self._art = art if not refused and art is not None and not art.isNull() else None
         self.update()
 
     def has_art(self) -> bool:
@@ -652,6 +654,8 @@ class PoseTile(_Pressable):
             p.restore()
         p.setFont(_label_font())
         p.setPen(t.sel_text if self._on else t.tx2)
+        if not self.isEnabled():
+            p.drawText(face, Qt.AlignCenter, "×")
         text = p.fontMetrics().elidedText(self.label, Qt.ElideRight, self.width())
         p.drawText(QRectF(0, side + LABEL_GAP, self.width(), _label_h()),
                    Qt.AlignHCenter | Qt.AlignTop, text)

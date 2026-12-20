@@ -12,10 +12,13 @@ def real_png(path: str, colour: str = "#4a8fe7") -> None:
 
 
 def complete_set(store, game: str, name: str, dna: str, colour: str = "#4a8fe7",
-                 poses=None) -> None:
+                 poses=None, *, refused=()) -> None:
     """Land every pose for `dna` and promote it to the toon's current set."""
     store.note_dna(game, name, dna)
     for pose in (poses or store.poses):
+        if pose in refused:
+            store.mark_failed(game, name, dna, pose)
+            continue
         real_png(store.path_for(game, name, dna, pose), colour)
         assert store.mark_landed(game, name, dna, pose)
     assert store.promote_if_complete(game, name)

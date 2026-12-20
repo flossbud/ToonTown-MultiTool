@@ -145,7 +145,7 @@ def test_reduced_motion_snaps_to_the_end_state(crew, monkeypatch):
 def _asking(facade, monkeypatch):
     """Record every (game, toon, pose) the lineup asks the cache for."""
     asked = []
-    monkeypatch.setattr(facade, "pixmap_for", lambda *a: asked.append(a))
+    monkeypatch.setattr(facade, "portrait_for", lambda *a: asked.append(a))
     return asked
 
 

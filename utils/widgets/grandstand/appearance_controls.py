@@ -799,11 +799,13 @@ class PoseTile(QAbstractButton):
     def pixmap(self) -> Optional[QPixmap]:
         return self._pixmap
 
-    def set_pixmap(self, pixmap: Optional[QPixmap]) -> None:
-        self._pixmap = pixmap
+    def set_pixmap(self, pixmap: Optional[QPixmap], *, refused: bool = False) -> None:
+        self.setEnabled(not refused)
+        set_tooltip(self, f"{self.label} is unavailable for this outfit." if refused else self.label)
+        self._pixmap = None if refused else pixmap
         self._scaled = None
-        if pixmap is not None and not pixmap.isNull():
-            self._scaled = pixmap.scaled(
+        if self._pixmap is not None and not self._pixmap.isNull():
+            self._scaled = self._pixmap.scaled(
                 POSE_TILE - 4, POSE_TILE - 4, Qt.KeepAspectRatio,
                 Qt.SmoothTransformation)
         self.update()
@@ -844,6 +846,8 @@ class PoseTile(QAbstractButton):
         font.setBold(self._selected)
         p.setFont(font)
         p.setPen(d["ink"])
+        if not self.isEnabled():
+            p.drawText(tile, Qt.AlignCenter, "Unavailable")
         label = QRect(0, POSE_TILE + POSE_LABEL_GAP, self.width(), POSE_LABEL_H)
         text = p.fontMetrics().elidedText(self.label, Qt.ElideRight, label.width())
         p.drawText(label, Qt.AlignHCenter | Qt.AlignVCenter, text)
@@ -943,10 +947,10 @@ class PoseStrip(QWidget):
         if tile is not None:
             self.scroll.ensureWidgetVisible(tile, POSE_FADE_W, 0)
 
-    def set_pixmap(self, pose: str, pixmap: Optional[QPixmap]) -> None:
+    def set_pixmap(self, pose: str, pixmap: Optional[QPixmap], *, refused: bool = False) -> None:
         tile = self.tile(pose)
         if tile is not None:
-            tile.set_pixmap(pixmap)
+            tile.set_pixmap(pixmap, refused=refused)
 
     def _on_tile_clicked(self) -> None:
         tile = self.sender()

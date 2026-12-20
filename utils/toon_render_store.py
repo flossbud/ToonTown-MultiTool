@@ -27,8 +27,9 @@ import os
 import re
 import shutil
 from datetime import datetime, timezone
-from typing import Iterable, Optional
+from typing import Iterable, Iterator, Optional
 
+from utils.toon_poses import FULL_BODY_POSES, POSE_NAMES
 from utils.ttr_dna import is_render_dna
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
@@ -42,11 +43,8 @@ def _slugify(name: str) -> str:
 
 class ToonRenderStore:
     def __init__(self, root: str, poses: Optional[tuple[str, ...]] = None) -> None:
-        if poses is None:
-            from utils.rendition_poses import POSE_NAMES
-            poses = tuple(POSE_NAMES)
         self._root = root
-        self._poses = tuple(poses)
+        self._poses = POSE_NAMES if poses is None else tuple(poses)
         self._warned: set[str] = set()
 
     # ── paths ─────────────────────────────────────────────────────────────
@@ -177,9 +175,8 @@ class ToonRenderStore:
         return ok
 
     def _set_complete(self, d: str, m: dict, dna: Optional[str]) -> bool:
-        """Every pose is on disk OR the server refused it (a 4xx: it will never
-        render, and waiting would strand the toon on its previous look). At
-        least one pose must actually be on disk."""
+        """Every pose is on disk or the server refused it (a 4xx). At least
+        one pose must actually be on disk."""
         if not dna:
             return False
         failed = set(m.get("sets", {}).get(dna, {}).get("failed", []))
@@ -260,14 +257,17 @@ class ToonRenderStore:
         self._write_manifest(d, m)
         return True
 
-    def mark_failed(self, game: str, name: str, dna: str, pose: str) -> None:
+    def mark_failed(self, game: str, name: str, dna: str, pose: str) -> bool:
+        """True if a repair just changed the pose served for the current outfit."""
         if not is_render_dna(dna):
-            return
+            return False
         d, m = self._manifest_rw(game, name)
         rec = self._set_record(m, dna)
-        if pose not in rec["failed"]:
-            rec["failed"].append(pose)
+        if pose in rec["failed"]:
+            return False
+        rec["failed"].append(pose)
         self._write_manifest(d, m)
+        return dna == m["current"] and not self._valid_png(os.path.join(d, dna, f"{pose}.png"))
 
     def missing_poses(self, game: str, name: str, dna: str) -> list[str]:
         if not is_render_dna(dna):
@@ -276,6 +276,11 @@ class ToonRenderStore:
         failed = set(m["sets"].get(dna, {}).get("failed", []))
         return [p for p in self._poses
                 if p not in failed and not self._valid_png(os.path.join(d, dna, f"{p}.png"))]
+
+    def needs_substitutes(self, game: str, name: str, dna: str) -> bool:
+        """A repair to this set can change other displayed poses too."""
+        _, m = self._manifest(game, name)
+        return dna == m.get("current") and bool(m["sets"].get(dna, {}).get("failed"))
 
     def promote_if_complete(self, game: str, name: str) -> bool:
         """Promote the candidate once it is complete. A candidate with nothing
@@ -303,9 +308,17 @@ class ToonRenderStore:
         return True
 
     def lookup(self, game: str, name: str, pose: str) -> Optional[tuple[str, str]]:
-        """Current, then previous, then -- only when the toon has no complete
-        set at all -- whatever of the candidate has landed: a candidate never
-        shadows a complete set, and a toon with nothing else shows what it has."""
+        """The first usable file and its slot, for consumers that need only a path."""
+        for path, tier, _shown in self.render_options(game, name, pose):
+            return (path, tier) if path else None
+        return None
+
+    def render_options(
+        self, game: str, name: str, pose: str,
+    ) -> Iterator[tuple[Optional[str], str, Optional[str]]]:
+        """Yield (file, slot, pose) in display order. A refusal ends with an
+        explicit silhouette (no file or pose) so callers never reach across
+        outfits, even if the decoder rejects every substitute."""
         d, m = self._manifest(game, name)
         for tier in ("current", "previous"):
             dna = m.get(tier)
@@ -313,13 +326,25 @@ class ToonRenderStore:
                 continue
             path = os.path.join(d, dna, f"{pose}.png")
             if self._valid_png(path):
-                return path, tier
+                yield path, tier, pose
+            if tier == "current" and pose in m["sets"].get(dna, {}).get("failed", ()):
+                # Keep a standing figure standing when possible. Otherwise
+                # prefer the standard portrait, then head, then other poses.
+                standing = [p for p in self._poses if p in FULL_BODY_POSES] \
+                    if pose in FULL_BODY_POSES else []
+                for other in dict.fromkeys([*standing, "portrait", "head", *self._poses]):
+                    if other == pose or other not in self._poses:
+                        continue
+                    path = os.path.join(d, dna, f"{other}.png")
+                    if self._valid_png(path):
+                        yield path, tier, other
+                yield None, tier, None
+                return
         cand = m.get("candidate")
         if cand and m.get("current") is None and m.get("previous") is None:
             path = os.path.join(d, cand, f"{pose}.png")
             if self._valid_png(path):
-                return path, "candidate"
-        return None
+                yield path, "candidate", pose
 
     def invalidate(self, game: str, name: str) -> Optional[str]:
         """User-initiated refresh. If a newer outfit is already on its way,

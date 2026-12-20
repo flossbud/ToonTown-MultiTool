@@ -23,7 +23,7 @@ from utils.cc_race_assets import load_race_pixmap
 from utils.toon_renders import ToonRenders
 from utils.toon_silhouette import paint_race_silhouette
 from utils.widgets.grandstand import palette as gp
-from utils.widgets.grandstand.model import LineupEntry
+from utils.widgets.grandstand.model import FULL_BODY_POSES, LineupEntry
 
 # Offsets from the lineup's right edge, per party size, so 1-4 toons all sit
 # composed instead of clinging to one edge (handoff §8).
@@ -67,12 +67,19 @@ class Slot:
     game: str = "ttr"
     toon_name: Optional[str] = None
     pixmap: Optional[QPixmap] = field(default=None, repr=False)
+    substitute: Optional[str] = None
+
+    @property
+    def display_treatment(self) -> str:
+        if self.substitute:
+            return "standing" if self.substitute in FULL_BODY_POSES else "bust"
+        return self.treatment
 
     @property
     def size(self) -> tuple[int, int]:
-        if self.treatment == "standing":
+        if self.display_treatment == "standing":
             return STANDING
-        if self.treatment == "bust":
+        if self.display_treatment == "bust":
             return BUST
         if self.treatment == "cameo":
             return (CAMEO, CAMEO)
@@ -84,6 +91,7 @@ class CrewLineup(QWidget):
     # subclass's metrics (grandstand/toon/hero.py).
     SLOTS = CREW_SLOTS
     ROT = ROT
+    PENDING_POSE = None
 
     def __init__(self, parent: QWidget | None = None,
                  corner_radius: float = 0.0) -> None:
@@ -208,11 +216,17 @@ class CrewLineup(QWidget):
         does not draw a rendition at all (cameo, placeholder, no toon)."""
         if slot.treatment in ("cameo", "placeholder") or not slot.dna or not slot.toon_name:
             return None
-        hit = self._renders.pixmap_for(slot.game, slot.toon_name, slot.pose)
-        return hit[0] if hit else None
+        hit = self._renders.portrait_for(slot.game, slot.toon_name, slot.pose)
+        if hit is None and self.PENDING_POSE and slot.pose != self.PENDING_POSE:
+            hit = self._renders.portrait_for(slot.game, slot.toon_name, self.PENDING_POSE)
+        if hit is None:
+            return None
+        slot.substitute = hit.pose if hit.pose != slot.pose else None
+        return hit.pixmap
 
     def _load_art(self, slot: Slot) -> None:
         """Clear-or-replace: the set-entries and promotion path."""
+        slot.substitute = None
         if slot.treatment == "cameo":
             slot.pixmap = load_race_pixmap(slot.icon_stem) if slot.icon_stem else None
             return
@@ -286,9 +300,9 @@ class CrewLineup(QWidget):
         ink = gp.lineup_ink(self._is_dark)
         width, height = slot.size
         x = self.width() - slot.right - width
-        if slot.treatment == "standing":
+        if slot.display_treatment == "standing":
             y = self.height() - height - STANDING_BOTTOM
-        elif slot.treatment == "bust":
+        elif slot.display_treatment == "bust":
             y = self.height() - height - BUST_BOTTOM
         elif slot.treatment == "cameo":
             y = self.height() - height - CAMEO_BOTTOM

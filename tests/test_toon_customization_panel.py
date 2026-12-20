@@ -322,6 +322,27 @@ def test_pose_tiles_fill_from_disk_and_refresh_invalidates(render_cache, qapp):
     assert pf.pending_count + pf.in_flight_count == len(store.poses)
 
 
+def test_refused_pose_is_not_a_retryable_thumbnail(render_cache, qapp):
+    from tests._render_fixtures import complete_set
+    from utils.widget_text import tooltip_words
+    from utils.widgets.toon_customization_sections import _PoseSection
+    facade, store, pf = render_cache
+    complete_set(store, "ttr", "Hiro", "74000001", "#ff0000")
+    complete_set(store, "ttr", "Hiro", "74000002", "#00ff00", refused={"waving"})
+    sec = _PoseSection("ttr", "Hiro", "74000002", "waving")
+    tile = next(t for t in sec.tiles() if t.pose == "waving")
+    assert tile.is_selected() and not tile.isEnabled()
+    assert not tile.is_loading() and not tile.has_pixmap()
+    assert "unavailable" in tooltip_words(tile).lower()
+    assert _pixel(sec.adjust_view()._preview.pixmap()) == QColor("#00ff00")
+    retries = []
+    tile.retry_requested.connect(retries.append)
+    tile._handle_click()
+    assert not retries and pf.pending_count == pf.in_flight_count == 0
+    facade.discovered("ttr", "Hiro", "74000001")
+    assert tile.isEnabled() and tile.is_selected() and tile.has_pixmap()
+
+
 def test_refresh_button_invalidates_this_toon_in_the_cache(render_cache, qapp):
     """The section's refresh button is the one sanctioned cache write: it
     goes through ToonRenders.invalidate for the identity the overlay passed
@@ -482,7 +503,7 @@ def test_pose_section_with_an_empty_toon_name_never_touches_the_cache(render_cac
     from utils.widgets.toon_customization_sections import _PoseSection
     facade, store, pf = render_cache
     asked = []
-    monkeypatch.setattr(facade, "pixmap_for", lambda *a: asked.append(a))
+    monkeypatch.setattr(facade, "portrait_for", lambda *a: asked.append(a))
     sec = _PoseSection("ttr", "", "74000001", "portrait")
     assert sec._renders is None
     assert len(sec.tiles()) == 13 and all(t.is_loading() for t in sec.tiles())

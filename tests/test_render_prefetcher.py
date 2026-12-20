@@ -634,3 +634,40 @@ def test_late_refill_of_the_current_look_cannot_reselect_it(rig, qapp):
     pf.discovered("ttr", "Hiro", "74000002")
     _drain(qapp, pf)
     assert store.current_dna("ttr", "Hiro") == "74000002"
+
+
+@pytest.mark.parametrize("refused", ["head", "waving"])
+def test_first_or_last_pose_refused_notifies_only_on_promotion(rig, qapp, refused):
+    from tests._render_fixtures import complete_set
+    store, dl, pf, _, promoted, _ = rig
+    complete_set(store, "ttr", "Hiro", "74000001")
+    dl.outcomes[("74000002", refused)] = "client"
+    pf.discovered("ttr", "Hiro", "74000002")
+    _drain(qapp, pf)
+    assert dl.calls[0 if refused == "head" else -1] == ("74000002", refused)
+    assert promoted == [("ttr", "Hiro")]
+    path, tier = store.lookup("ttr", "Hiro", refused)
+    assert tier == "current" and path.endswith(os.path.join("74000002", "portrait.png"))
+    pf.want("ttr", "Hiro", refused)
+    pf.sweep([("ttr", "Hiro", "74000002")])
+    _drain(qapp, pf)
+    assert len(dl.calls) == len(POSES)
+
+
+def test_refusal_repairing_a_current_pose_announces_the_change_once(rig, qapp):
+    from tests._render_fixtures import complete_set
+    store, dl, pf, landed, promoted, _ = rig
+    for dna in ("74000001", "74000002"):
+        complete_set(store, "ttr", "Hiro", dna)
+    os.unlink(store.path_for("ttr", "Hiro", dna, "head"))
+    dl.outcomes[(dna, "head")] = "client"
+    assert store.lookup("ttr", "Hiro", "head")[1] == "previous"
+    pf.sweep([("ttr", "Hiro", dna)])
+    _drain(qapp, pf)
+    pf.want("ttr", "Hiro", "head")
+    pf.sweep([("ttr", "Hiro", dna)])
+    _drain(qapp, pf)
+    assert promoted == [("ttr", "Hiro")]
+    assert landed == []
+    assert dl.calls == [(dna, "head")]
+    assert store.lookup("ttr", "Hiro", "head")[1] == "current"

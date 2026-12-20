@@ -103,11 +103,10 @@ class AppearanceBackend:
     def strip_style(self) -> Optional[str]:
         return None
 
-    def pixmap(self, game: str, toon_name: str, pose: str):
-        """A render of the toon in `pose`, or None."""
+    def portrait(self, game: str, toon_name: str, pose: str):
+        """The preview art and whether it can also be used as this tile."""
         from utils.toon_renders import ToonRenders
-        hit = ToonRenders.instance().pixmap_for(game, toon_name, pose)
-        return hit[0] if hit is not None else None
+        return ToonRenders.instance().portrait_for(game, toon_name, pose)
 
 
 class LaunchTabLooks(AppearanceBackend):
@@ -664,14 +663,13 @@ class ToonAppearanceSheet(tk.SheetFrame):
 
     def _refresh_art(self) -> None:
         d = self._draft
+        art = None
         if d.mode == PORTRAIT_RENDER:
             for tile in self.poses.tiles():
-                tile.set_art(self._backend.pixmap(d.game, d.toon_name, tile.pose))
-            art = self._backend.pixmap(d.game, d.toon_name, d.pose)
-        elif d.mode == PORTRAIT_SPECIES:
-            art = None
-        else:
-            art = None
+                hit = self._backend.portrait(d.game, d.toon_name, tile.pose)
+                tile.set_art(hit.pixmap if hit else None, refused=bool(hit and hit.refused))
+                if tile.pose == d.pose and hit:
+                    art = hit.pixmap
         self.framing.disc.set_portrait(d.resolved_accent(), d.species, art,
                                        (d.zoom, d.off_x, d.off_y, d.rotate))
 
@@ -685,12 +683,12 @@ class ToonAppearanceSheet(tk.SheetFrame):
         d = self._draft
         if d is None or game != d.game or name != d.toon_name or d.mode != PORTRAIT_RENDER:
             return
-        pm = self._backend.pixmap(game, name, pose)
-        if pm is None:
+        hit = self._backend.portrait(game, name, pose)
+        if hit is None or hit.pixmap is None:
             return                      # a landing never clears
         tile = self.poses.tile(pose)
         if tile is not None:
-            tile.set_art(pm)
+            tile.set_art(hit.pixmap, refused=hit.refused)
         if pose == d.pose:
             self._refresh_art()
             self._refresh_card()
@@ -816,10 +814,10 @@ class ToonAppearanceSheet(tk.SheetFrame):
 
     def _on_pose(self, pose: str) -> None:
         d = self._draft
-        if d.pose == pose or not d.can_pose:
+        tile = self.poses.tile(pose)
+        if d.pose == pose or not d.can_pose or (tile and not tile.isEnabled()):
             return
         d.pose = pose
-        tile = self.poses.tile(pose)
         self._changed()
         if tile is not None:
             tile.key_in()

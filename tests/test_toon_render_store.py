@@ -237,7 +237,7 @@ def test_failed_poses_are_not_missing(store):
 def test_a_server_refused_pose_does_not_strand_the_set(store):
     """A 4xx means the origin will never render that pose for this DNA.
     Waiting would leave the toon on its previous look forever, so the set
-    promotes without it and lookup falls through for that one pose."""
+    promotes without it and another current pose stands in for that one."""
     store.note_dna("ttr", "Hiro", DNA1)
     _land_all(store, "ttr", "Hiro", DNA1)
     store.promote_if_complete("ttr", "Hiro")
@@ -250,9 +250,29 @@ def test_a_server_refused_pose_does_not_strand_the_set(store):
     assert store.promote_if_complete("ttr", "Hiro") is True
     assert store.current_dna("ttr", "Hiro") == DNA2
     path, tier = store.lookup("ttr", "Hiro", "waving")
-    assert tier == "previous" and DNA1 in path
+    assert tier == "current" and path.endswith(os.path.join(DNA2, "portrait.png"))
     path, tier = store.lookup("ttr", "Hiro", "head")
     assert tier == "current" and DNA2 in path
+
+
+def test_a_refusal_survives_restart_and_cannot_fall_through_to_the_old_outfit(store, tmp_path):
+    store.note_dna("ttr", "Hiro", DNA1)
+    _land_all(store, "ttr", "Hiro", DNA1)
+    assert store.promote_if_complete("ttr", "Hiro")
+    store.note_dna("ttr", "Hiro", DNA2)
+    store.mark_failed("ttr", "Hiro", DNA2, "waving")
+    store.mark_failed("ttr", "Hiro", DNA2, "portrait")
+    only = store.path_for("ttr", "Hiro", DNA2, "head")
+    _png(only)
+    assert store.promote_if_complete("ttr", "Hiro")
+    restarted = ToonRenderStore(str(tmp_path), poses=POSES)
+    assert restarted.lookup("ttr", "Hiro", "waving") == (only, "current")
+    os.remove(only)
+    assert restarted.lookup("ttr", "Hiro", "waving") is None
+    # An exact file wins even with a stale refusal in the manifest.
+    exact = store.path_for("ttr", "Hiro", DNA2, "waving")
+    _png(exact)
+    assert restarted.lookup("ttr", "Hiro", "waving") == (exact, "current")
 
 
 def test_an_all_refused_set_never_promotes(store):

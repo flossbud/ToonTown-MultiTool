@@ -1,5 +1,6 @@
-"""What a widget asks: `pixmap_for(game, toon, pose)`. Sync, from disk, with
-a small decoded-pixmap LRU. Consumers repaint on `render_landed` (their pose)
+"""Widgets read `portrait_for` for the displayed pose and hint, or
+`pixmap_for` for pixels alone. Both read synchronously from disk with a
+small decoded-pixmap LRU. Consumers repaint on `render_landed` (their pose)
 and `set_promoted` (always). `tier == "previous"` means the toon's last
 complete look is being shown while a newer outfit downloads -- the user's
 notion, which the facade owns; the store's tier only names the slot served."""
@@ -8,11 +9,13 @@ from __future__ import annotations
 import os
 import threading
 from collections import OrderedDict
+from dataclasses import dataclass
 from typing import Iterable, Optional
 
 from PySide6.QtCore import QObject
 from PySide6.QtGui import QImage, QPixmap
 
+from utils.toon_poses import POSE_LABELS
 from utils.render_prefetcher import RenderPrefetcher
 from utils.toon_render_store import ToonRenderStore
 
@@ -22,6 +25,25 @@ PREVIOUS_LOOK_TOOLTIP = "Showing previous look — new render pending."
 # anywhere from tens of seconds to never). The prefetcher keeps probing.
 AWAITING_RENDER_TOOLTIP = "The render service hasn't drawn {name} yet — retrying in the background."
 _LRU_MAX = 64
+
+
+@dataclass(frozen=True)
+class Portrait:
+    """The art to display. A refused selection can have art for the preview
+    but must never use that art as its own thumbnail."""
+    pixmap: Optional[QPixmap]
+    tier: Optional[str]
+    pose: Optional[str]
+    refused: bool
+
+    @property
+    def hint(self) -> str:
+        if self.refused:
+            hint = "This pose isn't available for this outfit."
+            if self.pose:
+                hint += f" Showing {POSE_LABELS.get(self.pose, self.pose)}."
+            return hint
+        return PREVIOUS_LOOK_TOOLTIP if self.tier == "previous" else ""
 
 
 def _on_breaker_changed(is_open: bool) -> None:
@@ -80,18 +102,31 @@ class ToonRenders(QObject):
     # ── consumer API ──────────────────────────────────────────────────────
 
     def pixmap_for(self, game: str, name: str, pose: str) -> Optional[tuple[QPixmap, str]]:
-        hit = self.store.lookup(game, name, pose)
-        if hit is None:
-            self.want(game, name, pose)
-            return None
-        path, tier = hit
-        # The store's "current" is the slot served. To the user it is the
-        # previous look whenever a newer outfit (the candidate) is pending.
-        # A served "candidate" (the toon has no complete set; this IS the
-        # newest outfit) passes through untouched: there is no previous look
-        # to tell the user about.
-        if tier == "current" and self.store.candidate_dna(game, name):
-            tier = "previous"
+        """For displays that need only the picture and cache tier."""
+        hit = self.portrait_for(game, name, pose)
+        if hit and hit.pixmap is not None and hit.tier is not None:
+            return hit.pixmap, hit.tier
+        return None
+
+    def portrait_for(self, game: str, name: str, pose: str) -> Optional[Portrait]:
+        """A repairable miss returns None. A refusal is a result even if the
+        only safe display is the silhouette. Never request a refused pose."""
+        for path, tier, shown in self.store.render_options(game, name, pose):
+            if path is None or shown is None:
+                return Portrait(None, None, None, True)
+            pm = self._decode(path)
+            if pm is None:
+                self.want(game, name, shown)
+                continue
+            # A pending candidate makes the whole current set a temporary
+            # previous look. It never changes which file a tile represents.
+            if tier == "current" and self.store.candidate_dna(game, name):
+                tier = "previous"
+            return Portrait(pm, tier, shown, shown != pose)
+        self.want(game, name, pose)
+        return None
+
+    def _decode(self, path: str) -> Optional[QPixmap]:
         pm = self._lru.get(path)
         if pm is None:
             # QPixmap(path) consults Qt's own name+mtime+size decode cache, which
@@ -106,14 +141,13 @@ class ToonRenders(QObject):
                     os.remove(path)
                 except OSError:
                     pass
-                self.want(game, name, pose)
                 return None
             self._lru[path] = pm
             if len(self._lru) > _LRU_MAX:
                 self._lru.popitem(last=False)
         else:
             self._lru.move_to_end(path)
-        return pm, tier
+        return pm
 
     def awaiting_render(self, game: str, name: str) -> bool:
         """True while the toon's newest outfit is known but nothing of it has
