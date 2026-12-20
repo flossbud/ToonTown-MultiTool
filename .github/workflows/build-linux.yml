@@ -1,5 +1,8 @@
 name: Build Linux
 
+permissions:
+  contents: read
+
 on:
   workflow_call:
     inputs:
@@ -128,9 +131,11 @@ jobs:
           chmod +x appimagetool-x86_64.AppImage
 
       - name: Build AppImage
+        env:
+          VERSION_LABEL: ${{ inputs.version_label }}
         run: |
           ARCH=x86_64 ./appimagetool-x86_64.AppImage --appimage-extract-and-run AppDir \
-            ToonTownMultiTool-${{ inputs.version_label }}.AppImage
+            "ToonTownMultiTool-$VERSION_LABEL.AppImage"
 
       - uses: actions/upload-artifact@v7
         with:
@@ -201,9 +206,11 @@ jobs:
           path: dist
 
       - name: Build .deb
+        env:
+          VERSION_LABEL: ${{ inputs.version_label }}
         run: |
           chmod +x dist/ToonTownMultiTool
-          bash scripts/build-deb.sh dist/ToonTownMultiTool "${{ inputs.version_label }}"
+          bash scripts/build-deb.sh dist/ToonTownMultiTool "$VERSION_LABEL"
 
       - uses: actions/upload-artifact@v7
         with:

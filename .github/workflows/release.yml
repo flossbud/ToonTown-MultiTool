@@ -1,5 +1,8 @@
 name: Build and Release
 
+permissions:
+  contents: read
+
 on:
   push:
     tags:
@@ -88,17 +91,19 @@ jobs:
         # would wrongly attach SMOKETEST.md to stable /release alphas. Smoke
         # tests are a /pre-release (beta) artifact only.
         if: needs.channel.outputs.beta == 'true'
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          PREV=$(git describe --tags --abbrev=0 "${{ github.ref_name }}^" 2>/dev/null || echo "")
-          SHA=$(git rev-parse --short "${{ github.sha }}")
+          PREV=$(git describe --tags --abbrev=0 "$TAG^" 2>/dev/null || echo "")
+          SHA=$(git rev-parse --short "$GITHUB_SHA")
           BUILT=$(date -u +"%Y-%m-%d %H:%M UTC")
           {
-            echo "# Smoketest — ToonTown MultiTool ${{ github.ref_name }}"
+            echo "# Smoketest — ToonTown MultiTool $TAG"
             echo
             echo "Built:    $BUILT"
             echo "Commit:   $SHA"
-            echo "Tag:      ${{ github.ref_name }}"
+            echo "Tag:      $TAG"
             [ -n "$PREV" ] && echo "Previous: $PREV"
             echo
             echo "## Manual checklist"
@@ -108,7 +113,7 @@ jobs:
             if [ -n "$PREV" ]; then
               echo "## Changes since $PREV"
               echo
-              git log "$PREV..${{ github.ref_name }}" --pretty=format:'- %h  %s'
+              git log "$PREV..$TAG" --pretty=format:'- %h  %s'
               echo
             fi
             echo

@@ -1,5 +1,8 @@
 name: Build macOS
 
+permissions:
+  contents: read
+
 on:
   workflow_call:
     inputs:
@@ -36,6 +39,8 @@ jobs:
           {
             echo "PBS_RELEASE=$PBS_RELEASE"
             echo "PBS_PYTHON=$PBS_PYTHON"
+            echo "PBS_SHA256_X86=$PBS_SHA256_X86"
+            echo "PBS_SHA256_ARM=$PBS_SHA256_ARM"
             echo "TTMT_LSMINVER=$TTMT_LSMINVER"
           } >> "$GITHUB_ENV"
 
@@ -54,10 +59,18 @@ jobs:
 
       - name: Fetch python-build-standalone (both arches)
         run: |
+          set -euo pipefail
           base="https://github.com/astral-sh/python-build-standalone/releases/download/${PBS_RELEASE}"
           mkdir -p pbs/x86 pbs/arm
-          curl -sSL "$base/cpython-${PBS_PYTHON}%2B${PBS_RELEASE}-x86_64-apple-darwin-install_only.tar.gz" | tar -xz -C pbs/x86
-          curl -sSL "$base/cpython-${PBS_PYTHON}%2B${PBS_RELEASE}-aarch64-apple-darwin-install_only.tar.gz" | tar -xz -C pbs/arm
+          fetch_python() {
+            local arch="$1" destination="$2" digest="$3"
+            local archive="pbs/$arch.tar.gz"
+            curl -fsSL -o "$archive" "$base/cpython-${PBS_PYTHON}%2B${PBS_RELEASE}-$arch-apple-darwin-install_only.tar.gz"
+            printf '%s  %s\n' "$digest" "$archive" | shasum -a 256 -c -
+            tar -xzf "$archive" -C "$destination"
+          }
+          fetch_python x86_64 pbs/x86 "$PBS_SHA256_X86"
+          fetch_python aarch64 pbs/arm "$PBS_SHA256_ARM"
           {
             echo "PY_X86=$PWD/pbs/x86/python/bin/python3"
             echo "PY_ARM=$PWD/pbs/arm/python/bin/python3"
@@ -111,14 +124,16 @@ jobs:
         run: bash packaging/macos/sign.sh "dist/$(basename "$(ls -d dist/*.app)")"
 
       - name: Build DMG
+        env:
+          VERSION_LABEL: ${{ inputs.version_label }}
         run: |
           APP="dist/$(basename "$(ls -d dist/*.app)")"
           if [ "${{ inputs.beta }}" = "true" ]; then
             VOL="ToonTown MultiTool Beta"
-            OUT="ToonTownMultiTool-Beta-${{ inputs.version_label }}.dmg"
+            OUT="ToonTownMultiTool-Beta-$VERSION_LABEL.dmg"
           else
             VOL="ToonTown MultiTool"
-            OUT="ToonTownMultiTool-${{ inputs.version_label }}.dmg"
+            OUT="ToonTownMultiTool-$VERSION_LABEL.dmg"
           fi
           bash packaging/macos/build_dmg.sh "$APP" "$OUT" "$VOL"
 
