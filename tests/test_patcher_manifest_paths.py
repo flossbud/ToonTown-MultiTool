@@ -69,3 +69,22 @@ def test_clash_keeps_names_inside_the_game_folder(tmp_path, name, rel, monkeypat
     monkeypatch.setattr(p, "in_flatpak", lambda: False)
     assert p._local_path(str(tmp_path), name) == os.path.join(str(tmp_path), rel)
     assert len(p.select_stale([{"filePath": name, "sha1": "0" * 40}], str(tmp_path))) == 1
+
+
+@pytest.mark.parametrize("name", [
+    "sub/D:x.dll", "sub\\D:\\x.dll", "nested/sub/file:stream",
+    "sub/./other:thing", "sub/c:other/../real.dll",
+])
+def test_neither_patcher_accepts_a_colon_in_any_component(monkeypatch, name):
+    import ntpath
+    from types import SimpleNamespace
+    from services import cc_patcher, ttr_patcher
+
+    root = r"C:\Games\Install"
+    # Exercise both the host path implementation and Windows joins on any OS.
+    for path_module in (os.path, ntpath):
+        monkeypatch.setattr(ttr_patcher, "os", SimpleNamespace(path=path_module))
+        for destination in (ttr_patcher.game_file_path, cc_patcher._local_path):
+            with pytest.raises(ValueError, match="outside the game folder"):
+                destination(root, name)
+            assert destination(root, "sub/game.dll") == path_module.join(root, "sub", "game.dll")

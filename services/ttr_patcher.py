@@ -77,7 +77,9 @@ def game_file_path(game_dir: str, name: str) -> str:
     def refuse():
         return ValueError(f"the manifest names a file outside the game folder: {name!r}")
     rel = name.replace("\\", "/")
-    if rel.startswith("/") or (len(rel) >= 2 and rel[1] == ":"):
+    # A drive in a later component can reset a Windows join. Reject colons
+    # before normalization, including alternate data streams, on every OS.
+    if rel.startswith("/") or ":" in rel:
         raise refuse()
     parts: list[str] = []
     for part in rel.split("/"):
