@@ -58,3 +58,24 @@ def test_missing_std_streams_are_replaced(monkeypatch):
         for stream in (sys.stdout, sys.stderr):
             if stream is not None:
                 stream.close()
+
+
+def test_rollcall_installs_the_gui_collector_before_loading_the_windows():
+    import os
+    from pathlib import Path
+    import subprocess
+
+    result = subprocess.run([sys.executable, "-c", """
+import gc, runpy
+from utils.rollcall import app
+original = app.main
+def check():
+    assert not gc.isenabled()
+    return original(["--self-check"])
+app.main = check
+runpy.run_module("rollcall_main", run_name="__main__")
+"""], cwd=Path(__file__).resolve().parents[1],
+        env=dict(os.environ, QT_QPA_PLATFORM="offscreen"),
+        capture_output=True, text=True, timeout=45)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert "[GC] Roll Call collector on the GUI thread: 1/10/300 s, no freeze" in result.stdout

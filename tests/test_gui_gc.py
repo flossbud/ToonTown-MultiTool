@@ -218,3 +218,16 @@ gc.callbacks.append(lambda phase, info: seen.append(info['generation']) if phase
 timer.timeout.emit()
 assert seen == [0]
 """)
+
+
+def test_tick_restores_the_policy_after_external_enable():
+    probe("""
+import gc
+from utils import gui_gc
+from PySide6.QtCore import QCoreApplication
+app = QCoreApplication([])
+timer = gui_gc.install(app)
+gc.enable()
+timer.timeout.emit()
+assert not gc.isenabled()
+""")
