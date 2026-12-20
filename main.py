@@ -2182,6 +2182,10 @@ def _run_self_check() -> int:
     try:
         os.environ["TTMT_SELF_CHECK"] = "1"   # gate startup network/keychain work
         _import_all_modules()
+        if sys.platform == "win32" and getattr(sys, "frozen", False):
+            from utils.win32_install_protection import check_packaged_reader
+            check_packaged_reader(sys.executable)
+            sys.stdout.write("[Elevation] Windows install reader OK\n")
         if sys.platform == "darwin" and getattr(sys, "frozen", False):
             from utils.macos_inject_remote import _helper_source
             compile(_helper_source(), "<mouse helper>", "exec")

@@ -183,7 +183,9 @@ def test_plain_data_failure_and_decision_in_the_window_log(app, monkeypatch, cap
     page.offers.changed([GAME])
     wait_until(lambda: not page.offers.busy)
     refusal = elevation.RestartDecision(False, elevation.UNVERIFIED)
-    assert page.offers.decision == refusal
-    assert log == [refusal.stamp()]
+    assert page.offers.decision.reason == refusal.reason
+    assert not page.offers.decision.eligible
+    line = "[Elevation] restart refused (could not verify the installation: PermissionError)"
+    assert log == [line]
     text = capsys.readouterr().out
-    assert "private path" not in text and text.count(refusal.stamp()) == 1
+    assert "private path" not in text and text.count(line) == 1

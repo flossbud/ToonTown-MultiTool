@@ -148,6 +148,9 @@ class WindowsFiles:
     def inspect(path):
         import win32file
         import win32security as security
+        # GetFileInformationByHandle converts the file times in native code.
+        # Its import of win32timezone is invisible to PyInstaller.
+        import win32timezone  # noqa: F401
         # READ_CONTROL and FILE_READ_ATTRIBUTES alone do not enforce sharing.
         # Include FILE_READ_DATA (FILE_LIST_DIRECTORY for folders) so omitting
         # FILE_SHARE_DELETE pins each object against renames and deletion.
@@ -171,3 +174,20 @@ class WindowsFiles:
             yield Object(final.removeprefix("\\\\?\\"), facts[0], owner, rules)
         finally:
             handle.Close()
+
+
+def check_packaged_reader(executable):
+    """Exercise the real reader even in a portable build or an elevated CI job.
+
+    A refusal is normal for those installs. Only test the read itself, without
+    consulting installation records, applying the policy or requesting consent.
+    """
+    from win32com.shell import shell, shellcon
+
+    programs = shell.SHGetFolderPath(0, shellcon.CSIDL_PROGRAM_FILES, 0, 0)
+    root = ntpath.splitdrive(programs)[0] + "\\"
+    reader = WindowsFiles()
+    for folder in (root, programs, ntpath.dirname(executable)):
+        with reader.inspect(folder) as info:
+            if not isinstance(info, Object) or not info.attributes & _DIRECTORY:
+                raise RuntimeError("Windows install reader did not return directory information")

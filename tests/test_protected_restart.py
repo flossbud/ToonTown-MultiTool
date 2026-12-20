@@ -162,7 +162,25 @@ def test_unverified_volume_image_or_walk_refused(machine, monkeypatch, capsys):
     denied()
     assert not machine.opened
     lines = capsys.readouterr().out
+    assert "[Elevation] restart refused (could not verify the installation: PermissionError)" in lines
     assert "private marker" not in lines and APP not in lines
+
+
+def test_missing_native_import_keeps_player_advice_and_only_logs_the_type(machine):
+    from utils import elevation_offer
+    def missing(path):
+        raise ModuleNotFoundError("private module at " + path)
+
+    machine.inspect = missing
+    refused = elevation.RestartDecision(False, elevation.UNVERIFIED)
+    for launch in (False, True):
+        decision, started = elevation.restart_attempt(launch=launch)
+        assert not started and not decision.eligible
+        assert decision.reason == refused.reason
+        assert elevation_offer.message(decision) == elevation_offer.message(refused)
+        assert elevation_offer.banner_text(decision) == elevation_offer.banner_text(refused)
+        assert decision.stamp() == (
+            "[Elevation] restart refused (could not verify the installation: ModuleNotFoundError)")
 
 
 def test_recheck_after_settings_flush_even_for_a_previously_approved_install(machine):
@@ -241,6 +259,7 @@ def test_native_reader_uses_the_same_pinned_handle_for_each_read(monkeypatch):
     native = SimpleNamespace(CreateFile=create, GetFileInformationByHandle=read,
                              GetFinalPathNameByHandle=final, GetDriveType=lambda root: 3)
     monkeypatch.setitem(sys.modules, "win32file", native)
+    monkeypatch.setitem(sys.modules, "win32timezone", SimpleNamespace())
     monkeypatch.setitem(sys.modules, "win32api", SimpleNamespace(
         GetVolumeInformation=lambda root: ("", 1, 255, 8, "NTFS")))
     monkeypatch.setitem(sys.modules, "win32security", SimpleNamespace(

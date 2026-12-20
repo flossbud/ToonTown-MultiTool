@@ -368,10 +368,17 @@ def startup_elevation(argv=None, platform=None) -> StartupElevation:
 class RestartDecision(NamedTuple):
     eligible: bool
     reason: str
+    error_type: str = ""
+
+    @classmethod
+    def unverified(cls, exc):
+        # No exception, message or path crosses to the window or its log.
+        return cls(False, UNVERIFIED, type(exc).__name__)
 
     def stamp(self):
         status = "eligible" if self.eligible else "refused"
-        return f"[Elevation] restart {status} ({self.reason})"
+        cause = f": {self.error_type}" if self.error_type else ""
+        return f"[Elevation] restart {status} ({self.reason}{cause})"
 
 
 SOURCE = "running from source"
@@ -418,8 +425,8 @@ def restart_attempt(*, launch=False, argv=None, cancelled=lambda: False):
             image = checked_image(_install_reader(), handles, sys.executable, cancelled)
         except Refused as exc:
             return RestartDecision(False, str(exc)), False
-        except Exception:
-            return RestartDecision(False, UNVERIFIED), False
+        except Exception as exc:
+            return RestartDecision.unverified(exc), False
         decision = RestartDecision(True, "protected all-users installation")
         if not launch:
             return decision, False
