@@ -14,8 +14,9 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal, QPoint
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame,
+    QWidget, QVBoxLayout, QHBoxLayout, QFrame,
 )
+from utils.widget_text import plain_label
 
 from utils.widgets.window_chrome import _TrafficDot
 from utils.widgets.window_chrome_style import TRAFFIC
@@ -96,7 +97,7 @@ class PortableSettingsContainer(QWidget):
         bar.setStyleSheet("#portable_settings_titlebar{background:transparent;}")
         header = QHBoxLayout(bar)
         header.setContentsMargins(14, 10, 10, 6)
-        title = QLabel("Settings")
+        title = plain_label("Settings")
         self._title = title
         title.setAttribute(Qt.WA_TransparentForMouseEvents, True)  # let drags reach the bar
         close_btn = _CloseDot(bar)

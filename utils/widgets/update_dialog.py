@@ -16,7 +16,6 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
-    QLabel,
     QPushButton,
     QTextBrowser,
     QVBoxLayout,
@@ -72,7 +71,7 @@ class UpdateDialog(QDialog):
             admin.setWordWrap(True)
             layout.addWidget(admin)
 
-        notes_label = QLabel("Release notes:")
+        notes_label = plain_label("Release notes:")
         layout.addWidget(notes_label)
 
         self._body = QTextBrowser()

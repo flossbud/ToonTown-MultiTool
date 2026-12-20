@@ -36,7 +36,6 @@ from PySide6.QtWidgets import (
     QFrame,
     QGraphicsOpacityEffect,
     QHBoxLayout,
-    QLabel,
     QPushButton,
     QScrollArea,
     QStackedWidget,
@@ -369,14 +368,14 @@ class _Panel(QFrame):
         ctrl_vbox.setContentsMargins(8, 8, 8, 8)
         ctrl_vbox.setSpacing(6)
 
-        disc_lbl = QLabel("Disc")
+        disc_lbl = plain_label("Disc")
         disc_lbl.setStyleSheet(
             "color: #aab; font-size: 11px; font-weight: 600;"
         )
         ctrl_vbox.addWidget(disc_lbl)
         ctrl_vbox.addWidget(portrait_section)
 
-        card_lbl = QLabel("Card")
+        card_lbl = plain_label("Card")
         card_lbl.setStyleSheet(
             "color: #aab; font-size: 11px; font-weight: 600;"
         )
@@ -730,13 +729,13 @@ class _ConfirmPrompt(QWidget):
         outer.setContentsMargins(20, 16, 20, 16)
         outer.setSpacing(12)
 
-        title = QLabel("Unsaved changes")
+        title = plain_label("Unsaved changes")
         title.setStyleSheet(
             "color: #e8e8f0; font-size: 15px; font-weight: 600;"
         )
         outer.addWidget(title)
 
-        body = QLabel(
+        body = plain_label(
             "Save your edits, keep editing, or discard and close."
         )
         body.setWordWrap(True)
@@ -812,13 +811,13 @@ class _ResetConfirm(QWidget):
         outer.setContentsMargins(20, 16, 20, 16)
         outer.setSpacing(12)
 
-        title = QLabel("Reset all customizations?")
+        title = plain_label("Reset all customizations?")
         title.setStyleSheet(
             "color: #e8e8f0; font-size: 15px; font-weight: 600;"
         )
         outer.addWidget(title)
 
-        body = QLabel("This will clear all your edits for this toon.")
+        body = plain_label("This will clear all your edits for this toon.")
         body.setWordWrap(True)
         body.setStyleSheet("color: #c8c8d0; font-size: 12px;")
         outer.addWidget(body)

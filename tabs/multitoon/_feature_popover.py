@@ -121,10 +121,10 @@ class FeatureDiscoveryPopover(QWidget):
         lay.setContentsMargins(_PAD, _PAD, _PAD, _PAD)
         lay.setSpacing(0)
 
-        self._title = QLabel("Extra features")
+        self._title = plain_label("Extra features")
         self._title.setObjectName("fp_title")
         lay.addWidget(self._title)
-        self._subtitle = QLabel("Apply to all toons. Off by default.")
+        self._subtitle = plain_label("Apply to all toons. Off by default.")
         self._subtitle.setObjectName("fp_subtitle")
         lay.addWidget(self._subtitle)
         lay.addSpacing(4)
@@ -170,7 +170,7 @@ class FeatureDiscoveryPopover(QWidget):
         h.setContentsMargins(0, 8, 0, 8)
         h.setSpacing(10)
 
-        chip = QLabel()
+        chip = plain_label()
         chip.setObjectName(f"fp_chip_{fkey}")
         chip.setFixedSize(28, 28)
         chip.setAlignment(Qt.AlignCenter)
@@ -204,7 +204,9 @@ class FeatureDiscoveryPopover(QWidget):
         lay = QVBoxLayout(panel)
         lay.setContentsMargins(10, 10, 10, 10)
         lay.setSpacing(9)
-        self._tos_label = QLabel(
+        self._tos_label = plain_label()
+        self._tos_label.setTextFormat(Qt.RichText)
+        self._tos_label.setText(
             "Keep-Alive automates key presses, which is <b>against game "
             "ToS</b>. Use at your own risk.")
         self._tos_label.setObjectName("fp_tos_label")

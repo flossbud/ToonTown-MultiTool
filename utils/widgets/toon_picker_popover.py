@@ -12,7 +12,7 @@ from __future__ import annotations
 from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout,
+    QFrame, QHBoxLayout, QSizePolicy, QVBoxLayout,
 )
 
 from utils.widget_text import plain_label
@@ -144,7 +144,7 @@ class _Row(QFrame):
         layout.addWidget(name, 1)
 
         accent_hex = rec.accent or _game_accent(rec.game)
-        check = QLabel("✓", self)
+        check = plain_label("✓", self)
         check.setStyleSheet(
             f"color: {accent_hex}; font-size: 12px; font-weight: 700;"
             " background: transparent;"
@@ -187,7 +187,7 @@ class ToonPickerPopover(QFrame):
         layout.setContentsMargins(5, 5, 5, 5)
         layout.setSpacing(0)
 
-        header = QLabel("PRIMARY TOON", self)
+        header = plain_label("PRIMARY TOON", self)
         header.setStyleSheet(
             f"color: {t['pop_label']}; font-size: 10px; font-weight: 700;"
             " letter-spacing: 0.6px; padding: 5px 9px 4px; background: transparent;"

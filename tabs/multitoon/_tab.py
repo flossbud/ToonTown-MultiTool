@@ -1637,7 +1637,7 @@ class MultitoonTab(QWidget):
         self.refresh_button.clicked.connect(self.manual_refresh)
 
         # Toon config row widgets
-        self.config_label = QLabel("TOON CONFIGURATION")
+        self.config_label = plain_label("TOON CONFIGURATION")
         for i in range(5):
             pill = QPushButton(str(i + 1))
             pill.setFixedSize(28, 28)
@@ -1662,7 +1662,7 @@ class MultitoonTab(QWidget):
         # Profile-row label — sits just before the round 1-5 pills so the
         # affordance reads as "profile presets" rather than unattributed
         # numeric chips. Reused across compact and full layouts.
-        self.profile_pills_label = QLabel("PROFILE")
+        self.profile_pills_label = plain_label("PROFILE")
         self.profile_pills_label.setObjectName("profile_pills_label")
 
         # Per-slot widgets
@@ -1690,7 +1690,7 @@ class MultitoonTab(QWidget):
             status_dot.setToolTip("Not Found")
             self.toon_labels.append((name_label, status_dot))
 
-            game_badge = QLabel()
+            game_badge = plain_label()
             game_badge.setObjectName("game_badge")
             game_badge.setAlignment(Qt.AlignCenter)
             game_badge.hide()

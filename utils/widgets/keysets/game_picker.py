@@ -16,7 +16,7 @@ from __future__ import annotations
 from PySide6.QtCore import QPoint, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QHBoxLayout, QLabel, QLayout, QSizePolicy, QVBoxLayout, QWidget,
+    QHBoxLayout, QLayout, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from utils.widget_text import plain_label
@@ -142,7 +142,7 @@ class GameBannerCard(QWidget):
         footer.setContentsMargins(14, 11, 14, 11)
         footer.setSpacing(10)
 
-        self._dot = QLabel()
+        self._dot = plain_label()
         self._dot.setFixedSize(8, 8)
         self._dot.setStyleSheet(
             f"background-color: {self._meta.accent_b}; border-radius: 4px;"
@@ -158,7 +158,7 @@ class GameBannerCard(QWidget):
         text_col.addWidget(self._sub_lbl)
         footer.addLayout(text_col, 1)
 
-        self._edit_lbl = QLabel("Edit ›")
+        self._edit_lbl = plain_label("Edit ›")
         footer.addWidget(self._edit_lbl, 0, Qt.AlignVCenter)
 
         outer.addLayout(footer)
@@ -280,7 +280,7 @@ class GamePickerView(QWidget):
         outer.setContentsMargins(24, 40, 24, 40)
         outer.setSpacing(22)
 
-        self._title = QLabel("Choose a game")
+        self._title = plain_label("Choose a game")
         self._title.setAlignment(Qt.AlignCenter)
         outer.addWidget(self._title, 0, Qt.AlignHCenter)
 

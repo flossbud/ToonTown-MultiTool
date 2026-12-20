@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame, QApplication
+from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QFrame, QApplication
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QFont, QPalette, QPixmap
+from utils.widget_text import plain_label
 from utils.asset_paths import asset_path as _asset_path
 from utils.open_url import open_url
 from utils.theme_manager import resolve_theme, get_theme_colors
@@ -62,7 +63,7 @@ class CreditsTab(QWidget):
         card_layout.setContentsMargins(32, 12, 32, 12)
         card_layout.setSpacing(12)
 
-        title = QLabel("ToonTown MultiTool")
+        title = plain_label("ToonTown MultiTool")
         title_font = QFont()
         title_font.setWeight(QFont.Bold)
         title_font.setPointSize(24)
@@ -70,7 +71,7 @@ class CreditsTab(QWidget):
         title.setAlignment(Qt.AlignCenter)
 
         # Hook: one-line personality opener
-        hook = QLabel("For when one toon isn't enough.")
+        hook = plain_label("For when one toon isn't enough.")
         hook_font = QFont()
         hook_font.setWeight(QFont.DemiBold)
         hook_font.setPointSize(16)
@@ -79,7 +80,7 @@ class CreditsTab(QWidget):
         hook.setWordWrap(True)
 
         # Tagline: factual product description
-        tagline = QLabel(
+        tagline = plain_label(
             "A multitoon controller for Toontown Rewritten and Corporate Clash, "
             "on Linux and Windows."
         )
@@ -97,7 +98,7 @@ class CreditsTab(QWidget):
         # PNG (not WebP): Arch's pyside6 package doesn't ship the Qt WebP
         # image plugin, so QPixmap silently fails to load .webp on the AUR
         # build. PNG has zero plugin dependencies.
-        image_label = QLabel()
+        image_label = plain_label()
         image_label.setAlignment(Qt.AlignCenter)
         pixmap = QPixmap(_asset_path("flossbud.png"))
         if not pixmap.isNull():
@@ -113,7 +114,7 @@ class CreditsTab(QWidget):
         # Byline: emoji font fallback chain so the paw glyph renders on
         # systems whose default font lacks U+1F43E coverage (e.g. Fedora
         # without google-noto-emoji-fonts installed).
-        byline = QLabel("by flossbud \U0001F43E")
+        byline = plain_label("by flossbud \U0001F43E")
         byline_font = QFont()
         byline_font.setWeight(QFont.Bold)
         byline_font.setPointSize(16)
@@ -133,7 +134,7 @@ class CreditsTab(QWidget):
         # Qt's openUrl forks xdg-open with LD_LIBRARY_PATH still pointing
         # at the bundled libs, which makes kde-open/gio-open fail symbol
         # checks against system KF6/Qt6 and silently no-op.
-        self.footer_links = QLabel(
+        self.footer_links = plain_label(
             '<a href="https://github.com/flossbud/ToonTown-MultiTool">GitHub</a>'
             ' &nbsp;|&nbsp; '
             '<a href="https://github.com/flossbud/ToonTown-MultiTool/issues/new">Report a bug</a>'

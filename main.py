@@ -809,6 +809,7 @@ class MultiToonTool(QMainWindow):
         try:
             from PySide6.QtWidgets import QMessageBox
             box = QMessageBox(self)
+            box.setTextFormat(Qt.PlainText)
             box.setIcon(QMessageBox.Information)
             box.setWindowTitle("Float UI")
             box.setText(
@@ -1902,6 +1903,7 @@ class MultiToonTool(QMainWindow):
         from PySide6.QtWidgets import QMessageBox
 
         box = QMessageBox(self)
+        box.setTextFormat(Qt.PlainText)
         box.setIcon(QMessageBox.Warning)
         box.setWindowTitle("Keep-Alive cannot block sleep")
         box.setText(

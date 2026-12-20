@@ -7,6 +7,7 @@ the message box below.
 """
 from __future__ import annotations
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QMessageBox, QWidget
 
 TITLE = "Enable Keep-Alive?"
@@ -29,6 +30,7 @@ def ask_keep_alive_consent(parent: QWidget | None) -> bool:
     if popups.can_ask(parent):
         return popups.ask_keep_alive(parent)
     box = QMessageBox(parent)
+    box.setTextFormat(Qt.PlainText)
     box.setIcon(QMessageBox.Warning)
     box.setWindowTitle(TITLE)
     box.setText(TEXT)

@@ -8,7 +8,7 @@ from __future__ import annotations
 from PySide6.QtCore import QByteArray, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QPushButton, QVBoxLayout, QWidget
 
 from utils.widget_text import plain_label
 from utils.color_math import alpha, lighten_rgb
@@ -51,7 +51,7 @@ class EmptyState(QWidget):
         outer.setSpacing(0)
         outer.setAlignment(Qt.AlignHCenter)
 
-        self.icon_label = QLabel()
+        self.icon_label = plain_label()
         self.icon_label.setAlignment(Qt.AlignCenter)
         self.icon_label.setFixedSize(PORTRAIT_SIZE, PORTRAIT_SIZE)
         outer.addWidget(self.icon_label, alignment=Qt.AlignCenter)
@@ -62,7 +62,7 @@ class EmptyState(QWidget):
         outer.addWidget(self.title_label)
         outer.addSpacing(5)
 
-        self.subtitle_label = QLabel(
+        self.subtitle_label = plain_label(
             "Add an account to launch directly into the game, or open the "
             "official launcher above if you just want to update."
         )

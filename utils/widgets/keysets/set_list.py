@@ -224,7 +224,7 @@ class SetListPanel(QFrame):
         header = QHBoxLayout()
         header.setContentsMargins(2, 2, 2, 10)
         header.setSpacing(7)
-        self._dot = QLabel()
+        self._dot = plain_label()
         self._dot.setFixedSize(7, 7)
         header.addWidget(self._dot, 0)
         self._header_label = plain_label()
