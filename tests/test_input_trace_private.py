@@ -14,6 +14,7 @@ import importlib
 import os
 import pathlib
 import stat
+import sys
 
 import pytest
 
@@ -26,6 +27,8 @@ OLD_DEFAULT = "/tmp/ttmt-input-trace.log"
 @pytest.fixture
 def load(monkeypatch, tmp_path):
     def _load(switch="1", file=None):
+        if sys.platform == "darwin":
+            monkeypatch.setattr(sys, "platform", "linux")  # macOS consent has its own tests
         if switch is None:
             monkeypatch.delenv("TTMT_INPUT_TRACE", raising=False)
         else:

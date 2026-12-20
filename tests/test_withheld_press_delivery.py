@@ -315,7 +315,7 @@ def test_x11_the_clash_grab_withholds_the_keys_it_takes():
 def test_x11_a_press_read_just_after_a_grab_change_is_traced(monkeypatch):
     import utils.x11_movement_grabber as xg
     lines = []
-    monkeypatch.setattr(xg, "_ITRACE", True)
+    monkeypatch.setattr(xg.input_trace, "ENABLED", True)
     monkeypatch.setattr(xg, "_itrace", lambda cat, msg: lines.append(msg))
     g = _x11_grabber()
     g._route_all = True

@@ -1,6 +1,7 @@
 """Env-gated diagnostic trace for the input / movement-grabber pipeline.
 
-Enable by setting TTMT_INPUT_TRACE=1 before launching the app. One line per
+Request by setting TTMT_INPUT_TRACE=1 before launching the app. On macOS
+only the player's explicit consent at startup enables it. One line per
 event is appended to TTMT_INPUT_TRACE_FILE, by default input-trace.log in the
 app's own folder (config_dir), each tagged with a millisecond timestamp. The
 lines name the keys pressed, so the file is made readable by this user alone
@@ -33,16 +34,45 @@ def _runs_as_administrator() -> bool:
         return True
 
 
-REQUESTED = bool(os.environ.get("TTMT_INPUT_TRACE"))
-ENABLED = REQUESTED and not _runs_as_administrator()
+REQUESTED = bool(os.environ.get("TTMT_INPUT_TRACE")) and not any(
+    arg.startswith("--self-check") for arg in sys.argv[1:])
+IGNORED = REQUESTED and _runs_as_administrator()
+_pending = REQUESTED and sys.platform == "darwin"
+ENABLED = REQUESTED and not (IGNORED or _pending)
 IGNORED_LINE = ("[Elevation] key trace off: MultiTool runs as administrator "
                 "(TTMT_INPUT_TRACE ignored)")
-IGNORED = REQUESTED and not ENABLED
 # Not /tmp: there every user of the machine could read the keys. Worked out
 # at the first line, not at import (the config folder can change before).
 _PATH = os.environ.get("TTMT_INPUT_TRACE_FILE") or ""
 _made_private = False
 _t0 = time.monotonic()
+
+
+def confirm_on_start() -> None:
+    """Ask once on the GUI thread, before any hook starts. The environment
+    is writable by programs without the player's Input Monitoring grant."""
+    global _pending, ENABLED
+    if not _pending:
+        return
+    _pending = False
+    try:
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QMessageBox
+        box = QMessageBox()
+        box.setWindowTitle("Key trace")
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setText("A key trace was requested for this run. It writes the keys "
+                    f"you press in your games, by name, to {path()}. Turn it on?")
+        no = box.addButton("Keep it off", QMessageBox.ButtonRole.RejectRole)
+        yes = box.addButton("Turn it on", QMessageBox.ButtonRole.AcceptRole)
+        box.setDefaultButton(no)
+        box.setEscapeButton(no)
+        box.exec()
+        ENABLED = yes is not None and box.clickedButton() is yes
+    except Exception:
+        ENABLED = False
+    if not ENABLED:
+        print("[Input] key trace requested by the environment, not turned on")
 
 
 def path() -> str:

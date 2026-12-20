@@ -65,6 +65,15 @@ jobs:
             tests/test_pinch_zoom_machine.py tests/test_pinch_zoom_coordinator.py \
             tests/test_cluster_scale_gesture.py tests/test_macos_pinch_translator.py
 
+      - name: Input privacy and foreground routing
+        env:
+          TTMT_NO_VENV_REEXEC: "1"
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          for suite in tests/test_input_trace_*.py tests/test_hook_reads_the_foreground.py; do
+            python -m pytest -q "$suite"
+          done
+
       - name: Download DMG
         uses: actions/download-artifact@v8
         with:
