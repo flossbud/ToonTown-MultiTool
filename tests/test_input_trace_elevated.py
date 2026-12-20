@@ -90,3 +90,13 @@ def test_the_start_says_it_in_the_log_and_the_logs_page():
 def test_the_line():
     assert input_trace.IGNORED_LINE == (
         "[Elevation] key trace off: MultiTool runs as administrator (TTMT_INPUT_TRACE ignored)")
+
+
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+def test_a_refused_write_gives_one_warning(reload_trace, tmp_path, platform, capsys):
+    trace = reload_trace(platform=platform, elevated=False, path=tmp_path)
+    for _ in range(3):
+        trace.trace("test", "private details")
+    out = capsys.readouterr().out
+    assert out.count("cannot safely write the key trace") == 1
+    assert "private details" not in out

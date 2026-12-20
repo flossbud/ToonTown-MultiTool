@@ -171,18 +171,28 @@ def trace(tag: str, msg: str) -> None:
             folder = os.path.dirname(target)
             if folder:
                 os.makedirs(folder, mode=0o700, exist_ok=True)
-        fd = os.open(target, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT
+        if os.name == "posix":
+            # A rig may use a pipe. A missing or slow reader must not
+            # stall the hook or the router.
+            flags |= os.O_NONBLOCK
+        fd = os.open(target, flags, 0o600)
         try:
-            if not _made_private:
-                # A file left by an older version may be readable by all.
-                if os.name == "posix" and os.fstat(fd).st_uid == os.getuid():
-                    os.fchmod(fd, 0o600)
-                _made_private = True
+            if os.name == "posix":
+                # Check the opened file every time, even through a link
+                # whose target changed after the first write.
+                info = os.fstat(fd)
+                if stat.S_ISREG(info.st_mode):
+                    if info.st_uid != os.getuid():
+                        raise PermissionError
+                    if stat.S_IMODE(info.st_mode) != 0o600:
+                        os.fchmod(fd, 0o600)
+            _made_private = True
             os.write(fd, line.encode("utf-8", "replace"))
         finally:
             os.close(fd)
     except Exception:
-        if sys.platform == "darwin" and not _warned:
+        if not _warned:
             _warned = True
             try:
                 print("[Input] cannot safely write the key trace, skipping the write")

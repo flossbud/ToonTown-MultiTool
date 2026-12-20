@@ -109,3 +109,46 @@ def test_the_start_says_so_in_the_log_and_the_logs_page():
 def test_no_tracked_file_names_the_old_shared_path():
     for rel in ("utils/input_trace.py", "PRIVACY.md"):
         assert OLD_DEFAULT not in (ROOT / rel).read_text(encoding="utf-8"), rel
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file ownership")
+def test_a_changed_trace_owner_is_checked_again_before_each_write(load, tmp_path, monkeypatch, capsys):
+    target = tmp_path / "trace"
+    link = tmp_path / "link"
+    link.symlink_to(target)
+    t = load(file=link)
+    t.trace("test", "ours")
+    assert "ours" in target.read_text()
+    uid = os.getuid()
+    monkeypatch.setattr(os, "getuid", lambda: uid + 1)
+    for _ in range(3):
+        t.trace("test", "foreign")
+    assert "foreign" not in target.read_text()
+    assert capsys.readouterr().out.count("cannot safely write the key trace") == 1
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX pipe")
+def test_an_unread_pipe_does_not_hold_the_input_thread(load, tmp_path, monkeypatch, capsys):
+    path = tmp_path / "pipe"
+    os.mkfifo(path)
+    t = load(file=path)
+    original = os.open
+    flags_seen = []
+
+    def guarded(name, flags, *args, **kwargs):
+        if str(name) == str(path):
+            flags_seen.append(flags)
+            if not flags & os.O_NONBLOCK:  # never hang the test on broken code
+                raise RuntimeError("blocking pipe open")
+        return original(name, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", guarded)
+    t.trace("test", "before")
+    assert flags_seen and flags_seen[0] & os.O_NONBLOCK
+    assert capsys.readouterr().out.count("cannot safely write the key trace") == 1
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        t.trace("test", "after")
+        assert b"after" in os.read(fd, 256)
+    finally:
+        os.close(fd)
