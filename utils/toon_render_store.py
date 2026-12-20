@@ -175,7 +175,7 @@ class ToonRenderStore:
         return ok
 
     def _set_complete(self, d: str, m: dict, dna: Optional[str]) -> bool:
-        """Every pose is on disk or the server refused it (a 4xx). At least
+        """Every pose is on disk or the server refused it. At least
         one pose must actually be on disk."""
         if not dna:
             return False

@@ -153,6 +153,42 @@ def test_a_refused_pose_keeps_the_current_outfit_and_frames_the_pose_shown(world
     assert slot.size == STANDING and not tooltip_words(card)
 
 
+@pytest.mark.parametrize("status", [403, 408, 429, 503])
+def test_a_temporary_http_error_keeps_the_pose_selectable_until_repair(
+        world, qapp, monkeypatch, status):
+    import urllib.error
+    from utils.rendition_poses import download_pose
+    from utils.widgets.toon_customization_sections import _PoseSection
+
+    facade, store, pf, origin = world
+    name, dna = "Flossbud", "74000002"
+    complete_set(store, "ttr", name, "74000001", "#ff0000")
+    complete_set(store, "ttr", name, dna, "#00ff00")
+    os.remove(store.path_for("ttr", name, dna, "portrait"))
+
+    def busy(req, timeout, context):
+        raise urllib.error.HTTPError(req.full_url, status, "busy", {}, None)
+
+    monkeypatch.setattr(pf, "_download", lambda d, p: download_pose(d, p, opener=busy))
+    pf.sweep([("ttr", name, dna)])
+    _drain(qapp, pf)
+    assert pf.breaker_open and pf.pending_count == 1
+    assert store.missing_poses("ttr", name, dna) == ["portrait"]
+    hit = facade.portrait_for("ttr", name, "portrait")
+    assert not hit.refused and hit.hint == PREVIOUS_LOOK_TOOLTIP
+    section = _PoseSection("ttr", name, dna, "portrait")
+    portrait = next(t for t in section.tiles() if t.pose == "portrait")
+    assert portrait.isEnabled() and _pixel(portrait._pixmap) == QColor("#ff0000")
+
+    origin.recover()
+    monkeypatch.setattr(pf, "_download", origin)
+    pf.fire_probe_now()
+    _drain(qapp, pf)
+    assert not pf.breaker_open and origin.asked == [(dna, "portrait")]
+    assert _pixel(portrait._pixmap) == QColor("#00ff00")
+    assert not facade.portrait_for("ttr", name, "portrait").hint
+
+
 def test_a_repaired_substitute_replaces_the_silhouette_for_a_refused_pose(world, qapp):
     from dataclasses import replace
     from utils.widgets.grandstand.model import lineup_entries

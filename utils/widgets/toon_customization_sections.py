@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 
 from utils.widget_text import plain_label, set_tooltip
 from utils.toon_pattern_assets import PATTERN_NAMES
+from utils.toon_poses import POSE_LABELS, POSE_NAMES
 from utils.widgets.color_constants import PRESET_SWATCHES
 from utils.widgets.color_well import ColorWell
 from utils.widgets.pose_thumb_states import paint_shimmer, paint_failed_mark
@@ -315,7 +316,8 @@ class _PoseTile(QFrame):
         self.setFixedSize(QSize(self._TILE_W, self._TILE_H))
         self.setCursor(Qt.PointingHandCursor)
         self.setFrameShape(QFrame.NoFrame)
-        set_tooltip(self, pose)
+        self._label = POSE_LABELS.get(pose, pose)
+        set_tooltip(self, self._label)
 
         # Shimmer animation - advance phase at ~25 fps.
         self._shimmer_timer = QTimer(self)
@@ -356,7 +358,7 @@ class _PoseTile(QFrame):
         timeout), used by the refresh flow.
         """
         self.setEnabled(not refused)
-        set_tooltip(self, f"{self.pose} is unavailable for this outfit." if refused else self.pose)
+        set_tooltip(self, f"{self._label} is unavailable for this outfit." if refused else self._label)
         if refused:
             self._pixmap = None
             self.set_failed()
@@ -918,8 +920,6 @@ class _PoseSection(QWidget):
             self._placeholder_label.setAlignment(Qt.AlignCenter)
             body_layout.addWidget(self._placeholder_label, 1)
             return
-
-        from utils.rendition_poses import POSE_NAMES
 
         # Primary row: 5 tiles (PRIMARY_POSES), always visible.
         primary_row = QHBoxLayout()

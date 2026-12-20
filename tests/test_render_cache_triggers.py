@@ -6,6 +6,7 @@ os.environ.setdefault("TTMT_NO_VENV_REEXEC", "1")
 
 import pytest
 
+from tests._render_fixtures import PNG
 from utils.recent_toons import RecentToonsStore
 from utils.render_prefetcher import RenderPrefetcher
 from utils.toon_render_store import PNG_SIGNATURE, ToonRenderStore
@@ -37,7 +38,7 @@ class _Immediate:
 @pytest.fixture
 def facade(qapp, tmp_path):
     store = ToonRenderStore(str(tmp_path / "cache"), poses=POSES)
-    pf = RenderPrefetcher(store, downloader=lambda d, p: PNG_SIGNATURE + b"x",
+    pf = RenderPrefetcher(store, downloader=lambda d, p: PNG,
                           executor=_Immediate(), max_in_flight=1)
     f = ToonRenders(store, pf)
     ToonRenders.install_for_tests(f)
@@ -103,7 +104,7 @@ def test_import_once_announces_partial_sets_too(qapp, tmp_path):
     surfaces asked for -- for a remembered toon. Not promotable, but served,
     so the card must be told to repaint."""
     store = ToonRenderStore(str(tmp_path / "cache"))            # the real 13-pose contract
-    pf = RenderPrefetcher(store, downloader=lambda d, p: PNG_SIGNATURE + b"x",
+    pf = RenderPrefetcher(store, downloader=lambda d, p: PNG,
                           executor=_Immediate(), max_in_flight=1)
     f = ToonRenders(store, pf)
     flat = tmp_path / "flat"

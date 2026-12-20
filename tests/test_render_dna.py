@@ -5,6 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from tests._render_fixtures import PNG
 from utils import rendition_poses
 from utils.render_prefetcher import RenderPrefetcher
 from utils.rollcall import glowup_toon
@@ -78,8 +79,11 @@ def test_unusable_directory_name_does_not_abort_import_or_delivery(qapp, tmp_pat
     outfit = ("ttr", "Flippy", "7" * 256)  # valid hex, longer than some filesystems permit
     monkeypatch.setattr(store, "path_for", Mock(side_effect=OSError("name too long")))
     assert not store.import_flat_cache(str(tmp_path), [outfit])
+    store.path_for.assert_called_once_with(*outfit, "portrait")
+    store.path_for.reset_mock()
     pf.discovered(*outfit)
-    pf._on_result(*outfit, "portrait", b"data", None)
+    pf._on_result(*outfit, "portrait", PNG, None)
+    store.path_for.assert_called_once_with(*outfit, "portrait")
     assert store.lookup("ttr", "Flippy", "portrait") is None
 
 

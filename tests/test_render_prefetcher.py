@@ -15,6 +15,7 @@ import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 
+from tests._render_fixtures import PNG
 from utils.rendition_poses import DownloadError
 from utils.render_prefetcher import (
     BACKOFF_S, BREAKER_THRESHOLD, PRIORITY_DISCOVERED, PRIORITY_SWEEP,
@@ -23,7 +24,6 @@ from utils.render_prefetcher import (
 from utils.toon_render_store import PNG_SIGNATURE, ToonRenderStore
 
 POSES = ("portrait", "head", "waving")
-PNG = PNG_SIGNATURE + b"ok"
 
 
 class _Immediate:
@@ -159,7 +159,7 @@ def test_want_jumps_ahead_of_sweep_work(qapp, tmp_path):
     assert (submitted[1][1], submitted[1][3]) == ("Hiro", "head")
 
 
-def test_a_4xx_marks_the_pose_failed_and_is_not_a_breaker_event(rig, qapp):
+def test_a_404_marks_the_pose_failed_and_is_not_a_breaker_event(rig, qapp):
     store, dl, pf, landed, promoted, breaker = rig
     dl.outcomes[("74000001", "waving")] = "client"
     pf.discovered("ttr", "Hiro", "74000001")
@@ -173,7 +173,7 @@ def test_a_4xx_marks_the_pose_failed_and_is_not_a_breaker_event(rig, qapp):
 
 def test_a_refused_final_pose_still_promotes_the_set(qapp, tmp_path):
     """Complete means every pose landed OR was refused, with at least one
-    landed. When the refusal is the LAST result in, the 4xx branch is the
+    landed. When the refusal is the LAST result in, the refusal branch is the
     only place left that can promote -- it must not just mark and move on."""
     store = ToonRenderStore(str(tmp_path), poses=("head", "portrait"))
     dl = _Downloader({("74000001", "head"): PNG, ("74000001", "portrait"): "client"})
@@ -291,8 +291,33 @@ def test_corrupt_bytes_count_as_a_failure_not_a_landing(rig, qapp):
     assert "head" in store.missing_poses("ttr", "Hiro", "74000001")
 
 
-def test_a_4xx_probe_probes_the_next_item_instead_of_stranding_the_breaker(rig, qapp):
-    """A 4xx is an answer, not a stall: it cannot close the breaker (only a
+def test_signature_only_downloads_back_off_without_announcing_a_repair(rig, qapp):
+    from tests._render_fixtures import complete_set
+    store, dl, pf, landed, promoted, breaker = rig
+    name, dna = "Hiro", "74000001"
+    complete_set(store, "ttr", name, dna, refused={"waving"})
+    path = store.path_for("ttr", name, dna, "head")
+    os.remove(path)
+    dl.default = PNG_SIGNATURE + bytes(64)
+    pf.sweep([("ttr", name, dna)])
+    _drain(qapp, pf)
+    assert landed == promoted == []
+    assert not os.path.exists(path) and not os.path.exists(path + ".part")
+    assert dl.calls == [(dna, "head")] * BREAKER_THRESHOLD
+    assert pf.breaker_open and pf.probe_interval_ms == BACKOFF_S[0] * 1000
+    pf.fire_probe_now()
+    _drain(qapp, pf)
+    assert pf.probe_interval_ms == BACKOFF_S[1] * 1000
+    assert landed == promoted == []
+    dl.default = PNG
+    pf.fire_probe_now()
+    _drain(qapp, pf)
+    assert breaker == [True, False]
+    assert landed == [("ttr", name, "head")] and promoted == [("ttr", name)]
+
+
+def test_a_404_probe_probes_the_next_item_instead_of_stranding_the_breaker(rig, qapp):
+    """A 404 is an answer: it cannot close the breaker (only a
     success may) but it must not leave it open with no probe and no timer."""
     store, dl, pf, landed, promoted, breaker = rig
     dl.default = "timeout"
@@ -596,8 +621,7 @@ def test_a_wanted_pose_is_the_canary(qapp, tmp_path):
 
 
 def test_a_refused_canary_releases_the_rest(qapp, tmp_path):
-    """A 4xx is an answer — the origin knows the outfit and refuses that one
-    pose — so the others must be tried, not held forever."""
+    """A 404 refuses that one pose, so the others must still be tried."""
     store = ToonRenderStore(str(tmp_path), poses=POSES)
     dl = _Downloader({("74000007", "head"): "client"})
     pf = RenderPrefetcher(store, downloader=dl, executor=_Immediate(), max_in_flight=1)

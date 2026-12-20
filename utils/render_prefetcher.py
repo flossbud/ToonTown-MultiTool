@@ -3,7 +3,7 @@
 
 Owns the queue, a small in-flight cap so a stalled origin cannot starve warm
 work, priority (an on-screen `want` beats a speculative sweep), and a circuit
-breaker: three consecutive timeout/5xx events stop all downloads; a single
+breaker: three consecutive temporary failures stop all downloads; a single
 probe retries on a backoff; one success closes the breaker and drains the
 queue. Store mutations and signal emissions happen on the GUI thread only —
 workers hand back bytes or an error through a queued signal.
@@ -15,9 +15,10 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Iterable, Optional
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtGui import QImage
 
-from utils.rendition_poses import BREAKER_KINDS, DownloadError, download_pose
-from utils.toon_render_store import ToonRenderStore
+from utils.rendition_poses import BREAKER_KINDS, REFUSED_STATUSES, DownloadError, download_pose
+from utils.toon_render_store import PNG_SIGNATURE, ToonRenderStore
 from utils.ttr_dna import is_render_dna
 
 PRIORITY_WANT = 0
@@ -233,6 +234,14 @@ class RenderPrefetcher(QObject):
         # breaker bookkeeping below still counts the result as evidence.
         stale = not is_render_dna(dna) or dna not in self._live(game, name)
 
+        # Validate on the GUI thread before publishing even the file. If a
+        # broken body lands, a widget can discard it and request it again
+        # on every repaint, resetting the breaker on every bad response.
+        if err is None and not stale and (
+            not data or not data.startswith(PNG_SIGNATURE) or not QImage().loadFromData(data, "PNG")
+        ):
+            err = DownloadError("server", None, "body was not a decodable PNG")
+
         if err is None:
             if stale:
                 self._consecutive = 0
@@ -274,7 +283,7 @@ class RenderPrefetcher(QObject):
                     return
                 err = DownloadError("server", None, "body was not a valid PNG")
 
-        if err.kind not in BREAKER_KINDS:          # a 4xx: the server refused this pose
+        if err.kind not in BREAKER_KINDS and err.status in REFUSED_STATUSES:
             if not stale:
                 changed = self._store.mark_failed(game, name, dna, pose)
                 deferred = self._canaries.pop((game, name, dna), None)

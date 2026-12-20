@@ -77,10 +77,14 @@ def test_pose_tile_pinned_dimensions(qapp):
     assert _PoseTile._BOX == 82
 
 
-def test_pose_tile_tooltip_matches_pose(qapp):
+def test_pose_tile_tooltip_uses_the_display_name_even_after_refusal(qapp):
     from utils.widgets.toon_customization_sections import _PoseTile
     tile = _PoseTile("portrait-delighted")
-    assert tooltip_words(tile) == "portrait-delighted"
+    assert tooltip_words(tile) == "Delighted"
+    tile.set_pixmap(None, refused=True)
+    assert tooltip_words(tile) == "Delighted is unavailable for this outfit."
+    tile.set_pixmap(None)
+    assert tooltip_words(tile) == "Delighted"
 
 
 def test_pose_tile_no_label_pixels_below_box(qapp):

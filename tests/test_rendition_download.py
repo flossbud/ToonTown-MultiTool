@@ -50,6 +50,20 @@ def test_only_client_errors_are_not_breaker_events():
     assert "client" not in BREAKER_KINDS
 
 
+def test_only_four_http_codes_refuse_a_pose():
+    refused = set()
+    for code in range(400, 500):
+        def opener(req, timeout, context):
+            raise urllib.error.HTTPError(req.full_url, code, "test", {}, None)
+
+        with pytest.raises(DownloadError) as exc:
+            download_pose("74000101aa", "head", opener=opener)
+        assert exc.value.status == code
+        if exc.value.kind not in BREAKER_KINDS:
+            refused.add(code)
+    assert refused == {400, 404, 410, 422}
+
+
 def test_empty_body_is_a_server_error():
     def opener(req, timeout, context):
         return _Resp(b"")

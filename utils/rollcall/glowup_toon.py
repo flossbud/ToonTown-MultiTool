@@ -29,11 +29,14 @@ import urllib.request
 from dataclasses import dataclass
 
 from utils import last_toon as _last
+from utils.toon_poses import POSE_NAMES
 from utils.ttr_dna import is_render_dna
 
 RENDER_URL = "https://rendition.toontownrewritten.com/render/{dna}/waving/512x512.png"
 FETCH_TIMEOUT_S = 2.0
 POSE = "waving"
+# The welcome prefers Cake topper to Crying if Waving is unavailable.
+WELCOME_POSES = ("cake-topper",) + tuple(p for p in POSE_NAMES if p != "cake-topper")
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 MAX_PNG_BYTES = 8 * 1024 * 1024
 
@@ -124,7 +127,7 @@ def cached_render(config_dir: str, toon: LastToon) -> bytes | None:
     root = os.path.join(config_dir, "rendition_cache")
     try:
         from utils.toon_render_store import ToonRenderStore
-        store = ToonRenderStore(root)
+        store = ToonRenderStore(root, poses=WELCOME_POSES)
         for path, _tier, _shown in store.render_options(toon.game, toon.name, POSE):
             if path is None:
                 return None

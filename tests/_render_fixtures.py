@@ -1,7 +1,14 @@
 """Helpers for tests that need a toon's renders on disk without any network."""
 import os
+from base64 import b64decode
 
 from PySide6.QtGui import QColor, QImage
+
+# A 1x1 blue PNG, ready to return from a fake HTTP worker without using Qt there.
+PNG = b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACXBIWXMAAA9hAAAP"
+    "YQGoP6dpAAAADUlEQVQImWPw6n/+HwAFpwLAbuo73AAAAABJRU5ErkJggg=="
+)
 
 
 def real_png(path: str, colour: str = "#4a8fe7") -> None:

@@ -78,11 +78,14 @@ _URL = (
 # flat cache through RenditionPoseFetcher. New code uses utils.render_prefetcher.
 
 BREAKER_KINDS = frozenset({"timeout", "server", "other"})
+# Only these responses say the requested pose/outfit is unavailable.
+# Access blocks, rate limits and unknown statuses can clear on a later try.
+REFUSED_STATUSES = frozenset({400, 404, 410, 422})
 
 
 class DownloadError(Exception):
     """A classified fetch failure. `kind` is one of timeout / server / client /
-    other; only `client` (a 4xx: bad DNA or pose) is NOT a breaker event."""
+    other. Only a refused pose or invalid DNA is classified as `client`."""
 
     def __init__(self, kind: str, status: Optional[int] = None,
                  detail: str = "") -> None:
@@ -109,7 +112,7 @@ def download_pose(dna: str, pose: str, timeout: float = 10.0, opener=None) -> by
         with (opener or _default_opener)(req, timeout, _ssl_context()) as resp:
             data = resp.read()
     except urllib.error.HTTPError as exc:
-        kind = "client" if 400 <= exc.code < 500 else "server"
+        kind = "client" if exc.code in REFUSED_STATUSES else "server"
         raise DownloadError(kind, exc.code, str(exc)) from exc
     except (socket.timeout, TimeoutError) as exc:
         raise DownloadError("timeout", None, str(exc)) from exc

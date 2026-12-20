@@ -585,7 +585,7 @@ def test_the_legacy_flat_file_is_used(tmp_path):
     assert pick.stamp == "cached pick=played_at" and pick.toon.name == "Hector"
 
 
-@pytest.mark.parametrize("substitute", ["crying", "portrait", None])
+@pytest.mark.parametrize("substitute", ["cake-topper", "crying", "portrait", None])
 def test_refused_waving_never_tries_the_flat_file_or_the_network(tmp_path, monkeypatch, substitute):
     from tests._render_fixtures import complete_set
     from utils.toon_render_store import ToonRenderStore
@@ -593,8 +593,10 @@ def test_refused_waving_never_tries_the_flat_file_or_the_network(tmp_path, monke
     cache = tmp_path / "rendition_cache"
     store = ToonRenderStore(str(cache))
     complete_set(store, "ttr", "Hector", "74000001", "#ff0000")
-    complete_set(store, "ttr", "Hector", DNA, "#00ff00", refused={"waving", "cake-topper"})
-    if substitute != "crying":
+    complete_set(store, "ttr", "Hector", DNA, "#00ff00", refused={"waving"})
+    if substitute != "cake-topper":
+        os.remove(store.path_for("ttr", "Hector", DNA, "cake-topper"))
+    if substitute not in ("crying", "cake-topper"):
         os.remove(store.path_for("ttr", "Hector", DNA, "crying"))
     if not substitute:
         for file in Path(store.toon_dir("ttr", "Hector"), DNA).glob("*.png"):
@@ -622,8 +624,9 @@ def test_the_render_store_comes_first(tmp_path, monkeypatch):
     stored.write_bytes(_png("#00ff00"))
 
     class Store:
-        def __init__(self, root):
+        def __init__(self, root, poses):
             assert root == os.path.join(config, "rendition_cache")
+            assert poses.index("cake-topper") < poses.index("crying")
 
         def render_options(self, game, name, pose):
             assert (game, name, pose) == ("ttr", "Hector", "waving")
