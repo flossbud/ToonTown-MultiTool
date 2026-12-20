@@ -1,13 +1,12 @@
 """Subprocess smoke tests for the self-contained injection helper.
 
-macOS-only. Spawns scripts/macos_inject_helper.py under /usr/bin/python3 -s
+macOS-only. Spawns scripts/macos_inject_helper.py under isolated /usr/bin/python3
 (the Apple CLT python, which IS a platform binary on this host) with a scrubbed
 environment, then drives it over JSON-line RPC. Covers the `hello` handshake
 self-test and the reply / fire-and-forget channel invariant.
 """
 import json
 import os
-import pathlib
 import subprocess
 import sys
 
@@ -16,23 +15,23 @@ import pytest
 pytestmark = pytest.mark.skipif(
     sys.platform != "darwin", reason="injection helper is macOS-only")
 
-_HELPER = pathlib.Path(__file__).resolve().parents[1] / "scripts" / "macos_inject_helper.py"
+
 # The /usr/bin/python3 shim resolves to the active Command Line Tools python,
 # which is an Apple platform binary (CS_PLATFORM_BINARY=True) on this host.
 _CLT_PYTHON = "/usr/bin/python3"
 
 
-def _run_helper(requests, helper=_HELPER, cwd=None):
+def _run_helper(requests, cwd=None):
     """Spawn the helper under the scrubbed CLT python, pipe one line per request, and
     return (stdout_reply_lines, stderr). Requests may be dicts (json-encoded) OR raw
     strings (sent verbatim, for malformed-input tests). Skips if the CLT python is absent."""
-    assert pathlib.Path(helper).exists(), f"helper not found at {helper}"
+    from utils.macos_inject_remote import _helper_source
     if not os.path.exists(_CLT_PYTHON):
         pytest.skip(f"CLT python not present at {_CLT_PYTHON}")
     # Scrubbed env (env -i style): only a minimal PATH, no venv / PyObjC leakage,
     # so this exercises the helper exactly as the shipped platform-binary child runs.
     proc = subprocess.Popen(
-        [_CLT_PYTHON, "-s", str(helper)],
+        [_CLT_PYTHON, "-I", "-S", "-c", _helper_source()],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         env={"PATH": "/usr/bin:/bin"}, text=True, bufsize=1, cwd=cwd,
     )
@@ -74,24 +73,10 @@ def test_post_ops_are_fire_and_forget_and_keep_channel_in_sync():
     assert "available" in reply, reply
 
 
-def test_flat_bundle_layout_import(tmp_path):
-    """Production layout: helper + macos_mouse_delivery.py FLAT in one dir, run with the
-    repo NOT on the path. This exercises the own-location sibling import (what the shipped
-    .app uses), not the repo-source fallback the other tests hit."""
-    import shutil
-
-    if not os.path.exists(_CLT_PYTHON):
-        pytest.skip(f"CLT python not present at {_CLT_PYTHON}")
-    eng = pathlib.Path(__file__).resolve().parents[1] / "utils" / "macos_mouse_delivery.py"
-    flat = tmp_path / "ttmt_inject"
-    flat.mkdir()
-    shutil.copy(_HELPER, flat / "macos_inject_helper.py")
-    shutil.copy(eng, flat / "macos_mouse_delivery.py")
-    # cwd = tmp_path (no utils/ package), -s (no user site) -> the ONLY way the engine
-    # imports is the helper's own-dir sibling import. The repo fallback cannot resolve here.
-    lines, err = _run_helper(
-        [{"op": "hello", "id": 9}], helper=flat / "macos_inject_helper.py", cwd=str(tmp_path))
-    assert lines, f"no reply; flat sibling import likely failed. stderr=\n{err}"
+def test_delivery_ignores_loose_sources(tmp_path):
+    (tmp_path / "macos_mouse_delivery.py").write_text("raise AssertionError()")
+    lines, err = _run_helper([{"op": "hello", "id": 9}], cwd=str(tmp_path))
+    assert lines, err
     reply = json.loads(lines[0])
     assert reply.get("ok") is True and reply.get("id") == 9, reply
     assert reply.get("skylight_ok") is True and reply.get("objc_ok") is True, reply

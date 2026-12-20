@@ -7,10 +7,8 @@ path only actuates from a platform-binary process. It holds the pyobjc-free
 delivery engine (macos_mouse_delivery.MacOSMouseDelivery) and answers
 JSON-line RPCs from the app over stdin -> stdout.
 
-Packaging: the .app ships this file AND macos_mouse_delivery.py FLAT in the
-same directory (Contents/Resources/ttmt_inject/), so the engine is imported by
-its own location, NOT via `from utils import`. A source-layout fallback covers
-running straight from the repo (scripts/ + utils/).
+The app supplies the helper and engine together to isolated Python on the
+command line. Standard input remains available for the parent RPC stream.
 
 stdout is JSON-ONLY. The engine's diagnostics use print() (-> fd 1), so we move
 fd 1 to stderr at startup and keep a private dup of the real stdout for replies.
@@ -30,15 +28,15 @@ import ctypes  # noqa: E402
 import json  # noqa: E402
 import sys  # noqa: E402
 
-# ---- own-location import (flat .app layout), with a repo-source fallback ------
-_HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, _HERE)
-try:
-    # Flat bundle: macos_mouse_delivery.py ships beside this helper.
-    import macos_mouse_delivery as mmd  # noqa: E402
-except ImportError:
-    # Repo source layout: helper lives in scripts/, engine in utils/.
-    sys.path.insert(0, os.path.dirname(_HERE))
+if "_engine_source" in globals():
+    import types
+    mmd = types.ModuleType("macos_mouse_delivery")
+    mmd.__file__ = "<mouse delivery>"
+    sys.modules[mmd.__name__] = mmd
+    exec(compile(_engine_source, mmd.__file__, "exec"), mmd.__dict__)
+else:
+    # Standalone source checkout only.
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     from utils import macos_mouse_delivery as mmd  # noqa: E402
 
 PROTOCOL = 1

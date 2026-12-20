@@ -2192,6 +2192,10 @@ def _run_self_check() -> int:
     try:
         os.environ["TTMT_SELF_CHECK"] = "1"   # gate startup network/keychain work
         _import_all_modules()
+        if sys.platform == "darwin" and getattr(sys, "frozen", False):
+            from utils.macos_inject_remote import _helper_source
+            compile(_helper_source(), "<mouse helper>", "exec")
+            compile(sys._ttmt_mouse_sources[1], "<mouse delivery>", "exec")
         QApplication.setApplicationName(app_name())
         QApplication.setOrganizationName("flossbud")
         app = QApplication(sys.argv)

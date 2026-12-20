@@ -1,6 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 
 import sys
+from pathlib import Path
 
 
 datas = [
@@ -8,16 +9,16 @@ datas = [
     ('tools/wine_input_bridge/TTMTWineInputBridge.cs', 'tools/wine_input_bridge'),
 ]
 
+runtime_hooks = []
 if sys.platform == "darwin":
-    # macOS: ship the platform-binary injection helper + its (pyobjc-free) delivery engine as
-    # plain .py data files so the system /usr/bin/python3 can run them (the frozen bundle python
-    # is non-platform and cannot actuate the SkyLight mouse path). They live FLAT in ttmt_inject/
-    # so the helper imports macos_mouse_delivery by its own location.
-    # macos_inject_remote._helper_path() resolves Contents/Resources/ttmt_inject/macos_inject_helper.py.
-    datas += [
-        ('scripts/macos_inject_helper.py', 'ttmt_inject'),
-        ('utils/macos_mouse_delivery.py', 'ttmt_inject'),
-    ]
+    # Package the two source strings as constants in executable code.
+    # System Python must never load either module from loose bundle data.
+    root = Path(SPECPATH)
+    sources = tuple((root / name).read_text(encoding="utf-8") for name in (
+        "scripts/macos_inject_helper.py", "utils/macos_mouse_delivery.py"))
+    hook = Path(workpath) / "rthook_mouse_sources.py"
+    hook.write_text("import sys\nsys._ttmt_mouse_sources = " + ascii(sources) + "\n")
+    runtime_hooks.append(str(hook))
 
 a = Analysis(
     ['main.py'],
@@ -54,7 +55,7 @@ a = Analysis(
     ],
     hookspath=[],
     hooksconfig={},
-    runtime_hooks=[],
+    runtime_hooks=runtime_hooks,
     excludes=[],
     noarchive=False,
     optimize=0,
