@@ -47,7 +47,7 @@ def collect(generation=2):
     return gc.collect(generation)
 
 
-def install(app=None, *, freeze=False):
+def install(app=None, *, freeze=False, label=""):
     """Call before starting threads, then with the app once the window exists.
 
     Only the normal, long-lived window freezes its startup graph. A cycle
@@ -69,10 +69,13 @@ def install(app=None, *, freeze=False):
     timer = app._ttmt_gc_timer = QTimer(app)
     timer.setTimerType(Qt.PreciseTimer)
     ticks = 0
-    stamp = "[GC] collector on the GUI thread: 1/10/300 s"
+    prefix = f"{label} " if label else ""
+    stamp = f"[GC] {prefix}collector on the GUI thread: 1/10/300 s"
 
     def tick():
         nonlocal ticks, freeze
+        # Repair an external gc.enable() at the next GUI turn.
+        gc.disable()
         if freeze:
             # Stop first in case a finalizer enters a nested event loop.
             timer.stop()
