@@ -189,3 +189,92 @@ def test_unbound_letter_uses_one_foreground_read_for_press_and_repeats(hook, fro
     assert _queued(hook) == ([] if front == BROWSER else [
         ("keydown", "h", False), ("keyrepeat", "h", False), ("keyrepeat", "h", False)])
     assert hook.reads == [front]
+
+
+@pytest.fixture
+def mac(monkeypatch):
+    from tests.test_hotkey_manager_darwin import FakeQuartz, _event
+    from tests.test_input_service_instant_action import _svc
+
+    svc, sent, _ = _svc(monkeypatch, windows=("t1", "t2"), active="t1")
+    monkeypatch.setattr(sys, "platform", "darwin")
+    wm = _WM()
+    wm.active_window_changed = MagicMock()
+    hk = HotkeyManager(wm, queue.Queue(), suppress_predicate=lambda sym: sym == "Up",
+                       fire_hotkeys=True)
+    hk._darwin_game_pids = frozenset({GAME_A, GAME_B})
+    q = FakeQuartz()
+    hk._quartz_for_intercept = lambda: q
+    k = SimpleNamespace(svc=svc, sent=sent, q=hk.key_event_queue, hk=hk)
+    reads = []
+    read = q.CGEventGetIntegerValueField
+
+    def counted(event, field):
+        if field == q.kCGEventTargetUnixProcessID:
+            reads.append(event)
+        return read(event, field)
+
+    q.CGEventGetIntegerValueField = counted
+
+    def feed(pid, *, key="h", repeat=False, down=True):
+        kind = q.kCGEventKeyDown if down else q.kCGEventKeyUp
+        code = {"Up": 0x7E, "h": 0x04}[key]
+        event = _event(keycode=code, target_pid=pid, autorepeat=int(repeat))
+        callback = k.hk.on_global_key_press if down else k.hk.on_global_key_release
+        physical = _Key(key) if key == "h" else SimpleNamespace(name="up", char=None)
+        listener = SimpleNamespace(_handle_message=lambda *_: callback(physical))
+        k.hk._wrap_darwin_messages(listener)
+        listener._handle_message(None, kind, event, None, False)
+        return k.hk._darwin_intercept(kind, event) is None
+
+    k.feed = feed
+    k.reads = reads
+    return k
+
+
+@pytest.mark.parametrize("key", ["h", "Up"])
+def test_darwin_a_foreign_press_during_a_stale_poll_reaches_no_toon(mac, key):
+    import time
+
+    assert not mac.feed(BROWSER, key=key)
+    events = []
+    while not mac.q.empty():
+        kind, sym, withheld = key_events.take(mac.q)
+        events.append((kind, sym, withheld))
+        mac.svc._press_marks[sym] = withheld
+        mac.svc._fsm_handle_keydown(sym, time.monotonic(), [True, True], [0, 0],
+                                    mac.svc._movement_keys(), ["t1", "t2"])
+    assert (events, mac.sent) == ([], [])
+    assert not mac.hk._suppressed_down
+    assert len(mac.reads) == 1
+
+
+@pytest.mark.parametrize("target", [GAME_A, GAME_B, 0, None])
+def test_darwin_one_read_keeps_the_game_or_unknown_target_decision(mac, target):
+    assert mac.feed(target, key="Up")
+    assert key_events.take(mac.q) == ("keydown", "Up", True)
+    assert mac.feed(target, key="Up", down=False)
+    assert key_events.take(mac.q) == ("keyup", "Up", True)
+    assert len(mac.reads) == 1
+
+
+def test_darwin_foreign_repeat_does_not_queue_or_lose_the_owed_release(mac):
+    assert mac.feed(GAME_A, key="Up")
+    assert key_events.take(mac.q) == ("keydown", "Up", True)
+    assert mac.feed(BROWSER, key="Up", repeat=True)  # paired suppression
+    assert mac.q.empty()
+    assert mac.feed(BROWSER, key="Up", down=False)
+    assert key_events.take(mac.q) == ("keyup", "Up", True)
+    assert not mac.hk._suppressed_down
+
+
+def test_darwin_our_own_hotkey_still_fires_without_a_router_event(mac):
+    import os
+    fired = []
+    mac.hk._router_running = lambda: True
+    mac.hk._hotkey_hook = lambda mods, keys: "test"
+    mac.hk.hotkey_triggered.connect(fired.append)
+    assert not mac.feed(os.getpid())
+    assert fired == ["test"] and mac.q.empty()
+    assert not mac.feed(BROWSER)
+    assert fired == ["test"] and mac.q.empty()

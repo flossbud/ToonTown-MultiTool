@@ -5,6 +5,7 @@ when the user is focused on a different application.
 """
 
 import functools
+import os
 import sys
 import time
 import queue
@@ -149,6 +150,7 @@ class HotkeyManager(QObject):
         # intercept: _wrap_darwin_messages), the decision on_press made for
         # that event, and whether it is an autorepeat.
         self._darwin_event = None
+        self._darwin_foreign_pid = 0
         self._darwin_decision = None
         self._darwin_repeat = False
         # router_running() -> bool: True while the router (InputService's run
@@ -776,12 +778,14 @@ class HotkeyManager(QObject):
 
         def handle(proxy, event_type, event, refcon, injected, _orig=orig):
             self._darwin_event = (event_type, event)
+            self._darwin_foreign_pid = 0
             self._darwin_decision = None
             self._darwin_repeat = False
             try:
                 return _orig(proxy, event_type, event, refcon, injected)
             finally:
                 self._darwin_event = None
+                self._darwin_foreign_pid = 0
         listener._handle_message = handle
 
     def _darwin_event_keysym(self, Q, event):
@@ -801,6 +805,17 @@ class HotkeyManager(QObject):
         event_type, event = current
         try:
             Q = self._quartz_for_intercept()
+            # The poll can still name a game after another app took focus.
+            # Read once for routing AND suppression, including unbound keys,
+            # modifiers and repeats. Unknown PID or game list keeps the poll.
+            pids = self._darwin_game_pids
+            try:
+                pid = int(Q.CGEventGetIntegerValueField(event, Q.kCGEventTargetUnixProcessID))
+            except Exception:
+                pid = 0
+            self._darwin_foreign_pid = pid if pid > 0 and pids and pid not in pids else 0
+            if self._darwin_foreign_pid:
+                return False
             if event_type != Q.kCGEventKeyDown:
                 return False
             keysym = self._darwin_event_keysym(Q, event)
@@ -815,7 +830,7 @@ class HotkeyManager(QObject):
             if repeat:
                 withheld = keysym in self._suppressed_down
             else:
-                withheld = self._darwin_fresh_decision(Q, event, keysym)
+                withheld = self._darwin_fresh_decision(keysym)
             self._darwin_decision = (event, withheld, keysym)
             return withheld
         except Exception as e:  # noqa: BLE001
@@ -841,7 +856,7 @@ class HotkeyManager(QObject):
         if _ITRACE:
             _itrace("hk_intercept", f"undecided (not queued) keysym={keysym}")
 
-    def _darwin_fresh_decision(self, Q, event, keysym) -> bool:
+    def _darwin_fresh_decision(self, keysym) -> bool:
         # Chord-capture holiday: a recording capture widget must SEE the
         # chord, so fresh keydowns are never suppressed while it runs.
         if chord_capture_state.is_active():
@@ -850,21 +865,6 @@ class HotkeyManager(QObject):
         sp = self.suppress_predicate
         if sp is None or not sp(keysym):
             self._suppressed_down.discard(keysym)
-            return False
-        # Target-PID gate (amendment D): only suppress when the event targets
-        # a known game PID. 0/absent target or empty known set -> fall back to
-        # the suppress decision (do not over-suppress). Snapshot the set once:
-        # it is read here on the pynput tap thread while the focus-change
-        # thread may reassign it.
-        try:
-            target_pid = Q.CGEventGetIntegerValueField(event, Q.kCGEventTargetUnixProcessID)
-        except Exception:
-            target_pid = 0
-        pids = self._darwin_game_pids
-        if pids and target_pid and int(target_pid) not in pids:
-            self._suppressed_down.discard(keysym)
-            if _ITRACE:
-                _itrace("hk_intercept", f"pass (non-game target) keysym={keysym} pid={target_pid}")
             return False
         self._suppressed_down.add(keysym)
         return True
@@ -1037,12 +1037,6 @@ class HotkeyManager(QObject):
         # deliver it (_undecide_press).
         decided = keep = False
         try:
-            fam = _MOD_FAMILY.get(getattr(key, "name", "") or "")
-            if fam:
-                self.pressed_keys.add(fam)
-            elif hasattr(key, 'char') and key.char:
-                self.pressed_keys.add(key.char)
-
             normalized = self.normalize_key(key)
             # The hook's decision for this press, made once and carried by
             # every event queued for it below (services/key_events). A press
@@ -1050,6 +1044,17 @@ class HotkeyManager(QObject):
             # one with no key name, which is never queued.
             withheld = self._press_mark(normalized) if normalized else False
             decided = bool(normalized)
+            # A positive foreign target gets its own keys. Our own windows
+            # still match hotkeys, but never send typing to a stale game.
+            # Releases below must still pair a press made before the move.
+            foreign = sys.platform == "darwin" and normalized and self._darwin_foreign_pid
+            if foreign and foreign != os.getpid():
+                return None
+            fam = _MOD_FAMILY.get(getattr(key, "name", "") or "")
+            if fam:
+                self.pressed_keys.add(fam)
+            elif hasattr(key, 'char') and key.char:
+                self.pressed_keys.add(key.char)
             # `not fam` matters: modifiers DO normalize (ctrl_l -> Control_L),
             # so without it modifier presses would enter _held_keys and
             # poison the full-set consult.
@@ -1099,7 +1104,7 @@ class HotkeyManager(QObject):
                     if typed_here and _ITRACE:
                         _itrace("hk_press", f"HOTKEY {action_id} ({hook_key}) NOT FIRED: "
                                             "typed into a text field of ours")
-                    if fire and self._hotkey_to_router(mods, chord_keys):
+                    if fire and not foreign and self._hotkey_to_router(mods, chord_keys):
                         # A typeable chord: whether it is a hotkey or a letter
                         # in a chat line is the router's call, made in key
                         # order against the line state that key meets.
@@ -1134,7 +1139,7 @@ class HotkeyManager(QObject):
                 self._hotkey_down.discard(hook_key)
                 self._router_hotkey_down.discard(normalized)
                 self._router_hotkey_down.discard(hook_key)
-            if normalized:
+            if normalized and not foreign:
                 # Windows and macOS: the hook knows this key-down repeats a
                 # key still down; the router takes it as a press only for a
                 # key it holds.
