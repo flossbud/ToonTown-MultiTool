@@ -442,3 +442,41 @@ def test_quick_ack_and_a_new_capture_never_get_the_stale_warning(monkeypatch, ca
     cap._awaiting_enable = cap._stopping = True
     callback(*args)
     assert capsys.readouterr().out == ""
+
+
+def test_capture_diagnostics_allow_another_thread_to_take_the_lifecycle_lock(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from utils import xrecord_capture as xc
+
+    cap = XRecordCapture(lambda *a: None)
+    cap._thread = threading.current_thread()
+    messages = []
+
+    def acquire():
+        if cap._lifecycle.acquire(blocking=False):
+            cap._lifecycle.release()
+            return True
+        return False
+
+    def fail(*args):
+        raise ConnectionError("unavailable")
+
+    with ThreadPoolExecutor(1) as pool:
+        def log(line):
+            messages.append((line, pool.submit(acquire).result(5)))
+
+        monkeypatch.setattr(xc, "print", log, raising=False)
+        cap._ctl = SimpleNamespace(record_disable_context=fail)
+        cap._running = cap._enabled = True
+        cap.stop()
+        cap._stop_warned = False
+        cap._awaiting_enable = True
+        cap._check_start(cap._thread)
+        cap._stop_warned = False
+        cap._reply_callback(_reply(record.StartOfData))
+        assert not cap.start()  # the previous worker has not finished
+        cap._thread = None
+        monkeypatch.setattr(xc, "open_display", fail)
+        assert not cap.start()
+    assert len(messages) == 5
+    assert all(free for _, free in messages), messages

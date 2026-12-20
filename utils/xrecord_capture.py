@@ -12,6 +12,7 @@ Wayland RemoteDesktop portal this app deliberately avoids.
 from __future__ import annotations
 
 import threading
+from contextlib import contextmanager
 
 from Xlib import X
 from Xlib.ext import record
@@ -45,6 +46,15 @@ class XRecordCapture:
     def is_running(self) -> bool:
         return self._running
 
+    @contextmanager
+    def _transition(self):
+        """Decide under the lifecycle lock, then write any diagnostics."""
+        lines = []
+        with self._lifecycle:
+            yield lines.append
+        for line in lines:
+            print(f"[XRecordCapture] {line}")
+
     def start(self) -> bool:
         with self._lifecycle:
             if self._running:
@@ -54,10 +64,10 @@ class XRecordCapture:
         # cleanup. Never replace either connection under a previous reader.
         if previous is not None and previous is not threading.current_thread():
             previous.join(timeout=0.25)
-        with self._lifecycle:
+        with self._transition() as report:
             if self._thread is not None:
                 if not self._running:
-                    print("[XRecordCapture] previous capture still stopping, start refused")
+                    report("previous capture still stopping, start refused")
                 return self._running
             try:
                 self._ctl = open_display()
@@ -78,7 +88,7 @@ class XRecordCapture:
                     }])
                 self._ctl.sync()
             except Exception as e:
-                print(f"[XRecordCapture] start failed: {e}")
+                report(f"start failed: {e}")
                 self._cleanup()
                 return False
             self._thread = threading.Thread(
@@ -93,12 +103,12 @@ class XRecordCapture:
 
     def stop(self):
         """Request shutdown without joining or closing a reader's socket."""
-        with self._lifecycle:
+        with self._transition() as report:
             check_start = self._running and self._awaiting_enable
             self._stopping = True
             self._running = False
             if self._enabled:
-                self._disable()
+                self._disable(report)
             elif check_start:
                 # A stop just after start is normal. Give StartOfData the
                 # restart grace without blocking this caller. The timer
@@ -108,16 +118,16 @@ class XRecordCapture:
                 timer.start()
 
     def _check_start(self, worker):
-        with self._lifecycle:
+        with self._transition() as report:
             if self._thread is worker and self._awaiting_enable and self._stopping:
-                self._warn_stop("no start acknowledgement after stop")
+                self._warn_stop(report, "no start acknowledgement after stop")
 
-    def _warn_stop(self, reason):
+    def _warn_stop(self, report, reason):
         if not self._stop_warned:
             self._stop_warned = True
-            print(f"[XRecordCapture] {reason}, {self._owner} capture left to its worker")
+            report(f"{reason}, {self._owner} capture left to its worker")
 
-    def _disable(self):
+    def _disable(self, report):
         # Only after StartOfData. Sending Disable earlier on the other
         # connection can overtake Enable and leave the reader blocked.
         self._enabled = False
@@ -125,7 +135,7 @@ class XRecordCapture:
             self._ctl.record_disable_context(self._ctx)
             self._ctl.flush()
         except Exception as e:
-            self._warn_stop(f"disable failed: {type(e).__name__}")
+            self._warn_stop(report, f"disable failed: {type(e).__name__}")
 
     def _cleanup(self):
         for attr in ("_ctl", "_data"):
@@ -178,10 +188,10 @@ class XRecordCapture:
         if self._thread is not threading.current_thread():
             return
         if reply.category == record.StartOfData:
-            with self._lifecycle:
+            with self._transition() as report:
                 self._awaiting_enable = False
                 if self._stopping:
-                    self._disable()
+                    self._disable(report)
                 else:
                     self._enabled = True
             return
