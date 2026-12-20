@@ -1,6 +1,6 @@
 """Remove an account by its stable id from all damaged account lists."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import os
 import stat
@@ -58,6 +58,7 @@ class CopyCleanup:
     updated: int = 0
     deleted: int = 0
     failed: int = 0
+    blocked_files: list[str] = field(default_factory=list, repr=False)
 
     def remove(self, recovery, account_id):
         try:
@@ -75,6 +76,7 @@ class CopyCleanup:
                 result = _clean_copy(os.path.join(folder, filename), account_id)
             except (OSError, ValueError, RecursionError):
                 self.failed += 1
+                self.blocked_files.append(filename)
                 continue
             if result == "deleted":
                 self.deleted += 1

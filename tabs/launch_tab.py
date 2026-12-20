@@ -2209,7 +2209,8 @@ class LaunchTab(QWidget):
         vault = any(why == NOT_REMOVED_VAULT for why in report.not_removed.values())
         parts = []
         if report.not_removed:
-            parts.append(f"{len(report.not_removed)} still stored ("
+            state = "still listed" if report.account_only_remains else "still stored"
+            parts.append(f"{len(report.not_removed)} {state} ("
                          + "; ".join(f"{i[:8]}: {why}" for i, why in report.not_removed.items())
                          + ")")
         if not_revoked:
@@ -2268,6 +2269,9 @@ class LaunchTab(QWidget):
 
         revoke_then(report.tokens, _revoked, self)
         if not report.complete:
+            if report.account_only_remains:
+                self._render_current_view(game)
+                self.refresh_theme()
             return False
 
         # Cancel any active worker/launcher and drop a pending loading timer.
@@ -2306,15 +2310,16 @@ class LaunchTab(QWidget):
             report, not_revoked, {report.account_id: name})
         self.log(f"[Credentials] Delete: {line}")
         win = self.window()
+        blocked = report.copies.blocked_files
 
         def ask():
             if popups.can_ask(win):
-                popups.not_deleted(win, name, still, revoked_names, vault=vault)
+                popups.not_deleted(win, name, still, revoked_names, vault=vault, blocked_files=blocked)
                 return
             from PySide6.QtWidgets import QMessageBox
             title = f"{name} was not deleted" if still else "Sign-out not confirmed"
             QMessageBox.warning(win, title, qt_text("\n".join(popups.removal_lines(
-                still, revoked_names, again="delete it again", vault=vault))))
+                still, revoked_names, again="delete it again", vault=vault, blocked_files=blocked))))
 
         QTimer.singleShot(0, lambda: popups.when_free(win, ask))
 

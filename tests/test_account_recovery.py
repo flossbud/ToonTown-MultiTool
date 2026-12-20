@@ -83,8 +83,13 @@ def test_failed_copy_cleanup_reports_the_problem_and_allows_retry(accounts, monk
     assert manager.count() == 2 and json.loads(accounts.read_bytes()) == [FIRST, SECOND]
     assert copy.read_bytes() == raw and not other.exists()
     assert not list(accounts.parent.glob("*.tmp"))
+    assert report.copies.blocked_files == [copy.name]
     message = " ".join(removal_lines([("Test", report.not_removed["a"])], [],
-                                     again="delete it again", vault=False))
+                                     again="delete it again", vault=False,
+                                     blocked_files=report.copies.blocked_files))
+    assert message.startswith("Test is still in your list: a copy of the account list could not be cleaned up.")
+    assert "still saved" not in message and "Your saved login was removed" in message
+    assert copy.name in message and str(accounts.parent) not in message
     assert "recovery" in message and "delete it again" in message and "keyring" not in message
     assert manager.delete_account(0).complete
     assert not copy.exists() or json.loads(copy.read_bytes()) == [SECOND]
@@ -102,15 +107,32 @@ def test_a_link_cannot_redirect_a_copy_rewrite(accounts):
     assert json.loads(target.read_bytes()) == [FIRST, SECOND]
 
 
+def test_each_hard_link_blocking_deletion_is_named_without_a_path(accounts):
+    names = ["accounts.json.damaged.1", "accounts.json.damaged.7"]
+    for name in names:
+        os.link(accounts, accounts.with_name(name))
+    report = CredentialsManager().delete_account(0)
+    assert not report.complete and report.copies.failed == 2
+    assert sorted(report.copies.blocked_files) == names
+    assert json.loads(accounts.read_bytes()) == [FIRST, SECOND]
+
+
 def test_a_failed_save_of_the_active_list_is_reported_and_retryable(accounts, monkeypatch):
     from utils.credentials_manager import NOT_REMOVED_FILE
+    from utils.widgets.launchpad.popups import removal_lines
     manager = CredentialsManager()
+    changes = []
+    manager.on_change(lambda: changes.append(manager.count()))
     with monkeypatch.context() as patch:
         def refuse(*args):
             raise PermissionError
         patch.setattr(os, "replace", refuse)
         report = manager.delete_account(0)
     assert report.not_removed == {"a": NOT_REMOVED_FILE}
+    assert changes == [2] and report.account_only_remains
+    message = " ".join(removal_lines([("Test", report.not_removed["a"])], [],
+                                     again="delete it again", vault=False))
+    assert "accounts.json" in message and "still saved" not in message
     assert not list(accounts.parent.glob("*.tmp"))
     assert manager.count() == CredentialsManager().count() == 2
     assert manager.delete_account(0).complete
