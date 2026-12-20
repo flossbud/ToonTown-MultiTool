@@ -19,6 +19,7 @@ import threading
 from collections.abc import Callable
 from datetime import datetime
 import sys
+from utils.account_recovery import CopyCleanup, write_accounts
 from utils.native_keyring import NATIVE_STORE, keyring
 
 if sys.platform == "linux":
@@ -74,6 +75,8 @@ NOT_REMOVED_UNREACHABLE = "the keyring could not be reached"
 NOT_REMOVED_UNCONFIRMED = "the keyring did not confirm it"
 NOT_REMOVED_STILL_THERE = "it was still there after deleting"
 NOT_REMOVED_VAULT = "the vault is locked or damaged"
+NOT_REMOVED_COPIES = "a recovery copy of the account list could not be cleaned up"
+NOT_REMOVED_FILE = "the account list could not be saved"
 
 
 class RemovalReport:
@@ -81,9 +84,8 @@ class RemovalReport:
 
     tokens       account id -> the Corporate Clash launcher token that was
                  stored for it and is now removed, for /revoke_self.
-    not_removed  account id -> why its password or launcher token is still
-                 stored (one reason per account). Every delete was read back:
-                 an account is absent here only when nothing of it is left.
+    not_removed  account id -> why its login or account entry remains.
+    copies       recovery copies updated, deleted and failures (delete only).
     unread       ids whose launcher token could not be read before it was
                  removed: it is gone from this computer but cannot be revoked.
     account_id   the deleted account's id (delete_account only).
@@ -91,6 +93,7 @@ class RemovalReport:
 
     def __init__(self):
         self.account_id = ""
+        self.copies = CopyCleanup()
         self.tokens: dict[str, str] = {}
         self.not_removed: dict[str, str] = {}
         self.unread: list[str] = []
@@ -1537,7 +1540,8 @@ class CredentialsManager:
         """Delete the account at ``index``: its password and launcher token
         first, each read back, then the account itself.
 
-        The account leaves the list only when nothing of its login is left.
+        The account leaves the list only when nothing of its login is left
+        and its entry is gone from the account file and recovery copies.
         Otherwise it stays (so the player can delete it again once the
         keyring answers) and the report says why. ``report.account_id`` is
         the account's id; ``report.tokens`` holds the launcher token that was
@@ -1555,8 +1559,17 @@ class CredentialsManager:
             _dbg(f"[Credentials] delete {report.account_id[:8]}: kept, its login is still "
                  f"stored ({report.not_removed[report.account_id]})")
             return report
+        report.copies.remove(self.recovery, report.account_id)
+        if report.copies.failed:
+            report.note(report.account_id, NOT_REMOVED_COPIES)
+            return report
+        remaining = self._accounts[:index] + self._accounts[index + 1:]
+        try:
+            write_accounts(self._path, remaining)
+        except (OSError, ValueError, RecursionError):
+            report.note(report.account_id, NOT_REMOVED_FILE)
+            return report
         self._accounts.pop(index)
-        self._save()
         self._emit_change()
         return report
 

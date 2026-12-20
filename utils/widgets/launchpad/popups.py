@@ -128,11 +128,15 @@ def removal_lines(still_saved, not_revoked, *, again: str, vault: bool) -> list:
     """`still_saved`: (name, why) per account whose login is still stored;
     `not_revoked`: names whose Corporate Clash sign-out was not confirmed.
     The last line is what to do, when there is anything to do."""
+    from utils.credentials_manager import NOT_REMOVED_COPIES, NOT_REMOVED_FILE
+    file_error = any(why in (NOT_REMOVED_COPIES, NOT_REMOVED_FILE) for _, why in still_saved)
     lines = [f"{name}: still saved, {why}." for name, why in still_saved]
     if not_revoked:
         lines.append("Corporate Clash did not confirm the sign-out of "
                      + ", ".join(not_revoked) + ".")
-    if still_saved:
+    if file_error:
+        lines.append(f"Your saved login was removed. Check access to the settings folder and {again}.")
+    elif still_saved:
         lines.append((UNLOCK_VAULT if vault else UNLOCK_KEYRING).format(again=again))
     return lines
 
