@@ -127,6 +127,31 @@ LEGACY_FILE_UNREADABLE = ("MultiTool couldn’t read credentials.enc in your set
 LEGACY_FILE_RETRY = ("MultiTool couldn’t update credentials.enc in your settings folder. "
                      "Check access to that file and try again once the login check finishes.")
 UNLOCK_VAULT = "Unlock MultiTool and {again}."
+KEYRING_RETRY = "Start the keyring service, restart MultiTool and try again."
+
+
+def confirm_missing_keyring(parent: QWidget, *, forget: bool, clash: bool) -> bool:
+    """Only an explicit choice can abandon a login in an absent store."""
+    action = "Forget anyway" if forget else "Delete anyway"
+    keep = "Keep login" if forget else "Keep account"
+    title = action + "?"
+    consequence = ("it stays there and may be used again when the keyring returns."
+                   if forget else "it stays there, and MultiTool can't remove it later.")
+    body = ("MultiTool can't reach a keyring. If a password for this account was saved "
+            f"in one earlier, {consequence}")
+    if clash:
+        body += " The same goes for a saved Clash launcher token."
+    if can_ask(parent):
+        return tk.ask(parent, title, [P.text(body), P.fine(KEYRING_RETRY)],
+                      [tk.PopupKey(keep, "", default=True),
+                       tk.PopupKey(action, "ok", "danger")]) == "ok"
+
+    from utils.widgets.confirm_dialog import ConfirmDialog
+    dialog = ConfirmDialog(title, body + "\n\n" + KEYRING_RETRY, action, parent=parent)
+    dialog.cancel_btn.setText(keep)
+    dialog.cancel_btn.setDefault(True)
+    dialog.cancel_btn.setFocus()
+    return dialog.exec() == dialog.DialogCode.Accepted
 
 
 def removal_lines(still_saved, not_revoked, *, again: str, vault: bool,
@@ -139,10 +164,10 @@ def removal_lines(still_saved, not_revoked, *, again: str, vault: bool,
                                            NOT_REMOVED_V1)
     lines = []
     file_error = False
+    offline = []
     for name, why in still_saved:
         if why == NOT_REMOVED_NO_SERVICE:
-            lines.append(f"MultiTool couldn’t check whether a password or launcher token "
-                         f"saved earlier for {name} is still there.")
+            offline.append(name)
         elif why == LINKED_V1:
             lines.append("Another copy of the old password file exists. It may still contain "
                          "passwords. Delete that copy by hand if you no longer need it.")
@@ -159,14 +184,17 @@ def removal_lines(still_saved, not_revoked, *, again: str, vault: bool,
             lines.append(f"{name}: still saved, {why}.")
         else:
             lines.append(f"Login removal for {name} could not be confirmed because {why}.")
+    if offline:
+        lines.append("MultiTool can't reach a keyring. If a password or launcher token "
+                     f"for {', '.join(offline)} was saved in one earlier, it stays there.")
     if not_revoked:
         lines.append("Corporate Clash did not confirm the sign-out of "
                      + ", ".join(not_revoked) + ".")
     if file_error:
         confirmed = "" if no_keyring else "This account has no saved login. "
         lines.append(f"{confirmed}Check access to the settings folder and {again}.")
-    elif any(why == NOT_REMOVED_NO_SERVICE for _, why in still_saved):
-        lines.append("No keyring service is available. Start the service and try again.")
+    elif offline:
+        lines.append(KEYRING_RETRY)
     elif any(why not in (NOT_REMOVED_V1, LINKED_V1) for _, why in still_saved):
         lines.append((UNLOCK_VAULT if vault else UNLOCK_KEYRING).format(again=again))
     return lines
@@ -202,8 +230,15 @@ def not_forgotten(parent: QWidget | None, reason: str) -> None:
         QMessageBox.warning(parent, title, "\n".join(lines))
 
 
+def clear_warning_title(still_saved, not_revoked) -> str:
+    from utils.credentials_manager import NOT_REMOVED_NO_SERVICE
+    if not not_revoked and still_saved and all(why == NOT_REMOVED_NO_SERVICE for _, why in still_saved):
+        return "Keyring unavailable"
+    return NOT_CLEARED_TITLE
+
+
 def not_cleared(parent: QWidget | None, still_saved, not_revoked, *, vault: bool = False) -> None:
-    notice(parent, NOT_CLEARED_TITLE,
+    notice(parent, clear_warning_title(still_saved, not_revoked),
            removal_body(still_saved, not_revoked, again="clear again", vault=vault),
            art_index=ART_ADVANCED)
 

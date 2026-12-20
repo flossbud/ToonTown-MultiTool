@@ -4,7 +4,8 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtTest import QTest
 from PySide6.QtGui import QTextDocument
 from PySide6.QtWidgets import QMessageBox
 
@@ -44,14 +45,37 @@ def classic(isolated, ring, monkeypatch, qapp):
     _dispose(win, qapp)
 
 
+class Questions(list):
+    """Click through confirmations unless the test chooses another answer."""
+    def __init__(self):
+        super().__init__()
+        self.answer = "anyway"
+        self.prompts = []
+
+
 @pytest.fixture
 def dialogs(monkeypatch):
-    questions, notices = [], []
+    questions, notices = Questions(), []
     confirm, popup = ConfirmDialog.exec, PopupHost.exec
+
+    def choose(title, body, keep, proceed, default, close):
+        questions.prompts.append((title, body, keep.text(), proceed.text(), default))
+        answer = questions.answer
+        if answer == "close":
+            close()
+        elif answer == "escape":
+            QTest.keyClick(keep, Qt.Key_Escape)
+        else:
+            click(proceed if answer == "anyway" else keep)
 
     def classic_ask(dialog):
         questions.append(dialog.windowTitle())
-        QTimer.singleShot(0, dialog, lambda: click(dialog.confirm_btn))
+        if dialog.windowTitle().endswith("anyway?"):
+            QTimer.singleShot(0, dialog, lambda: choose(
+                dialog.windowTitle(), dialog.body_label.text(), dialog.cancel_btn,
+                dialog.confirm_btn, dialog.cancel_btn.isDefault(), dialog.close))
+        else:
+            QTimer.singleShot(0, dialog, lambda: click(dialog.confirm_btn))
         return confirm(dialog)
 
     def warning(owner, title, words):
@@ -64,7 +88,12 @@ def dialogs(monkeypatch):
             questions.append(card.title())
         else:
             notices.append(card.body_text())
-        QTimer.singleShot(0, card, lambda: click(card.key("ok")))
+        if card.title().endswith("anyway?"):
+            QTimer.singleShot(0, card, lambda: choose(
+                card.title(), card.body_text(), card.key(""), card.key("ok"),
+                card.default_key() is card.key(""), host.abort))
+        else:
+            QTimer.singleShot(0, card, lambda: click(card.key("ok")))
         return popup(host, card, *args)
 
     monkeypatch.setattr(ConfirmDialog, "exec", classic_ask)
@@ -330,37 +359,145 @@ def test_blocked_copy_cancels_clash_sign_in_and_ignores_a_late_token(stage, dial
 
 
 @pytest.mark.parametrize("window", ["classic", "stage"])
-@pytest.mark.parametrize("action", ["delete", "clear", "forget"])
-def test_missing_keyring_cannot_confirm_a_saved_login_is_gone(window, action, request, dialogs, monkeypatch):
-    from keyring.errors import NoKeyringError
+def test_missing_keyring_delete_from_real_controls(window, request, dialogs, monkeypatch, qapp):
+    from utils.widgets.launchpad.header import SHEET_ACCOUNTS
+
+    questions, notices = dialogs
 
     win = request.getfixturevalue(window)
     aid = add(win, "ttr", "one")
     tab = win.launch_tab
+    creds = tab.cred_manager
+    # Rows from released versions have neither marker, even without a wallet.
+    creds._accounts[0].pop(cm.NO_SAVED_PASSWORD_KEY, None)
+    creds._save()
+    tab._toon_bridge.record_launch(503, "ttr", aid)
+    tab.capture_toon(503, "First")
+    tab._recent_launches.record(aid)
+    path = Path(creds._path)
+    copy = Path(str(path) + ".damaged.1")
+    before = path.read_bytes()
+    copy.write_bytes(before)
+    _offline(win, monkeypatch)
+    for n, answer in enumerate(("keep", "escape", "close", "anyway"), 1):
+        creds = cm.CredentialsManager()
+        creds._probe_complete, creds._use_keyring = True, False
+        tab.cred_manager = creds
+        creds.hold_password_for_session(aid, "temporary")
+        questions.answer = answer
+        if window == "stage":
+            if n == 1:
+                win.open_sheet(SHEET_ACCOUNTS)
+                win.accounts_sheet.open_account(aid)
+                win.accounts_sheet.editor().password.setText("draft")
+            button = win.accounts_sheet.row(aid).trash
+        else:
+            if n == 1:
+                tab._open_account_sheet("ttr", aid)
+                tab.grandstand.account_sheet.password_input.setText("draft")
+            button = tab.grandstand.account_sheet.remove_button
+        qapp.processEvents()
+        assert button.isVisible() and button.isEnabled()
+        click(button)
+        settle_until(lambda: notices or len(questions.prompts) == n)
+        assert not notices
+        title, body, keep, go, default = questions.prompts[-1]
+        assert (title, keep, go, default) == ("Delete anyway?", "Keep account", "Delete anyway", True)
+        assert ("MultiTool can't reach a keyring. If a password for this account was saved "
+                "in one earlier, it stays there, and MultiTool can't remove it later.") in body
+        assert "Start the keyring service, restart MultiTool and try again." in body
+        if answer != "anyway":
+            if window == "stage":
+                assert win.accounts_sheet.editor().password.text() == "draft"
+            else:
+                assert tab.grandstand.account_sheet.password_input.text() == "draft"
+            assert path.read_bytes() == copy.read_bytes() == before
+            assert creds.has_session_password(aid)
+            assert tab._toon_bridge.account_for_pid(503) is not None
+            assert tab._recent_toons.list(aid) and aid in tab._recent_launches.ordered_ids()
+    assert not creds.has_session_password(aid)
+    assert not copy.exists() and cm.CredentialsManager().count() == 0
+    assert tab._toon_bridge.account_for_pid(503) is None
+    assert not tab._recent_toons.list(aid) and aid not in tab._recent_launches.ordered_ids()
+    assert saved(win, aid)
+
+
+def _offline(win, monkeypatch):
+    from keyring.errors import NoKeyringError
 
     def offline(service, user):
         raise NoKeyringError("service offline")
 
-    with monkeypatch.context() as patch:
-        patch.setattr(win.keyring, "delete_password", offline)
-        patch.setattr(win.keyring, "get_password", offline)
-        if action == "delete":
-            assert not tab.delete_account_confirmed("ttr", aid)
-        elif action == "forget":
-            assert not tab.sheet_update_account(aid, password="")
-        elif window == "stage":
-            win._on_clear_credentials()
-        else:
-            win.on_clear_credentials_requested()
-        settle_until(lambda: len(dialogs[1]) == 1)
-        assert saved(win, aid) and tab._global_index_of(aid) is not None
-        notice = dialogs[1][0]
-        assert "no saved login" not in notice
-        assert "keyring service" in notice and "try again" in notice
+    monkeypatch.setattr(win.keyring, "delete_password", offline)
+    monkeypatch.setattr(win.keyring, "get_password", offline)
 
-    # A retry can still reach the old entry by its original id.
-    assert tab.delete_account_confirmed("ttr", aid)
-    assert not saved(win, aid)
+
+@pytest.mark.parametrize("window", ["classic", "stage"])
+def test_missing_keyring_clear_warns_after_clearing_memory(window, request, dialogs, monkeypatch):
+    win = request.getfixturevalue(window)
+    aid = add(win, "ttr", "one")
+    creds = win.launch_tab.cred_manager
+    creds.hold_password_for_session(aid, "temporary")
+    _offline(win, monkeypatch)
+    if window == "stage":
+        win._on_clear_credentials()
+    else:
+        win.on_clear_credentials_requested()
+    settle_until(lambda: len(dialogs[1]) == 1)
+    assert not dialogs[0] and saved(win, aid) and not creds.has_session_password(aid)
+    assert "stays there" in dialogs[1][0]
+    assert "Start the keyring service, restart MultiTool and try again." in dialogs[1][0]
+
+
+@pytest.mark.parametrize("window", ["classic", "stage"])
+def test_missing_keyring_forget_keeps_login_until_confirmed(
+        window, request, dialogs, monkeypatch, qapp):
+    from utils.widgets.launchpad.header import SHEET_ACCOUNTS
+
+    questions, notices = dialogs
+    win = request.getfixturevalue(window)
+    aid = add(win, "ttr", "one")
+    tab = win.launch_tab
+    if window == "stage":
+        win.open_sheet(SHEET_ACCOUNTS)
+        sheet = win.accounts_sheet
+        sheet.open_account(aid)
+        qapp.processEvents()
+    tab.cred_manager.hold_password_for_session(aid, "temporary")
+    _offline(win, monkeypatch)
+    for answer in ("keep", "anyway"):
+        questions.answer = answer
+        if window == "stage":
+            assert sheet.forget_key.isVisible()
+            click(sheet.forget_key)
+            click(sheet.forget_yes)
+        else:
+            assert tab.sheet_update_account(aid, password="") == (answer == "anyway")
+        assert not notices
+        title, body, keep, go, default = questions.prompts[-1]
+        assert (title, keep, go, default) == ("Forget anyway?", "Keep login", "Forget anyway", True)
+        assert "restart MultiTool" in body
+        assert tab.cred_manager.has_session_password(aid) == (answer == "keep")
+        assert saved(win, aid) and tab._global_index_of(aid) is not None
+
+
+@pytest.mark.parametrize("action", ["delete", "forget"])
+def test_missing_keyring_anyway_cancels_pending_sign_in(stage, action, dialogs, monkeypatch):
+    from services.ttr_login_service import LoginState
+
+    questions, notices = dialogs
+    tab = stage.launch_tab
+    aid = add(stage, "cc", "clash")
+    worker, _ = tab._make_launchers("cc", aid)
+    tab._update_status("cc", aid, LoginState.LOGGING_IN, "Signing in")
+    _offline(stage, monkeypatch)
+    if action == "delete":
+        assert tab.delete_account_confirmed("cc", aid)
+    else:
+        assert tab.sheet_update_account(aid, password="")
+    tab._on_token_obtained("cc", aid, worker, "late-token")
+    assert (cm.cc_token_service(), aid) not in stage.keyring.store
+    assert len(questions.prompts) == 1 and not notices
 
 
 @pytest.mark.parametrize("action", ["delete", "forget", "clear"])

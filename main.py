@@ -1869,7 +1869,8 @@ class MultiToonTool(QMainWindow):
                 self, still, revoked_names, vault=vault))
             return
         from PySide6.QtWidgets import QMessageBox
-        QMessageBox.warning(self, popups.NOT_CLEARED_TITLE, qt_text("\n".join(popups.removal_lines(
+        title = popups.clear_warning_title(still, revoked_names)
+        QMessageBox.warning(self, title, qt_text("\n".join(popups.removal_lines(
             still, revoked_names, again="clear again", vault=vault))))
 
     @Slot()
