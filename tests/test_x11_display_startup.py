@@ -40,12 +40,11 @@ def test_no_direct_display_constructors_or_keyboard_connection_borrowers():
 
 
 @x11
-def test_startup_initializes_threads_before_tracing_or_scale():
+def test_startup_initializes_threads_before_scale():
     pytest.importorskip("Xlib")
     entry = (ROOT / "main.py").read_text()
-    prelude, _, _ = entry.partition('if os.environ.get("TTMT_TRACE_XLIB")')
-    assert "enable_x11_threads()" in prelude
-    assert "from utils import ui_scale" not in prelude
+    assert "_xlib_display_tracer" not in entry
+    assert entry.index("enable_x11_threads()") < entry.index("from utils.ui_scale import")
     env = dict(os.environ, TTMT_NO_VENV_REEXEC="1", PYTHONDONTWRITEBYTECODE="1")
     result = subprocess.run([sys.executable, "-c", '''
 import sys, _thread

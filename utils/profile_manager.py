@@ -2,6 +2,7 @@ import os
 import json
 
 from utils.models import ToonProfile
+from utils.settings_recovery import SettingsRecovery
 
 NUM_PROFILES = 5
 DEFAULT_NAMES = [f"Profile {i+1}" for i in range(NUM_PROFILES)]
@@ -23,6 +24,7 @@ class ProfileManager:
         os.makedirs(config_dir, exist_ok=True)
         os.chmod(config_dir, 0o700)
         self._path = os.path.join(config_dir, "profiles.json")
+        self.recovery = SettingsRecovery(self._path)
         self._profiles = []
         self._load()
 
@@ -40,14 +42,11 @@ class ProfileManager:
         }
 
     def _load(self):
-        if os.path.exists(self._path):
-            try:
-                with open(self._path, "r") as f:
-                    data = json.load(f)
-                if isinstance(data, list):
-                    self._profiles = data
-            except Exception as e:
-                print(f"[ProfileManager] Failed to load: {e}")
+        data = self.recovery.load(list)
+        # Profile positions are hotkey slots. Keep later entries in place.
+        self._profiles = [p if isinstance(p, dict) else self._default_profile(i)
+                          for i, p in enumerate(data[:NUM_PROFILES])]
+        self.recovery.skipped_entries(sum(not isinstance(p, dict) for p in data))
 
         # Ensure exactly NUM_PROFILES entries
         while len(self._profiles) < NUM_PROFILES:
@@ -73,6 +72,7 @@ class ProfileManager:
 
     def _save(self):
         try:
+            self.recovery.before_save()
             with open(self._path, "w") as f:
                 json.dump(self._profiles, f, indent=2)
                 f.flush()

@@ -16,6 +16,8 @@ import re
 from copy import deepcopy
 from typing import Final
 
+from utils.settings_recovery import SettingsRecovery
+
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +37,7 @@ class ToonCustomizationsManager:
         os.makedirs(config_dir, exist_ok=True)
         os.chmod(config_dir, 0o700)
         self._path = os.path.join(config_dir, "toon_customizations.json")
+        self.recovery = SettingsRecovery(self._path)
         self._legacy_path = os.path.join(config_dir, "cc_race_overrides.json")
         self._entries: dict[str, dict] = {}
         self._migrate_legacy()
@@ -52,9 +55,9 @@ class ToonCustomizationsManager:
         if not os.path.exists(self._legacy_path):
             return
         try:
-            with open(self._legacy_path, "r") as f:
+            with open(self._legacy_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
-        except (json.JSONDecodeError, OSError) as e:
+        except (ValueError, OSError, RecursionError) as e:
             logger.warning("[ToonCustomizationsManager] legacy read failed: %s", e)
             return
         if not isinstance(data, dict):
@@ -86,26 +89,19 @@ class ToonCustomizationsManager:
             logger.warning("[ToonCustomizationsManager] legacy rename failed: %s", e)
 
     def _load(self) -> None:
-        if not os.path.exists(self._path):
-            return
-        try:
-            with open(self._path, "r") as f:
-                data = json.load(f)
-        except (json.JSONDecodeError, OSError) as e:
-            logger.warning("[ToonCustomizationsManager] load failed: %s", e)
-            return
-        if not isinstance(data, dict):
-            return
+        data = self.recovery.load(dict)
         for k, v in data.items():
             if not isinstance(k, str) or not _KEY_RE.match(k):
                 continue
             if not isinstance(v, dict):
                 continue
             self._entries[k] = v
+        self.recovery.skipped_entries(len(data) - len(self._entries))
 
     def _save(self) -> None:
         tmp = self._path + ".tmp"
         try:
+            self.recovery.before_save()
             with open(tmp, "w") as f:
                 json.dump(self._entries, f, indent=2, sort_keys=True)
                 f.flush()
