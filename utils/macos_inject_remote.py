@@ -53,65 +53,22 @@ _CIRCUIT_COOLDOWN_S = 30.0
 # from respawning on every motion event (the circuit cooldown handles the give-up case).
 _RESPAWN_BACKOFF_S = 1.0
 
-# Helper script location RELATIVE to a bundle/_MEIPASS resources root. The .app and
-# the PyInstaller bundle both ship the helper (and macos_mouse_delivery.py) FLAT in
-# a ttmt_inject/ subdirectory of the resources root.
-_HELPER_REL = ("ttmt_inject", "macos_inject_helper.py")
-
-# Scrubbed child environment: a minimal PATH ONLY. Dropping DYLD_*/PYTHON*/venv vars
-# is what keeps the CLT python a clean platform binary (no injected libraries, no
-# inherited site/venv that could shadow the flat-bundle engine import).
+# Isolated Python with no site initialization and no inherited overrides.
 _SCRUBBED_ENV = {"PATH": "/usr/bin:/bin"}
 
 
-def _bundle_resource_path() -> str | None:
-    """The running .app bundle's Resources dir, or None. Lazy Foundation import so a
-    non-Cocoa context (or a build without PyObjC) never raises; failures map to None."""
-    try:
-        from Foundation import NSBundle  # noqa: PLC0415  (lazy, optional at runtime)
-
-        rp = NSBundle.mainBundle().resourcePath()
-        return str(rp) if rp else None
-    except Exception:
-        return None
-
-
-def _meipass_path() -> str | None:
-    """PyInstaller onefile extraction dir, or None when not frozen."""
-    return getattr(sys, "_MEIPASS", None)
-
-
-def _repo_helper_path() -> str:
-    """The helper script in the repo source layout (scripts/macos_inject_helper.py)."""
-    return os.path.join(
-        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-        "scripts", "macos_inject_helper.py",
-    )
-
-
-def _helper_path() -> str:
-    """Resolve the platform-binary helper script. Resolution order:
-      1. .app bundle Resources/ttmt_inject/macos_inject_helper.py
-      2. PyInstaller _MEIPASS/ttmt_inject/macos_inject_helper.py
-      3. repo scripts/macos_inject_helper.py (running from source)
-    Returns the first that exists, else the repo path (so a missing-bundle case still
-    has a concrete value to spawn/report). Never raises."""
-    candidates: list[str] = []
-    rp = _bundle_resource_path()
-    if rp:
-        candidates.append(os.path.join(rp, *_HELPER_REL))
-    mp = _meipass_path()
-    if mp:
-        candidates.append(os.path.join(mp, *_HELPER_REL))
-    repo = _repo_helper_path()
-    candidates.append(repo)
-    for c in candidates:
-        try:
-            if os.path.exists(c):
-                return c
-        except Exception:
-            continue
-    return repo
+def _helper_source() -> str:
+    if getattr(sys, "frozen", False):
+        # Populated by the executable's runtime hook. No filesystem fallback.
+        helper, engine = sys._ttmt_mouse_sources
+    else:
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[1]
+        helper = (root / "scripts/macos_inject_helper.py").read_text(encoding="utf-8")
+        engine = (root / "utils/macos_mouse_delivery.py").read_text(encoding="utf-8")
+    if not helper or not engine:
+        raise ValueError("Missing mouse helper code")
+    return "_engine_source = " + ascii(engine) + "\n" + helper
 
 
 def _helper_log_path() -> str:
@@ -198,7 +155,11 @@ class _RemoteDelivery:
             # would pop the Xcode installer). Latch and stay unavailable.
             self._reason = "clt-missing"
             return False
-        helper = _helper_path()
+        try:
+            helper = _helper_source()
+        except (AttributeError, OSError, TypeError, ValueError):
+            self._reason = "helper-spawn-failed"
+            return False
         if not self._spawn(clt_python, helper):
             self._reason = "helper-spawn-failed"
             return False
@@ -212,7 +173,7 @@ class _RemoteDelivery:
             return False
         return True
 
-    def _spawn(self, clt_python: str, helper_path: str) -> bool:
+    def _spawn(self, clt_python: str, source: str) -> bool:
         try:
             log_path = _helper_log_path()
             os.makedirs(os.path.dirname(log_path), exist_ok=True)  # don't depend on main.py import order
@@ -224,15 +185,15 @@ class _RemoteDelivery:
             # deadline-bounded buffer (see _read_line), so a partial/stalled line can
             # never block past the RPC timeout. Requests are written as encoded bytes.
             self._proc = subprocess.Popen(
-                [clt_python, "-s", helper_path],
+                [clt_python, "-I", "-S", "-c", source],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._logf,
                 env=dict(_SCRUBBED_ENV), bufsize=0,
             )
-            self._diag(f"spawned platform-binary helper {clt_python} -s {helper_path} "
+            self._diag(f"spawned platform-binary helper "
                        f"pid={self._proc.pid}")
             return True
         except Exception as e:
-            self._diag(f"FAILED to spawn helper {clt_python} -s {helper_path}: {e}")
+            self._diag(f"FAILED to spawn helper: {type(e).__name__}")
             self._proc = None
             self._close_logf()   # don't leak the logfile fd when the spawn fails
             return False

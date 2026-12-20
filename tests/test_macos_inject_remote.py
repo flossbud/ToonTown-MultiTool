@@ -1,74 +1,46 @@
-"""Unit tests for the parent-side _RemoteDelivery proxy (Task 4b).
-
-macOS-only. Covers helper-path resolution order, the clt-missing / spawn-failed
-not-available latches, and the correlation-id-validated RPC read (which discards a
-stale/late reply from a prior timed-out request). The id-validation test drives an
-injectable line-reader, so it needs NO real helper process.
-"""
+"""Parent-side mouse delivery, using fake CLT and RPC endpoints."""
 import sys
+from pathlib import Path
 
 import pytest
 
-pytestmark = pytest.mark.skipif(
-    sys.platform != "darwin", reason="macOS-only injection remote proxy")
 
-_DEFINED_REASONS = {
-    "clt-missing", "helper-spawn-failed", "helper-not-platform-binary",
-    "objc-init-failed", "skylight-symbol-missing", "helper-timeout",
-    "helper-crashed", "tcc-denied",
-}
-
-
-def test_remote_unavailable_when_helper_path_missing(monkeypatch):
-    """A nonexistent helper script (valid interpreter) spawns a child that dies before
-    replying; the handshake then yields no reply. available is False with a defined
-    reason."""
-    import utils.macos_clt as clt
+def test_frozen_missing_payload_never_runs_a_loose_file(monkeypatch, tmp_path):
     import utils.macos_inject_remote as rem
 
-    # Real CLT python (so Popen succeeds) but a helper path that does not exist.
-    ok, _r, py = clt.clt_state()
-    if not (ok and py):
-        py = "/usr/bin/python3"
-    monkeypatch.setattr(rem.macos_clt, "clt_state", lambda: (True, None, py))
-    monkeypatch.setattr(rem, "_helper_path", lambda: "/nonexistent/ttmt/macos_inject_helper.py")
-
+    loose = tmp_path / "ttmt_inject"
+    loose.mkdir()
+    (loose / "macos_inject_helper.py").write_text("raise AssertionError()")
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
+    monkeypatch.delattr(sys, "_ttmt_mouse_sources", raising=False)
+    monkeypatch.setattr(rem.macos_clt, "clt_state", lambda: (True, None, "/fake/python3"))
+    monkeypatch.setattr(rem.subprocess, "Popen", lambda *a, **k: pytest.fail("spawn"))
     d = rem._RemoteDelivery()
-    try:
-        assert d.available is False
-        assert d.last_reason() in _DEFINED_REASONS
-    finally:
-        d.shutdown()
+    assert not d.available and d.last_reason() == "helper-spawn-failed"
 
 
-def test_helper_path_resolution(monkeypatch, tmp_path):
-    """Resolution order: bundle Resources -> _MEIPASS -> repo. The first that actually
-    contains ttmt_inject/macos_inject_helper.py wins."""
+def test_frozen_hook_contains_both_sources(monkeypatch, tmp_path):
     import utils.macos_inject_remote as rem
 
-    def _make_root(name):
-        root = tmp_path / name
-        (root / "ttmt_inject").mkdir(parents=True)
-        (root / "ttmt_inject" / "macos_inject_helper.py").write_text("# stub\n")
-        return str(root)
-
-    bundle_root = _make_root("bundle")
-    meipass_root = _make_root("meipass")
-
-    # 1) bundle present -> bundle wins even if _MEIPASS is also present.
-    monkeypatch.setattr(rem, "_bundle_resource_path", lambda: bundle_root)
-    monkeypatch.setattr(rem, "_meipass_path", lambda: meipass_root)
-    assert rem._helper_path() == str(tmp_path / "bundle" / "ttmt_inject" / "macos_inject_helper.py")
-
-    # 2) no bundle -> _MEIPASS wins.
-    monkeypatch.setattr(rem, "_bundle_resource_path", lambda: None)
-    monkeypatch.setattr(rem, "_meipass_path", lambda: meipass_root)
-    assert rem._helper_path() == str(tmp_path / "meipass" / "ttmt_inject" / "macos_inject_helper.py")
-
-    # 3) neither bundle nor _MEIPASS -> repo scripts/ path (which exists in source).
-    monkeypatch.setattr(rem, "_bundle_resource_path", lambda: None)
-    monkeypatch.setattr(rem, "_meipass_path", lambda: None)
-    assert rem._helper_path() == rem._repo_helper_path()
+    repo = Path(__file__).resolve().parents[1]
+    spec = (repo / "ToonTownMultiTool.spec").read_text()
+    monkeypatch.setattr(sys, "platform", "darwin")
+    source = rem._helper_source()
+    namespace = dict(SPECPATH=str(repo), workpath=str(tmp_path))
+    exec(spec.split("a = Analysis(")[0], namespace)
+    assert not any("ttmt_inject" in path for _, path in namespace["datas"])
+    assert "runtime_hooks=runtime_hooks" in spec
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "_ttmt_mouse_sources", None, raising=False)
+    hook = [Path(p) for p in namespace["runtime_hooks"] if Path(p).parent == tmp_path]
+    assert len(hook) == 1
+    exec(hook[0].read_text(), {})
+    assert rem._helper_source() == source
+    assert "class MacOSMouseDelivery" in source
+    assert "REPLYING_OPS" in source
+    compile(source, "<mouse>", "exec")
 
 
 def test_clt_missing_latches_reason(monkeypatch):
@@ -144,7 +116,7 @@ def test_handshake_reason_matrix(monkeypatch, reply, expected):
 
 def test_spawn_env_is_scrubbed(monkeypatch):
     """The child env must be EXACTLY {"PATH": "/usr/bin:/bin"} (no DYLD_*/PYTHON*/venv
-    leakage) and argv must pass -s. Capture the Popen kwargs, then abort the spawn."""
+    leakage) and the interpreter runs isolated. Capture the Popen kwargs, then abort the spawn."""
     import utils.macos_inject_remote as rem
 
     captured = {}
@@ -155,13 +127,13 @@ def test_spawn_env_is_scrubbed(monkeypatch):
         raise OSError("captured; abort spawn before a real child starts")
 
     monkeypatch.setattr(rem.macos_clt, "clt_state", lambda: (True, None, "/fake/clt/python3"))
-    monkeypatch.setattr(rem, "_helper_path", lambda: "/fake/ttmt_inject/macos_inject_helper.py")
+    monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(rem.subprocess, "Popen", fake_popen)
 
     d = rem._RemoteDelivery()
     try:
         assert captured["argv"] == [
-            "/fake/clt/python3", "-s", "/fake/ttmt_inject/macos_inject_helper.py"]
+            "/fake/clt/python3", "-I", "-S", "-c", rem._helper_source()]
         env = captured["env"]
         assert env == {"PATH": "/usr/bin:/bin"}
         assert not any(k.startswith("DYLD_") or k.startswith("PYTHON") for k in env)
