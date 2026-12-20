@@ -1353,7 +1353,19 @@ class ToonAccountsSheet(tk.SheetFrame):
             if row is None:
                 self._backend.remove_account(aid)
                 return
-            self.lists[game].send_out(row, lambda: self._backend.remove_account(aid))
+
+            def finish():
+                try:
+                    self._backend.remove_account(aid)
+                finally:
+                    # send_out has released its picture. Refresh may have
+                    # replaced the row, kept it or found nothing to redraw.
+                    # Leave each child's own restrictions (running game) intact.
+                    survivor = self.row(aid)
+                    if survivor is not None:
+                        survivor.setEnabled(True)
+
+            self.lists[game].send_out(row, finish)
 
         _confirm(self, REMOVE_TITLE, REMOVE_BODY, "Remove", remove)
 
