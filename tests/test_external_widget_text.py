@@ -257,3 +257,10 @@ def test_external_text_uses_checked_widget_paths():
                 continue
             issues.append((rel, n.lineno, ast.unparse(n.func)))
     assert not issues, issues
+
+
+def test_toon_hero_greeting_is_plain_before_the_first_update(qapp, marker):
+    from utils.widgets.grandstand.toon.hero import ToonHeroStage
+    hero = ToonHeroStage()
+    hero.greeting.setText(marker)
+    _one_line(hero.greeting, marker)
