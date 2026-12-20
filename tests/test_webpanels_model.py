@@ -1,11 +1,12 @@
 """Web panels: the sites, each site's state, the button it makes, what is
 saved, and the controller with no engine and with the fake one."""
 import os
+import threading
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QRect
+from PySide6.QtCore import QObject, QRect
 from PySide6.QtTest import QTest
 
 from utils import settings_keys as sk
@@ -303,18 +304,26 @@ def test_the_fake_switch_builds_the_fake_and_stamps_it(qapp, capsys):
 
 
 @pytest.fixture
-def fake(qapp):
+def fake(qapp, join_workers):
+    owner = QObject()
     made = []
+    workers = []
 
     def _fake(settings=None, pins=None, load_ms=10, port_map=None, port_scan=None):
-        panels = FakeWebPanels(settings or Settings(), pins=pins, load_ms=load_ms,
-                               port_map=port_map or (lambda: {}), port_scan=port_scan)
+        def scan(wids):
+            workers.append(threading.current_thread())
+            return port_scan(wids)
+
+        panels = FakeWebPanels(settings or Settings(), pins=pins, parent=owner,
+                               load_ms=load_ms, port_map=port_map or (lambda: {}),
+                               port_scan=scan if port_scan is not None else None)
         made.append(panels)
         return panels
 
     yield _fake
     for panels in made:
         panels.shutdown()
+    join_workers(owner, workers)
 
 
 def wait_for(cond, ms=2000):
@@ -907,7 +916,6 @@ def test_a_tracker_loads_after_its_port_is_known(fake):
 def test_a_scan_runs_only_for_a_strip_with_no_port(fake):
     ports = {"1": 1547}
     scans = []
-    import threading
     done = threading.Event()
     panels = fake(port_map=lambda: dict(ports),
                   port_scan=lambda wids: (scans.append(sorted(wids)), done.set()))
