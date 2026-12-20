@@ -196,11 +196,11 @@ def test_render_landed_fills_own_tile_and_ignores_other_toons(render_cache, qapp
     from utils.widgets.toon_customization_sections import _PoseSection
 
     facade, store, pf = render_cache
-    section = _PoseSection("ttr", "Hiro", "dnatest-fix1", "portrait")
+    section = _PoseSection("ttr", "Hiro", "7400ab01", "portrait")
     qapp.processEvents()
     assert all(t.is_loading() for t in section._tiles), "nothing on disk: tiles pend"
 
-    complete_set(store, "ttr", "Hiro", "dnatest-fix1")
+    complete_set(store, "ttr", "Hiro", "7400ab01")
     by_pose = {t.pose: t for t in section._tiles}
 
     # A landing for a different toon must be ignored.

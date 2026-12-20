@@ -40,14 +40,14 @@ def _draft(mode=MODE_EDIT, **kw):
     return AccountDraft(**base)
 
 
-def _rec(name="Flossbud", dna="7400", game="ttr", species="cat", laff=137):
+def _rec(name="Flossbud", dna="74000000", game="ttr", species="cat", laff=137):
     return ToonRecord(name, game, dna, laff, None, species, None)
 
 
 def _entry(aid="a", state="idle", accent="#4a8fe7"):
     return RosterEntry(account_id=aid, game="ttr", label="Gag alt",
                        username="demouser", toon_name="Flossbud", species="cat",
-                       dna="7400", accent=accent, footer="Primary",
+                       dna="74000000", accent=accent, footer="Primary",
                        portrait_mode="render", state=state, message="",
                        raw_error="")
 
@@ -130,7 +130,7 @@ def test_preview_reads_the_toons_saved_pose_from_the_cache(sheet, render_cache):
     with the shelf's own look (the base entry) it asks for that pose; with
     none, the default one."""
     _facade, store, _pf = render_cache
-    complete_set(store, "ttr", "Flossbud", "7400", "#ff0000")
+    complete_set(store, "ttr", "Flossbud", "74000000", "#ff0000")
     _open(sheet)
     assert sheet.preview.portrait_pixmap() is not None
     assert sheet.preview.requested_pose() == "portrait"
@@ -208,7 +208,7 @@ def test_handoff_focus_mode_measurements(sheet):
 # ── the toon row ────────────────────────────────────────────────────────────
 
 def test_frow_shows_the_primary_name_and_the_count(sheet):
-    _open(sheet, toons=[_rec("Pepper", "7401"), _rec("Flossbud", "7400")],
+    _open(sheet, toons=[_rec("Pepper", "74000001"), _rec("Flossbud", "74000000")],
           primary="Flossbud")
     assert sheet.frow_name_text() == "Flossbud"
     assert sheet.frow_sub_text() == "2 discovered"
@@ -314,7 +314,7 @@ def test_typing_never_re_reads_the_portrait(sheet, render_cache, monkeypatch):
     """The cost I5 names: on a cold toon set_entry's portrait read is about
     four manifest reads through pixmap_for, per character."""
     facade, store, _pf = render_cache
-    store.note_dna("ttr", "Flossbud", "7400")
+    store.note_dna("ttr", "Flossbud", "74000000")
     reads = []
     real = type(facade).pixmap_for
 
@@ -419,8 +419,8 @@ def _pixel(pm):
 
 def test_frow_merges_rename_ghosts_in_the_count(sheet):
     """Katsuro is Blue Cat renamed: one toon, counted once, newest name."""
-    _open(sheet, toons=[_rec("Katsuro", "7400"), _rec("Blue Cat", "7400"),
-                        _rec("Pepper", "7401")], primary=None)
+    _open(sheet, toons=[_rec("Katsuro", "74000000"), _rec("Blue Cat", "74000000"),
+                        _rec("Pepper", "74000001")], primary=None)
     assert sheet.toon_count() == 2
     assert sheet.frow_sub_text() == "2 discovered"
     assert sheet.frow_name_text() == "Katsuro"
@@ -437,7 +437,7 @@ def test_cc_records_never_merge_in_the_row(sheet):
 
 def test_frow_portrait_is_44px_and_reads_the_head_from_the_cache(sheet, render_cache):
     _facade, store, _pf = render_cache
-    complete_set(store, "ttr", "Flossbud", "7400", "#ff0000")
+    complete_set(store, "ttr", "Flossbud", "74000000", "#ff0000")
     _open(sheet)
     p = sheet.frow_portrait
     assert (p.width(), p.height()) == (FROW_PORTRAIT, FROW_PORTRAIT) == (44, 44)
@@ -448,12 +448,12 @@ def test_frow_portrait_is_44px_and_reads_the_head_from_the_cache(sheet, render_c
 
 def test_frow_portrait_follows_the_primary(sheet, render_cache):
     _facade, store, _pf = render_cache
-    complete_set(store, "ttr", "Flossbud", "7400", "#ff0000")
-    complete_set(store, "ttr", "Pepper", "7401", "#00ff00")
-    _open(sheet, toons=[_rec("Pepper", "7401"), _rec("Flossbud", "7400")],
+    complete_set(store, "ttr", "Flossbud", "74000000", "#ff0000")
+    complete_set(store, "ttr", "Pepper", "74000001", "#00ff00")
+    _open(sheet, toons=[_rec("Pepper", "74000001"), _rec("Flossbud", "74000000")],
           primary="Flossbud")
     assert _pixel(sheet.frow_portrait.pixmap()) == QColor("#ff0000")
-    sheet.set_toons([_rec("Pepper", "7401"), _rec("Flossbud", "7400")], "Pepper")
+    sheet.set_toons([_rec("Pepper", "74000001"), _rec("Flossbud", "74000000")], "Pepper")
     assert _pixel(sheet.frow_portrait.pixmap()) == QColor("#00ff00")
     assert sheet.frow_name_text() == "Pepper"
     assert sheet.preview.name_text() == "Pepper"
@@ -461,12 +461,12 @@ def test_frow_portrait_follows_the_primary(sheet, render_cache):
 
 def test_a_cold_frow_portrait_says_the_origin_has_not_drawn_it(sheet, render_cache):
     _facade, store, pf = render_cache
-    store.note_dna("ttr", "Flossbud", "7400")
+    store.note_dna("ttr", "Flossbud", "74000000")
     _open(sheet)
     p = sheet.frow_portrait
     assert p.pixmap() is None
     assert tooltip_words(p) == AWAITING_RENDER_TOOLTIP.format(name="Flossbud")
-    complete_set(store, "ttr", "Flossbud", "7400", "#00ff00")
+    complete_set(store, "ttr", "Flossbud", "74000000", "#00ff00")
     pf.render_landed.emit("ttr", "Flossbud", "portrait")      # not the head
     assert p.pixmap() is None
     pf.render_landed.emit("ttr", "Flossbud", CARD_POSE)
@@ -478,29 +478,29 @@ def test_a_landing_that_is_not_yet_servable_keeps_the_frow_picture(sheet, render
     """Mirror of the roster card's rule: a landing only ever adds a file;
     when the store cannot serve it yet the picture on screen stays."""
     facade, store, pf = render_cache
-    complete_set(store, "ttr", "Flossbud", "7400", "#ff0000")
+    complete_set(store, "ttr", "Flossbud", "74000000", "#ff0000")
     _open(sheet)
     p = sheet.frow_portrait
     assert _pixel(p.pixmap()) == QColor("#ff0000")
-    _os.remove(store.path_for("ttr", "Flossbud", "7400", CARD_POSE))
-    store.note_dna("ttr", "Flossbud", "dna2")
-    real_png(store.path_for("ttr", "Flossbud", "dna2", CARD_POSE), "#00ff00")
-    assert store.mark_landed("ttr", "Flossbud", "dna2", CARD_POSE)
+    _os.remove(store.path_for("ttr", "Flossbud", "74000000", CARD_POSE))
+    store.note_dna("ttr", "Flossbud", "74000002")
+    real_png(store.path_for("ttr", "Flossbud", "74000002", CARD_POSE), "#00ff00")
+    assert store.mark_landed("ttr", "Flossbud", "74000002", CARD_POSE)
     assert facade.pixmap_for("ttr", "Flossbud", CARD_POSE) is None
     pf.render_landed.emit("ttr", "Flossbud", CARD_POSE)
     assert p.pixmap() is not None, "a landing cleared the portrait"
     assert _pixel(p.pixmap()) == QColor("#ff0000")
-    complete_set(store, "ttr", "Flossbud", "dna2", "#00ff00")
+    complete_set(store, "ttr", "Flossbud", "74000002", "#00ff00")
     pf.set_promoted.emit("ttr", "Flossbud")
     assert _pixel(p.pixmap()) == QColor("#00ff00")
 
 
 def test_cc_frow_portrait_never_consults_the_cache(sheet, render_cache, monkeypatch):
     facade, store, _pf = render_cache
-    complete_set(store, "cc", "Hiro", "7400")
+    complete_set(store, "cc", "Hiro", "74000000")
     asked = []
     monkeypatch.setattr(facade, "pixmap_for", lambda *a: asked.append(a))
-    _open(sheet, draft=_draft(game="cc"), toons=[_rec("Hiro", "7400", "cc", "bear")],
+    _open(sheet, draft=_draft(game="cc"), toons=[_rec("Hiro", "74000000", "cc", "bear")],
           primary="Hiro")
     assert asked == []
     assert sheet.frow_portrait.pixmap() is None

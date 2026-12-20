@@ -48,12 +48,12 @@ def facade(qapp, tmp_path):
 def test_all_records_walks_every_account():
     sm = _Settings()
     rt = RecentToonsStore(sm)
-    rt.record("acc1", "Hiro", "ttr", "dna1")
-    rt.record("acc1", "Hiro Alt", "ttr", "dna1b")
-    rt.record("acc2", "Blue Cat", "ttr", "dna2")
+    rt.record("acc1", "Hiro", "ttr", "74000001")
+    rt.record("acc1", "Hiro Alt", "ttr", "74000015")
+    rt.record("acc2", "Blue Cat", "ttr", "74000002")
     got = sorted((aid, r.toon_name, r.dna) for aid, r in rt.all_records())
-    assert got == [("acc1", "Hiro", "dna1"), ("acc1", "Hiro Alt", "dna1b"),
-                   ("acc2", "Blue Cat", "dna2")]
+    assert got == [("acc1", "Hiro", "74000001"), ("acc1", "Hiro Alt", "74000015"),
+                   ("acc2", "Blue Cat", "74000002")]
 
 
 def test_import_once_runs_exactly_once(facade):
@@ -61,12 +61,12 @@ def test_import_once_runs_exactly_once(facade):
     flat = tmp_path / "flat"
     flat.mkdir()
     for pose in POSES:
-        (flat / f"dna1__{pose}__512.png").write_bytes(PNG_SIGNATURE + b"old")
+        (flat / f"74000001__{pose}__512.png").write_bytes(PNG_SIGNATURE + b"old")
     sm = _Settings()
-    RecentToonsStore(sm).record("acc1", "Hiro", "ttr", "dna1")
+    RecentToonsStore(sm).record("acc1", "Hiro", "ttr", "74000001")
     assert f.import_once(sm, str(flat)) == 2
-    assert store.current_dna("ttr", "Hiro") == "dna1"
-    (flat / "dna1__head__512.png").write_bytes(PNG_SIGNATURE + b"changed")
+    assert store.current_dna("ttr", "Hiro") == "74000001"
+    (flat / "74000001__head__512.png").write_bytes(PNG_SIGNATURE + b"changed")
     assert f.import_once(sm, str(flat)) == 0                  # marker file honoured
 
 
@@ -79,19 +79,19 @@ def test_import_once_announces_every_toon_it_copied_for(facade):
     flat = tmp_path / "flat"
     flat.mkdir()
     for pose in POSES:
-        (flat / f"dna1__{pose}__512.png").write_bytes(PNG_SIGNATURE + b"old")
-    (flat / "dna2__portrait__512.png").write_bytes(PNG_SIGNATURE + b"half")   # partial: no promotion
+        (flat / f"74000001__{pose}__512.png").write_bytes(PNG_SIGNATURE + b"old")
+    (flat / "74000002__portrait__512.png").write_bytes(PNG_SIGNATURE + b"half")   # partial: no promotion
     sm = _Settings()
     rt = RecentToonsStore(sm)
-    rt.record("acc1", "Hiro", "ttr", "dna1")
-    rt.record("acc2", "Hiro", "ttr", "dna1")            # same toon twice: one announcement
-    rt.record("acc3", "Blue Cat", "ttr", "dna2")
-    rt.record("acc4", "Nothing", "ttr", "dna3")         # nothing in the flat cache: silent
+    rt.record("acc1", "Hiro", "ttr", "74000001")
+    rt.record("acc2", "Hiro", "ttr", "74000001")            # same toon twice: one announcement
+    rt.record("acc3", "Blue Cat", "ttr", "74000002")
+    rt.record("acc4", "Nothing", "ttr", "74000003")         # nothing in the flat cache: silent
     seen = []
     f.set_promoted.connect(lambda g, n: seen.append((g, n)))
-    assert f.import_once(sm, str(flat)) == 3               # dna1 x2 poses + dna2's one
+    assert f.import_once(sm, str(flat)) == 3               # 74000001 x2 poses + 74000002's one
     assert seen == [("ttr", "Hiro"), ("ttr", "Blue Cat")]
-    assert store.current_dna("ttr", "Hiro") == "dna1"
+    assert store.current_dna("ttr", "Hiro") == "74000001"
     assert store.current_dna("ttr", "Blue Cat") is None
     assert store.lookup("ttr", "Blue Cat", "portrait")[1] == "candidate"
     assert f.import_once(sm, str(flat)) == 0              # marker: nothing to announce
@@ -109,15 +109,15 @@ def test_import_once_announces_partial_sets_too(qapp, tmp_path):
     flat = tmp_path / "flat"
     flat.mkdir()
     for pose in ("head", "portrait"):
-        (flat / f"dna1__{pose}__512.png").write_bytes(PNG_SIGNATURE + b"old")
+        (flat / f"74000001__{pose}__512.png").write_bytes(PNG_SIGNATURE + b"old")
     sm = _Settings()
-    RecentToonsStore(sm).record("acc1", "Hiro", "ttr", "dna1")
+    RecentToonsStore(sm).record("acc1", "Hiro", "ttr", "74000001")
     seen = []
     f.set_promoted.connect(lambda g, n: seen.append((g, n)))
     assert f.import_once(sm, str(flat)) == 2
     assert seen == [("ttr", "Hiro")]
     assert store.current_dna("ttr", "Hiro") is None
-    assert store.candidate_dna("ttr", "Hiro") == "dna1"
+    assert store.candidate_dna("ttr", "Hiro") == "74000001"
 
 
 def test_import_and_sweep_print_their_startup_stamps(facade, capsys):
@@ -126,12 +126,12 @@ def test_import_and_sweep_print_their_startup_stamps(facade, capsys):
     flat = tmp_path / "flat"
     flat.mkdir()
     for pose in POSES:
-        (flat / f"dna1__{pose}__512.png").write_bytes(PNG_SIGNATURE + b"old")
-    (flat / "dna2__portrait__512.png").write_bytes(PNG_SIGNATURE + b"half")
+        (flat / f"74000001__{pose}__512.png").write_bytes(PNG_SIGNATURE + b"old")
+    (flat / "74000002__portrait__512.png").write_bytes(PNG_SIGNATURE + b"half")
     sm = _Settings()
     rt = RecentToonsStore(sm)
-    rt.record("acc1", "Hiro", "ttr", "dna1")
-    rt.record("acc2", "Blue Cat", "ttr", "dna2")
+    rt.record("acc1", "Hiro", "ttr", "74000001")
+    rt.record("acc2", "Blue Cat", "ttr", "74000002")
     rt.record("acc3", "NoDna", "ttr", "")
     f.import_once(sm, str(flat))
     assert "[ToonRenders] imported 3 renders for 2 toons" in capsys.readouterr().out
@@ -145,28 +145,28 @@ def test_import_once_is_guarded_by_the_marker_even_when_the_first_import_was_par
     f, store, pf, tmp_path = facade
     flat = tmp_path / "flat"
     flat.mkdir()
-    (flat / "dna1__portrait__512.png").write_bytes(PNG_SIGNATURE + b"old")  # "head" missing
+    (flat / "74000001__portrait__512.png").write_bytes(PNG_SIGNATURE + b"old")  # "head" missing
     sm = _Settings()
-    RecentToonsStore(sm).record("acc1", "Hiro", "ttr", "dna1")
+    RecentToonsStore(sm).record("acc1", "Hiro", "ttr", "74000001")
     first = f.import_once(sm, str(flat))
     assert 0 < first < len(POSES)                              # partial: only "portrait" landed
     marker = os.path.join(store.toons_root(), ".imported")
     assert os.path.exists(marker)
-    (flat / "dna1__head__512.png").write_bytes(PNG_SIGNATURE + b"new")   # now the rest becomes available
+    (flat / "74000001__head__512.png").write_bytes(PNG_SIGNATURE + b"new")   # now the rest becomes available
     assert f.import_once(sm, str(flat)) == 0                  # marker guards the second call
-    assert store.missing_poses("ttr", "Hiro", "dna1") == ["head"]  # never copied in
+    assert store.missing_poses("ttr", "Hiro", "74000001") == ["head"]  # never copied in
 
 
 def test_sweep_remembered_queues_missing_work_only(facade, qapp):
     f, store, pf, tmp_path = facade
     sm = _Settings()
     rt = RecentToonsStore(sm)
-    rt.record("acc1", "Hiro", "ttr", "dna1")
+    rt.record("acc1", "Hiro", "ttr", "74000001")
     rt.record("acc2", "NoDna", "ttr", "")
     assert f.sweep_remembered(sm) == 1
     for _ in range(20):
         qapp.processEvents()
-    assert store.current_dna("ttr", "Hiro") == "dna1"
+    assert store.current_dna("ttr", "Hiro") == "74000001"
 
 
 def test_the_sweep_never_overrides_a_live_discovery(facade, qapp):
@@ -177,19 +177,19 @@ def test_the_sweep_never_overrides_a_live_discovery(facade, qapp):
     f, store, pf, tmp_path = facade
     sm = _Settings()
     rt = RecentToonsStore(sm)
-    rt.record("acc1", "Hiro", "ttr", "stale-dna")
-    rt.record("acc2", "Other", "ttr", "other-dna")
-    f.discovered("ttr", "Hiro", "live-dna")               # queued, not yet delivered
-    assert store.candidate_dna("ttr", "Hiro") == "live-dna"
+    rt.record("acc1", "Hiro", "ttr", "7400000d")
+    rt.record("acc2", "Other", "ttr", "7400000e")
+    f.discovered("ttr", "Hiro", "7400000c")               # queued, not yet delivered
+    assert store.candidate_dna("ttr", "Hiro") == "7400000c"
     assert f.sweep_remembered(sm) == 1                      # Other only
-    assert store.candidate_dna("ttr", "Hiro") == "live-dna"
+    assert store.candidate_dna("ttr", "Hiro") == "7400000c"
     keys = set(pf._queue) | set(pf._in_flight)
-    assert not any(k[2] == "stale-dna" for k in keys)
+    assert not any(k[2] == "7400000d" for k in keys)
     assert any(k[1] == "Other" for k in keys)
     for _ in range(20):
         qapp.processEvents()
-    assert store.current_dna("ttr", "Hiro") == "live-dna"
-    assert store.current_dna("ttr", "Other") == "other-dna"
+    assert store.current_dna("ttr", "Hiro") == "7400000c"
+    assert store.current_dna("ttr", "Other") == "7400000e"
 
 
 def test_discovery_reaches_the_prefetcher_with_the_windows_game(facade, qapp, monkeypatch):
@@ -204,10 +204,10 @@ def test_discovery_reaches_the_prefetcher_with_the_windows_game(facade, qapp, mo
     tab._render_seen = {}
     seen = []
     monkeypatch.setattr(f, "discovered", lambda g, n, d: seen.append((g, n, d)))
-    mt.MultitoonTab._capture_account_toon(tab, "0x1", "Hiro", "dna1", laff=10)
-    assert seen == [("ttr", "Hiro", "dna1")]
+    mt.MultitoonTab._capture_account_toon(tab, "0x1", "Hiro", "74000001", laff=10)
+    assert seen == [("ttr", "Hiro", "74000001")]
     mt.MultitoonTab._capture_account_toon(tab, "0x1", "Hiro", "", laff=10)   # no dna: nothing
-    assert seen == [("ttr", "Hiro", "dna1")]
+    assert seen == [("ttr", "Hiro", "74000001")]
 
 
 def test_discovery_hook_skips_the_window_lookup_on_unchanged_polls(facade, qapp, monkeypatch):
@@ -225,22 +225,22 @@ def test_discovery_hook_skips_the_window_lookup_on_unchanged_polls(facade, qapp,
     monkeypatch.setattr(GameRegistry.instance(), "get_game_for_window",
                         lambda wid: (calls.append(wid), "ttr")[1])
 
-    mt.MultitoonTab._capture_account_toon(tab, "0x1", "Hiro", "dna1", laff=10)
-    mt.MultitoonTab._capture_account_toon(tab, "0x1", "Hiro", "dna1", laff=10)
-    mt.MultitoonTab._capture_account_toon(tab, "0x1", "Hiro", "dna1", laff=10)
+    mt.MultitoonTab._capture_account_toon(tab, "0x1", "Hiro", "74000001", laff=10)
+    mt.MultitoonTab._capture_account_toon(tab, "0x1", "Hiro", "74000001", laff=10)
+    mt.MultitoonTab._capture_account_toon(tab, "0x1", "Hiro", "74000001", laff=10)
     assert len(calls) == 1                                     # unchanged: memoised, no lookup
 
-    mt.MultitoonTab._capture_account_toon(tab, "0x1", "Hiro", "dna2", laff=10)
+    mt.MultitoonTab._capture_account_toon(tab, "0x1", "Hiro", "74000002", laff=10)
     assert len(calls) == 2                                     # new outfit: looked up again
 
-    mt.MultitoonTab._capture_account_toon(tab, "0x2", "Hiro", "dna2", laff=10)
+    mt.MultitoonTab._capture_account_toon(tab, "0x2", "Hiro", "74000002", laff=10)
     assert len(calls) == 3                                     # same toon/dna, different window
 
     none_calls = []
     monkeypatch.setattr(GameRegistry.instance(), "get_game_for_window",
                         lambda wid: (none_calls.append(wid), None)[1])
-    mt.MultitoonTab._capture_account_toon(tab, "0x3", "Hiro", "dna3", laff=10)
-    mt.MultitoonTab._capture_account_toon(tab, "0x3", "Hiro", "dna3", laff=10)
+    mt.MultitoonTab._capture_account_toon(tab, "0x3", "Hiro", "74000003", laff=10)
+    mt.MultitoonTab._capture_account_toon(tab, "0x3", "Hiro", "74000003", laff=10)
     assert len(none_calls) == 2                                # a None resolution is never memoised
 
 
@@ -251,13 +251,13 @@ def test_discovered_is_memoised_per_toon_until_the_dna_changes(facade):
     orig_discovered = monkeypatch_target.discovered
     monkeypatch_target.discovered = lambda g, n, d: calls.append((g, n, d))
     try:
-        f.discovered("ttr", "Hiro", "dna1")
-        f.discovered("ttr", "Hiro", "dna1")
-        assert calls == [("ttr", "Hiro", "dna1")]           # second call: memoised, not forwarded
-        f.discovered("ttr", "Hiro", "dna2")
-        assert calls == [("ttr", "Hiro", "dna1"), ("ttr", "Hiro", "dna2")]
-        f.discovered("ttr", "Blue Cat", "dna1")
-        assert calls == [("ttr", "Hiro", "dna1"), ("ttr", "Hiro", "dna2"),
-                          ("ttr", "Blue Cat", "dna1")]
+        f.discovered("ttr", "Hiro", "74000001")
+        f.discovered("ttr", "Hiro", "74000001")
+        assert calls == [("ttr", "Hiro", "74000001")]           # second call: memoised, not forwarded
+        f.discovered("ttr", "Hiro", "74000002")
+        assert calls == [("ttr", "Hiro", "74000001"), ("ttr", "Hiro", "74000002")]
+        f.discovered("ttr", "Blue Cat", "74000001")
+        assert calls == [("ttr", "Hiro", "74000001"), ("ttr", "Hiro", "74000002"),
+                          ("ttr", "Blue Cat", "74000001")]
     finally:
         monkeypatch_target.discovered = orig_discovered

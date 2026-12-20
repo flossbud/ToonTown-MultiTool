@@ -177,7 +177,7 @@ def test_lineup_is_mounted_and_reached_through_the_hero(hero):
 
     entry = LineupEntry(
         account_id="a", game="ttr", toon_name="A", treatment="bust",
-        pose="portrait", dna="7400", icon_stem=None, species="dog",
+        pose="portrait", dna="74000000", icon_stem=None, species="dog",
         accent="#4a8fe7", initial="A",
     )
 
@@ -192,7 +192,7 @@ def test_lineup_is_mounted_and_reached_through_the_hero(hero):
 def _lineup(aid, treatment="bust"):
     return LineupEntry(
         account_id=aid, game="ttr", toon_name=aid.title(), treatment=treatment,
-        pose="portrait", dna="7400", icon_stem=None, species="dog",
+        pose="portrait", dna="74000000", icon_stem=None, species="dog",
         accent="#4a8fe7", initial=aid[:1].upper(),
     )
 
@@ -230,7 +230,7 @@ def test_four_busts_are_never_clipped_at_the_left(hero, render_cache, qapp):
     _facade, store, _pf = render_cache
     colours = {"a": "#ff0000", "b": "#0000ff", "c": "#0000ff", "d": "#0000ff"}
     for aid, colour in colours.items():
-        complete_set(store, "ttr", aid.title(), "7400", colour)
+        complete_set(store, "ttr", aid.title(), "74000000", colour)
     hero.resize(820, 232)
     qapp.processEvents()
     hero.set_lineup([_lineup(aid) for aid in "abcd"])
@@ -264,7 +264,7 @@ def test_the_crew_respects_the_hero_corners(hero, render_cache, qapp,
     monkeypatch.setattr(crew_module.CrewLineup, "ROT", [0, 0, 0, 0])
     _facade, store, _pf = render_cache
     for aid in "abcd":
-        complete_set(store, "ttr", aid.title(), "7400", "#ff0000")
+        complete_set(store, "ttr", aid.title(), "74000000", "#ff0000")
     entries = [_lineup(aid) for aid in "abcd"]
     hero.resize(820, 232)
     qapp.processEvents()

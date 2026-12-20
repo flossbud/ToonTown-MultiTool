@@ -796,13 +796,13 @@ def test_fetch_render_reads_through_the_opener():
     assert seen == {"url": f"https://rendition.toontownrewritten.com/render/{'abcd' * 4}"
                            "/waving/512x512.png", "timeout": 2.0,
                     "agent": "ToonTownMultiTool-Updater"}
-    assert toons.fetch_render("ab", opener=lambda r, timeout: Response(b"x"))[1] == \
+    assert toons.fetch_render("abcd" * 4, opener=lambda r, timeout: Response(b"x"))[1] == \
         toons.BAD_IMAGE
 
     def slow(request, timeout):
         raise TimeoutError()
 
-    assert toons.fetch_render("ab", opener=slow) == (b"", toons.TIMEOUT)
+    assert toons.fetch_render("abcd" * 4, opener=slow) == (b"", toons.TIMEOUT)
 
 
 def test_a_bad_image_from_the_pick_falls_back_in_the_window():

@@ -18,6 +18,7 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal
 
 from utils.rendition_poses import BREAKER_KINDS, DownloadError, download_pose
 from utils.toon_render_store import ToonRenderStore
+from utils.ttr_dna import is_render_dna
 
 PRIORITY_WANT = 0
 PRIORITY_DISCOVERED = 1
@@ -83,7 +84,7 @@ class RenderPrefetcher(QObject):
     def want(self, game: str, name: str, pose: str) -> None:
         """A consumer needs this pose on screen now: front of the queue."""
         dna = self._store.candidate_dna(game, name) or self._store.current_dna(game, name)
-        if not dna:
+        if not is_render_dna(dna):
             self._pending_wants.add((game, name, pose))
             return
         if pose not in self._store.missing_poses(game, name, dna):
@@ -117,7 +118,7 @@ class RenderPrefetcher(QObject):
     # ── queue ──────────────────────────────────────────────────────────────
 
     def _enqueue_missing(self, game: str, name: str, dna: str, priority: int) -> None:
-        if not dna or not name:
+        if not is_render_dna(dna) or not name:
             return
         self._store.note_dna(game, name, dna)
         # note_dna may have dropped a half-fetched candidate — on a new outfit
@@ -219,7 +220,7 @@ class RenderPrefetcher(QObject):
         # The outfit changed while this was out: the store already dropped the
         # set. The bytes are worthless but the origin did answer, so the
         # breaker bookkeeping below still counts the result as evidence.
-        stale = dna not in self._live(game, name)
+        stale = not is_render_dna(dna) or dna not in self._live(game, name)
 
         if err is None:
             if stale:
@@ -228,9 +229,10 @@ class RenderPrefetcher(QObject):
                     self._close_breaker()
                 self._pump()
                 return
-            path = self._store.path_for(game, name, dna, pose)
-            tmp = path + ".part"
+            tmp = None
             try:
+                path = self._store.path_for(game, name, dna, pose)
+                tmp = path + ".part"
                 # Atomic: a crash mid-write must not leave a truncated PNG
                 # whose header still passes the store's validity check.
                 with open(tmp, "wb") as f:
@@ -238,7 +240,8 @@ class RenderPrefetcher(QObject):
                 os.replace(tmp, path)
             except OSError as exc:
                 try:
-                    os.unlink(tmp)
+                    if tmp is not None:
+                        os.unlink(tmp)
                 except OSError:
                     pass
                 err = DownloadError("other", None, f"write failed: {exc}")

@@ -159,14 +159,14 @@ def test_nothing_on_disk_leaves_no_account_loading(qapp, render_cache):
     from utils.overlay.radial_menu import RadialMenuWidget
     from tests._render_fixtures import complete_set
     facade, store, pf = render_cache
-    facade.discovered("ttr", "Toon", "dna-a")    # the capture hook's job
+    facade.discovered("ttr", "Toon", "7400000a")    # the capture hook's job
     menu = RadialMenuWidget(emblem_diameter=120)
-    menu.set_accounts([_acct("a1", "dna-a")])
+    menu.set_accounts([_acct("a1", "7400000a")])
     assert menu._loading == set()
     before = menu._portraits["a1"]
     c = before.toImage().pixelColor(before.width() // 2, before.height() // 2)
     assert not (c.red() > 200 and c.green() < 60 and c.blue() < 60), c.getRgb()
-    complete_set(store, "ttr", "Toon", "dna-a", "#ff0000")
+    complete_set(store, "ttr", "Toon", "7400000a", "#ff0000")
     pf.render_landed.emit("ttr", "Toon", "portrait")
     assert menu._loading == set()
     after = menu._portraits["a1"]
@@ -184,9 +184,9 @@ def test_render_landed_for_an_incomplete_toon_does_not_grow_the_fetch_queue(qapp
     from utils.overlay.radial_menu import RadialMenuWidget
     from tests._render_fixtures import real_png
     facade, store, pf = render_cache
-    facade.discovered("ttr", "Toon", "dna-a")    # the capture hook's job
+    facade.discovered("ttr", "Toon", "7400000a")    # the capture hook's job
     menu = RadialMenuWidget(emblem_diameter=120)
-    menu.set_accounts([_acct("a1", "dna-a")])
+    menu.set_accounts([_acct("a1", "7400000a")])
     assert menu._loading == set()
     # Fetch work = queued + in flight. Since f68400f a never-rendered outfit
     # sends its first poses at once (the canary and what is on screen), and
@@ -196,8 +196,8 @@ def test_render_landed_for_an_incomplete_toon_does_not_grow_the_fetch_queue(qapp
     n = work()
     assert n > 0
     # A pose we do not show lands; ours ("portrait") is still missing.
-    real_png(store.path_for("ttr", "Toon", "dna-a", "waving"))
-    assert store.mark_landed("ttr", "Toon", "dna-a", "waving")
+    real_png(store.path_for("ttr", "Toon", "7400000a", "waving"))
+    assert store.mark_landed("ttr", "Toon", "7400000a", "waving")
     menu._on_render_landed("ttr", "Toon", "waving")
     menu._on_render_landed("ttr", "Toon", "waving")
     assert menu._loading == set()
@@ -212,8 +212,8 @@ def test_kill_switch_still_refreshes(qapp, monkeypatch):
     _patch_render(monkeypatch, warmed)
     menu = RadialMenuWidget(emblem_diameter=120)
     menu._anim_enabled = False
-    menu.set_accounts([_acct("a1", "dna-a")])
+    menu.set_accounts([_acct("a1", "7400000a")])
     assert menu._loading == {"a1"}
-    warmed.add("dna-a")
+    warmed.add("7400000a")
     menu._on_render_landed("ttr", "Toon", "portrait")
     assert "a1" not in menu._loading

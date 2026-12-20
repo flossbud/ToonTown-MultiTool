@@ -83,7 +83,7 @@ def _entry(account_id):
     return RosterEntry(
         account_id=account_id, game="ttr", label=f"L{account_id}",
         username=f"u{account_id}", toon_name=f"T{account_id}", species="cat",
-        dna="7400", accent="#4a8fe7", footer="Primary",
+        dna="74000000", accent="#4a8fe7", footer="Primary",
         portrait_mode="render", state="idle", message="", raw_error="",
     )
 
@@ -259,7 +259,7 @@ def test_card_portrait_is_the_disk_render_under_the_real_stylesheet(
     assert _distance(without, expected) > 100, (
         f"{theme}: probe at ({x},{y}) is not discriminating")
 
-    complete_set(store, "ttr", "Ta", "7400", expected.name())
+    complete_set(store, "ttr", "Ta", "74000000", expected.name())
     card = RosterCard()
     card.set_entry(_entry("a"))
     face = _render(card, CARD_W, CARD_H).pixelColor(x, y)
@@ -406,7 +406,7 @@ def _sheet(theme):
     shell.apply_theme(theme == "dark")
     draft = AccountDraft(id="a", game="ttr", mode=MODE_EDIT, label="La",
                          username="ua", password="pw", keyring_has_password=True)
-    body.open(draft, [_toon("Ta", "7400")], "Ta", _entry("a"))
+    body.open(draft, [_toon("Ta", "74000000")], "Ta", _entry("a"))
     shell.set_header("Account · La", "Toontown Rewritten · changes apply to this account only")
     shell.set_cross_link("✏ Customize appearance")
     shell.set_note("1 toon discovered")
@@ -460,7 +460,7 @@ def test_sheet_preview_shows_the_disk_render_under_the_real_stylesheet(
     _qapp, theme = themed_app
     _facade, store, _pf = render_cache
     expected = QColor("#ff0000")
-    complete_set(store, "ttr", "Ta", "7400", expected.name())
+    complete_set(store, "ttr", "Ta", "74000000", expected.name())
     shell, body = _sheet(theme)
     img = _render(shell, 818, 520)
     origin = body.preview.mapTo(shell, QPoint(0, 0))
@@ -475,7 +475,7 @@ def test_sheet_preview_shows_the_disk_render_under_the_real_stylesheet(
 
 def test_browser_containers_do_not_paint_the_app_background(themed_app, render_cache):
     _qapp, theme = themed_app
-    browser = _browser(theme, [_toon("Ta", "7400"), _toon("Tb", "7401")])
+    browser = _browser(theme, [_toon("Ta", "74000000"), _toon("Tb", "74000001")])
     img = _render(browser, 818, 320)
     surface = gp.sheet_surface(theme == "dark")["bg"]
     first = browser.cards()[0]
@@ -563,8 +563,8 @@ def test_browser_card_shows_the_waving_render_under_the_real_stylesheet(
     _qapp, theme = themed_app
     _facade, store, _pf = render_cache
     expected = QColor("#00ff00")
-    complete_set(store, "ttr", "Ta", "7400", expected.name())
-    browser = _browser(theme, [_toon("Ta", "7400")])
+    complete_set(store, "ttr", "Ta", "74000000", expected.name())
+    browser = _browser(theme, [_toon("Ta", "74000000")])
     img = _render(browser, 818, 320)
     card = browser.card_for("Ta")
     origin = card.mapTo(browser, QPoint(0, 0))
@@ -590,7 +590,7 @@ from utils.widgets.grandstand.party import LaunchParty                  # noqa: 
 from utils.widgets.grandstand.view import GrandstandView                # noqa: E402
 
 
-def _editor_view(theme, entry, *, game="ttr", toon="Ta", dna="7400",
+def _editor_view(theme, entry, *, game="ttr", toon="Ta", dna="74000000",
                  species="cat", size=(880, 688)):
     host = QWidget()
     view = GrandstandView(LaunchParty(None), parent=host)
@@ -721,7 +721,7 @@ def test_the_canvas_a_pose_tile_and_a_look_show_the_disk_render(
     _qapp, theme = themed_app
     _facade, store, _pf = render_cache
     expected = QColor("#ff0000")
-    complete_set(store, "ttr", "Ta", "7400", expected.name())
+    complete_set(store, "ttr", "Ta", "74000000", expected.name())
     host, _view, editor, img = _editor_view(theme, {})
     face = img.pixelColor(*_at(editor.canvas, host, 120, 120))
     assert _distance(face, expected) < 4, (

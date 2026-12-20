@@ -205,7 +205,7 @@ from utils.widgets.grandstand.toon import card as tc  # noqa: E402
 def _entry(aid="a", *, toon="Flossbud", state="idle", message="", login_failed=False):
     e = RosterEntry(
         account_id=aid, game="ttr", label="Gag alt", username="demouser",
-        toon_name=toon, species="dog", dna="7400" if toon else "",
+        toon_name=toon, species="dog", dna="74000000" if toon else "",
         accent="#4a8fe7", footer="Played today", portrait_mode="render",
         state=state, message=message, raw_error=message)
     if login_failed:

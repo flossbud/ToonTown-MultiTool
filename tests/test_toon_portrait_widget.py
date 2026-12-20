@@ -47,7 +47,7 @@ def test_set_dna_reads_portrait_pose_when_no_override(render_cache, monkeypatch,
     """Default behavior: set_dna reads the toon's 'portrait' pose from the cache."""
     monkeypatch.setenv("TTMT_CONFIG_DIR", str(tmp_path))
     facade, store, pf = render_cache
-    _land(store, "ttr", "Flossbud", "dna-foo")
+    _land(store, "ttr", "Flossbud", "74000005")
     from tabs.multitoon._tab import ToonPortraitWidget
     from utils.toon_customizations_manager import ToonCustomizationsManager
     w = ToonPortraitWidget(1)
@@ -56,7 +56,7 @@ def test_set_dna_reads_portrait_pose_when_no_override(render_cache, monkeypatch,
     w.set_game("ttr")
     w.set_toon_name("Flossbud")
     assert w._pixmap is None
-    w.set_dna("dna-foo")
+    w.set_dna("74000005")
     assert w._pose == "portrait"
     assert _drawn(w) == PORTRAIT and w._loading is False
 
@@ -64,7 +64,7 @@ def test_set_dna_reads_portrait_pose_when_no_override(render_cache, monkeypatch,
 def test_set_dna_uses_pose_override_from_manager(render_cache, monkeypatch, tmp_path):
     monkeypatch.setenv("TTMT_CONFIG_DIR", str(tmp_path))
     facade, store, pf = render_cache
-    _land(store, "ttr", "Flossbud", "dna-foo")
+    _land(store, "ttr", "Flossbud", "74000005")
     from utils.toon_customizations_manager import ToonCustomizationsManager
     from tabs.multitoon._tab import ToonPortraitWidget
     mgr = ToonCustomizationsManager()
@@ -74,7 +74,7 @@ def test_set_dna_uses_pose_override_from_manager(render_cache, monkeypatch, tmp_
     w.set_customizations_manager(mgr)
     w.set_game("ttr")
     w.set_toon_name("Flossbud")
-    w.set_dna("dna-foo")
+    w.set_dna("74000005")
 
     assert w._pose == "portrait-grin"
     assert _drawn(w) == GRIN
@@ -83,7 +83,7 @@ def test_set_dna_uses_pose_override_from_manager(render_cache, monkeypatch, tmp_
 def test_set_pose_rereads_the_cache(render_cache, monkeypatch, tmp_path):
     monkeypatch.setenv("TTMT_CONFIG_DIR", str(tmp_path))
     facade, store, pf = render_cache
-    _land(store, "ttr", "Flossbud", "dna-foo")
+    _land(store, "ttr", "Flossbud", "74000005")
     from utils.toon_customizations_manager import ToonCustomizationsManager
     from tabs.multitoon._tab import ToonPortraitWidget
 
@@ -91,7 +91,7 @@ def test_set_pose_rereads_the_cache(render_cache, monkeypatch, tmp_path):
     w.set_customizations_manager(ToonCustomizationsManager())
     w.set_game("ttr")
     w.set_toon_name("Flossbud")
-    w.set_dna("dna-foo")
+    w.set_dna("74000005")
     assert _drawn(w) == PORTRAIT
     w.set_pose("waving")
     assert _drawn(w) == WAVING and w._loading is False
@@ -118,7 +118,7 @@ def test_set_toon_name_after_set_dna_picks_up_saved_pose(render_cache, monkeypat
     the manager and read the saved pose from the cache."""
     monkeypatch.setenv("TTMT_CONFIG_DIR", str(tmp_path))
     facade, store, pf = render_cache
-    _land(store, "ttr", "Flossbud", "dna-foo")
+    _land(store, "ttr", "Flossbud", "74000005")
     from utils.toon_customizations_manager import ToonCustomizationsManager
     from tabs.multitoon._tab import ToonPortraitWidget
     mgr = ToonCustomizationsManager()
@@ -129,7 +129,7 @@ def test_set_toon_name_after_set_dna_picks_up_saved_pose(render_cache, monkeypat
     w.set_game("ttr")
     # Simulate the real-world order: set_dna FIRST (with no name yet),
     # then set_toon_name catches up.
-    w.set_dna("dna-foo")
+    w.set_dna("74000005")
     assert w._pose == "portrait"
     assert w._pixmap is None and w._loading is False   # no key -> nothing to read
 
@@ -144,7 +144,7 @@ def test_set_game_after_set_dna_picks_up_saved_pose(render_cache, monkeypatch, t
     the widget re-resolves the pose under the new game namespace."""
     monkeypatch.setenv("TTMT_CONFIG_DIR", str(tmp_path))
     facade, store, pf = render_cache
-    _land(store, "ttr", "Flossbud", "dna-foo")
+    _land(store, "ttr", "Flossbud", "74000005")
     from utils.toon_customizations_manager import ToonCustomizationsManager
     from tabs.multitoon._tab import ToonPortraitWidget
     mgr = ToonCustomizationsManager()
@@ -153,7 +153,7 @@ def test_set_game_after_set_dna_picks_up_saved_pose(render_cache, monkeypatch, t
     w = ToonPortraitWidget(1)
     w.set_customizations_manager(mgr)
     w.set_toon_name("Flossbud")
-    w.set_dna("dna-foo")  # game not yet set -> default portrait, nothing to read
+    w.set_dna("74000005")  # game not yet set -> default portrait, nothing to read
     assert w._pose == "portrait"
     assert w._pixmap is None and w._loading is False
 
@@ -172,7 +172,7 @@ def test_key_landing_after_set_dna_reads_the_cache(render_cache, last):
     from tabs.multitoon._tab import ToonPortraitWidget
     from tests._render_fixtures import complete_set
     facade, store, pf = render_cache
-    complete_set(store, "ttr", "Hiro", "dna1")
+    complete_set(store, "ttr", "Hiro", "74000001")
 
     def build(name, dna):
         w = ToonPortraitWidget(1)
@@ -188,11 +188,11 @@ def test_key_landing_after_set_dna_reads_the_cache(render_cache, last):
             w.set_game("ttr")
         return w
 
-    w = build("Hiro", "dna1")
+    w = build("Hiro", "74000001")
     assert w._pixmap is not None and w.portrait_tier() == "current"
 
     assert store.candidate_dna("ttr", "Blue") is None
-    v = build("Blue", "dnaX")
+    v = build("Blue", "7400000b")
     assert store.candidate_dna("ttr", "Blue") is None      # a badge never discovers
     assert v._pixmap is None and v._loading is False       # nothing on disk: slot circle
 

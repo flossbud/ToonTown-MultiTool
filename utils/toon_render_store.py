@@ -29,6 +29,8 @@ import shutil
 from datetime import datetime, timezone
 from typing import Iterable, Optional
 
+from utils.ttr_dna import is_render_dna
+
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _MANIFEST = "manifest.json"
 
@@ -88,6 +90,8 @@ class ToonRenderStore:
         return d
 
     def path_for(self, game: str, name: str, dna: str, pose: str) -> str:
+        if not is_render_dna(dna):
+            raise ValueError("Invalid toon DNA")
         d = os.path.join(self.toon_dir(game, name), dna)
         os.makedirs(d, exist_ok=True)
         return os.path.join(d, f"{pose}.png")
@@ -102,7 +106,14 @@ class ToonRenderStore:
     def _read_manifest(self, d: str) -> Optional[dict]:
         try:
             with open(os.path.join(d, _MANIFEST), encoding="utf-8") as f:
-                return json.load(f)
+                manifest = json.load(f)
+            if not isinstance(manifest, dict):
+                return None
+            # Old cache entries also feed lookup, promotion and deletion.
+            for tier in ("current", "previous", "candidate"):
+                if not is_render_dna(manifest.get(tier)):
+                    manifest[tier] = None
+            return manifest
         except (OSError, ValueError):
             return None
 
@@ -171,7 +182,9 @@ class ToonRenderStore:
     def note_dna(self, game: str, name: str, dna: str) -> str:
         """Record a freshly observed DNA. Returns "current" when nothing needs
         fetching (it already is, or it was the previous set and is swapped
-        straight back), else "candidate"."""
+        straight back), "invalid" for unusable input, else "candidate"."""
+        if not is_render_dna(dna):
+            return "invalid"
         d, m = self._manifest_rw(game, name)
         if dna == m.get("current"):
             return "current"
@@ -202,6 +215,8 @@ class ToonRenderStore:
             m["sets"].pop(dna, None)
 
     def mark_landed(self, game: str, name: str, dna: str, pose: str) -> bool:
+        if not is_render_dna(dna):
+            return False
         d, m = self._manifest_rw(game, name)
         path = os.path.join(d, dna, f"{pose}.png")
         if not self._valid_png(path):          # _valid_png logs the fault itself
@@ -215,6 +230,8 @@ class ToonRenderStore:
         return True
 
     def mark_failed(self, game: str, name: str, dna: str, pose: str) -> None:
+        if not is_render_dna(dna):
+            return
         d, m = self._manifest_rw(game, name)
         rec = self._set_record(m, dna)
         if pose not in rec["failed"]:
@@ -222,6 +239,8 @@ class ToonRenderStore:
         self._write_manifest(d, m)
 
     def missing_poses(self, game: str, name: str, dna: str) -> list[str]:
+        if not is_render_dna(dna):
+            return []
         d, m = self._manifest(game, name)
         failed = set(m["sets"].get(dna, {}).get("failed", []))
         return [p for p in self._poses
@@ -306,16 +325,16 @@ class ToonRenderStore:
         if not os.path.isdir(flat_dir):
             return copied
         for game, name, dna in toons:
-            if not dna:
+            if not is_render_dna(dna):
                 continue
             if self.note_dna(game, name, dna) == "current":
                 continue
             for pose in self._poses:
                 src = os.path.join(flat_dir, f"{dna}__{pose}__512.png")
-                dst = self.path_for(game, name, dna, pose)
-                if self._valid_png(dst) or not self._valid_png(src):
-                    continue
                 try:
+                    dst = self.path_for(game, name, dna, pose)
+                    if self._valid_png(dst) or not self._valid_png(src):
+                        continue
                     shutil.copyfile(src, dst)
                 except OSError as exc:
                     self._warn(f"import of {src} failed: {exc}")
