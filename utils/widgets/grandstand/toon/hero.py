@@ -20,7 +20,7 @@ from PySide6.QtCore import QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import (
     QColor, QFontMetricsF, QLinearGradient, QPainter, QPainterPath, QPixmap, QTextLayout,
 )
-from PySide6.QtWidgets import QLabel, QWidget
+from PySide6.QtWidgets import QWidget
 
 from utils.widget_text import plain_label
 from utils import toonkit as tk
@@ -149,7 +149,7 @@ class ToonHeroStage(HeroStage):
 
     # ── pieces ──────────────────────────────────────────────────────────
     def _build_copy(self) -> None:
-        self.greeting = QLabel("Welcome back,", self.copy)
+        self.greeting = plain_label("Welcome back,", self.copy)
         self.plate = tk.Plate("Ready to play?", px=PLATE_PX, tone="hero", parent=self.copy)
         self.plate.set_max_width(COPY_W)
         self.names = _PartyLine(self.copy)
