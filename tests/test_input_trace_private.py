@@ -152,3 +152,21 @@ def test_an_unread_pipe_does_not_hold_the_input_thread(load, tmp_path, monkeypat
         assert b"after" in os.read(fd, 256)
     finally:
         os.close(fd)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX FIFO ownership")
+def test_trace_checks_the_open_pipe_owner_on_every_write(load, tmp_path, monkeypatch, capsys):
+    pipe = tmp_path / "trace"
+    os.mkfifo(pipe)
+    t = load(file=pipe)
+    reader = os.open(pipe, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        t.trace("test", "ours")
+        uid = os.getuid()
+        monkeypatch.setattr(os, "getuid", lambda: uid + 1)
+        t.trace("test", "foreign")
+        data = os.read(reader, 512)
+        assert b"ours" in data and b"foreign" not in data
+        assert capsys.readouterr().out.count("cannot safely write the key trace") == 1
+    finally:
+        os.close(reader)
