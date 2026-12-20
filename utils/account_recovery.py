@@ -40,7 +40,12 @@ def atomic_account_file(path, *, fixed_temp=False):
                 out.close()
             os.replace(source, path)
         except BaseException:
-            with suppress(FileNotFoundError):
+            # Windows cannot unlink an open list file. The fixed Linux
+            # name still needs its descriptor to check for another writer.
+            if not fixed_temp:
+                with suppress(OSError):
+                    out.close()
+            with suppress(OSError):
                 os.unlink(source)
             raise
 
