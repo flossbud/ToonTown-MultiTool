@@ -786,8 +786,9 @@ class CredentialsManager:
         """
         did_work = False
 
-        # Passwords namespace (all games). Skip if already migrated.
-        if not self._macos_vault.has_password(account_id):
+        # A cleared login can still have an old Keychain copy. Never
+        # import that password again. A Clash token is independent.
+        if not self._known_no_password(account_id) and not self._macos_vault.has_password(account_id):
             ok, value = self._try_keyring_call(
                 keyring.get_password, keyring_service(), account_id,
                 timeout=_MACOS_MIGRATION_TIMEOUT,

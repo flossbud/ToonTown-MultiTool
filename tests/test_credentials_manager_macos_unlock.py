@@ -320,3 +320,31 @@ def test_denied_then_re_probe_unlocks(monkeypatch, tmp_path):
     monkeypatch.setattr(gate_mod, "authenticate", lambda reason=None: BiometricResult.SUCCESS)
     assert cm.run_probe() is True
     assert cm.macos_unlock_state == "unlocked"
+
+
+def test_cleared_password_is_never_read_from_legacy_keychain_after_restart(monkeypatch, tmp_path):
+    backend = _RecordingBackend()
+    _mock_gate(monkeypatch, BiometricResult.SUCCESS)
+    cm = _make_cm(monkeypatch, tmp_path, backend=backend)
+    cm.add_account("", "one", "current")
+    aid = cm.get_accounts_metadata()[0].id
+    backend.store[(keyring_service(), aid)] = "older-keychain-copy"
+    assert cm.clear_passwords().complete
+    backend.calls.clear()
+
+    restarted = _make_cm(monkeypatch, tmp_path, backend=backend)
+    assert restarted.run_probe()
+    assert ("get", keyring_service(), aid) not in backend.calls
+    assert restarted._get_password(aid) == ""
+
+
+def test_passwordless_clash_account_can_still_migrate_its_token(monkeypatch, tmp_path):
+    from utils.credentials_manager import NO_SAVED_PASSWORD_KEY
+    backend = _RecordingBackend()
+    _mock_gate(monkeypatch, BiometricResult.SUCCESS)
+    cm = _make_cm(monkeypatch, tmp_path, backend=backend)
+    cm._accounts = [{"id": "cc-1", "game": "cc", NO_SAVED_PASSWORD_KEY: True}]
+    backend.store[(cc_token_service(), "cc-1")] = "token"
+    assert cm.run_probe()
+    assert ("get", keyring_service(), "cc-1") not in backend.calls
+    assert cm._macos_vault.get_token("cc-1") == "token"
