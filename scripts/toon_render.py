@@ -280,8 +280,10 @@ class MemoryKeyring:
 
     @staticmethod
     def install():
-        import keyring
-        import keyring.core
+        # Run the app's one-time native selection before overriding it.
+        from utils.keyring_macos_stub import install_stub
+        install_stub()
+        from utils.native_keyring import keyring
         from keyring.backend import KeyringBackend
 
         class _Mem(KeyringBackend):
@@ -301,7 +303,6 @@ class MemoryKeyring:
 
         backend = _Mem()
         keyring.set_keyring(backend)
-        keyring.get_keyring = lambda: backend
         return backend
 
 
