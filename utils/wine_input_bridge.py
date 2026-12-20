@@ -472,11 +472,14 @@ class WineInputBridge:
     def send(self, op: str, index: int, keysym: str, active_index: int = -1) -> bool:
         if not self.ensure_running():
             return False
-        return self.send_prepared(op, index, keysym, active_index)
+        response = self._request(f"{op} {index} {keysym} {active_index}")
+        return bool(response and response.startswith("OK "))
 
     def send_prepared(self, op: str, index: int, keysym: str, active_index: int) -> bool:
-        """A prepared send never tries to (re)start a helper under a hold lock."""
-        response = self._request(f"{op} {index} {keysym} {active_index}")
+        """No startup here. Share one 500 ms budget across connect, send
+        and all reads while the router has the hold lock."""
+        response = self._request(f"{op} {index} {keysym} {active_index}",
+                                 deadline=time.monotonic() + 0.5)
         return bool(response and response.startswith("OK "))
 
     def _ping(self, timeout: float = 0.15) -> bool:
@@ -524,20 +527,30 @@ class WineInputBridge:
 
     _MAX_RESPONSE_BYTES = 64 * 1024  # generous cap; helper responses are short
 
-    def _request(self, line: str, timeout: float = 0.5) -> str | None:
+    def _request(self, line: str, timeout: float = 0.5, *, deadline=None) -> str | None:
         """One line to this run's helper, after its token."""
         if not self.port or not self._token:
             return None
+
+        def remaining():
+            if deadline is None:
+                return timeout
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError
+            return left
+
         try:
-            with socket.create_connection(("127.0.0.1", self.port), timeout=timeout) as sock:
+            with socket.create_connection(("127.0.0.1", self.port), timeout=remaining()) as sock:
+                sock.settimeout(remaining())
                 sock.sendall(f"{self._token} {line}\n".encode("utf-8"))
-                sock.settimeout(timeout)
                 # Helper writes exactly one newline-terminated line per command.
                 # Loop until we see a newline or hit the cap so multi-recv
                 # responses (rare on loopback but not guaranteed by TCP) are
                 # handled correctly.
                 buf = bytearray()
                 while b"\n" not in buf and len(buf) < self._MAX_RESPONSE_BYTES:
+                    sock.settimeout(remaining())
                     chunk = sock.recv(4096)
                     if not chunk:
                         break
