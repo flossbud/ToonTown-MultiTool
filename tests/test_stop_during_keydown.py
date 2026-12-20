@@ -341,3 +341,63 @@ def test_seat_release_cannot_consume_a_new_press_of_the_same_key(monkeypatch):
     assert [a for a, w, _ in sent if w == "w3"] == ["keydown", "keyup", "keydown"]
     svc._release_key("Up", time.monotonic(), R.ON, R.SET0, svc._movement_keys())
     assert [a for a, w, _ in sent if w == "w3"] == ["keydown", "keyup"] * 2
+
+
+@pytest.mark.parametrize("reply", [None, "", "ERR window gone"])
+def test_drain_skips_only_the_silent_helper_and_only_until_the_next_drain(monkeypatch, reply):
+    import sys
+    from types import SimpleNamespace
+
+    from services import input_service
+    from utils import wine_input_bridge
+    from utils.held_key_registry import HoldKind
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    svc, _, _ = R.T._svc(monkeypatch, games={w: "cc" for w in R.WINDOWS})
+    monkeypatch.delattr(svc, "_send_via_backend")
+    monkeypatch.setattr(svc, "_window_owner", lambda _: 42)
+    first = wine_input_bridge.WineInputBridge("a", "wine", {})
+    second = wine_input_bridge.WineInputBridge("b", "wine", {})
+
+    def prepare(w, ids):
+        return first if w != "w3" else second, ids.index(w), 0
+
+    monkeypatch.setattr(wine_input_bridge, "prepare_window", prepare)
+    requests, fallback, logs = [], [], []
+
+    def request(line, **kwargs):
+        requests.append(line)
+        return reply if len(requests) == 1 else "OK sent"
+
+    def log(line, **kwargs):
+        if "Wine" in line:
+            logs.append((line, svc._hold_lock._is_owned()))
+
+    first._request = second._request = request
+    monkeypatch.setattr(input_service, "print", log, raising=False)
+    svc._xlib = SimpleNamespace(send_keyup=lambda w, k: fallback.append((w, k)) or True)
+
+    def release():
+        for key in ("Up", "Left"):
+            assert svc.holds.acquire(key, HoldKind.MOVEMENT, time.monotonic())
+            svc._record_sends(key, [(w, key) for w in R.WINDOWS])
+        svc._drain_all_held(R.ON, R.SET0)
+
+    release()
+    all_ups = [f"up {i} {key} 0" for key in ("Up", "Left") for i in range(3)]
+    if reply:
+        assert requests == all_ups
+        assert fallback == [("w1", "Up")]
+        assert not logs
+    else:
+        assert requests == [all_ups[i] for i in (0, 2, 5)]
+        assert fallback == [(w, key) for key in ("Up", "Left") for w in ("w1", "w2")]
+        assert len(logs) == 1
+        line, locked = logs[0]
+        assert not locked and all(f"{w}/{key}" in line for w, key in fallback)
+        assert "w3" not in line
+    previous = list(logs)
+    fallback.clear()
+    release()
+    assert requests[-6:] == all_ups
+    assert not fallback and logs == previous

@@ -475,12 +475,13 @@ class WineInputBridge:
         response = self._request(f"{op} {index} {keysym} {active_index}")
         return bool(response and response.startswith("OK "))
 
-    def send_prepared(self, op: str, index: int, keysym: str, active_index: int) -> bool:
+    def send_prepared(self, op: str, index: int, keysym: str, active_index: int) -> bool | None:
         """No startup here. Share one 500 ms budget across connect, send
-        and all reads while the router has the hold lock."""
+        and all reads while the router has the hold lock. None means no
+        answer. A rejection of this key still proves the helper answered."""
         response = self._request(f"{op} {index} {keysym} {active_index}",
                                  deadline=time.monotonic() + 0.5)
-        return bool(response and response.startswith("OK "))
+        return response.startswith("OK ") if response else None
 
     def _ping(self, timeout: float = 0.15) -> bool:
         # Only this run's helper knows the token, so any OK is it; one that

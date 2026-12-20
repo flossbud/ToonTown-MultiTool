@@ -182,6 +182,32 @@ class _Routing:
                 and self.game == other.game and self.window_id == other.window_id)
 
 
+class _DrainRoutes(dict):
+    """Prepared Wine targets for one drain. A silent helper gets one wait."""
+
+    def __init__(self, routes):
+        super().__init__(routes)
+        self.silent = set()
+        self.missed = []
+
+    def release(self, win, keysym):
+        bridge, index, active = self[win]
+        helper = (id(bridge), getattr(bridge, "port", None))
+        if helper not in self.silent:
+            result = bridge.send_prepared("up", index, keysym, active)
+            if result is not None:
+                return result
+            self.silent.add(helper)
+        if not self.missed:
+            after_delivery(self._report)
+        self.missed.append(f"{win}/{keysym}")
+        return False  # try the ordinary fallback for every affected pair
+
+    def _report(self):
+        print("[Input] Wine helper did not answer, falling back for key-ups in "
+              + ", ".join(self.missed))
+
+
 class InputService(QObject):
     log_signal = Signal(str)
     input_log = Signal(str)
@@ -2712,7 +2738,7 @@ class InputService(QObject):
                     targets = ()
                 plan.append((entry, targets))
             routes = self._prepare_routes(win for _, pairs in plan for win, _ in pairs)
-            with hold_delivery(self._hold_lock, routes):
+            with hold_delivery(self._hold_lock, _DrainRoutes(routes)):
                 if self.holds.entries() != snapshot:
                     continue
                 self._drain_count += 1
@@ -4536,10 +4562,14 @@ class InputService(QObject):
                 if routes is not None:
                     target = routes.get(win_id)
                     if target is not None:
-                        bridge, index, active = target
-                        op = "up" if action == "keyup" else "down"
-                        if bridge.send_prepared(op, index, keysym, active):
-                            return
+                        if action == "keyup" and isinstance(routes, _DrainRoutes):
+                            if routes.release(win_id, keysym):
+                                return
+                        else:
+                            bridge, index, active = target
+                            op = "up" if action == "keyup" else "down"
+                            if bridge.send_prepared(op, index, keysym, active):
+                                return
                 else:
                     from utils.game_registry import GameRegistry
                     if GameRegistry.instance().get_game_for_window(str(win_id)) == "cc":
