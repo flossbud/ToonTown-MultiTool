@@ -29,7 +29,8 @@ Links and files the app opens take the same door (open_as_desktop_user):
 when elevated they go to the desktop shell, which opens them as the player;
 when that fails they are not opened.
 
-Off Windows: host_popen, exactly as before (the Flatpak env-fd included).
+macOS requests separate responsibility for the game at spawn. Other
+platforms keep host_popen, including the Flatpak env-fd.
 """
 from __future__ import annotations
 
@@ -149,14 +150,31 @@ def _refuse(reason: str, detail=None, elevated: bool = True):
 
 # --- the start ------------------------------------------------------------
 
+def _mac_game(argv, cwd, env, stdout, stderr):
+    """One failure policy. Never retry as an ordinary child of MultiTool."""
+    from utils.macos_spawn import GameProcess
+    try:
+        child = GameProcess(argv, cwd, env, stdout, stderr)
+    except Exception:
+        # Keep the exception (which may refer to the environment) out of
+        # the launch card, diagnostics and public exception chain.
+        pass
+    else:
+        print(f"[Launch] game start=posix_spawn separate responsibility pid={child.pid}")
+        return child
+    _refuse("this macOS does not offer the separate start MultiTool needs. "
+            "You can still use the official launcher", elevated=False)
+
+
 def start_game(argv, *, cwd=None, env=None, stdout=None, stderr=None,
                forward_xauthority=True, _api=None):
     """Start ``argv`` (a game, or a game's own launcher) and return a
     Popen-like object (pid, poll, wait, kill, returncode).
 
-    Windows: see the module docstring; raises GameStartRefused. Elsewhere:
-    host_popen with the same arguments as before."""
+    Windows and macOS can raise GameStartRefused. Elsewhere: host_popen."""
     argv = [str(a) for a in argv]
+    if sys.platform == "darwin" and _api is None:
+        return _mac_game(argv, cwd, env, stdout, stderr)
     if sys.platform != "win32" and _api is None:
         return host_popen(argv, cwd=cwd, env=env,
                           forward_xauthority=forward_xauthority,
