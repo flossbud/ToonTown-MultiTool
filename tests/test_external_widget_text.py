@@ -10,9 +10,12 @@ from PySide6.QtGui import QImage, QTextDocument
 from PySide6.QtWidgets import QLabel, QMessageBox, QWidget
 
 
+MARKER_HEIGHT = 300
+
+
 @pytest.fixture
 def marker(tmp_path):
-    image = QImage(40, 300, QImage.Format.Format_RGB32)
+    image = QImage(40, MARKER_HEIGHT, QImage.Format.Format_RGB32)
     image.fill(0xFF00FF)
     path = tmp_path / "marker.png"
     assert image.save(str(path))
@@ -32,9 +35,15 @@ def _literal(document_text, expected):
         block = block.next()
 
 
-def _one_line(label, expected):
+def _wide_enough(label, text):
+    # Cards can use a different font when computing elision.
+    return max(4000, 2 * label.fontMetrics().horizontalAdvance(text) + 100)
+
+
+def _literal_label(label, expected):
     assert label.text() == expected
-    assert QLabel.sizeHint(label).height() < 80
+    # The literal path may wrap. An embedded marker takes its full height.
+    assert QLabel.sizeHint(label).height() < MARKER_HEIGHT
     assert label.textFormat() == Qt.TextFormat.PlainText
 
 
@@ -46,11 +55,11 @@ def test_encoded_address_and_popped_title(qapp, marker):
     assert text == "site.example/" + marker
     window = PoppedWindow(site("toonhq"))
     window.set_toon(marker)
-    _one_line(window.title.name, window.toon_title())
+    _literal_label(window.title.name, window.toon_title())
     label = window.title.address
-    label.resize(4000, 20)
+    label.resize(_wide_enough(label, text), 20)
     window.set_address(text)
-    _one_line(label, text)
+    _literal_label(label, text)
     _literal(label.toolTip(), text)
     label.resize(40, 20)
     window.set_address(text)
@@ -68,10 +77,10 @@ def test_elision_preserves_the_literal_tooltip(qapp, marker, kind):
     label = {"toon": ElidingLabel, "page": lambda: Page(11, "#fff"),
              "look": Look, "path": Picker}[kind]()
     write = label.setText if kind == "toon" else label.set_full_text
-    label.resize(4000, 20)
+    label.resize(_wide_enough(label, marker), 20)
     write(marker)
     if kind != "path":  # picker path is drawn with QPainter
-        _one_line(label, marker)
+        _literal_label(label, marker)
     label.resize(50, 20)
     write(marker)
     _literal(label.toolTip(), marker)
@@ -93,12 +102,12 @@ def test_roster_name_username_footer_and_error_hint(qapp, marker, layout):
     from tests.test_grandstand_card_states import _entry
     card._entry = replace(_entry(), toon_name=marker, username=marker)
     for label in (card.name, card.user):
-        label.resize(4000, 30)
+        label.resize(_wide_enough(label, marker), 30)
     card._set_identity_labels()
-    _one_line(card.name, marker)
-    _one_line(card.user, marker)
-    card._set_footer_text(marker, marker + "\n" + marker, width=4000)
-    _one_line(card.footer, marker)
+    _literal_label(card.name, marker)
+    _literal_label(card.user, marker)
+    card._set_footer_text(marker, marker + "\n" + marker, width=_wide_enough(card.footer, marker))
+    _literal_label(card.footer, marker)
     _literal(card.footer.toolTip(), marker + "\n" + marker)
     if layout == "toon":
         _literal(card.toolTip(), card._portrait_tooltip())
@@ -109,8 +118,8 @@ def test_sheet_and_account(qapp, marker):
     from utils.widgets.grandstand.sheet import SheetHeader
     sheet = SheetHeader()
     sheet.set_copy(marker, marker)
-    _one_line(sheet.title, marker.upper())
-    _one_line(sheet.subtitle, marker)
+    _literal_label(sheet.title, marker.upper())
+    _literal_label(sheet.subtitle, marker)
     tile = AccountTile("ttr", 0)
     tile._identity = dict(name="Test", is_set=True, username=marker)
     tile._render_identity()
@@ -120,7 +129,7 @@ def test_sheet_and_account(qapp, marker):
 def test_compat_picker_subtitle_and_badge(qapp, marker):
     from utils.widgets.picker_card import PickerCard
     card = PickerCard(chip_slug="proton", name=marker, sub=marker)
-    _one_line(card._name_label, marker)
+    _literal_label(card._name_label, marker)
     _literal(card._sub_label.text(), marker)
     badge = PickerCard(chip_slug="proton", name="Proton", sub=marker, sub_color="#888888")
     _literal(badge._sub_label.text(), marker)
@@ -186,8 +195,8 @@ def test_update_heading(qapp, marker):
     from utils.widgets.update_dialog import UpdateDialog
     dialog = UpdateDialog({"tag_name": marker}, local_version_string=marker)
     header, version = dialog.findChildren(QLabel)[:2]
-    _one_line(header, f"ToonTown MultiTool {marker} is available")
-    _one_line(version, f"You're on v{marker}")
+    _literal_label(header, f"ToonTown MultiTool {marker} is available")
+    _literal_label(version, f"You're on v{marker}")
 
 
 def _fixed(expr):
@@ -338,7 +347,7 @@ def test_toon_hero_greeting_is_plain_before_the_first_update(qapp, marker):
     from utils.widgets.grandstand.toon.hero import ToonHeroStage
     hero = ToonHeroStage()
     hero.greeting.setText(marker)
-    _one_line(hero.greeting, marker)
+    _literal_label(hero.greeting, marker)
 
 
 def test_tooltip_description_tracks_updates_and_respects_explicit_copy(qapp, marker):
