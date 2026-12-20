@@ -88,7 +88,7 @@ def test_failed_copy_cleanup_reports_the_problem_and_allows_retry(accounts, monk
                                      again="delete it again", vault=False,
                                      blocked_files=report.copies.blocked_files))
     assert message.startswith("Test is still in your list: a copy of the account list could not be cleaned up.")
-    assert "still saved" not in message and "Your saved login was removed" in message
+    assert "still saved" not in message and "This account has no saved login" in message
     assert copy.name in message and str(accounts.parent) not in message
     assert "recovery" in message and "delete it again" in message and "keyring" not in message
     assert manager.delete_account(0).complete

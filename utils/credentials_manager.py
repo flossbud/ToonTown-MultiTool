@@ -72,12 +72,13 @@ REMOVAL_TIMEOUT_S = 45.0
 # Why a login could not be removed, as the window says it ("<name>: <why>.").
 NOT_REMOVED_NO_ANSWER = "the keyring did not answer"
 NOT_REMOVED_UNREACHABLE = "the keyring could not be reached"
-NOT_REMOVED_UNCONFIRMED = "the keyring did not confirm it"
+NOT_REMOVED_UNCONFIRMED = "the keyring could not read back the login"
 NOT_REMOVED_STILL_THERE = "it was still there after deleting"
 NOT_REMOVED_VAULT = "the vault is locked or damaged"
 NOT_REMOVED_COPIES = "a copy of the account list could not be cleaned up"
+NOT_CHECKED_COPIES = "copies of the account list could not be checked"
 NOT_REMOVED_FILE = "the account list could not be saved"
-ACCOUNT_FILE_ERRORS = (NOT_REMOVED_COPIES, NOT_REMOVED_FILE)
+ACCOUNT_FILE_ERRORS = (NOT_CHECKED_COPIES, NOT_REMOVED_COPIES, NOT_REMOVED_FILE)
 
 
 class RemovalReport:
@@ -85,7 +86,7 @@ class RemovalReport:
 
     tokens       account id -> the Corporate Clash launcher token that was
                  stored for it and is now removed, for /revoke_self.
-    not_removed  account id -> why its login or account entry remains.
+    not_removed  account id -> why removal failed or could not be confirmed.
     copies       recovery copies updated, deleted and failures (delete only).
     unread       ids whose launcher token could not be read before it was
                  removed: it is gone from this computer but cannot be revoked.
@@ -111,6 +112,20 @@ class RemovalReport:
     def note(self, account_id: str, reason: str | None) -> None:
         if reason and account_id not in self.not_removed:
             self.not_removed[account_id] = reason
+
+    def failure_log(self) -> str:
+        """Only a positive read-back establishes that a login is still saved."""
+        groups = {}
+        for account_id, why in self.not_removed.items():
+            if why in ACCOUNT_FILE_ERRORS:
+                state = "{} still listed"
+            elif why == NOT_REMOVED_STILL_THERE:
+                state = "{} still stored"
+            else:
+                state = "removal could not be confirmed for {}"
+            groups.setdefault(state, []).append(f"{account_id[:8]}: {why}")
+        return "; ".join(f"{state.format(len(entries))} ({'; '.join(entries)})"
+                         for state, entries in groups.items())
 
 
 class _RemovalCalls:
@@ -1563,11 +1578,12 @@ class CredentialsManager:
         report.account_id = a.get("id") or ""
         self._remove_login(_RemovalCalls(REMOVAL_TIMEOUT_S), a, report)
         if not report.complete:
-            _dbg(f"[Credentials] delete {report.account_id[:8]}: kept, its login is still "
-                 f"stored ({report.not_removed[report.account_id]})")
+            _dbg(f"[Credentials] delete: {report.failure_log()}")
             return report
         report.copies.remove(self.recovery, report.account_id)
-        if report.copies.failed:
+        if report.copies.unchecked:
+            report.note(report.account_id, NOT_CHECKED_COPIES)
+        elif report.copies.failed:
             report.note(report.account_id, NOT_REMOVED_COPIES)
         else:
             remaining = self._accounts[:index] + self._accounts[index + 1:]
@@ -1819,6 +1835,6 @@ class CredentialsManager:
         self._save()
         self._emit_change()
         _dbg(f"[Credentials] clear: {len(self._accounts)} accounts, "
-             f"{len(report.not_removed)} still stored, {len(report.tokens)} launcher tokens to revoke, "
+             f"{report.failure_log() or 'all logins cleared'}, {len(report.tokens)} launcher tokens to revoke, "
              f"{len(report.unread)} unreadable")
         return report

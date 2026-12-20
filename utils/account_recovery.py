@@ -57,8 +57,12 @@ def _clean_copy(path, account_id):
 class CopyCleanup:
     updated: int = 0
     deleted: int = 0
-    failed: int = 0
+    unchecked: bool = False
     blocked_files: list[str] = field(default_factory=list, repr=False)
+
+    @property
+    def failed(self) -> int:
+        return len(self.blocked_files) + int(self.unchecked)
 
     def remove(self, recovery, account_id):
         try:
@@ -67,7 +71,7 @@ class CopyCleanup:
             folder, name = os.path.split(recovery.path)
             names = os.listdir(folder)
         except OSError:
-            self.failed += 1
+            self.unchecked = True
             return
         for filename in names:
             if not os.path.normcase(filename).startswith(name + ".damaged"):
@@ -75,7 +79,6 @@ class CopyCleanup:
             try:
                 result = _clean_copy(os.path.join(folder, filename), account_id)
             except (OSError, ValueError, RecursionError):
-                self.failed += 1
                 self.blocked_files.append(filename)
                 continue
             if result == "deleted":

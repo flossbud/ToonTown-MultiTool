@@ -262,3 +262,33 @@ def test_a_damaged_macos_vault_is_reported_not_swallowed(monkeypatch, tmp_path):
     gone = damaged.delete_account(0)
     assert gone.not_removed == {ids[0]: NOT_REMOVED_VAULT}
     assert _ids(damaged) == ids
+
+
+def test_clear_reports_confirmed_and_uncertain_removals_separately(ring, monkeypatch):
+    from utils.widgets.launchpad.popups import removal_lines
+    manager = _manager()
+    for name in ("stays", "unknown"):
+        manager.add_account(name, name, "pw", "ttr")
+    stays, unknown = _ids(manager)
+    delete, read = ring.delete_password, ring.get_password
+
+    def remove(service, account_id):
+        if account_id != stays:
+            delete(service, account_id)
+
+    def check(service, account_id):
+        if account_id == unknown:
+            raise KeyringError("no read-back")
+        return read(service, account_id)
+
+    debug = []
+    monkeypatch.setattr(cmod, "_dbg", debug.append)
+    monkeypatch.setattr(ring, "delete_password", remove)
+    monkeypatch.setattr(ring, "get_password", check)
+    report = manager.clear_passwords()
+    assert report.not_removed[stays] == NOT_REMOVED_STILL_THERE
+    assert report.not_removed[unknown] == cmod.NOT_REMOVED_UNCONFIRMED
+    lines = removal_lines(list(report.not_removed.items()), [], again="clear again", vault=False)
+    assert "still saved" in lines[0]
+    assert "could not be confirmed" in lines[1] and "still saved" not in lines[1]
+    assert any("1 still stored" in line and "could not be confirmed" in line for line in debug)
