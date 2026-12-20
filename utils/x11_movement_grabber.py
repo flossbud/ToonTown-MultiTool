@@ -32,7 +32,8 @@ from typing import Callable, Optional
 
 from utils.x11_display import open_display
 from utils.x11_heartbeat import gui_heartbeat
-from utils.input_trace import trace as _itrace, ENABLED as _ITRACE
+from utils import input_trace
+from utils.input_trace import trace as _itrace
 
 try:
     from Xlib import X, XK
@@ -190,7 +191,7 @@ class MovementKeyGrabber:
                 withheld = keysym in names and consume is not None and bool(consume(keysym))
             except Exception:  # noqa: BLE001
                 withheld = False
-        if _ITRACE and press:
+        if input_trace.ENABLED and press:
             since = time.monotonic() - self._grab_changed_at
             if since < self.MARK_UNSURE_S:
                 _itrace("grab", f"grab changed {since * 1000:.0f} ms before this press: "
@@ -526,7 +527,7 @@ class MovementKeyGrabber:
                       f"{self.GRAB_RETRY_S} s while routing wants it", flush=True)
                 self._grab_refused_since = t
             self._grab_retry_at = t + self.GRAB_RETRY_S
-        if _ITRACE:
+        if input_trace.ENABLED:
             _itrace("grab", f"KEYBOARD {'granted' if granted else 'refused'} status={status} "
                             f"error={error} canon={self._current_canonical}")
         return granted
@@ -672,7 +673,7 @@ class MovementKeyGrabber:
             if event.type not in (X.KeyPress, X.KeyRelease):
                 continue
 
-            if _ITRACE:
+            if input_trace.ENABLED:
                 kind = "PRESS" if event.type == X.KeyPress else "RELEASE"
                 _itrace("grab", f"EVENT {kind}")
 
@@ -702,7 +703,7 @@ class MovementKeyGrabber:
                 # user controlled another toon. If the key is STILL physically
                 # held, this release is an auto-repeat artifact -> drop it.
                 _down = self._key_physically_down(event.detail)
-                if _ITRACE:
+                if input_trace.ENABLED:
                     _itrace("grab", f"RELEASE query_keymap_down={_down} "
                                     f"(guard {'DROPS' if _down else 'passes'})")
                 if _down:
@@ -769,7 +770,7 @@ class MovementKeyGrabber:
             return
 
         action = "keydown" if event.type == X.KeyPress else "keyup"
-        if _ITRACE:
+        if input_trace.ENABLED:
             _itrace("grab", f"HANDLE action={action} consume={consume}")
         if consume and self._on_key is not None:
             try:

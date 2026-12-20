@@ -152,7 +152,7 @@ def test_three_line_changes_abandon_only_that_window_once(monkeypatch):
         return blocked
 
     monkeypatch.setattr(svc, "_line_blocks", toggle)
-    monkeypatch.setattr(input_service, "_ITRACE", True)
+    monkeypatch.setattr(input_service.input_trace, "ENABLED", True)
     monkeypatch.setattr(input_service, "_itrace", lambda tag, line: trace.append(line))
     R._press(svc, "Up", True)
     assert checks == [False, True, False]

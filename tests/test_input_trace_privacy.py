@@ -8,7 +8,6 @@ from types import SimpleNamespace
 import pytest
 from PySide6.QtCore import Qt
 
-from services import hotkey_manager, input_service
 from tests.test_hotkey_manager_darwin import _event
 from tests.test_input_press_drain import Keyboard
 from tests.test_win32_bound_key_delivery import WM_KEYDOWN, WM_KEYUP
@@ -22,8 +21,6 @@ def tracing(monkeypatch, tmp_path):
     monkeypatch.setattr(input_trace, "_PATH", str(target))
     monkeypatch.setattr(input_trace, "ENABLED", True)
     monkeypatch.setattr(input_trace, "_made_private", False)
-    for module in (hotkey_manager, input_service, x11_movement_grabber):
-        monkeypatch.setattr(module, "_ITRACE", True)
     input_trace.trace("start", "trace enabled")
     return target
 

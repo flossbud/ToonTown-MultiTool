@@ -145,7 +145,7 @@ def test_a_gap_sends_keydown_then_keyup_that_far_apart(monkeypatch):
 
 def test_each_tap_leaves_a_trace_line(monkeypatch):
     lines = []
-    monkeypatch.setattr(input_service, "_ITRACE", True)
+    monkeypatch.setattr(input_service.input_trace, "ENABLED", True)
     monkeypatch.setattr(input_service, "_itrace", lambda tag, msg: lines.append((tag, msg)))
     svc, _sent, _ = _svc(monkeypatch, instant=[False, True, False])
     svc._send_logical_action_km("keydown", "Delete", [True] * 3, [0] * 3)

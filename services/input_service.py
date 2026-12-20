@@ -18,7 +18,8 @@ from utils.cc_isolation import MOVEMENT_ACTIONS as _MOVEMENT_ACTIONS
 from utils.held_key_registry import HoldKind, HeldKeyRegistry
 from utils.hold_delivery import after_delivery, hold_delivery, prepared_routes
 from utils.key_registry import NAMED_KEYSYMS_FROM_REGISTRY, PASSTHROUGH_KEYSYMS
-from utils.input_trace import trace as _itrace, ENABLED as _ITRACE
+from utils import input_trace
+from utils.input_trace import trace as _itrace
 # Re-exported so existing `from services.input_service import STRICT_TTR_SEPARATION`
 # call sites keep working; the canonical home is utils/settings_keys.py.
 from utils.settings_keys import STRICT_TTR_SEPARATION
@@ -1194,7 +1195,7 @@ class InputService(QObject):
         self._intended_ttr_strict = decision.intent
         grabber = self._key_grabber
         command = decision.command
-        if _ITRACE:
+        if input_trace.ENABLED:
             _itrace("focus", f"win={decision.window_id or '<empty>'} cause={cause} "
                              f"game={decision.game} command={command and command[:2]} "
                              f"intent={decision.intent} reason={decision.reason!r}")
@@ -1233,7 +1234,7 @@ class InputService(QObject):
             and canonical is not None
             and self._ttr_strict_supported()
         )
-        if _ITRACE:
+        if input_trace.ENABLED:
             _itrace("grabs_changed", f"canonical={canonical} intent={self._intended_ttr_strict} "
                                      f"-> ttr_grabs_active={self._ttr_grabs_active}")
         if self._ttr_grabs_active:
@@ -1353,11 +1354,11 @@ class InputService(QObject):
         if game not in ("cc", "ttr"):
             return
         if game == "ttr" and not (self._strict_ttr_enabled() and self._ttr_strict_supported()):
-            if _ITRACE:
+            if input_trace.ENABLED:
                 _itrace("passthru", f"action={action} active={active} "
                                     f"game={game} -> SKIP (ttr strict off/unsupported)")
             return
-        if _ITRACE:
+        if input_trace.ENABLED:
             _itrace("passthru", f"action={action} active={active} "
                                 f"game={game} -> send")
         try:
@@ -1458,7 +1459,7 @@ class InputService(QObject):
             self._release_focused_passthrough(key)
         keysym = self._resolve_keysym(key) or key
         owner = self._window_owner(active)
-        if _ITRACE:
+        if input_trace.ENABLED:
             _itrace("focus_passthru",
                     f"keydown target={active}")
         try:
@@ -1504,7 +1505,7 @@ class InputService(QObject):
         if self._owner_changed(win, owner):
             self._say_not_released(key, win)
             return
-        if _ITRACE:
+        if input_trace.ENABLED:
             _itrace("focus_passthru", f"keyup target={win}")
         try:
             self._send_via_backend("keyup", win, keysym)
@@ -1714,7 +1715,7 @@ class InputService(QObject):
                     self._xlib.connect()
                     self._xlib_backend_failed = False
                     self._xlib_unavailable_logged = False
-                    if _ITRACE:
+                    if input_trace.ENABLED:
                         _itrace("backend", "xlib backend connected")
                 except Exception as e:
                     # Do NOT fall back to xdotool/XTEST: that re-triggers the
@@ -1728,7 +1729,7 @@ class InputService(QObject):
                     # Leave _xlib_unavailable_logged as-is: it is reset only on
                     # recovery, so the drop message surfaces once per
                     # failure episode rather than every keystroke.
-                    if _ITRACE:
+                    if input_trace.ENABLED:
                         _itrace("backend", f"xlib connect FAILED: {e}")
                     if self.logging_enabled:
                         self.input_log.emit(
@@ -2047,7 +2048,7 @@ class InputService(QObject):
             if not blocked and ledger is not None:
                 self._note_typed_line("keydown", win, keysym)
             return not blocked
-        if _ITRACE:
+        if input_trace.ENABLED:
             _itrace("send", f"target={win} skipped: focus or chat lines changed three times")
         return False
 
@@ -2236,7 +2237,7 @@ class InputService(QObject):
         from utils import focus_gate
         t0 = time.monotonic()
         if focus_gate.focus_left(win):
-            if _ITRACE:
+            if input_trace.ENABLED:
                 _itrace("focus_move", f"gate open win={win} after "
                         f"{(time.monotonic() - t0) * 1000:.1f}ms held={len(items)}")
             self._repress_ready.put((win, items))
@@ -2614,7 +2615,7 @@ class InputService(QObject):
         """One tap of `keysym` to `win`: keydown and keyup back to back (or
         INSTANT_ACTION_TAP_GAP_S apart)."""
         gap = INSTANT_ACTION_TAP_GAP_S
-        if _ITRACE:
+        if input_trace.ENABLED:
             _itrace("instant", f"tap target={win} "
                                f"gap_ms={gap * 1000:g}")
         if gap > 0:
@@ -2695,7 +2696,7 @@ class InputService(QObject):
         return bool(recorded and now and now != recorded)
 
     def _say_not_released(self, key, win) -> None:
-        if _ITRACE:
+        if input_trace.ENABLED:
             _itrace("send", f"keyup target={win} SKIPPED: the window is gone "
                             "or has a new owner")
         if self.logging_enabled:
@@ -2952,7 +2953,7 @@ class InputService(QObject):
                                pressed_key=None) -> None:
         _capture_states = (ChatState.CAPTURE, ChatState.CAPTURE_SOFT)
         for tr in transitions:
-            if _ITRACE:
+            if input_trace.ENABLED:
                 _itrace("fsm", f"{tr.old.name}->{tr.new.name}")
             entering = tr.new in _capture_states and tr.old not in _capture_states
             leaving = tr.old in _capture_states and tr.new not in _capture_states
@@ -3157,7 +3158,7 @@ class InputService(QObject):
         msg = f"[Input] chat line {what} in {window}"
         if journal:
             print(msg, flush=True)
-        if _ITRACE:
+        if input_trace.ENABLED:
             _itrace("ledger", f"{window}: {what}; open {self._ledger.snapshot()}")
         if self.logging_enabled:
             self.input_log.emit(msg)
@@ -3248,7 +3249,7 @@ class InputService(QObject):
     def _fsm_apply_sync(self, trs, active) -> None:
         if not trs:
             return
-        if _ITRACE:
+        if input_trace.ENABLED:
             _itrace("fsm", f"gate follows the focus to {active}: "
                            f"{[t.new.name for t in trs]}")
         enabled = self.get_enabled_toons()
@@ -3278,7 +3279,7 @@ class InputService(QObject):
             msg = (f"[Input] {w}: its chat line is open, so its toon gets no keys "
                    "until the line closes there")
             print(msg, flush=True)
-            if _ITRACE:
+            if input_trace.ENABLED:
                 _itrace("ledger", msg)
             if self.logging_enabled:
                 self.input_log.emit(msg)
@@ -3399,7 +3400,7 @@ class InputService(QObject):
             if dec.transitions:
                 self._fsm_apply_transitions(dec.transitions, enabled, assignments,
                                             pressed_key=key)
-        if _ITRACE and dec.kind in (KeyClass.CHORD_OPEN, KeyClass.CHORD_SEND,
+        if input_trace.ENABLED and dec.kind in (KeyClass.CHORD_OPEN, KeyClass.CHORD_SEND,
                                     KeyClass.CHORD_CLOSE, KeyClass.ESCAPE_CLEAR):
             _itrace("fsm", f"keydown state={self._chat_fsm.state.name}")
 
@@ -3529,7 +3530,7 @@ class InputService(QObject):
         with self._gate_lock:
             trs = self._chat_fsm.force_route(time.monotonic())
             if trs:
-                if _ITRACE:
+                if input_trace.ENABLED:
                     _itrace("fsm", f"force_route from {trs[0].old.name} "
                                    f"(lines kept: {self._ledger.snapshot()})")
                 self._gate_window = None
@@ -3599,7 +3600,7 @@ class InputService(QObject):
             self._click_pending.pop(0)
             with self._gate_lock:
                 trs = self._chat_fsm.on_click(now)
-                if _ITRACE:
+                if input_trace.ENABLED:
                     _itrace("fsm", f"click win={active} at={item[1]} "
                                    f"state={self._chat_fsm.state.name}")
                 if trs:
@@ -3805,7 +3806,7 @@ class InputService(QObject):
                         # Edge-triggered entry log only (this branch runs ~100Hz; never
                         # log per-iteration). Captures cached vs real X11 focus + the
                         # chat/intent/phantom state at the instant focus leaves.
-                        if _ITRACE and not cleanup_was_active:
+                        if input_trace.ENABLED and not cleanup_was_active:
                             cached = self.window_manager.get_active_window()
                             try:
                                 from utils import x11_discovery
@@ -3829,7 +3830,7 @@ class InputService(QObject):
                                         fire()
                             except queue.Empty:
                                 break
-                        if _ITRACE and discard_count:
+                        if input_trace.ENABLED and discard_count:
                             _itrace("cleanup", f"discarded {discard_count} queued events")
                         self._focus_left_the_games()
                         pending_keyups.clear()
@@ -3839,7 +3840,7 @@ class InputService(QObject):
                         self._stop_event.wait(0.01)
                         continue
 
-                    if _ITRACE and cleanup_was_active:
+                    if input_trace.ENABLED and cleanup_was_active:
                         _itrace("cleanup", f"EXIT (should_send_input True) "
                                 f"active={self.window_manager.get_active_window()} "
                                 f"chat={self.global_chat_active} intent={self._intended_ttr_strict}")
@@ -3910,7 +3911,7 @@ class InputService(QObject):
                                 mods = self._mods_down
                                 if self._in_current_focus() and self.should_send_input():
                                     mods.add(key)
-                                elif _ITRACE:
+                                elif input_trace.ENABLED:
                                     _itrace("focus", "modifier down ignored outside current game focus")
                         # A new press: the hook's decision for it holds for
                         # its repeats and its key-up (X11 repeats come as a
@@ -3935,7 +3936,7 @@ class InputService(QObject):
                         # real release and goes out at once, never held.
                         if action == "keydown" and key in pending_keyups:
                             del pending_keyups[key]
-                            if _ITRACE:
+                            if input_trace.ENABLED:
                                 _itrace("chat", "keydown DEDUPED (treated as autorepeat)")
                             if self._fsm_enabled:
                                 self._fsm_repeat(key, enabled, assignments, movement_keys)
@@ -3945,7 +3946,7 @@ class InputService(QObject):
                                 pending_keyups[key] = now
                                 continue
                             phys = self._key_phys_state(key)
-                            if _ITRACE:
+                            if input_trace.ENABLED:
                                 _itrace("flush", f"keyup phys_on_drain={phys} "
                                                  f"-> {'dispatch' if phys is False else 'hold'}")
                             if phys is False:
@@ -4015,7 +4016,7 @@ class InputService(QObject):
                                 if press is not None:
                                     if self.logging_enabled:
                                         self._log_key("pressed")
-                                    if _ITRACE:
+                                    if input_trace.ENABLED:
                                         _route = ("phantom-suppress" if self._phantom_active
                                                   else "typing-broadcast" if self.global_chat_active
                                                   else "movement-route")
@@ -4050,7 +4051,7 @@ class InputService(QObject):
                                 if key not in self.bg_typing_held:
                                     self.bg_typing_held.add(key)
                                     self._log_key("pressed")
-                                    if _ITRACE:
+                                    if input_trace.ENABLED:
                                         _itrace("chat", f"chat chord dispatch phantom={self._phantom_active} "
                                                         f"chat={self.global_chat_active}")
                                     if self._phantom_active:
@@ -4077,7 +4078,7 @@ class InputService(QObject):
                                 if key not in self.bg_typing_held:
                                     self.bg_typing_held.add(key)
                                     self._log_key("pressed")
-                                    if _ITRACE:
+                                    if input_trace.ENABLED:
                                         _itrace("chat", f"chat chord dispatch phantom={self._phantom_active} "
                                                         f"chat={self.global_chat_active}")
                                     was_chatting = self.global_chat_active
@@ -4162,7 +4163,7 @@ class InputService(QObject):
                         if now - buffered_at >= release_hold:
                             del pending_keyups[stale_key]
                             _phys = self._key_phys_state(stale_key)
-                            if _ITRACE:
+                            if input_trace.ENABLED:
                                 _itrace("flush", f"keyup phys={_phys} "
                                                  f"-> {'DROP(held)' if _phys is True else 'dispatch'}")
                             if _phys is True:
@@ -4372,7 +4373,7 @@ class InputService(QObject):
         if (self._key_grabber is None
                 or not self._ttr_strict_supported()
                 or not self._intended_ttr_strict):
-            if _ITRACE:
+            if input_trace.ENABLED:
                 _itrace("chat", f"resync capturing={capturing} GATED "
                                 f"(grabber={self._key_grabber is not None} "
                                 f"supported={self._ttr_strict_supported()} "
@@ -4380,12 +4381,12 @@ class InputService(QObject):
             return
         try:
             if capturing:
-                if _ITRACE:
+                if input_trace.ENABLED:
                     _itrace("chat", "resync -> uninstall_grabs (capture on)")
                 self._key_grabber.uninstall_grabs()
             else:
                 seed = self.window_manager.get_active_window()
-                if _ITRACE:
+                if input_trace.ENABLED:
                     _itrace("chat", f"resync -> reinstall via focus seed={seed}")
                 self._on_active_window_changed_for_grabber(seed or "")
         except Exception as e:  # noqa: BLE001
@@ -4393,7 +4394,7 @@ class InputService(QObject):
 
     def _set_chat_active(self, active: bool, cause: str = ""):
         """Set global_chat_active and emit signal on change."""
-        if _ITRACE:
+        if input_trace.ENABLED:
             _itrace("chat", f"set_chat_active({active}) cur={self.global_chat_active} "
                             f"phantom={self._phantom_active} intended_strict={self._intended_ttr_strict}")
         if self.global_chat_active != active:
@@ -4418,7 +4419,7 @@ class InputService(QObject):
                 # _phantom_reset(), so phantom hasn't been cleared yet here;
                 # _phantom_reset() will reinstall once it clears.
                 self._resync_grabs_for_input_capture(False)
-            elif _ITRACE:
+            elif input_trace.ENABLED:
                 _itrace("chat", "set_chat_active(False) skipped resync (phantom active)")
 
     def _phantom_gate_open(self) -> bool:
@@ -4460,7 +4461,7 @@ class InputService(QObject):
 
     def _phantom_reset(self):
         """Reset phantom (stealth whisper) detection state."""
-        if _ITRACE and self._phantom_active:
+        if input_trace.ENABLED and self._phantom_active:
             _itrace("chat", "phantom_reset (was active)")
         self._phantom_char_count = 0
         self._phantom_active = False
@@ -4592,7 +4593,7 @@ class InputService(QObject):
         routes = prepared_routes()
         if routes is None and self._ledger is not None:
             if self._line_blocks(action, win_id):
-                if _ITRACE:
+                if input_trace.ENABLED:
                     _itrace("send", f"KEPT (its chat line is open) action={action} "
                                     f"target={win_id}")
                 return
@@ -4609,7 +4610,7 @@ class InputService(QObject):
                             bridge, index, active = target
                             op = "up" if action == "keyup" else "down"
                             if bridge.send_prepared(op, index, keysym, active):
-                                if _ITRACE:
+                                if input_trace.ENABLED:
                                     after_delivery(self._trace_send, action, win_id, keysym, modifiers)
                                 return
                 else:
@@ -4618,7 +4619,7 @@ class InputService(QObject):
                         from utils import wine_input_bridge
                         if wine_input_bridge.send_to_window(
                                 str(win_id), self._cc_window_ids(), action, keysym, modifiers):
-                            if _ITRACE:
+                            if input_trace.ENABLED:
                                 after_delivery(self._trace_send, action, win_id, keysym, modifiers)
                             return
             except Exception as e:
@@ -4648,7 +4649,7 @@ class InputService(QObject):
                 # xdotool/XTEST here: XTEST re-triggers the Wayland input-control
                 # portal the app deliberately avoids and can leave a stuck
                 # auto-repeating key. Drop the event and surface once.
-                if _ITRACE:
+                if input_trace.ENABLED:
                     after_delivery(_itrace, "send", f"DROP (xlib unavailable) action={action} "
                                     f"target={win_id}")
                 if not self._xlib_unavailable_logged:
@@ -4671,7 +4672,7 @@ class InputService(QObject):
 
         if not success:
             after_delivery(self.window_manager.assign_windows)
-        elif _ITRACE:
+        elif input_trace.ENABLED:
             after_delivery(self._trace_send, action, win_id, keysym, modifiers)
 
     def _send_xdotool(self, action, win_id, keysym, modifiers, checked_at):
@@ -4681,7 +4682,7 @@ class InputService(QObject):
             if action == "key" and modifiers:
                 keysym = "+".join(modifiers + [keysym])
             ok = self._safe_run(["xdotool", action, "--window", win_id, keysym])
-            if ok and _ITRACE:
+            if ok and input_trace.ENABLED:
                 self._trace_send(action, win_id, keysym, modifiers)
             if ok and action == "keydown" and checked_at is not None:
                 with self._hold_lock:

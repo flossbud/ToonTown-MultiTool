@@ -2727,6 +2727,7 @@ if __name__ == "__main__":
     if sys.platform == "win32":
         print(_elevation.stamp())
     from utils import input_trace as _input_trace
+    _input_trace.confirm_on_start()
     if _input_trace.IGNORED:
         print(_input_trace.IGNORED_LINE)
     if _input_trace.ENABLED:
