@@ -173,3 +173,23 @@ def test_no_password_marker_cannot_overwrite_the_only_damaged_copy(accounts, mon
     monkeypatch.setattr(manager.recovery, "before_save", refuse)
     assert manager.delete_account(0).not_removed == {"a": NOT_REMOVED_FILE}
     assert accounts.read_bytes() == b"damaged original"
+
+
+@pytest.mark.parametrize("blocked", [True, False])
+def test_failed_write_closes_temp_before_cleanup_and_preserves_error(tmp_path, monkeypatch, blocked):
+    from utils.account_recovery import atomic_account_file
+
+    unlink = os.unlink
+    seen = []
+
+    def remove(path):
+        seen.append(out.closed)
+        if blocked:
+            raise PermissionError
+        unlink(path)
+
+    monkeypatch.setattr(os, "unlink", remove)
+    with pytest.raises(ValueError, match="first error"):
+        with atomic_account_file(tmp_path / "accounts.json") as out:
+            raise ValueError("first error")
+    assert seen == [True]
