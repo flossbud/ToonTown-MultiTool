@@ -407,11 +407,12 @@ def restart_attempt(*, launch=False, argv=None, cancelled=lambda: False):
     An offer never authorizes a launch. The button repeats the entire check,
     keeping the inspected objects open through the consent prompt.
     """
-    from contextlib import ExitStack
-    from utils.win32_install_protection import Refused, checked_image
     refusal = immediate_refusal()
     if refusal:
         return refusal, False
+    from contextlib import ExitStack
+    from utils.win32_install_protection import Refused, checked_image
+
     with ExitStack() as handles:
         try:
             image = checked_image(_install_reader(), handles, sys.executable, cancelled)

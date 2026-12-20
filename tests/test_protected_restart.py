@@ -85,6 +85,12 @@ def denied():
     assert not elevation.relaunch_elevated(on_success_shutdown=lambda: pytest.fail("shutdown"))
 
 
+def test_linux_refuses_a_restart_before_importing_the_windows_install_reader(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setitem(sys.modules, "utils.win32_install_protection", None)
+    denied()
+
+
 def test_no_source_or_portable_elevation(machine, monkeypatch):
     monkeypatch.setattr(sys, "frozen", False)
     denied()

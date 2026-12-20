@@ -3,6 +3,7 @@
 No Qt objects, registry commands or user environment paths. The caller owns
 the ExitStack so handles survive until ShellExecuteEx has opened the program.
 """
+from __future__ import annotations
 
 from contextlib import contextmanager
 import ntpath
