@@ -3255,7 +3255,7 @@ class MultitoonTab(QWidget):
             btn.setChecked(False)
             btn.setIcon(self._click_sync_icons["disabled"])
             btn.setStyleSheet(_pin_toggle_qss(c['accent_pink'], False, chip=self._chip_colors()))
-            btn.setToolTip("Click sync: no toon detected in this slot")
+            set_tooltip(btn, "Click sync: no toon detected in this slot")
             return
         btn.setEnabled(True)
         btn.setIcon(self._click_sync_icons[state])
