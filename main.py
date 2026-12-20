@@ -745,14 +745,11 @@ class MultiToonTool(QMainWindow):
         self.log(f"[Debug] {app_name()} launched.")
         # The Multitoon tab uses a single fluid pinwheel layout now; there is
         # no separate full layout to warm.
-        # Connect, then read: the banner follows the games above us
-        # (utils/elevation_offer.py) and misses no change in between.
-        try:
-            self.multitoon_tab.input_service.elevated_games_changed.connect(
-                self._maybe_show_admin_notice)
-        except Exception as e:  # noqa: BLE001
-            print(f"[Elevation] banner wiring failed: {e}")
-        self._maybe_show_admin_notice()
+        # The tab and banner use the same install check. It listens before
+        # the input service starts. Read once for an already listed game.
+        self._elevation_offers = self.multitoon_tab._elevation_offers
+        self._elevation_offers.attach(self)
+        self._elevation_offers.changed(self.multitoon_tab.input_service.elevated_game_details())
 
     def _maybe_enter_float_mode_at_startup(self) -> bool:
         """Enter Float UI once at startup if the user opted in and it is supported.
@@ -945,22 +942,15 @@ class MultiToonTool(QMainWindow):
         dismissed = bool(sm.get(WINDOWS_ADMIN_NOTICE_DISMISSED, False)) if sm is not None else False
         show = elevation_offer.banner_shows(sys.platform == "win32", is_running_elevated(),
                                             dismissed, games_above)
-        if show:
-            self.admin_notice_banner.set_restart_shown(elevation_offer.can_restart())
-        self.admin_notice_banner.setVisible(show)
+        decision = self._elevation_offers.decision
+        if show and decision is not None:
+            self.admin_notice_banner.set_decision(decision)
+            self.admin_notice_banner.set_restart_enabled(not self._elevation_offers.busy)
+        self.admin_notice_banner.setVisible(show and decision is not None)
 
     def _on_admin_notice_restart(self) -> None:
-        """Relaunch MultiTool elevated. On UAC cancel (relaunch returns False),
-        keep the app running and re-enable the button so the user can retry."""
-        from utils import win32_elevation
-        sm = self.settings_manager
-        self.admin_notice_banner.set_restart_enabled(False)
-        ok = win32_elevation.relaunch_elevated(
-            flush_settings=getattr(sm, "save", None) if sm is not None else None,
-            on_success_shutdown=self._shutdown_and_quit,
-        )
-        if not ok:
-            self.admin_notice_banner.set_restart_enabled(True)
+        self._elevation_offers.restart(getattr(self.settings_manager, "save", None),
+                                       self._shutdown_and_quit)
 
     def _shutdown_and_quit(self) -> None:
         """Route the elevated-relaunch success path through the authoritative

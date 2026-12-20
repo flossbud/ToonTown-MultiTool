@@ -321,6 +321,7 @@ class LaunchpadWindow(QMainWindow):
         # to it: read the games above us once now, so one already listed is
         # offered like one that comes later (utils/elevation_offer.py).
         self._elevation_ready = True
+        self._elevation_offers.attach(self)
         self._on_elevated_games(self.session.input_service.elevated_game_details())
 
     # ── What main.py asks of a main window ─────────────────────────────────
@@ -371,7 +372,7 @@ class LaunchpadWindow(QMainWindow):
         ttr_api.set_log_callback(self._api_log.emit)
 
         input_service.chat_state_changed.connect(self._on_chat_state_changed)
-        self._elevation_offers = elevation_offer.Offers()
+        self._elevation_offers = elevation_offer.RestartCheck(self)
         self._elevation_ready = False          # the strip and the cards exist
         input_service.elevated_games_changed.connect(self._on_elevated_games)
 
@@ -385,19 +386,23 @@ class LaunchpadWindow(QMainWindow):
     def chat_active(self) -> bool:
         return self._chat_active
 
-    def _on_elevated_game(self, details: dict) -> None:
+    def _on_elevated_game(self, details: dict, *, explain=False) -> None:
         """Windows: a listed game runs as administrator and this app does
         not (once per game window; utils/elevation_offer.py). The popup,
         unless the player said "don't ask again" in an earlier version."""
-        if not elevation_offer.popup_wanted(self.settings_manager):
+        if not explain and not elevation_offer.popup_wanted(self.settings_manager):
             return
         from utils.widgets.launchpad import popups
 
         def ask() -> None:
+            if not self._elevation_offers.current(details):
+                return
+            decision = self._elevation_offers.decision
             # The card is inside this window: it has to be in front first.
             self.show_for(lifecycle.CURRENT)
-            answer = popups.uipi_elevation(self, elevation_offer.can_restart())
-            if answer == "restart":
+            answer = popups.uipi_elevation(self, decision.eligible,
+                                          line=elevation_offer.message(decision))
+            if answer == "restart" and decision.eligible:
                 self._restart_elevated_from_prompt()
 
         popups.when_free(self, ask)
@@ -409,22 +414,17 @@ class LaunchpadWindow(QMainWindow):
         if not self._elevation_ready:
             return                     # read again at the end of the build
         ids = elevation_offer.window_ids(games)
-        self._maybe_show_admin_notice(ids)
         try:
             self.launch_tab.set_elevated_windows(ids)
         except Exception as e:  # noqa: BLE001
             print(f"[Elevation] card line failed: {e}")
-        for game in self._elevation_offers.new(games):
-            self._on_elevated_game(game)
+        self._elevation_offers.changed(games)
 
     def _restart_elevated_from_prompt(self) -> None:
         """Relaunch elevated. If the prompt is cancelled the app keeps
         running; the strip's restart key stays for a later try."""
-        from utils import win32_elevation
-        win32_elevation.relaunch_elevated(
-            flush_settings=getattr(self.settings_manager, "save", None),
-            on_success_shutdown=self._shutdown_and_quit,
-        )
+        self._elevation_offers.restart(getattr(self.settings_manager, "save", None),
+                                       self._shutdown_and_quit)
 
     # ── Hotkeys ────────────────────────────────────────────────────────────
 
@@ -1363,19 +1363,14 @@ class LaunchpadWindow(QMainWindow):
         dismissed = bool(self.settings_manager.get(WINDOWS_ADMIN_NOTICE_DISMISSED, False))
         show = elevation_offer.banner_shows(sys.platform == "win32", is_running_elevated(),
                                             dismissed, games_above)
-        if show:
-            self.admin_notice_banner.set_restart_shown(elevation_offer.can_restart())
-        self.admin_notice_banner.setVisible(show)
+        decision = self._elevation_offers.decision
+        if show and decision is not None:
+            self.admin_notice_banner.set_decision(decision)
+            self.admin_notice_banner.set_restart_enabled(not self._elevation_offers.busy)
+        self.admin_notice_banner.setVisible(show and decision is not None)
 
     def _on_admin_notice_restart(self) -> None:
-        from utils import win32_elevation
-        self.admin_notice_banner.set_restart_enabled(False)
-        ok = win32_elevation.relaunch_elevated(
-            flush_settings=getattr(self.settings_manager, "save", None),
-            on_success_shutdown=self._shutdown_and_quit,
-        )
-        if not ok:
-            self.admin_notice_banner.set_restart_enabled(True)
+        self._restart_elevated_from_prompt()
 
     def _on_admin_notice_dismissed(self) -> None:
         from utils.settings_keys import WINDOWS_ADMIN_NOTICE_DISMISSED
@@ -1461,6 +1456,7 @@ class LaunchpadWindow(QMainWindow):
         # getattr guard covers a quit that lands while __init__ is still
         # partway through.
         for label, attribute, method in (
+            ("elevation", "_elevation_offers", "shutdown"),
             ("strips", "strips", "shutdown"),
             ("arranger", "arranger", "shutdown"),
             ("extras", "extras", "shutdown"),             # a setup step's page goes back

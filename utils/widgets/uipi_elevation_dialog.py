@@ -18,7 +18,7 @@ from utils.widgets.modal_colors import modal_colors, surface_stylesheet
 class UipiElevationDialog(QDialog):
     restart_as_admin = Signal()
 
-    def __init__(self, can_restart: bool = True, parent=None):
+    def __init__(self, can_restart: bool = True, parent=None, *, line=None):
         super().__init__(parent)
         self.setWindowTitle(offer.TITLE)
         self.setModal(True)
@@ -36,7 +36,7 @@ class UipiElevationDialog(QDialog):
             " font-weight:700; font-size:14px;")
         outer.addWidget(self._title)
 
-        self._body = plain_label(offer.LINE)
+        self._body = plain_label(line or offer.LINE)
         self._body.setWordWrap(True)
         self._body.setStyleSheet(
             f"background:transparent; color:{col['body']}; font-size:12px;")
