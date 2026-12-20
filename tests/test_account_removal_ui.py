@@ -12,6 +12,7 @@ import utils.motion as motion
 from tests.test_credentials_removal_report import ring  # noqa: F401
 from tests.test_launchpad_accounts import FakeLauncher, add, click, stage  # noqa: F401
 from tests.test_launchpad_window import _dispose, isolated  # noqa: F401
+from tests.test_strips_controller import rig as strip_rig  # noqa: F401
 from utils import credentials_manager as cm
 from utils.toonkit.popup import PopupHost
 from utils.widgets.confirm_dialog import ConfirmDialog
@@ -385,3 +386,69 @@ def test_unreadable_legacy_file_warns_without_blocking_removal(action, request, 
     assert not saved(win, aid)
     body = dialogs[1][0]
     assert "credentials.enc" in body and "read" in body and "by hand" in body
+
+
+def test_removed_account_loses_history_and_capture_but_not_live_strip_or_sync(
+        stage, strip_rig, tmp_path, monkeypatch):
+    from tests.test_strips_controller import click as press, model, settle
+    from tests.toon_session_harness import Rig
+    from utils.game_registry import GameRegistry
+    from utils.settings_keys import CLICK_SYNC_ENABLED
+    from utils.strips import layout
+
+    tab = stage.launch_tab
+    removed = add(stage, "ttr", "first")
+    kept = add(stage, "ttr", "other")
+    launcher = FakeLauncher()
+    launcher.running = True
+    tab._slots["ttr"][removed].launcher = launcher
+    tab._toon_bridge.record_launch(501, "ttr", removed)
+    tab._toon_bridge.record_launch(502, "ttr", kept)
+    tab._recent_launches.record(kept)
+    tab._recent_launches.record(removed)
+    monkeypatch.setattr(GameRegistry, "pid_for_window", staticmethod({"101": 501, "102": 502}.get))
+
+    live = Rig(tmp_path, windows=["101", "102"], settings={CLICK_SYNC_ENABLED: True})
+    try:
+        live.session.set_toon_capture_sink(tab.capture_toon)
+        live.ttr("101", "First Toon", laff=9)
+        live.ttr("102", "Other Toon", laff=20)
+        tab._recent_toons.set_primary(removed, "First Toon")
+        assert tab._recent_toons.primary_name(removed) == "First Toon"
+        _, controller, _ = strip_rig(session=live.session)
+        surface = controller.follower.surface("101")
+        press(controller, "101", layout.CLICK_SYNC)
+        press(controller, "102", layout.CLICK_SYNC)
+        assert model(controller, "101").click_sync_state == "active"
+
+        assert tab.delete_account_confirmed("ttr", removed)
+        live.ttr("101", "New Toon", laff=11)
+        live.ttr("102", "Other Toon", laff=21)
+        settle()
+        assert launcher.running and not launcher.killed
+        assert controller.follower.surface("101") is surface and surface.is_presented()
+        assert model(controller, "101").name == "New Toon"
+        assert model(controller, "101").click_sync_state == "active"
+        press(controller, "101", layout.CLICK_SYNC)
+        assert live.click_sync.members() == {1}
+        press(controller, "101", layout.CLICK_SYNC)
+        assert live.click_sync.members() == {0, 1}
+        assert tab._toon_bridge.account_for_pid(501) is None
+        assert tab._recent_toons.list(removed) == []
+        assert tab._recent_toons.primary_name(removed) is None
+        assert tab._recent_launches.ordered_ids() == [kept]
+        assert tab._recent_toons.get(kept).laff == 21
+    finally:
+        live.close()
+
+
+def test_blocked_delete_keeps_toon_history_and_capture(stage, dialogs):
+    tab = stage.launch_tab
+    aid = add(stage, "cc", "clash")
+    tab._toon_bridge.record_launch(503, "cc", aid)
+    tab.capture_toon(503, "First")
+    block_copy(stage)
+    assert not tab.delete_account_confirmed("cc", aid)
+    settle_until(lambda: len(dialogs[1]) == 1)
+    tab.capture_toon(503, "Second")
+    assert {r.toon_name for r in tab._recent_toons.list(aid)} == {"First", "Second"}

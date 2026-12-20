@@ -38,6 +38,12 @@ class RecentLaunchesStore:
                 out.append(x)
         return out[:self._CAP]
 
+    def remove_account(self, account_id: str) -> None:
+        ids = self.ordered_ids()
+        if account_id in ids:
+            ids.remove(account_id)
+            self._sm.set(self._KEY, ids)
+
     def record(self, account_id: str) -> None:
         # Type-check first so a non-string never reaches the truthiness test.
         if not isinstance(account_id, str) or not account_id:
