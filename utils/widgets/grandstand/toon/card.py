@@ -22,7 +22,7 @@ from PySide6.QtCore import QPoint, QRect, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import QWidget
 
-from utils.widget_text import qt_text, tooltip_words
+from utils.widget_text import set_tooltip, tooltip_words
 from utils import toonkit as tk
 from utils.toon_silhouette import paint_race_silhouette
 from utils.toonkit import tokens as T
@@ -455,13 +455,13 @@ class ToonRosterCard(RosterCard):
         account is already the main one and can be let go."""
         can_star = self._has_toon() or self._starred
         self.star.setEnabled(can_star)
-        self.star.setToolTip(qt_text(STAR_MAIN_HINT if self._starred
-                             else STAR_HINT if can_star else STAR_NO_TOON_HINT))
+        set_tooltip(self.star, STAR_MAIN_HINT if self._starred
+                             else STAR_HINT if can_star else STAR_NO_TOON_HINT)
         label = self.action.text()
-        self.action.setToolTip(qt_text(STOP_HINT if label == "Stop"
+        set_tooltip(self.action, STOP_HINT if label == "Stop"
                                else GO_HINT.format(name=self.name_text()) if label == "Launch"
-                               else ""))
-        self.setToolTip(qt_text(self._portrait_tooltip()))
+                               else "")
+        set_tooltip(self, self._portrait_tooltip())
 
     def _portrait_tooltip(self) -> str:
         """The card's hint, and under it what the portrait is waiting on."""
@@ -552,7 +552,7 @@ class ToonRosterCard(RosterCard):
             label.setFont(font)
             fitted = _elide(text, font, label.width())
             label.setText(fitted)
-            label.setToolTip(qt_text(text if fitted != text else ""))
+            set_tooltip(label, text if fitted != text else "")
         self._hints()
 
     # ── colours ─────────────────────────────────────────────────────────

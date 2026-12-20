@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QPushButton, QSizePolicy, QWidget,
 )
 
-from utils.widget_text import plain_label, qt_text
+from utils.widget_text import plain_label, set_tooltip
 from utils.shared_widgets import repolish
 
 # Re-exported from _tab.py so both the legacy and new widgets can share
@@ -45,7 +45,7 @@ class _IconButton(QPushButton):
         self.setFixedSize(28, 28)
         self.setIcon(icon)
         self.setIconSize(QSize(14, 14))
-        self.setToolTip(qt_text(tooltip))
+        set_tooltip(self, tooltip)
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.NoFocus)
 

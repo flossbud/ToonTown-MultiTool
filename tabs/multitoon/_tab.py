@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import Qt, Signal, Slot, QTimer, QVariantAnimation, QEasingCurve, QRectF, QPointF, QSize
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPainterPath, QPixmap
-from utils.widget_text import plain_label, qt_text
+from utils.widget_text import plain_label, set_tooltip
 from services import key_events
 from services.chat_handling import compute_effective_chat_enabled
 from services.input_service import InputService
@@ -287,7 +287,7 @@ class ToonPortraitWidget(QWidget):
             tip = AWAITING_RENDER_TOOLTIP.format(name=self._toon_name)
         else:
             tip = ""
-        self.setToolTip(qt_text(tip))
+        set_tooltip(self, tip)
         self.update()
 
     def _refresh_from_cache(self) -> None:
@@ -1029,7 +1029,7 @@ class SetSelectorWidget(QWidget):
             self._conflict_tooltip = "Keyset conflicts: " + ", ".join(pretty_pairs)
         else:
             self._conflict_tooltip = ""
-        self.setToolTip(qt_text(self._conflict_tooltip))
+        set_tooltip(self, self._conflict_tooltip)
         self.update()
 
     def _refresh_conflict(self):
@@ -1641,7 +1641,7 @@ class MultitoonTab(QWidget):
         for i in range(5):
             pill = QPushButton(str(i + 1))
             pill.setFixedSize(28, 28)
-            pill.setToolTip(qt_text(f"Load Profile {i+1} (Ctrl+{i+1})"))
+            set_tooltip(pill, f"Load Profile {i+1} (Ctrl+{i+1})")
             pill.clicked.connect(lambda checked, idx=i: self.load_profile(idx))
             self.profile_pills.append(pill)
 
@@ -1711,7 +1711,7 @@ class MultitoonTab(QWidget):
                 lbl.setIcon(icon)
                 lbl.setObjectName(obj_name)
                 lbl.setAttribute(Qt.WA_TransparentForMouseEvents)
-                lbl.setToolTip(qt_text(tip))
+                set_tooltip(lbl, tip)
                 lbl.hide()
                 registry.append(lbl)
 
@@ -2018,7 +2018,7 @@ class MultitoonTab(QWidget):
         names = self.profile_manager.get_all_names()
         for i, pill in enumerate(self.profile_pills):
             pill.setText(names[i] if i < len(names) else f"Profile {i+1}")
-            pill.setToolTip(qt_text(f"Load {pill.text()} (Ctrl+{i+1})"))
+            set_tooltip(pill, f"Load {pill.text()} (Ctrl+{i+1})")
         self._update_pill_styles()
 
     def _update_pill_styles(self):
@@ -3276,9 +3276,9 @@ class MultitoonTab(QWidget):
             "error": "Click sync: paused (window missing or proportions differ)",
         }
         if state == "error" and self._click_sync_error_tip:
-            btn.setToolTip(qt_text(self._click_sync_error_tip))
+            set_tooltip(btn, self._click_sync_error_tip)
         else:
-            btn.setToolTip(qt_text(tips[state]))
+            set_tooltip(btn, tips[state])
 
     def _on_click_sync_states(self, states: dict) -> None:
         # Complete four-slot snapshot from the service: REPLACE the cache,

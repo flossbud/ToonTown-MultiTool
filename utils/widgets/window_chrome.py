@@ -15,7 +15,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen
 from PySide6.QtWidgets import QAbstractButton, QWidget, QHBoxLayout
-from utils.widget_text import qt_text
+from utils.widget_text import set_tooltip
 from utils.widgets.window_chrome_style import (
     DOT_DIAMETER, TRAFFIC, glyph_pixel_size,
     hover_targets, brighten, inactive_grey,
@@ -109,7 +109,7 @@ class _TrafficDot(QAbstractButton):
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.NoFocus)
         self.setAccessibleName(accessible_name)
-        self.setToolTip(qt_text(accessible_name))
+        set_tooltip(self, accessible_name)
 
     def set_glyph(self, glyph: str):
         self._glyph = glyph

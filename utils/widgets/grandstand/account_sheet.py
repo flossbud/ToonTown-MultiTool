@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QToolButton, QVBoxLayout, QWidget,
 )
 
-from utils.widget_text import plain_label, qt_text
+from utils.widget_text import plain_label, set_tooltip
 from utils.icon_factory import make_eye_icon, make_trash_icon
 from utils.toon_customization_resolve import resolve_accent
 from utils.toon_renders import AWAITING_RENDER_TOOLTIP, ToonRenders
@@ -143,7 +143,7 @@ class _PasswordEdit(QLineEdit):
     def _on_toggled(self, revealed: bool) -> None:
         self.setEchoMode(QLineEdit.Normal if revealed else QLineEdit.Password)
         tip = "Hide password" if revealed else "Show password"
-        self.eye.setToolTip(qt_text(tip))
+        set_tooltip(self.eye, tip)
         self.eye.setAccessibleName(tip)
         self._paint_eye()
 
@@ -198,7 +198,7 @@ class _FrowPortrait(QWidget):
         if (self._pixmap is None and self._wants_render()
                 and self._renders.awaiting_render(self._game, self._rec.toon_name)):
             tip = AWAITING_RENDER_TOOLTIP.format(name=self._rec.toon_name)
-        self.setToolTip(qt_text(tip))
+        set_tooltip(self, tip)
         self.update()
 
     def _on_render_landed(self, game: str, name: str, pose: str) -> None:
@@ -209,7 +209,7 @@ class _FrowPortrait(QWidget):
         if pm is None:
             return                      # a landing never clears
         self._pixmap = pm
-        self.setToolTip("")
+        set_tooltip(self, "")
         self.update()
 
     def _on_set_promoted(self, game: str, name: str) -> None:

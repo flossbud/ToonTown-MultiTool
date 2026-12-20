@@ -27,7 +27,7 @@ from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import QApplication, QSizePolicy, QWidget
 
-from utils.widget_text import qt_text
+from utils.widget_text import set_tooltip
 from utils import logical_actions
 from utils import toonkit as tk
 from utils.asset_paths import asset_path
@@ -134,7 +134,7 @@ class KeysetRow(tk.ToonWidget):
                             parent=self, is_dark=self._dark)
             cap.set_tone(model.tone_of(view, action))
             if view.hidden:
-                cap.setToolTip(qt_text(f"{model.action_label(action)} · Hidden from strips"))
+                set_tooltip(cap, f"{model.action_label(action)} · Hidden from strips")
                 cap.set_dim(T.CAPS_HIDDEN)
             self.caps.append(cap)
         self.edit_key = tk.IconKey("pencil", icon_px=15, tooltip="Edit bindings",
@@ -153,7 +153,7 @@ class KeysetRow(tk.ToonWidget):
         self.delete_key.setAccessibleName(f"Delete keyset {n}")
         self.delete_key.setEnabled(view.can_delete)
         if not view.can_delete:
-            self.delete_key.setToolTip(qt_text(KEYSET_1_FIXED))
+            set_tooltip(self.delete_key, KEYSET_1_FIXED)
         self.edit_key.clicked.connect(lambda: self.edit_clicked.emit(self.set_id))
         self.hide_key.clicked.connect(lambda: self.hide_clicked.emit(self.set_id))
         self.delete_key.clicked.connect(lambda: self.delete_clicked.emit(self.set_id))
@@ -238,7 +238,7 @@ class BindBoard(tk.ToonWidget):
             if view.locked:
                 key.set_locked(True, model.LOCK_TIP)
             else:
-                key.setToolTip(qt_text(f"{model.action_label(action)}: click, then press a key"))
+                set_tooltip(key, f"{model.action_label(action)}: click, then press a key")
             key.clicked.connect(lambda a=action: self.key_clicked.emit(a))
             key.captured.connect(lambda name, a=action: self.key_captured.emit(a, name))
             key.cancelled.connect(self.listening_ended)

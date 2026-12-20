@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from utils.widget_text import plain_label, qt_text
+from utils.widget_text import plain_label, set_tooltip
 from utils import cc_race_assets
 from utils.icon_factory import (
     make_check_icon, make_chevron_down_icon, make_swap_icon,
@@ -158,7 +158,7 @@ class ElidedLabel(QLabel):
 
     def set_full_text(self, text: str) -> None:
         self._full = text
-        self.setToolTip("")
+        set_tooltip(self, "")
         self.updateGeometry()
         self._elide()
 
@@ -185,7 +185,7 @@ class ElidedLabel(QLabel):
         width = self.contentsRect().width()
         shown = self.fontMetrics().elidedText(self._full, Qt.ElideRight, width)
         super().setText(shown)
-        self.setToolTip(qt_text(self._full if shown != self._full else ""))
+        set_tooltip(self, self._full if shown != self._full else "")
 
 
 class MiniLink(QPushButton):
@@ -368,7 +368,7 @@ class ColorWell(QAbstractButton):
 
     def set_color(self, hex_: Optional[str], tooltip: str = "") -> None:
         self._color = hex_
-        self.setToolTip(qt_text(tooltip or hex_ or "Automatic"))
+        set_tooltip(self, tooltip or hex_ or "Automatic")
         self.update()
 
     def is_open(self) -> bool:
@@ -422,7 +422,7 @@ class _Swatch(QAbstractButton):
         self.setFixedSize(SWATCH_D, SWATCH_D)
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.TabFocus)
-        self.setToolTip(qt_text(hex_))
+        set_tooltip(self, hex_)
         self.setAccessibleName(hex_)
         self.setAttribute(Qt.WA_Hover, True)
 
@@ -628,7 +628,7 @@ class LookSwatch(QAbstractButton):
         self._disc = 56
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.TabFocus)
-        self.setToolTip(qt_text(self.name))
+        set_tooltip(self, self.name)
         self.setAccessibleName(self.name)
         self.setAttribute(Qt.WA_Hover, True)
 
@@ -784,7 +784,7 @@ class PoseTile(QAbstractButton):
         self.setFixedSize(POSE_TILE, POSE_TILE + POSE_LABEL_GAP + POSE_LABEL_H)
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.TabFocus)
-        self.setToolTip(qt_text(self.label))
+        set_tooltip(self, self.label)
         self.setAccessibleName(self.label)
         self.setAttribute(Qt.WA_Hover, True)
 
@@ -1346,8 +1346,8 @@ class ToonRow(QAbstractButton):
         self.setFocusPolicy(Qt.NoFocus if current else Qt.TabFocus)
         self.setAttribute(Qt.WA_Hover, True)
         self.setAccessibleName(self.toon)
-        self.setToolTip(qt_text(f"{self.toon} is what this account shows" if current
-                        else f"Show {self.toon} for this account"))
+        set_tooltip(self, f"{self.toon} is what this account shows" if current
+                        else f"Show {self.toon} for this account")
         self.portrait = MiniPortrait(ROW_PORTRAIT, self)
         self.portrait.move(ROW_PAD, ROW_PAD)
         ring = resolve_accent({"accent": getattr(rec, "accent", None)},
@@ -1491,9 +1491,9 @@ class ToonSwitcher(QFrame):
         for rec in toons:
             row = ToonRow(game, rec, rec.toon_name == current, self)
             if retarget:
-                row.setToolTip(qt_text(f"{rec.toon_name}'s look is open"
+                set_tooltip(row, f"{rec.toon_name}'s look is open"
                                if rec.toon_name == current
-                               else f"Edit {rec.toon_name}'s look"))
+                               else f"Edit {rec.toon_name}'s look")
             row.clicked.connect(self._on_row_clicked)
             row.apply_theme(self._is_dark)
             self._rows_box.addWidget(row)

@@ -159,7 +159,7 @@ from PySide6.QtGui import QColor, QGuiApplication, QIcon
 # === Internal Imports ===
 # The classic window's tabs are imported in MultiToonTool.__init__, so a
 # launchpad start (the default) does not load them.
-from utils.widget_text import qt_text
+from utils.widget_text import qt_text, set_tooltip
 from utils.version import APP_VERSION
 from utils.settings_manager import SettingsManager
 import utils.ttr_api as ttr_api
@@ -864,7 +864,7 @@ class MultiToonTool(QMainWindow):
         self.hint_btn.setIcon(make_hint_icon(icon_size, color, active=self._hints_enabled))
         state = "on" if self._hints_enabled else "off"
         self.hint_btn.setProperty("_always_tooltip", True)
-        self.hint_btn.setToolTip(qt_text(f"Hover hints are {state}. Click to toggle."))
+        set_tooltip(self.hint_btn, f"Hover hints are {state}. Click to toggle.")
 
         # The button itself is bare — the on/off state is carried by the
         # icon's own active styling (see make_hint_icon's `active` arg).

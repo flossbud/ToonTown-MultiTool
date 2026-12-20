@@ -25,7 +25,7 @@ from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFontMetricsF, QPixmap
 from PySide6.QtWidgets import QFrame, QWidget
 
-from utils.widget_text import qt_text
+from utils.widget_text import set_tooltip
 from utils import toonkit as tk
 from utils.asset_paths import asset_path
 from utils.toonkit import tokens as T
@@ -446,7 +446,7 @@ class LaunchpadHeader(QFrame):
         self._hints_enabled = bool(enabled)
         self.hint_btn.set_on(self._hints_enabled)
         state = "on" if self._hints_enabled else "off"
-        self.hint_btn.setToolTip(qt_text(f"Hover hints are {state}. Click to toggle."))
+        set_tooltip(self.hint_btn, f"Hover hints are {state}. Click to toggle.")
 
     def apply_theme(self, is_dark: bool, _icon_color: QColor | None = None) -> None:
         self._dark = bool(is_dark)

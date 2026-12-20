@@ -30,7 +30,7 @@ from PySide6.QtGui import (QBrush, QColor, QFontMetrics, QIcon, QKeySequence, QP
 from PySide6.QtWidgets import (QAbstractButton, QHBoxLayout, QLabel,
                                QSizePolicy, QStackedLayout, QVBoxLayout, QWidget)
 
-from utils.widget_text import plain_label, qt_text
+from utils.widget_text import plain_label, set_tooltip
 from utils import motion
 from utils.asset_paths import asset_path
 from utils.strips import paint, tokens
@@ -146,7 +146,7 @@ class ElidedLabel(QLabel):
 
     def set_full_text(self, text: str) -> None:
         self._full = str(text or "")
-        self.setToolTip(qt_text(self._full))
+        set_tooltip(self, self._full)
         self._elide()
 
     def resizeEvent(self, event) -> None:
@@ -183,7 +183,7 @@ class IconButton(QAbstractButton):
             self.update()
 
     def set_tip(self, tip: str) -> None:
-        self.setToolTip(qt_text(tip))
+        set_tooltip(self, tip)
         self.setAccessibleName(tip)
 
     def enterEvent(self, event) -> None:
@@ -276,7 +276,7 @@ class BackButton(IconButton):
         self.setFocusPolicy(Qt.TabFocus if on and self._tab_stop else Qt.NoFocus)
         self.setCursor(Qt.PointingHandCursor if on else Qt.ArrowCursor)
         tip = back_tip(self._kind, self._site_name)
-        self.setToolTip(qt_text(tip))
+        set_tooltip(self, tip)
         self.setAccessibleName(tip)
         self.update()
 

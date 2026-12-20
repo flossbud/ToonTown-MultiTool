@@ -167,7 +167,11 @@ def _push(widget: QWidget) -> None:
         if widget.accessibleName() != name:
             widget.setAccessibleName(name)
     told = widget.accessibleDescription()
-    if told != getattr(widget, "_a11y_desc_pushed", None):
+    if told == getattr(widget, "_tooltip_description", None):
+        # set_tooltip supplied a fallback. The row, value and current
+        # state still take precedence over it on every refresh.
+        widget._a11y_desc_base = ""
+    elif told != getattr(widget, "_a11y_desc_pushed", None):
         widget._a11y_desc_base = told          # a caller's own (maybe '')
     base = getattr(widget, "_a11y_desc_base", "")
     if not base:
@@ -178,6 +182,12 @@ def _push(widget: QWidget) -> None:
         base = tip if tip and tip != name_of(widget) else ""
     value = getattr(widget, "a11y_value", None)
     description = _sentence(state_words(widget) + [value() if value else "", base])
+    if not description and widget.toolTip():
+        # With no description Qt reads the tooltip markup verbatim, even
+        # if its plain words already serve as the accessible name.
+        words = tooltip_words(widget)
+        if words != widget.toolTip():
+            description = words
     widget._a11y_desc_pushed = description
     if told != description:
         widget.setAccessibleDescription(description)

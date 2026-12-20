@@ -24,7 +24,7 @@ from PySide6.QtCore import QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
-from utils.widget_text import qt_text
+from utils.widget_text import set_tooltip
 from utils import settings_keys as sk
 from utils import toonkit as tk
 from utils.asset_paths import asset_path
@@ -352,7 +352,7 @@ class ToonSettingsRows(SettingsRows):
             description = (helper or "").strip() or None
         row = tk.Row(title, description, sub=sub, is_dark=dark)
         if sub and helper:
-            row.setToolTip(qt_text(helper))
+            set_tooltip(row, helper)
         return row
 
     def _v2_switch(self, checked, accent_key):
@@ -708,7 +708,7 @@ class ToonSettingsSheet(StripSettingsLogic, gw.GameWindowsLogic, tk.SheetFrame):
              sub: bool = False) -> tk.Row:
         row = tk.Row(title, None if sub else description, sub=sub, is_dark=self._dark)
         if sub and description:
-            row.setToolTip(qt_text(description))
+            set_tooltip(row, description)
         if control is not None:
             control.setAccessibleName(title)
             row.set_control(control)
@@ -825,7 +825,7 @@ class ToonSettingsSheet(StripSettingsLogic, gw.GameWindowsLogic, tk.SheetFrame):
                 key.clicked.connect(lambda sid=site.id: sites_ui.toggle_connection(panels, sid))
             switch = self._switch(panels.site_state(site.id).show_on_strips, accent,
                                   lambda on, sid=site.id: panels.set_show_on_strips(sid, bool(on)))
-            switch.setToolTip(qt_text(f"Show {site.name} on strips"))
+            set_tooltip(switch, f"Show {site.name} on strips")
             switch.setAccessibleName(f"Show {site.name} on strips")
             if key is not None:
                 row.add_control(key)

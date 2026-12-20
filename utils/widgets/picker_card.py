@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget,
 )
 
-from utils.widget_text import plain_label, qt_text
+from utils.widget_text import plain_label, set_tooltip
 from utils.launcher_chip import (
     LAUNCHER_CHIP_LABEL,
     chip_style_for,
@@ -86,14 +86,14 @@ class ElidedLabel(QLabel):
         super().__init__(parent)
         self.setTextFormat(Qt.PlainText)
         self._full_text = text
-        self.setToolTip(qt_text(text))
+        set_tooltip(self, text)
 
     def full_text(self) -> str:
         return self._full_text
 
     def set_full_text(self, text: str) -> None:
         self._full_text = text
-        self.setToolTip(qt_text(text))
+        set_tooltip(self, text)
         self.update()
 
     def paintEvent(self, _event) -> None:

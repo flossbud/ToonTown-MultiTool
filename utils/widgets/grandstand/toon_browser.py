@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 
 QWIDGETSIZE_MAX = 16777215      # Qt's "no maximum"; PySide does not export it
 
-from utils.widget_text import plain_label, qt_text
+from utils.widget_text import plain_label, set_tooltip
 from utils.toon_customization_resolve import resolve_accent
 from utils.toon_renders import AWAITING_RENDER_TOOLTIP, ToonRenders
 from utils.toon_silhouette import paint_race_silhouette
@@ -151,7 +151,7 @@ class _ToonCard(QFrame):
         if (self._pixmap is None and self._wants_render()
                 and self._renders.awaiting_render(self._game, self._rec.toon_name)):
             tip = AWAITING_RENDER_TOOLTIP.format(name=self._rec.toon_name)
-        self.setToolTip(qt_text(tip))
+        set_tooltip(self, tip)
         self.update()
 
     def _on_render_landed(self, game: str, name: str, pose: str) -> None:
@@ -161,7 +161,7 @@ class _ToonCard(QFrame):
         if pm is None:
             return                      # a landing never clears
         self._pixmap = pm
-        self.setToolTip("")
+        set_tooltip(self, "")
         self.update()
 
     def _on_set_promoted(self, game: str, name: str) -> None:
