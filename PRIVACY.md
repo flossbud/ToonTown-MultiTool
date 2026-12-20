@@ -1,7 +1,7 @@
 # Privacy Policy
 
 - **Project:** ToonTown MultiTool, by flossbud
-- **Last updated:** 2026-07-09
+- **Last updated:** 2026-12-20
 
 ## TL;DR
 
@@ -10,6 +10,8 @@ Nothing about you is sent to the developer. There is no telemetry, no analytics,
 To drive a toon in a window that is not focused, the app watches your keyboard and mouse while you play. Those keystrokes stay on your machine. They are never stored and never transmitted.
 
 The app also downloads things that are not about you: game patch files from the official game servers, toon portrait images, and the list of MultiTool releases when you check for updates.
+
+The app can also show three Toontown community websites (ToonHQ, TTR Tracker and Big Brain Town) in a built-in browser. They are off until you turn one on. Once you do, that website sees what any website sees when you visit it, and it keeps its cookies on your machine. See [Site pages](#site-pages).
 
 ## About
 
@@ -31,7 +33,7 @@ Beta builds (the `ttmt-beta` package and the Windows beta installer) use a separ
 
 A small number of diagnostic files live in a cache directory instead: `$XDG_CACHE_HOME/toontown-multitool` or `~/.cache/toontown-multitool`. These are listed under [Diagnostic logs](#diagnostic-logs).
 
-On Linux and macOS the configuration directory is created with restrictive POSIX permissions (`0700` directory), and the files holding credentials and settings are written `0600`, so other users on the same machine cannot read them. On Windows the files inherit your user's default NTFS ACLs.
+On Linux and macOS the configuration directory is created with restrictive POSIX permissions (`0700`), so other users on the same machine cannot open it or anything inside it. The files holding accounts, settings and credentials are also written `0600`. Some other files in it get your system's default mode and are protected by the directory alone; [How we secure your data](#how-we-secure-your-data) lists which. On Windows the files inherit your user's default NTFS ACLs.
 
 ## Data stored locally on your device
 
@@ -54,11 +56,13 @@ For each item below: what is stored, where, and *why*.
   - **`hotkey_bindings` and `hotkey_launch_slots`.** Your global hotkey chords, and which account each launch slot points to. **Why:** so your hotkeys survive restarts.
 - **`keymaps.json`.** Your custom movement key sets. **Why:** so custom keymaps survive restarts.
 - **`profiles.json`.** Five named session profiles, each storing per-toon flags: enabled, movement mode, keep-alive, rapid-fire. **Why:** so your selected play style for each toon persists across sessions.
+- **`toon_session.json`.** For each toon, keyed by `<game>::<toon_name>`: which key set it uses, whether it is set to no key set, and whether its counters are locked. **Why:** so each toon keeps its keys from one session to the next.
+- **`arrange_state.json`.** The game windows you moved by hand: each window's ID, the ID of the process that owns it, and, for a window you dragged to another screen, that screen's ID. **Why:** so restarting MultiTool while your games are open leaves those windows where you put them. The IDs match nothing once the games have closed.
 - **`toon_customizations.json`.** Per-toon appearance overrides keyed by `<game>::<toon_name>`: the chosen portrait icon and pose, card accent and body colors, and portrait styling (color, gradient, pattern, zoom, offset, rotation, outline, shadow). It also holds Corporate Clash race and species overrides applied when the game's own data can't disambiguate them. **Why:** so the toon cards you've customized look the same every session. Only these small style values are stored. No image data is written into this file.
 
 ### Cached game art
 
-- **`rendition_cache/`** inside the configuration directory. PNG files cached from `rendition.toontownrewritten.com`, named `<dna>__<pose>__<size>.png`. 24-hour lifetime; expired entries are refetched on access. **Why:** so portrait images don't refetch on every UI redraw.
+- **`rendition_cache/`** inside the configuration directory. Toon portrait PNG files fetched from `rendition.toontownrewritten.com`, kept in two forms. Files named `<dna>__<pose>__<size>.png` count as fresh for 24 hours and are refetched after that. Under `toons/<game>/<toon>/`, each toon the app has seen has a folder holding a `manifest.json` (the toon's name and game, the DNA strings of its outfits, and a timestamp) and the images of its current and previous outfit. Those folders do not expire; they stay until you delete them. **Why:** so portrait images don't refetch on every UI redraw, and a toon's last complete outfit can be shown while a new one downloads.
 
 ### Diagnostic logs
 
@@ -71,6 +75,9 @@ For each item below: what is stored, where, and *why*.
 
 ### Other files
 
+- **`web-panels/`.** The built-in browser's data for each website you have switched on, cookies included. Described under [Site pages](#site-pages).
+- **`instance.lock`.** A lock file that keeps a second copy of the app from starting on the same configuration. It holds the running copy's process ID, the program's name and your computer's hostname.
+- **`wine-input-bridge/` (Linux, games running under Wine).** A small helper program the app builds there to deliver keys to a game running under Wine, and, while a helper is running, a `helper-<id>.json` file with the loopback port it listens on and a random token. **Why:** the token is what lets only MultiTool give the helper orders, and the file lets a later run stop a helper that a crash left behind.
 - **X11 authority copy (Flatpak only).** Under Flatpak, the app copies your X11 authority cookie into its cache so it can start the game outside the sandbox. Written `0600`.
 
 ### Volatile, never persisted
@@ -95,7 +102,34 @@ On **Linux and Windows** the hook exists only while a game window or the MultiTo
 
 On **macOS** the event tap stays installed for as long as any game window is open, even while you are working in another application. Removing and reinstalling the tap on every focus change stalls typing across the whole system for a moment, which is the worse behavior. While you are outside the game, every keystroke passes through the tap untouched: nothing is recorded, nothing is stored, nothing is acted on, and the app's suppression list is emptied so it cannot swallow a key meant for another program. The tap is removed when the last game window closes. The one exception is the opt-in keystroke trace described above, which is why that trace is documented rather than left silent.
 
+**The mouse.** Click Sync repeats the clicks you make in one game window in your other game windows. While a Click Sync group is running, meaning two or more toons are switched into it and their game windows have the same proportions, the app observes mouse button presses, releases and pointer movement for the whole desktop: through the X11 RECORD extension on Linux, a low-level mouse hook on Windows, and a listen-only event tap on macOS. It only observes. It never blocks or changes a click of yours. The capture is installed when the group starts running and removed when it stops: when you switch Click Sync off, a toon leaves the group, or a game window closes. Unlike the keyboard hook, it does not follow window focus, so while a group is running it also sees the pointer positions and clicks you make in other applications. A press that is not inside one of the group's game windows is dropped. Nothing about the mouse is transmitted, and nothing is stored, with one exception: the opt-in diagnostic trace described under [Diagnostic logs](#diagnostic-logs) also notes where in a game window a mirrored click landed.
+
+The Float UI ring menu watches mouse presses the same way while the ring is open, and only then, so it can close when you click somewhere else.
+
 The app does not take screenshots and does not read the pixels of any other application's window.
+
+## Site pages
+
+The app can show three Toontown community websites in a built-in browser, in a small window under a toon's strip or in a window of its own: ToonHQ (`toonhq.org`), TTR Tracker (`ttrtracker.com`) and Big Brain Town (`big.brain.town`). This is optional. The websites are not run by the developer, and what they do with what they receive is covered by their own privacy policies, not this one.
+
+**What turns a site on.** No page of a site is loaded until you switch that site on. For ToonHQ and TTR Tracker that is the sign-in button on the card the site's window shows first, the **Connect** button under Settings, Sites, or choosing the site on the setup screen. Big Brain Town has no sign-in, so its switch under Settings, Sites, which puts its button on the strips, is what turns it on. That switch starts off.
+
+**When pages load.** A site stays switched on across restarts. Once it is on, the app loads it for each toon whose game window is open. With "Load when a game starts" on, which is the default, this happens in the background as soon as the game window appears, before you open the site's window, and the page stays loaded for as long as that game is open. With it off, a site loads when you first open its window. Closing the game unloads its pages. Hiding a connected site's button from the strips does not switch the site off: it still loads in the background.
+
+**What leaves your machine.** The same things a web browser sends when you visit that site: requests to the site and to whatever other servers its pages load from, carrying your IP address, the built-in browser's own details and the cookies those servers have set. Anything you type into a page, including your sign-in to the site, goes to that site as it would in a browser. MultiTool keeps no copy of it. A link on a page can take the window to any other website, which then loads the same way.
+
+**TTR Tracker and your game.** TTR Tracker shows your toon by reading it from the game: its page connects to the game's Companion App port on your own computer (ports 1547 to 1554), as it does in a desktop browser. MultiTool lets TTR Tracker's pages do this and ties each of them to the game of its own toon. Toontown Rewritten still shows its own prompt asking whether to share your toon with the site. What the site does with your toon's data after you allow it is up to the site.
+
+**What the built-in browser refuses.** Downloads are cancelled. A page's requests for your camera, microphone, location, notifications, screen, files or a client certificate are refused, and no answer is remembered. Pages cannot read or paste from your clipboard on their own. A link that asks for a new window is handed to your normal browser instead.
+
+**What is stored.**
+
+- **`web-panels/<site>/`** in the configuration directory, one folder per site (`toonhq`, `ttrtracker`, `bigbraintown`), shared by every toon's copy of that site. It holds the built-in browser's `storage` for the site (its cookies, which are kept between runs, and anything else the site saves in the browser) and its `cache`. **Why:** so a site you signed in to stays signed in, and its pages load quickly.
+- **In `settings.json`.** For each site: whether it is switched on, whether its button shows on the strips, the size of its window, and where each toon's popped-out window was. Also the "Load when a game starts" and "Close when I click away" switches. **Why:** so the sites stay the way you set them.
+
+**Turning a site off.** **Disconnect** under Settings, Sites closes the site's pages and deletes `web-panels/<site>/`, which signs you out. If the folder cannot be removed right away, the app removes it at its next start, before the site can be used again. Big Brain Town has no Disconnect: switching its button off stops it loading, and its stored data stays until you delete `web-panels/bigbraintown/` yourself.
+
+**The browser's age.** The built-in browser is Qt WebEngine 6.8, which is built on Chromium 122, a browser engine from early 2024, and it no longer receives security fixes. Use it for these three sites, and sign in to anything else in your normal browser.
 
 ## macOS permissions
 
@@ -122,18 +156,19 @@ The macOS build is ad-hoc signed and has not been notarized by Apple, which is w
   - The respective game operators' privacy policies cover that traffic.
 - **When the app updates your game files.** Before each launch the app checks whether your game installation is current, and downloads any files that are missing or out of date. For Toontown Rewritten this contacts `www.toontownrewritten.com`, `cdn.toontownrewritten.com`, and the download mirror those return. For Corporate Clash it contacts `corporateclash.net` and the download server it names. These requests carry no user data. If the network is unavailable, the check is skipped and the launch proceeds.
 - **When the app fetches toon portrait images.** Requests go to `https://rendition.toontownrewritten.com/render/<dna>/<pose>/<size>x<size>.png`. The transmitted values are your toon's DNA string (which encodes appearance, not identity) and the requested pose name. Responses are cached locally (see `rendition_cache/` above).
-- **When the app reads live toon stats.** For Toontown Rewritten this queries `localhost` ports 1547 to 1552 (the TTR Companion API) and never leaves your machine. For Corporate Clash the app reads the game's own console output from a file on your disk; no request is made at all. Under Wine, keystroke forwarding uses a helper that listens on a loopback port, also never leaving your machine.
+- **When the app reads live toon stats.** For Toontown Rewritten this queries `localhost` ports 1547 to 1552 (the TTR Companion API) and never leaves your machine. TTR Tracker's page, if you switch that site on, reads the same API itself and is a separate matter: see [Site pages](#site-pages). For Corporate Clash the app reads the game's own console output from a file on your disk; no request is made at all. Under Wine, keystroke forwarding uses a helper that listens on a loopback port, also never leaving your machine.
 - **OS keyring services.** Passwords saved via the keyring on Linux and Windows are managed by your operating system's credential service: GNOME Keyring (Secret Service), KWallet, or Microsoft Credential Locker. Their data-handling is governed by your OS vendor's practices.
+- **When a site page is switched on.** The built-in browser loads that website's live pages and whatever they load from other servers. See [Site pages](#site-pages) for when this happens and what is sent. Until you switch a site on, none of this traffic exists.
 - **Update checks and update downloads.** Covered in detail in the [Update checks](#update-checks) section below.
 - **No telemetry, analytics, or crash reporting.** The app does not contact any server controlled by the developer. TLS certificate verification is never disabled on any request the app makes.
-- **No web tracking.** ToonTown MultiTool is a desktop application. It does not use cookies, tracking pixels, fingerprinting, or any web-based tracking technology.
+- **No web tracking by the app.** ToonTown MultiTool itself sets no cookies and uses no tracking pixels, fingerprinting, or any other web-based tracking technology. A site page you have switched on is a different matter: it is that website running in a browser, so it can set cookies and do whatever else it does in any browser, under that website's privacy policy. Those cookies are kept on your machine, in `web-panels/<site>/`.
 - **A note about younger players.** Toontown Rewritten and Corporate Clash are family-friendly games and may be played by children. ToonTown MultiTool does not transmit any user data to the developer, including from minors. The local-storage and login-transmission behavior described above applies equally to all users.
 
 ## How we secure your data
 
 - **Passwords on Linux and Windows** rely on your OS-native credential store. These keep credentials encrypted at rest and unlock them only inside your authenticated user session. The app does not add its own encryption layer on these platforms; it defers to the OS security model.
 - **Passwords on macOS** are encrypted by the app with AES-256-GCM, because the OS credential store is impractical for an unsigned build (see [Credentials](#credentials)). The encryption key is stored in a separate file in the same directory, readable only by your user account. Stated plainly: this protects your passwords from other user accounts on the machine, and from anyone reading a backup, a synced folder, or a stray copy of the vault file without the key beside it. It does not protect them from a program already running as you. The Touch ID gate controls access through the app, not access to the file. When the macOS build is signed with a Developer ID, the key will move into the macOS data-protection Keychain and this gap closes.
-- **Account metadata, settings, keymaps, profiles, toon customizations, the credential vault, and the rendition cache** are written with restrictive POSIX permissions (`0700` directory, `0600` files) on Linux and macOS. On Windows the files inherit your user's default NTFS ACLs.
+- **The configuration directory** is `0700` on Linux and macOS. That is what keeps other users on the machine out of everything in it. Inside it, `accounts.json`, `settings.json`, the credential vault and its key, `toon_session.json`, `arrange_state.json` and the Wine helper's record are also written `0600`. `keymaps.json`, `profiles.json`, `toon_customizations.json`, `keyring-debug.log` and the files in `rendition_cache/` are written with your system's default mode, usually `0644`, and rely on the directory. The `web-panels/` site folders are created `0700`; the files inside are written by the built-in browser. On Windows the files inherit your user's default NTFS ACLs.
 - **The cache directory is not permission-restricted.** `faulthandler.log`, `inject_helper.log`, and `perf_trace.log` are written with your system's default permissions, which on most Linux and macOS systems means other users on the same machine can read them. They contain crash traces and timing data, not credentials or keystrokes. The same applies to the temporary game output captures.
 - **In-memory password fallback** (used only when the keyring is unavailable) is held in volatile process memory and cleared on app exit or after one hour, whichever comes first.
 
@@ -142,6 +177,7 @@ The macOS build is ad-hoc signed and has not been notarized by Apple, which is w
 - **Retention.** Stored data is retained until you delete it. The in-memory password fallback expires automatically after one hour.
 - **Full local control.** Because all data lives on your device, you have direct access to every file. You can read or edit the JSON files in the configuration directory with any text editor, copy them between machines, or delete them at any time without contacting us.
 - **Delete one account.** Remove it in the credentials editor (Launcher tab). The stored password and any launcher token are deleted along with the metadata, and Corporate Clash is told to revoke the device registration.
+- **Sign out of a site page and delete its data.** Use Disconnect under Settings, Sites, or delete that site's folder under `web-panels/` while the app is closed. See [Site pages](#site-pages).
 - **Delete all accounts at once.** Use "Clear All" in the credentials editor.
 - **Delete everything the app stores.** Delete the configuration directory for your platform, listed in [Where your data is stored](#where-your-data-is-stored).
 - **Delete diagnostics.** Delete `~/.cache/toontown-multitool/`. Safe to remove at any time; the app recreates it on next launch. If you ever enabled the keystroke trace, delete `input-trace.log` in the settings folder as well (older versions wrote it to `/tmp`).
