@@ -33,7 +33,7 @@ def test_ttr_keeps_names_inside_the_game_folder(tmp_path, name, rel):
     assert p.game_file_path(str(tmp_path), name) == os.path.join(str(tmp_path), rel)
 
 
-def test_ttr_patch_fails_and_writes_nothing_for_a_name_outside(tmp_path, monkeypatch, qapp):
+def test_ttr_patch_fails_and_writes_nothing_for_a_name_outside(service_job, tmp_path, monkeypatch, qapp):
     import services.ttr_patcher as p
     p._verified_manifests.clear()
     entry = {"hash": "0" * 40}
@@ -42,7 +42,7 @@ def test_ttr_patch_fails_and_writes_nothing_for_a_name_outside(tmp_path, monkeyp
     placed = []
     monkeypatch.setattr(p, "fetch_verified", lambda e, m: b"x")
     monkeypatch.setattr(p, "place_file", lambda data, dest: placed.append(dest))
-    patcher = p.TTRPatcher()
+    patcher = service_job(p.TTRPatcher)
     failed = []
     patcher.failed.connect(failed.append)
     patcher.verify_and_patch(str(tmp_path / "game"))

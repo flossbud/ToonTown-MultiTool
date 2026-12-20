@@ -54,7 +54,7 @@ def _make_proton_dir(tmp_path, name):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Linux-only path")
-def test_override_proton_used_in_argv(qapp, tmp_path, monkeypatch):
+def test_override_proton_used_in_argv(service_job, qapp, tmp_path, monkeypatch):
     """Linux + steam-proton + override → argv uses override's proton."""
     override = _make_proton_dir(tmp_path, "OverrideProton")
     config_info = _make_proton_dir(tmp_path, "ConfigInfoProton")
@@ -70,7 +70,7 @@ def test_override_proton_used_in_argv(qapp, tmp_path, monkeypatch):
                         lambda cmd, **kw: (captured.update(cmd=cmd) or _Proc()))
     monkeypatch.setattr("services.wine_runtimes.is_launcher_available",
                         lambda lk: True)
-    launcher = ccl.CCLauncher(settings_manager=sm)
+    launcher = service_job(ccl.CCLauncher, settings_manager=sm)
 
     launcher.launch(
         gameserver="gs.example",
@@ -89,7 +89,7 @@ def test_override_proton_used_in_argv(qapp, tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Linux-only path")
-def test_no_override_uses_cascade_resolved_path(qapp, tmp_path, monkeypatch):
+def test_no_override_uses_cascade_resolved_path(service_job, qapp, tmp_path, monkeypatch):
     """No override → resolver returns config_info; argv reflects it."""
     config_info = _make_proton_dir(tmp_path, "ConfigInfoProton")
     install = _steam_proton_install(tmp_path, proton_dir=config_info)
@@ -105,7 +105,7 @@ def test_no_override_uses_cascade_resolved_path(qapp, tmp_path, monkeypatch):
     monkeypatch.setattr("services.wine_runtimes.is_launcher_available",
                         lambda lk: True)
     monkeypatch.setattr(ccl, "steam_compat_choice", lambda r, a: None)
-    launcher = ccl.CCLauncher(settings_manager=sm)
+    launcher = service_job(ccl.CCLauncher, settings_manager=sm)
 
     launcher.launch(gameserver="g", game_token="t", install=install,
                     username="u")
@@ -119,7 +119,7 @@ def test_no_override_uses_cascade_resolved_path(qapp, tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Linux-only path")
-def test_bottles_install_does_not_call_resolver(qapp, tmp_path, monkeypatch):
+def test_bottles_install_does_not_call_resolver(service_job, qapp, tmp_path, monkeypatch):
     """Bottles launcher → resolver MUST NOT be called."""
     pfx = tmp_path / "bottle"
     exe = pfx / "drive_c/users/steamuser/AppData/Local/Corporate Clash/CorporateClash.exe"
@@ -145,7 +145,7 @@ def test_bottles_install_does_not_call_resolver(qapp, tmp_path, monkeypatch):
                         lambda lk: True)
     monkeypatch.setattr("services.wine_runtimes.ensure_bottle_env_allowlist",
                         lambda *a, **kw: None)
-    launcher = ccl.CCLauncher(settings_manager=sm)
+    launcher = service_job(ccl.CCLauncher, settings_manager=sm)
 
     launcher.launch(gameserver="g", game_token="t", install=install,
                     username="u")
@@ -156,7 +156,7 @@ def test_bottles_install_does_not_call_resolver(qapp, tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Linux-only path")
-def test_resolver_none_emits_launch_failed(qapp, tmp_path, monkeypatch):
+def test_resolver_none_emits_launch_failed(service_job, qapp, tmp_path, monkeypatch):
     install = _steam_proton_install(tmp_path, proton_dir=None)
     sm = _FakeSettings({})
     monkeypatch.setattr("services.wine_runtimes.is_launcher_available",
@@ -168,7 +168,7 @@ def test_resolver_none_emits_launch_failed(qapp, tmp_path, monkeypatch):
                         spawn_called.update(n=spawn_called["n"] + 1))
 
     failed_msgs = []
-    launcher = ccl.CCLauncher(settings_manager=sm)
+    launcher = service_job(ccl.CCLauncher, settings_manager=sm)
     launcher.launch_failed.connect(failed_msgs.append)
 
     launcher.launch(gameserver="g", game_token="t", install=install,
@@ -180,7 +180,7 @@ def test_resolver_none_emits_launch_failed(qapp, tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Linux-only path")
-def test_cwd_is_exe_dir_not_prefix_root(qapp, tmp_path, monkeypatch):
+def test_cwd_is_exe_dir_not_prefix_root(service_job, qapp, tmp_path, monkeypatch):
     """Regression test: cwd must be the game's install directory, not
     the prefix root. CC is a Panda3D game and resolves its asset
     multifiles (phase_*.mf) relative to cwd. With cwd=prefix_path,
@@ -200,7 +200,7 @@ def test_cwd_is_exe_dir_not_prefix_root(qapp, tmp_path, monkeypatch):
     monkeypatch.setattr("services.wine_runtimes.is_launcher_available",
                         lambda lk: True)
     monkeypatch.setattr(ccl, "steam_compat_choice", lambda r, a: None)
-    launcher = ccl.CCLauncher(settings_manager=sm)
+    launcher = service_job(ccl.CCLauncher, settings_manager=sm)
 
     launcher.launch(gameserver="g", game_token="t", install=install,
                     username="u")

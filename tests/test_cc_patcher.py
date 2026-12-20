@@ -175,13 +175,13 @@ def test_ensure_parent_dir_flatpak_uses_host_mkdir(monkeypatch):
     assert calls == [["mkdir", "-p", "--", "/game/config/deep"]]
 
 
-def _run_patch(monkeypatch, token="tok", **stubs):
+def _run_patch(service_job, monkeypatch, token="tok", **stubs):
     """Drive CCPatcher.verify_and_patch and return (result, patcher)."""
     _qapp()
     p.reset_verify_cache()
     for name, val in stubs.items():
         monkeypatch.setattr(p, name, val)
-    patcher = p.CCPatcher()
+    patcher = service_job(p.CCPatcher)
     done = threading.Event()
     result = {}
     patcher.up_to_date.connect(lambda: (result.update(kind="up_to_date"), done.set()), Qt.DirectConnection)
@@ -192,20 +192,20 @@ def _run_patch(monkeypatch, token="tok", **stubs):
     return result, patcher
 
 
-def test_verify_up_to_date_when_nothing_stale(monkeypatch):
+def test_verify_up_to_date_when_nothing_stale(service_job, monkeypatch):
     result, _ = _run_patch(
-        monkeypatch,
+        service_job, monkeypatch,
         fetch_all_manifests=lambda realm, plat: [{"filePath": "a.dll", "sha1": "h", "_platform": "windows"}],
         select_stale=lambda files, game_dir: [],
     )
     assert result["kind"] == "up_to_date"
 
 
-def test_verify_downloads_and_places_stale(monkeypatch):
+def test_verify_downloads_and_places_stale(service_job, monkeypatch):
     placed, parents = [], []
     entry = {"filePath": "config\\g.prc", "sha1": "x", "_platform": "windows"}
     result, _ = _run_patch(
-        monkeypatch,
+        service_job, monkeypatch,
         fetch_all_manifests=lambda realm, plat: [entry],
         select_stale=lambda files, game_dir: [entry],
         resolve_download_server=lambda tok, realm: ("https://dl/base", "Cloudflare"),
@@ -219,19 +219,19 @@ def test_verify_downloads_and_places_stale(monkeypatch):
     assert parents == [os.path.join("/game", "config", "g.prc")]
 
 
-def test_verify_offline_proceeds_as_up_to_date(monkeypatch):
+def test_verify_offline_proceeds_as_up_to_date(service_job, monkeypatch):
     def boom(realm, plat):
         raise p.requests.RequestException("offline")
-    result, _ = _run_patch(monkeypatch, fetch_all_manifests=boom)
+    result, _ = _run_patch(service_job, monkeypatch, fetch_all_manifests=boom)
     assert result["kind"] == "up_to_date"
 
 
-def test_verify_failure_on_download_error(monkeypatch):
+def test_verify_failure_on_download_error(service_job, monkeypatch):
     entry = {"filePath": "a.dll", "sha1": "x", "_platform": "windows"}
     def bad_fetch(e, base, server_name):
         raise ValueError("hash mismatch")
     result, _ = _run_patch(
-        monkeypatch,
+        service_job, monkeypatch,
         fetch_all_manifests=lambda realm, plat: [entry],
         select_stale=lambda files, game_dir: [entry],
         resolve_download_server=lambda tok, realm: ("https://dl/base", "Cloudflare"),
@@ -242,10 +242,10 @@ def test_verify_failure_on_download_error(monkeypatch):
     assert "hash mismatch" in result["msg"]
 
 
-def test_session_cache_skips_second_verify(monkeypatch):
+def test_session_cache_skips_second_verify(service_job, monkeypatch):
     manifest = [{"filePath": "a.dll", "sha1": "h", "_platform": "windows"}]
     result1, _ = _run_patch(
-        monkeypatch,
+        service_job, monkeypatch,
         fetch_all_manifests=lambda realm, plat: manifest,
         select_stale=lambda files, game_dir: [],
     )
@@ -255,7 +255,7 @@ def test_session_cache_skips_second_verify(monkeypatch):
         raise AssertionError("select_stale should be cached")
     monkeypatch.setattr(p, "fetch_all_manifests", lambda realm, plat: manifest)
     monkeypatch.setattr(p, "select_stale", explode)
-    patcher = p.CCPatcher()
+    patcher = service_job(p.CCPatcher)
     done = threading.Event()
     seen = {}
     patcher.up_to_date.connect(lambda: (seen.update(ok=True), done.set()), Qt.DirectConnection)

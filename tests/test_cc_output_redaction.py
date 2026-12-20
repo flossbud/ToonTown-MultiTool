@@ -46,7 +46,7 @@ def _wait(predicate, timeout=3.0):
     return False
 
 
-def _sign_in(monkeypatch, debug: bool):
+def _sign_in(service_job, monkeypatch, debug: bool):
     import services.cc_login_service as svc
     if debug:
         monkeypatch.setenv("TTMT_CC_DEBUG", "1")
@@ -72,7 +72,7 @@ def _sign_in(monkeypatch, debug: bool):
 
     monkeypatch.setattr("requests.post", fake_post)
     monkeypatch.setattr("requests.get", fake_get)
-    worker = svc.CCLoginWorker()
+    worker = service_job(svc.CCLoginWorker)
     done = []
     worker.login_success.connect(lambda gs, gt: done.append(gs))
     worker.register_and_login("someone@example.com", PASSWORD, label="Main")
@@ -80,8 +80,8 @@ def _sign_in(monkeypatch, debug: bool):
     return done
 
 
-def test_no_token_or_password_detail_reaches_the_output(qapp, monkeypatch, capsys):
-    _sign_in(monkeypatch, debug=False)
+def test_no_token_or_password_detail_reaches_the_output(service_job, qapp, monkeypatch, capsys):
+    _sign_in(service_job, monkeypatch, debug=False)
     out = capsys.readouterr().out
     # The old mask printed a token's first four characters ("SENT" here).
     assert "SENT" not in out, out
@@ -89,15 +89,15 @@ def test_no_token_or_password_detail_reaches_the_output(qapp, monkeypatch, capsy
     assert "pwd_len" not in out and "token_len" not in out
 
 
-def test_host_name_and_server_replies_only_with_the_switch(qapp, monkeypatch, capsys):
+def test_host_name_and_server_replies_only_with_the_switch(service_job, qapp, monkeypatch, capsys):
     host = socket.gethostname()
-    _sign_in(monkeypatch, debug=False)
+    _sign_in(service_job, monkeypatch, debug=False)
     quiet = capsys.readouterr().out
     assert host not in quiet
     assert '"realms"' not in quiet                                 # the /metadata body
     assert "TTMT_CC_DEBUG" not in quiet
 
-    _sign_in(monkeypatch, debug=True)
+    _sign_in(service_job, monkeypatch, debug=True)
     loud = capsys.readouterr().out
     assert "[CC] TTMT_CC_DEBUG=1" in loud                          # the stamp
     assert host in loud

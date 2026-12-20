@@ -65,17 +65,17 @@ def _run_and_wait_failure(worker, start):
     (_post_raising, False),
     (lambda *a, **kw: _bad_json(), False),
 ])
-def test_ttr_login(qapp, monkeypatch, post, rejected):
+def test_ttr_login(service_job, qapp, monkeypatch, post, rejected):
     from services.ttr_login_service import TTRLoginWorker
     monkeypatch.setattr("requests.post", post)
-    w = TTRLoginWorker()
+    w = service_job(TTRLoginWorker)
     _run_and_wait_failure(w, lambda: w.login("user", "pw"))
     assert w.credentials_rejected is rejected
 
 
-def test_ttr_wrong_2fa_code_is_not_a_password_rejection(qapp, monkeypatch):
+def test_ttr_wrong_2fa_code_is_not_a_password_rejection(service_job, qapp, monkeypatch):
     from services.ttr_login_service import TTRLoginWorker
-    w = TTRLoginWorker()
+    w = service_job(TTRLoginWorker)
     w._response_token = "auth-token"
     monkeypatch.setattr("requests.post", lambda *a, **kw: _resp(
         {"success": "false", "banner": "Invalid authenticator token."}))
@@ -83,9 +83,9 @@ def test_ttr_wrong_2fa_code_is_not_a_password_rejection(qapp, monkeypatch):
     assert w.credentials_rejected is False
 
 
-def test_ttr_new_attempt_resets_the_flag(qapp, monkeypatch):
+def test_ttr_new_attempt_resets_the_flag(service_job, qapp, monkeypatch):
     from services.ttr_login_service import TTRLoginWorker
-    w = TTRLoginWorker()
+    w = service_job(TTRLoginWorker)
     w.credentials_rejected = True
     monkeypatch.setattr("requests.post", _post_raising)
     _run_and_wait_failure(w, lambda: w.login("user", "pw"))
@@ -99,10 +99,10 @@ def test_ttr_new_attempt_resets_the_flag(qapp, monkeypatch):
     (_post_raising, False),
     (lambda *a, **kw: _bad_json(), False),
 ])
-def test_cc_register(qapp, monkeypatch, post, rejected):
+def test_cc_register(service_job, qapp, monkeypatch, post, rejected):
     from services.cc_login_service import CCLoginWorker
     monkeypatch.setattr("requests.post", post)
-    w = CCLoginWorker()
+    w = service_job(CCLoginWorker)
     _run_and_wait_failure(w, lambda: w.register_and_login("user", "pw"))
     assert w.credentials_rejected is rejected
 
@@ -113,10 +113,10 @@ def test_cc_register(qapp, monkeypatch, post, rejected):
     (lambda *a, **kw: _resp({"status": False, "message": "Maintenance"}, 503), False),
     (_post_raising, False),
 ])
-def test_cc_login_with_token(qapp, monkeypatch, post, rejected):
+def test_cc_login_with_token(service_job, qapp, monkeypatch, post, rejected):
     from services.cc_login_service import CCLoginWorker
     monkeypatch.setattr("requests.post", post)
-    w = CCLoginWorker()
+    w = service_job(CCLoginWorker)
     _run_and_wait_failure(w, lambda: w.login_with_token("tok"))
     assert w.credentials_rejected is rejected
 

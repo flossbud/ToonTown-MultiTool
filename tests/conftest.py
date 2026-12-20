@@ -72,6 +72,58 @@ def pytest_runtest_protocol(item, nextitem):
     gui_gc.collect()
 
 
+# Retain the parent through session teardown if a worker outlives its test.
+_live_job_owners = []
+
+
+@pytest.fixture
+def join_workers(request):
+    import time
+
+    def join(owner, threads):
+        # A signal or fake process exit can precede Thread.run releasing its
+        # target. Join while the service fakes and Qt parent are still intact.
+        deadline = time.monotonic() + 5
+        for thread in threads:  # a job can also launch a follow-up job
+            if thread.ident is not None:
+                thread.join(max(0, deadline - time.monotonic()))
+            if thread.is_alive():
+                _live_job_owners.append(owner)
+                pytest.fail(f"{request.node.name} still has a live worker {thread.name}")
+
+    return join
+
+
+@pytest.fixture
+def service_job(monkeypatch, join_workers):
+    """Mirror LaunchTab parenting and outlive the worker's target cleanup."""
+    import threading
+    from PySide6.QtCore import QObject
+
+    owner = QObject()
+    threads = []
+
+    class JobThreads:
+        def Thread(self, *args, **kwargs):
+            thread = threading.Thread(*args, **kwargs)
+            threads.append(thread)
+            return thread
+
+        def __getattr__(self, name):
+            return getattr(threading, name)
+
+    factory = JobThreads()
+
+    def make(cls, **kwargs):
+        module = sys.modules[cls.__module__]
+        if module.threading is not factory:
+            monkeypatch.setattr(module, "threading", factory)
+        return cls(owner, **kwargs)
+
+    yield make
+    join_workers(owner, threads)
+
+
 @pytest.fixture(autouse=True)
 def _isolate_real_config(tmp_path, monkeypatch):
     """Hard guard: no test may touch the developer's REAL config dir.

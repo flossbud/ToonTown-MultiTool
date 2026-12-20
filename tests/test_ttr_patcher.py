@@ -202,13 +202,13 @@ def test_place_file_non_flatpak_cleans_temp_on_replace_failure(tmp_path, monkeyp
     assert [f for f in os.listdir(tmp_path) if f.endswith(".ttmt.tmp")] == []  # temp cleaned
 
 
-def _run_patch(monkeypatch, **stubs):
+def _run_patch(service_job, monkeypatch, **stubs):
     """Drive TTRPatcher.verify_and_patch and return the terminal result dict."""
     _qapp()
     p.reset_verify_cache()
     for name, val in stubs.items():
         monkeypatch.setattr(p, name, val)
-    patcher = p.TTRPatcher()
+    patcher = service_job(p.TTRPatcher)
     done = threading.Event()
     result = {}
     patcher.up_to_date.connect(lambda: (result.update(kind="up_to_date"), done.set()), Qt.DirectConnection)
@@ -219,20 +219,20 @@ def _run_patch(monkeypatch, **stubs):
     return result, patcher
 
 
-def test_verify_up_to_date_when_nothing_stale(monkeypatch):
+def test_verify_up_to_date_when_nothing_stale(service_job, monkeypatch):
     result, _ = _run_patch(
-        monkeypatch,
+        service_job, monkeypatch,
         fetch_manifest=lambda: {"phase_3.mf": {"hash": "h", "only": ["linux"]}},
         select_stale=lambda manifest, engine_dir: [],
     )
     assert result["kind"] == "up_to_date"
 
 
-def test_verify_downloads_and_places_stale(monkeypatch):
+def test_verify_downloads_and_places_stale(service_job, monkeypatch):
     placed = []
     entry = {"dl": "phase_14.mf.f9.bz2", "hash": "x", "compHash": "y"}
     result, _ = _run_patch(
-        monkeypatch,
+        service_job, monkeypatch,
         fetch_manifest=lambda: {"phase_14.mf": entry},
         select_stale=lambda manifest, engine_dir: [("phase_14.mf", entry)],
         resolve_mirror=lambda: "https://m/patches/",
@@ -244,19 +244,19 @@ def test_verify_downloads_and_places_stale(monkeypatch):
     assert placed == [(os.path.join("/engine", "phase_14.mf"), b"new")]
 
 
-def test_verify_offline_proceeds_as_up_to_date(monkeypatch):
+def test_verify_offline_proceeds_as_up_to_date(service_job, monkeypatch):
     def boom():
         raise p.requests.RequestException("offline")
-    result, _ = _run_patch(monkeypatch, fetch_manifest=boom)
+    result, _ = _run_patch(service_job, monkeypatch, fetch_manifest=boom)
     assert result["kind"] == "up_to_date"
 
 
-def test_verify_failure_on_download_error(monkeypatch):
+def test_verify_failure_on_download_error(service_job, monkeypatch):
     entry = {"dl": "phase_14.mf.bz2", "hash": "x", "compHash": "y"}
     def bad_fetch(e, mirror):
         raise ValueError("hash mismatch")
     result, _ = _run_patch(
-        monkeypatch,
+        service_job, monkeypatch,
         fetch_manifest=lambda: {"phase_14.mf": entry},
         select_stale=lambda manifest, engine_dir: [("phase_14.mf", entry)],
         resolve_mirror=lambda: "https://m/patches/",
@@ -266,10 +266,10 @@ def test_verify_failure_on_download_error(monkeypatch):
     assert "hash mismatch" in result["msg"]
 
 
-def test_session_cache_skips_second_verify(monkeypatch):
+def test_session_cache_skips_second_verify(service_job, monkeypatch):
     manifest = {"phase_3.mf": {"hash": "h", "only": ["linux"]}}
     result1, _ = _run_patch(
-        monkeypatch,
+        service_job, monkeypatch,
         fetch_manifest=lambda: manifest,
         select_stale=lambda m, d: [],
     )
@@ -280,7 +280,7 @@ def test_session_cache_skips_second_verify(monkeypatch):
         raise AssertionError("select_stale should be cached")
     monkeypatch.setattr(p, "fetch_manifest", lambda: manifest)
     monkeypatch.setattr(p, "select_stale", explode)
-    patcher = p.TTRPatcher()
+    patcher = service_job(p.TTRPatcher)
     done = threading.Event()
     seen = {}
     patcher.up_to_date.connect(lambda: (seen.update(ok=True), done.set()), Qt.DirectConnection)
@@ -290,7 +290,7 @@ def test_session_cache_skips_second_verify(monkeypatch):
     assert seen.get("ok") and "fail" not in seen
 
 
-def test_session_cache_skips_after_patched_run(monkeypatch):
+def test_session_cache_skips_after_patched_run(service_job, monkeypatch):
     """After a run that actually patched files, the manifest is cached so a
     second account launch skips re-verification (not just the no-op path)."""
     _qapp()
@@ -304,7 +304,7 @@ def test_session_cache_skips_after_patched_run(monkeypatch):
     monkeypatch.setattr(p, "place_file", lambda data, dest: None)
 
     # First run: stale -> patched -> caches the manifest sha.
-    patcher1 = p.TTRPatcher()
+    patcher1 = service_job(p.TTRPatcher)
     done1 = threading.Event()
     res1 = {}
     patcher1.patched.connect(lambda files: (res1.update(files=files), done1.set()), Qt.DirectConnection)
@@ -317,7 +317,7 @@ def test_session_cache_skips_after_patched_run(monkeypatch):
     def explode(m, d):
         raise AssertionError("select_stale should be cached after a patched run")
     monkeypatch.setattr(p, "select_stale", explode)
-    patcher2 = p.TTRPatcher()
+    patcher2 = service_job(p.TTRPatcher)
     done2 = threading.Event()
     res2 = {}
     patcher2.up_to_date.connect(lambda: (res2.update(ok=True), done2.set()), Qt.DirectConnection)

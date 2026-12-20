@@ -37,9 +37,9 @@ def _wait(predicate, timeout=2.0):
     return False
 
 
-def test_login_with_token_success_emits_login_success(qapp, monkeypatch):
+def test_login_with_token_success_emits_login_success(service_job, qapp, monkeypatch):
     from services.cc_login_service import CCLoginWorker
-    worker = CCLoginWorker()
+    worker = service_job(CCLoginWorker)
 
     login_resp = _Resp()
     login_resp.json.return_value = {
@@ -60,9 +60,9 @@ def test_login_with_token_success_emits_login_success(qapp, monkeypatch):
     assert captured[0] == ("gs-prd.corporateclash.net:7198", "game-token-abc")
 
 
-def test_login_with_token_bad_token_emits_friendly_failure(qapp, monkeypatch):
+def test_login_with_token_bad_token_emits_friendly_failure(service_job, qapp, monkeypatch):
     from services.cc_login_service import CCLoginWorker
-    worker = CCLoginWorker()
+    worker = service_job(CCLoginWorker)
 
     resp = _Resp()
     resp.json.return_value = {
@@ -79,9 +79,9 @@ def test_login_with_token_bad_token_emits_friendly_failure(qapp, monkeypatch):
     assert "Edit" in failures[0] and "password" in failures[0].lower()
 
 
-def test_login_with_token_passes_bearer_header(qapp, monkeypatch):
+def test_login_with_token_passes_bearer_header(service_job, qapp, monkeypatch):
     from services.cc_login_service import CCLoginWorker
-    worker = CCLoginWorker()
+    worker = service_job(CCLoginWorker)
     captured = {}
     resp = _Resp()
     resp.json.return_value = {"status": True, "success": True, "token": "g"}

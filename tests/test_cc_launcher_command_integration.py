@@ -35,7 +35,7 @@ def _install(launcher, tmp_path, prefix=None):
     return WineInstall(str(exe), launcher, str(pfx), "x", md)
 
 
-def test_launch_calls_host_popen_with_built_command(qapp, tmp_path, monkeypatch):
+def test_launch_calls_host_popen_with_built_command(service_job, qapp, tmp_path, monkeypatch):
     install = _install("wine", tmp_path)
     captured = {}
 
@@ -48,7 +48,7 @@ def test_launch_calls_host_popen_with_built_command(qapp, tmp_path, monkeypatch)
     # Ensure wine is "available" without touching $PATH
     monkeypatch.setattr("services.wine_runtimes.is_launcher_available",
                         lambda lk: True)
-    launcher = ccl.CCLauncher(settings_manager=None)
+    launcher = service_job(ccl.CCLauncher, settings_manager=None)
     launcher.launch("srv", "tok", install, username="bob")
     # launch runs the popen on a background thread; busy-wait for it
     import time
@@ -73,7 +73,7 @@ def test_launch_calls_host_popen_with_built_command(qapp, tmp_path, monkeypatch)
     assert captured["kw"]["forward_xauthority"] is True
 
 
-def test_launch_requests_xauthority_forwarding_for_bottles(qapp, tmp_path, monkeypatch):
+def test_launch_requests_xauthority_forwarding_for_bottles(service_job, qapp, tmp_path, monkeypatch):
     """Every wine-based CC launcher (here: bottles) must ask host_popen to
     forward a host-visible Xauthority. Without it, host wine fails X11 auth
     ("Authorization required, but no authorization protocol specified") and
@@ -91,7 +91,7 @@ def test_launch_requests_xauthority_forwarding_for_bottles(qapp, tmp_path, monke
                         lambda lk: True)
     monkeypatch.setattr("services.wine_runtimes.ensure_bottle_env_allowlist",
                         lambda *a, **kw: False)
-    launcher = ccl.CCLauncher(settings_manager=None)
+    launcher = service_job(ccl.CCLauncher, settings_manager=None)
     launcher.launch("srv", "tok", install, username="bob")
     import time
     for _ in range(50):
@@ -122,12 +122,12 @@ def test_cc_capture_files_use_host_visible_cache_dir_in_flatpak(tmp_path, monkey
                 pass
 
 
-def test_launch_fails_when_launcher_unavailable(qapp, tmp_path, monkeypatch):
+def test_launch_fails_when_launcher_unavailable(service_job, qapp, tmp_path, monkeypatch):
     install = _install("bottles", tmp_path)
     monkeypatch.setattr("services.wine_runtimes.is_launcher_available",
                         lambda lk: False)
     errors = []
-    launcher = ccl.CCLauncher(settings_manager=None)
+    launcher = service_job(ccl.CCLauncher, settings_manager=None)
     launcher.launch_failed.connect(errors.append)
     launcher.launch("srv", "tok", install)
     qapp.processEvents()
@@ -190,7 +190,7 @@ def test_steam_proton_verb_switches_to_run_for_second_launch(tmp_path):
     assert "waitforexitandrun" in " ".join(cmd3)
 
 
-def test_launch_sweeps_bridge_for_prefix_before_spawning_proton(tmp_path, monkeypatch):
+def test_launch_sweeps_bridge_for_prefix_before_spawning_proton(service_job, tmp_path, monkeypatch):
     """Regression guard: before spawning Proton, CCLauncher must call
     wine_input_bridge.shutdown_for_prefix so any stale bridge (from a
     crashed prior TTMT session, or a CC the user closed without
@@ -248,7 +248,7 @@ def test_launch_sweeps_bridge_for_prefix_before_spawning_proton(tmp_path, monkey
     monkeypatch.setattr("services.cc_launcher.register_active_proton_compatdata", lambda _p: None)
     monkeypatch.setattr("services.cc_launcher.unregister_active_proton_compatdata", lambda _p: None)
 
-    launcher = CCLauncher(settings_manager=None)
+    launcher = service_job(CCLauncher, settings_manager=None)
     launcher.launch(
         gameserver="gs-test",
         game_token="t" * 64,
@@ -269,7 +269,7 @@ def test_launch_sweeps_bridge_for_prefix_before_spawning_proton(tmp_path, monkey
     assert sweeps == [str(prefix), str(prefix)], f"expected one sweep before and one after, got {sweeps}"
 
 
-def test_launch_tears_down_bridge_after_cc_exits(qapp, monkeypatch, tmp_path):
+def test_launch_tears_down_bridge_after_cc_exits(service_job, qapp, monkeypatch, tmp_path):
     """When CC exits, CCLauncher must shutdown_for_prefix the install's
     prefix so the bridge doesn't keep wineserver alive into the next
     user session. Otherwise the user closes CC, doesn't relaunch
@@ -319,7 +319,7 @@ def test_launch_tears_down_bridge_after_cc_exits(qapp, monkeypatch, tmp_path):
     monkeypatch.setattr("services.cc_launcher.register_active_proton_compatdata", lambda _p: None)
     monkeypatch.setattr("services.cc_launcher.unregister_active_proton_compatdata", lambda _p: None)
 
-    launcher = CCLauncher(settings_manager=None)
+    launcher = service_job(CCLauncher, settings_manager=None)
     launcher.launch(
         gameserver="gs-test",
         game_token="t" * 64,
@@ -339,7 +339,7 @@ def test_launch_tears_down_bridge_after_cc_exits(qapp, monkeypatch, tmp_path):
     )
 
 
-def test_game_exited_emits_with_stderr_tail_on_nonzero_exit(qapp, tmp_path, monkeypatch):
+def test_game_exited_emits_with_stderr_tail_on_nonzero_exit(service_job, qapp, tmp_path, monkeypatch):
     """When the child exits with a nonzero code, the launcher must emit
     game_exited(retcode, raw_text) where raw_text contains the captured
     stderr (and stdout). The Launch tab uses raw_text to populate the
@@ -406,7 +406,7 @@ def test_game_exited_emits_with_stderr_tail_on_nonzero_exit(qapp, tmp_path, monk
         captured.append((rc, raw))
         exited_event.set()
 
-    launcher = CCLauncher(settings_manager=None)
+    launcher = service_job(CCLauncher, settings_manager=None)
     launcher.game_exited.connect(on_exit, Qt.DirectConnection)
     launcher.launch(
         gameserver="gs-test",
@@ -445,7 +445,7 @@ def test_register_unregister_idempotent_and_isolated(tmp_path):
     assert not is_proton_compatdata_active(pa)
 
 
-def test_a_refused_start_fails_the_card_and_starts_nothing(qapp, tmp_path, monkeypatch):
+def test_a_refused_start_fails_the_card_and_starts_nothing(service_job, qapp, tmp_path, monkeypatch):
     """utils/game_start.py refused (MultiTool elevated, no safe way): the
     card's failed state says so; no game."""
     import time
@@ -459,7 +459,7 @@ def test_a_refused_start_fails_the_card_and_starts_nothing(qapp, tmp_path, monke
     monkeypatch.setattr(ccl, "start_game", refused)
     monkeypatch.setattr("services.wine_runtimes.is_launcher_available", lambda lk: True)
     failed, launched = [], []
-    launcher = ccl.CCLauncher(settings_manager=None)
+    launcher = service_job(ccl.CCLauncher, settings_manager=None)
     launcher.launch_failed.connect(failed.append, Qt.DirectConnection)
     launcher.game_launched.connect(launched.append, Qt.DirectConnection)
     launcher.launch("srv", "tok", install, username="bob")
