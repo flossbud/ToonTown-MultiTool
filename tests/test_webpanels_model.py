@@ -780,7 +780,9 @@ def test_every_change_is_signalled_per_instance_and_per_site(fake):
     assert seen == ["toonhq@0", "toonhq@0", "ttrtracker@0", "toonhq@1"]  # docked, swapped
     assert sites == []
     panels.set_show_on_strips("toonhq", False)            # a site's: each instance too
-    assert sites == ["toonhq"] and seen[-2:] == ["toonhq@0", "toonhq@1"]
+    assert sites == ["toonhq"]
+    assert seen[4:] == ["toonhq@0", "toonhq@1",  # setting change
+                        "toonhq@0", "toonhq@1", "toonhq@1"]  # unload, undock, unload
 
 
 def test_the_anchor_and_the_strips_come_from_the_strip_host(fake):
@@ -983,12 +985,77 @@ def test_no_sign_in_site_preloads_only_while_on_the_strips(fake):
     assert panels.state("bigbraintown@1").load != S.UNLOADED
 
 
-def test_a_site_you_sign_in_to_still_preloads_while_hidden(fake):
-    """Unchanged for ToonHQ and TTR Tracker: connected is their opt-in."""
-    panels = fake()                                   # the fake starts ToonHQ connected
-    panels.set_show_on_strips("toonhq", False)
-    panels.set_strip_host(Host())
-    assert panels.state("toonhq@0").load == S.UNLOADED
+@pytest.mark.parametrize("preload", [False, True])
+def test_hidden_sign_in_site_saved_place_never_opens_a_window_or_loads(fake, preload):
+    saved = S.to_saved(S.SiteState(connected=True, show_on_strips=False),
+                       {0: (5, 6, 400, 500)})
+    panels = fake(Settings(**{sk.WEB_PANELS_PRELOAD: preload,
+                              sk.WEB_PANELS_SITES: {"toonhq": saved}}))
     panels.start()
+    host = Host([])
+    panels.set_strip_host(host)
     panels.strips_changed()
-    assert panels.state("toonhq@0").load == S.LOADING
+    host.strips = Host().strips
+    panels.strips_changed()
+    assert panels.state("toonhq").window_geometry == (5, 6, 400, 500)
+    assert panels.state("toonhq").presentation == S.BACKGROUND
+    assert not panels._pages and not panels._pending
+    panels.load("toonhq@0")
+    panels.retry("toonhq@1")
+    panels.toggle("toonhq", "1")  # a late click from the hidden strip
+    assert not panels._pages and not panels._pending and not panels.docked_all()
+    panels.set_show_on_strips("toonhq", True)
+    assert set(panels._pages) == ({"toonhq@0", "toonhq@1", "toonhq@2"} if preload else set())
+
+
+@pytest.mark.parametrize("preload", [False, True])
+def test_hidden_sign_in_page_exists_only_while_its_window_is_open(fake, preload):
+    import shiboken6
+    panels = fake(Settings(**{sk.WEB_PANELS_PRELOAD: preload}), load_ms=5000)
+    panels.set_strip_host(Host())
+    panels.start()
+    panels._update_site("toonhq", account="player")
+    panels.toggle("toonhq", "1")
+    panels.pop_out("toonhq@1")
+    panels.load("toonhq@2")
+    panels.load("toonhq@7")  # no strip for this instance
+    pages = dict(panels._pages)
+    assert len(pages) == 4
+    panels.set_show_on_strips("toonhq", False)
+    assert not panels.docked_all()
+    assert panels.site_state("toonhq").connected and panels.site_state("toonhq").account == "player"
+    assert not panels.can_dock("toonhq@1")
+    assert panels.state("toonhq@1").presentation == S.WINDOW
+    assert panels._pages == {"toonhq@1": pages["toonhq@1"]}
+    for key, page in pages.items():
+        if key != "toonhq@1":
+            assert not shiboken6.isValid(page) and panels.state(key).load == S.UNLOADED
+            assert key not in panels._pending and not panels._timers[key].isActive()
+    panels.close_window("toonhq@1")
+    assert not panels._pages and not panels._pending and not panels._timers["toonhq@1"].isActive()
+    panels.strips_changed()
+    assert not panels._pages and not panels._pending
+
+
+def test_hidden_site_connect_loads_only_the_open_window_and_setup_is_borrowed(fake):
+    from utils.webpanels.panels import setup_key
+    from utils.widgets.launchpad.integrations import toggle_connection
+    panels = fake()
+    panels.set_show_on_strips("ttrtracker", False)
+    panels.set_strip_host(Host())
+    panels.start()
+    panels.pop_out("ttrtracker@0")
+    assert panels.page_view("ttrtracker@0") == S.V_CONNECT and not panels.can_dock("ttrtracker@0")
+    assert panels.page_widget("ttrtracker@0") is None
+    panels.close_window("ttrtracker@0")
+    toggle_connection(panels, "ttrtracker")
+    shown = panels.lead_instance("ttrtracker")
+    assert panels.state(shown).presentation == S.WINDOW
+    assert [k for k in panels._pages if k.startswith("ttrtracker")] == [shown]
+    panels.close_window(shown)
+    step = setup_key("ttrtracker")
+    panels.load(step)
+    assert panels.page_widget(step) is not None
+    panels.close_window(step)
+    panels.retry(step)
+    assert not any(k.startswith("ttrtracker") for k in panels._pages)
