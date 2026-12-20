@@ -1255,12 +1255,23 @@ class ToonAccountsSheet(tk.SheetFrame):
         self.refresh()
         return True
 
+    def discard_login_edits(self, account_id: str) -> None:
+        """Drop this account's unsaved input without the usual commit on close."""
+        if self.account_id() != account_id:
+            return
+        if self._mode == self.LAUNCH:
+            self.cancel_launch_login()
+        else:
+            self._drop_editor()
+
     def _drop_editor(self, keep_open: bool = False) -> None:
         """Close the editor: the panel shrinks away (edOut), then leaves
         its list. Nothing in it answers meanwhile."""
         panel = self._panel
         row = self.row(self._open[1]) if self._open is not None else None
         self._typing.stop()
+        if self._editor is not None:
+            self._editor.password.setText("")
         for lst in self.lists.values():
             for other in lst.rows:
                 other.set_open(False)
@@ -1368,6 +1379,7 @@ class ToonAccountsSheet(tk.SheetFrame):
         self._confirm_forget = False
         self._backend.forget_login(self._open[1])
         if self._editor is not None:
+            self._editor.password.setText("")
             self._editor.password.setPlaceholderText("")
         self._refresh_foot()
 
