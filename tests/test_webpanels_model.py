@@ -981,8 +981,8 @@ def test_no_sign_in_site_preloads_only_while_on_the_strips(fake):
     panels.pop_out("bigbraintown@1")
     panels.set_show_on_strips(BBT, False)                          # off: pages freed
     assert panels.state("bigbraintown@0").load == S.UNLOADED
-    assert panels.state("bigbraintown@1").presentation == S.WINDOW  # a window stays
-    assert panels.state("bigbraintown@1").load != S.UNLOADED
+    assert panels.state("bigbraintown@1").presentation == S.BACKGROUND
+    assert panels.state("bigbraintown@1").load == S.UNLOADED
 
 
 @pytest.mark.parametrize("preload", [False, True])
@@ -1059,3 +1059,74 @@ def test_hidden_site_connect_loads_only_the_open_window_and_setup_is_borrowed(fa
     panels.close_window(step)
     panels.retry(step)
     assert not any(k.startswith("ttrtracker") for k in panels._pages)
+
+
+def test_big_brain_town_off_clears_all_pages_timers_and_refuses_opens(fake):
+    from utils.webpanels.panels import setup_key
+    import shiboken6
+
+    panels = fake(load_ms=5000)
+    panels.set_strip_host(Host())
+    panels.start()
+    panels.set_show_on_strips(BBT, True)
+    panels.pop_out(BBT)
+    panels.toggle(BBT, "2")
+    pages = [panels.page_widget(k) for k in panels.keys(BBT)]
+    cleared = []
+    clear = panels._clear_session
+
+    def record(sid):
+        cleared.append(sid)
+        clear(sid)
+
+    panels._clear_session = record
+    panels.set_show_on_strips(BBT, False)
+    assert cleared == [BBT]
+    assert len(pages) == 2 and not any(shiboken6.isValid(page) for page in pages)
+    panels.pop_out(BBT)
+    panels.toggle(BBT, "1")
+    panels.load(setup_key(BBT))
+    panels.retry(BBT)
+    panels.connect_site(BBT)
+    panels.strips_changed()
+    for key in panels.keys(BBT):
+        assert panels.state(key).presentation == S.BACKGROUND
+        assert panels.state(key).load == S.UNLOADED and panels.page_widget(key) is None
+        assert key not in panels._pending and not panels._timers[key].isActive()
+    assert panels.page_widget("toonhq") is not None
+    panels.set_show_on_strips(BBT, True)
+    assert panels.page_widget(BBT) is not None
+
+
+@pytest.mark.parametrize("busy", [False, True])
+def test_big_brain_town_off_erases_only_its_folder_and_retries_before_reuse(qapp, tmp_path, monkeypatch, busy):
+    # Real storage and marker code. No web engine or navigation.
+    from types import SimpleNamespace
+    from utils.webpanels import engine_qt as engine
+
+    monkeypatch.setattr(engine, "config_dir", lambda: str(tmp_path))
+    core = SimpleNamespace(qWebEngineChromiumVersion=lambda: "unused")
+    settings = Settings()
+    panels = engine.QtWebPanels(settings, None, core, None, None)
+    panels.set_show_on_strips(BBT, True)
+    root = tmp_path / "web-panels"
+    for sid in (BBT, "toonhq"):
+        folder = root / sid
+        folder.mkdir(parents=True)
+        (folder / "store").write_text("test")
+    marker = root / (BBT + ".disconnect")
+    with monkeypatch.context() as m:
+        if busy:
+            def refuse(*args, **kwargs):
+                raise PermissionError("busy")
+            m.setattr(engine.shutil, "rmtree", refuse)
+            m.setattr(engine, "_ERASE_TRIES", 1)
+        panels.set_show_on_strips(BBT, False)
+    assert marker.exists() == busy
+    assert (root / BBT).exists() == busy
+    panels.shutdown()
+    restarted = engine.QtWebPanels(settings, None, core, None, None)
+    assert not (root / BBT).exists() and not marker.exists()
+    assert (root / "toonhq" / "store").read_text() == "test"
+    assert not restarted.site_state(BBT).show_on_strips and not restarted._tabs
+    restarted.shutdown()

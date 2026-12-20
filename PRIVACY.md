@@ -127,7 +127,7 @@ The app can show three Toontown community websites in a built-in browser, in a s
 - **`web-panels/<site>/`** in the configuration directory, one folder per site (`toonhq`, `ttrtracker`, `bigbraintown`), shared by every toon's copy of that site. It holds the built-in browser's `storage` for the site (its cookies, which are kept between runs, and anything else the site saves in the browser) and its `cache`. **Why:** so a site you signed in to stays signed in, and its pages load quickly.
 - **In `settings.json`.** For each site: whether it is switched on, whether its button shows on the strips, the size of its window, and where each toon's popped-out window was. Also the "Load when a game starts" and "Close when I click away" switches. **Why:** so the sites stay the way you set them.
 
-**Turning a site off.** **Disconnect** under Settings, Sites closes the site's pages and deletes `web-panels/<site>/`, which signs you out. If the folder cannot be removed right away, the app removes it at its next start, before the site can be used again. Big Brain Town has no Disconnect: switching its button off stops it loading, and its stored data stays until you delete `web-panels/bigbraintown/` yourself.
+**Turning a site off.** **Disconnect** under Settings, Sites closes the site's pages and deletes `web-panels/<site>/`, which signs you out. If the folder cannot be removed right away, the app removes it at its next start, before the site can be used again. Switching off Big Brain Town’s button closes its pages and deletes its stored data in the same way.
 
 **The browser's age.** The built-in browser is Qt WebEngine 6.8, which is built on Chromium 122, a browser engine from early 2024, and it no longer receives security fixes. Use it for these three sites, and sign in to anything else in your normal browser.
 
@@ -177,7 +177,7 @@ The macOS build is ad-hoc signed and has not been notarized by Apple, which is w
 - **Retention.** Stored data is retained until you delete it. The in-memory password fallback expires automatically after one hour.
 - **Full local control.** Because all data lives on your device, you have direct access to every file. You can read or edit the JSON files in the configuration directory with any text editor, copy them between machines, or delete them at any time without contacting us.
 - **Delete one account.** Remove it in the credentials editor (Launcher tab). The stored password and any launcher token are deleted along with the metadata, and Corporate Clash is told to revoke the device registration.
-- **Sign out of a site page and delete its data.** Use Disconnect under Settings, Sites, or delete that site's folder under `web-panels/` while the app is closed. See [Site pages](#site-pages).
+- **Sign out of a site page and delete its data.** Under Settings, Sites, use Disconnect or switch off Big Brain Town’s button. You can also delete that site's folder under `web-panels/` while the app is closed. See [Site pages](#site-pages).
 - **Delete all accounts at once.** Use "Clear All" in the credentials editor.
 - **Delete everything the app stores.** Delete the configuration directory for your platform, listed in [Where your data is stored](#where-your-data-is-stored).
 - **Delete diagnostics.** Delete `~/.cache/toontown-multitool/`. Safe to remove at any time; the app recreates it on next launch. If you ever enabled the keystroke trace, delete `input-trace.log` in the settings folder as well (older versions wrote it to `/tmp`).
