@@ -415,6 +415,8 @@ def main() -> int:
         return 2
     os.environ["TTMT_WEB_PANELS"] = "0"
     os.environ["TTMT_NO_VENV_REEXEC"] = "1"
+    from scripts.rig_keyring import install_null_keyring
+    install_null_keyring()
     wrap_qapplication()
     wrap_arranger()
     wrap_name_trace()

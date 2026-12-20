@@ -148,6 +148,8 @@ def role_standin() -> int:
 # ── the app ────────────────────────────────────────────────────────────────
 
 def role_app(game_pid: int) -> int:
+    from scripts.rig_keyring import install_null_keyring
+    install_null_keyring()
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication
 
@@ -525,8 +527,7 @@ def run_mode(c: Check, mode: str, keys: Keys, standin: Proc, hwnd: int, pid: int
         return None
     cfg = os.path.join(work, f"config-{mode}")
     os.makedirs(cfg, exist_ok=True)
-    env = dict(os.environ, TTMT_CONFIG_DIR=cfg,
-               PYTHON_KEYRING_BACKEND="keyring.backends.null.Keyring")
+    env = dict(os.environ, TTMT_CONFIG_DIR=cfg)
     env.pop("TTMT_INPUT_LEGACY_TIMING", None)
     if mode == "legacy":
         env["TTMT_INPUT_LEGACY_TIMING"] = "1"

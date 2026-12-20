@@ -165,6 +165,8 @@ VK_UP, VK_CONTROL = 0x26, 0x11
 def role_app() -> int:
     from standin_launch import TRIPWIRE, role_launcher
     TRIPWIRE.install()          # before any app object: nothing leaves the machine
+    from scripts.rig_keyring import install_null_keyring
+    install_null_keyring()
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication
 
@@ -1622,8 +1624,7 @@ def main() -> int:
                f"raw hook {ready and ready['raw_hook']}")
         cfg = os.path.join(work, "config")
         os.makedirs(cfg, exist_ok=True)
-        env = dict(os.environ, TTMT_CONFIG_DIR=cfg, TTMT_CHAT_CLICK=args.chat_click,
-                   PYTHON_KEYRING_BACKEND="keyring.backends.null.Keyring")
+        env = dict(os.environ, TTMT_CONFIG_DIR=cfg, TTMT_CHAT_CLICK=args.chat_click)
         if "L" in args.only:
             from standin_launch import LOGIN_URL_ENV, launch_fixture
             stub, accounts = launch_fixture(os.path.join(work, "toons.json"))

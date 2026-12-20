@@ -301,8 +301,9 @@ def test_renderer_subprocess_round_trip(tmp_path):
     main_py = os.path.join(os.path.dirname(os.path.dirname(
         os.path.abspath(__file__))), "main.py")
     env = dict(os.environ)
+    # --ghost-renderer exits before service initialization, including the
+    # credentials manager. This child never probes a password store.
     env.update(QT_QPA_PLATFORM="offscreen", TTMT_NO_VENV_REEXEC="1",
-               PYTHON_KEYRING_BACKEND="keyring.backends.null.Keyring",
                HOME=str(tmp_path), TTMT_CONFIG_DIR=str(tmp_path),
                XDG_CACHE_HOME=str(tmp_path))
     p = subprocess.Popen([sys.executable, main_py, "--ghost-renderer"],
