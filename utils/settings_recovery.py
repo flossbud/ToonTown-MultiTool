@@ -19,23 +19,27 @@ class SettingsRecovery:
         self._copy = None
         self._lock = threading.Lock()
 
-    def load(self, expected):
+    def load(self, expected, *, default_factory=None):
+        empty = default_factory or expected
         try:
             with open(self.path, encoding="utf-8") as source:
                 data = json.load(source)
             if isinstance(data, expected):
                 return data
         except FileNotFoundError:
-            return expected()
+            return empty()
         except (OSError, ValueError, RecursionError):
             pass
+        self.mark_damaged()
+        return empty()
+
+    def mark_damaged(self):
         self._damaged = True
-        return expected()
 
     def skipped_entries(self, number: int):
         if number:
-            self.skipped = number
-            self._damaged = True
+            self.skipped += number
+            self.mark_damaged()
 
     def take_notice(self):
         if self._reported or not self._damaged:

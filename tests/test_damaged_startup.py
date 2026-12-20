@@ -124,10 +124,13 @@ def test_refuse_to_replace_original_when_backup_cannot_be_written(stores, monkey
 @pytest.mark.parametrize("classic", [True, False])
 def test_both_windows_tell_the_player_once_without_disclosing_data(stores, monkeypatch, classic):
     from PySide6.QtWidgets import QMessageBox
+    from utils.keymap_manager import KeymapManager
+    from utils.settings_manager import SettingsManager
     from utils.widgets.launchpad import popups
     (stores / "accounts.json").write_bytes(b'[{"label":"private"},null]')
     (stores / "profiles.json").write_bytes(b"null")
     window = SimpleNamespace(launch_tab=SimpleNamespace(cred_manager=CredentialsManager()),
+                             keymap_manager=KeymapManager(), settings_manager=SettingsManager(),
                              profile_manager=ProfileManager())
     owner = SimpleNamespace(customizations=ToonCustomizationsManager())
     setattr(window, "multitoon_tab" if classic else "session", owner)

@@ -43,6 +43,7 @@ import threading
 import uuid
 
 from utils import logical_actions
+from utils.settings_recovery import SettingsRecovery
 
 GAMES = ("ttr", "cc")
 
@@ -87,6 +88,7 @@ class KeymapManager:
         os.makedirs(config_dir, exist_ok=True)
         os.chmod(config_dir, 0o700)
         self._path = os.path.join(config_dir, "keymaps.json")
+        self.recovery = SettingsRecovery(self._path)
         self._lock = threading.Lock()
         self._listeners = []
         self._sets: dict[str, list[dict]] = {"ttr": [], "cc": []}
@@ -95,28 +97,12 @@ class KeymapManager:
     # ── Persistence ────────────────────────────────────────────────────────
 
     def _load(self):
-        if not os.path.exists(self._path):
-            self._sets = {"ttr": [_seed_default_set("ttr")],
-                          "cc": [_seed_default_set("cc")]}
-            self._normalize_ids_and_visibility()
-            self._save()
-            return
-
-        try:
-            with open(self._path, "r") as f:
-                data = json.load(f)
-        except Exception as e:
-            print(f"[KeymapManager] Failed to load keymaps: {e}")
-            self._sets = {"ttr": [_seed_default_set("ttr")],
-                          "cc": [_seed_default_set("cc")]}
-            self._normalize_ids_and_visibility()
-            self._save()
-            return
+        data = self.recovery.load((dict, list), default_factory=lambda: None)
 
         # v1 detection: top-level list
         if isinstance(data, list):
             print("[KeymapManager] Migrating v1 keymaps.json to v2")
-            self._sets = self._migrate_v1_list(data)
+            self._sets = self._migrate_v1_list(self._read_sets("ttr", data))
             self._canonicalize_stored_keys()
             self._normalize_ids_and_visibility()
             self._save()
@@ -124,22 +110,45 @@ class KeymapManager:
 
         # v2
         if isinstance(data, dict) and data.get("version") == 2:
-            ttr = data.get("ttr") or [_seed_default_set("ttr")]
-            cc = data.get("cc") or [_seed_default_set("cc")]
-            self._sets = {"ttr": ttr, "cc": cc}
+            self._sets = {game: self._read_sets(game, data.get(game, [])) for game in GAMES}
             changed = self._backfill_missing_actions()
             changed |= self._canonicalize_stored_keys()
             changed |= self._normalize_ids_and_visibility()
-            if changed:
+            if changed or self.recovery.skipped:
                 self._save()
             return
 
-        # Unrecognized — reset.
-        print("[KeymapManager] Unrecognized keymaps.json shape; resetting")
+        # A missing file needs no copy. A version we cannot read does.
+        if data is not None:
+            self.recovery.mark_damaged()
         self._sets = {"ttr": [_seed_default_set("ttr")],
                       "cc": [_seed_default_set("cc")]}
         self._normalize_ids_and_visibility()
         self._save()
+
+    def _read_sets(self, game, entries):
+        if not isinstance(entries, list):
+            self.recovery.skipped_entries(1)
+            return [_seed_default_set(game)]
+        result = []
+        keys = (*logical_actions.actions_for(game), "up", "down", "name")
+        for index, entry in enumerate(entries):
+            if not isinstance(entry, dict):
+                self.recovery.skipped_entries(1)
+                # Set zero defines what the game itself expects. An alternate
+                # must not silently become the default when set zero is bad.
+                if index == 0:
+                    result.append(_seed_default_set(game))
+                continue
+            # Let the existing migration fill only the broken bindings.
+            broken = [key for key in keys if not isinstance(entry.get(key, ""), str)]
+            if broken:
+                self.recovery.skipped_entries(1)
+                for key in broken:
+                    entry.pop(key, None)
+                entry.setdefault("name", "Default" if index == 0 else f"Set {index + 1}")
+            result.append(entry)
+        return result or [_seed_default_set(game)]
 
     @staticmethod
     def _migrate_v1_list(legacy: list) -> dict[str, list[dict]]:
@@ -245,6 +254,7 @@ class KeymapManager:
 
     def _save(self):
         try:
+            self.recovery.before_save()
             with open(self._path, "w") as f:
                 json.dump({"version": 2, "ttr": self._sets["ttr"], "cc": self._sets["cc"]}, f, indent=2)
                 f.flush()

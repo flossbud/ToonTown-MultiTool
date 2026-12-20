@@ -2586,7 +2586,8 @@ def _leave_install_folder(platform: str = sys.platform,
 def _report_damaged_settings(window):
     """Show one warning for all affected files after the main window opens."""
     owner = window.session if hasattr(window, "session") else window.multitoon_tab
-    stores = (window.launch_tab.cred_manager, window.profile_manager, owner.customizations)
+    stores = (window.launch_tab.cred_manager, window.profile_manager, owner.customizations,
+              window.keymap_manager, window.settings_manager)
     lines = [line for store in stores if (line := store.recovery.take_notice())]
     if not lines:
         return
