@@ -49,6 +49,7 @@ jobs:
             tests/test_sleep_inhibitor_macos.py tests/test_ttr_launcher_macos.py \
             tests/test_launch_tab_macos_engine.py tests/test_settings_tab_ttr_macos_path.py \
             tests/test_macos_import_safety.py tests/test_build_flavor_macos.py \
+            tests/test_macos_signing.py \
             tests/test_macos_permissions.py tests/test_macos_permissions_dialog.py \
             tests/test_macos_native_port_ctypes.py tests/test_macos_platform_binary.py \
             tests/test_macos_engine_gate.py tests/test_macos_clt.py \
@@ -103,6 +104,33 @@ jobs:
             TTMT_NO_VENV_REEXEC=1 "$APP/Contents/MacOS/ToonTownMultiTool" --self-check-web
             code=$?
             echo "self-check-web exit=$code"
+          fi
+          # First prove the runner can observe our marker in an ordinary
+          # test executable. The same marker must stay absent in the app.
+          if [ "$code" -eq 0 ]; then
+            (
+              set -e
+              probe=$(mktemp -d "$RUNNER_TEMP/loader-check.XXXXXXXX")
+              trap 'rm -rf "$probe"' EXIT
+              clang -dynamiclib -x c -o "$probe/check.dylib" -DMARKER="\"$probe/loaded\"" - <<'C'
+          #include <stdio.h>
+          __attribute__((constructor)) static void mark(void) {
+              FILE *file = fopen(MARKER, "w");
+              if (file) fclose(file);
+          }
+          C
+              echo 'int main(void) { return 0; }' | clang -x c -o "$probe/control" -
+              DYLD_INSERT_LIBRARIES="$probe/check.dylib" "$probe/control"
+              test -f "$probe/loaded" || { echo "::error::Loader control failed"; exit 1; }
+              rm "$probe/loaded"
+              DYLD_INSERT_LIBRARIES="$probe/check.dylib" TTMT_NO_VENV_REEXEC=1 \
+                "$APP/Contents/MacOS/ToonTownMultiTool" --self-check
+              if [ -e "$probe/loaded" ]; then
+                echo "::error::Signed app loaded the environment-supplied library"
+                exit 1
+              fi
+            )
+            code=$?
           fi
           set -e
           echo "self-check exit=$code" | tee "$DIAG/exit_codes.txt"

@@ -10,8 +10,8 @@
 #
 # Entitlements default to entitlements.plist next to this script (the hardened
 # runtime needs disable-library-validation so the ad-hoc-signed Python framework
-# loads). The SAME file is correct for notarization, so Developer ID just swaps
-# the identity. To ship Developer ID + notarization later, override the env:
+# loads). Revisit that exception when signing all libraries with Developer ID.
+# To ship Developer ID + notarization later, override the env:
 #   TTMT_CODESIGN_ID="Developer ID Application: ..."  (default: "-" ad-hoc)
 #   TTMT_ENTITLEMENTS=/path/to/entitlements.plist     (default: ./entitlements.plist)
 #   TTMT_CODESIGN_TIMESTAMP="--timestamp"             (default: --timestamp=none)

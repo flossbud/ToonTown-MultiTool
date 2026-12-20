@@ -11,18 +11,16 @@
     carry the SAME Team ID as the main executable. Ad-hoc signing sets no Team
     ID, so the loader rejects the Python framework ("different Team IDs"). This
     entitlement turns that check off so the inside-out ad-hoc signature loads.
-    It is also standard for notarized PyInstaller apps, so the same file works
-    once a Developer ID identity is supplied via TTMT_CODESIGN_ID.
+    A program running as the player with write access inside the bundle can
+    still replace a library. Closing that gap requires a Developer ID signing
+    decision and re-enabling library validation for the signed bundle.
 
-    allow-unsigned-executable-memory / allow-dyld-environment-variables: CPython
-    and the PyInstaller bootloader JIT/relocate code and consult DYLD_* during
-    startup; both are required for the interpreter to come up under the runtime.
+    Keep the existing executable-memory exception for the Python runtime.
+    The packaged app must start without dynamic linker environment overrides.
   -->
   <key>com.apple.security.cs.disable-library-validation</key>
   <true/>
   <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
-  <true/>
-  <key>com.apple.security.cs.allow-dyld-environment-variables</key>
   <true/>
 </dict>
 </plist>
