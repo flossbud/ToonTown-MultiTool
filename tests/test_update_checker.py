@@ -288,3 +288,92 @@ def test_cache_invalidated_when_local_version_changed(monkeypatch):
     # Cache was stamped against a different APP_VERSION → invalidated → network called.
     assert network_called == [True]
     assert len(fired) == 1
+
+
+def _wait_for(predicate):
+    from PySide6.QtTest import QTest
+    deadline = time.monotonic() + 5
+    while not predicate() and time.monotonic() < deadline:
+        QTest.qWait(10)
+    assert predicate()
+
+
+def test_quit_during_check_never_waits_or_dispatches_late(qapp, monkeypatch):
+    import threading
+    from PySide6.QtCore import QThread
+    started, answer, returned = threading.Event(), threading.Event(), threading.Event()
+    results = []
+
+    def check(sm, *, manual):
+        started.set()
+        answer.wait(8)
+        sm.set(update_checker.UPDATE_LAST_CHECK_AT, 17)
+        returned.set()
+        return {"kind": "none"}
+
+    monkeypatch.setattr(update_checker, "_perform_check", check)
+    store = MagicMock()
+    store.get.return_value = None
+    checker = UpdateChecker(store)
+    checker.no_update.connect(lambda: results.append("none"))
+    assert checker.check_async(manual=False)
+    try:
+        assert started.wait(3)
+        assert not checker.check_async(manual=True)
+        start = time.monotonic()
+        checker.shutdown()
+        elapsed = time.monotonic() - start
+    finally:
+        answer.set()
+        assert returned.wait(3)
+        _wait_for(lambda: not any(t.isRunning() for t in checker.findChildren(QThread)))
+    assert elapsed < 1
+    assert not checker.check_async(manual=True)
+    assert not results
+    store.set.assert_not_called()
+
+
+def test_async_cache_and_callbacks_stay_on_gui_even_after_error(qapp, monkeypatch):
+    import threading
+    gui = threading.current_thread()
+    workers, owners, results = [], [], []
+
+    def check(sm, *, manual):
+        workers.append(threading.current_thread())
+        if not manual:
+            raise ValueError("offline")
+        return original(sm, manual=True)
+
+    original = update_checker._perform_check
+    monkeypatch.setattr(update_checker, "_perform_check", check)
+    monkeypatch.setattr("requests.get", lambda *a, **k: FakeResponse(200, []))
+    monkeypatch.setattr("utils.build_info.is_source_run", lambda: False)
+    store = MagicMock()
+    store.get.side_effect = lambda key: owners.append(threading.current_thread())
+    store.set.side_effect = lambda *a: owners.append(threading.current_thread())
+    checker = UpdateChecker(store)
+    checker.check_failed.connect(lambda error: results.append(("failed", threading.current_thread())))
+    checker.no_update.connect(lambda: results.append(("none", threading.current_thread())))
+    assert checker.check_async(manual=False)
+    _wait_for(lambda: len(results) == 1)
+    assert checker.check_async(manual=True)
+    _wait_for(lambda: len(results) == 2)
+    assert results == [("failed", gui), ("none", gui)]
+    assert {call.args[0] for call in store.set.call_args_list} == {
+        update_checker.UPDATE_LAST_CHECK_AT, update_checker.UPDATE_LAST_CHECK_RESULT}
+    assert all(t is gui for t in owners)
+    assert all(t is not gui and t.daemon for t in workers)
+
+
+def test_background_check_respects_skip_chosen_during_request(qapp, monkeypatch):
+    store = {}
+    checker = UpdateChecker(store)
+    results = []
+    checker.no_update.connect(lambda: results.append("none"))
+    checker.update_available.connect(lambda info: results.append("offered"))
+    monkeypatch.setattr(update_checker, "_perform_check",
+                        lambda *a, **k: {"kind": "update", "info": {"tag_name": "v1.2.3"}})
+    assert checker.check_async(manual=False)
+    store[update_checker.UPDATE_SKIPPED_VERSION] = "v1.2.3"
+    _wait_for(lambda: bool(results))
+    assert results == ["none"]
