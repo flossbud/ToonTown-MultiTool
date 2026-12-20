@@ -204,3 +204,114 @@ def test_loss_without_a_grab_does_not_claim_a_release(capsys):
     lines = capsys.readouterr().out
     assert lines.count("GUI heartbeat lost") == 1
     assert "released" not in lines
+
+
+def test_only_a_real_grant_consumes_the_latest_recovery():
+    g = movement()
+    delivered = []
+
+    def changed(_):
+        if g.takes_the_keyboard():
+            delivered.append(g.take_recovery_epoch())
+
+    g._on_grabs_changed = changed
+    for epoch, active, status in [
+            (1., True, X.GrabSuccess),     # initial install
+            (4., True, X.AlreadyGrabbed),
+            (7., False, X.GrabSuccess),    # second gap, passive grab
+            (7., True, X.AlreadyGrabbed),
+            (7., True, X.GrabSuccess),
+            (7., True, X.GrabSuccess),
+            (10., True, X.GrabSuccess)]:
+        g._root.grab_keyboard.return_value = status
+        g.authorized_epoch = g._beat.epoch = epoch
+        g.install_grabs("wasd", route_all=active)
+        run(g)
+    assert delivered == [None, 7., None, 10.]
+
+
+def test_both_workers_release_on_private_xvfb_while_hold_lock_is_stuck():
+    import shutil
+    import subprocess
+    import sys
+
+    if not shutil.which("xvfb-run") or not shutil.which("xauth"):
+        pytest.skip("private Xvfb unavailable")
+    subprocess.run(["xvfb-run", "-a", sys.executable, "-c",
+                    "from tests.test_x11_gui_heartbeat import _stale_with_locked_holds; "
+                    "_stale_with_locked_holds()"], check=True, timeout=20)
+
+
+def _stale_with_locked_holds():
+    """Only on a private display. No GUI beats after the initial grant."""
+    import threading
+    import time
+    from services import global_hotkeys
+    from tests.test_input_service_instant_action import _svc
+    from utils import x11_movement_grabber
+    from utils.x11_display import open_display
+    from utils.x11_heartbeat import Heartbeat
+
+    def wait(predicate, deadline):
+        while not predicate():
+            assert time.monotonic() < deadline
+            time.sleep(.01)
+
+    beat = Heartbeat()
+    hot = global_hotkeys.X11GlobalHotkeys()
+    grabber = MovementKeyGrabber()
+    probe = open_display()
+    root = probe.screen().root
+
+    def keyboard():
+        return root.grab_keyboard(False, X.GrabModeAsync, X.GrabModeAsync, X.CurrentTime)
+
+    with pytest.MonkeyPatch.context() as patch:
+        svc, _, _ = _svc(patch)
+        svc._key_grabber = grabber
+        svc._intended_ttr_strict = True
+        patch.setattr(global_hotkeys, "gui_heartbeat", lambda: beat)
+        patch.setattr(x11_movement_grabber, "gui_heartbeat", lambda: beat)
+        locked, resume = threading.Event(), threading.Event()
+
+        def block():
+            with svc._hold_lock:
+                locked.set()
+                resume.wait(8)
+
+        blocker = threading.Thread(target=block)
+        blocker.start()
+        try:
+            assert locked.wait(2)
+            beat.pulse()
+            assert hot.start()
+            hot.apply_bindings({"test.pair": "ctrl+1+h"})
+            assert grabber.prepare(None, lambda _: True, on_grabs_changed=svc._on_grabs_changed)
+            grabber.install_grabs("wasd", route_all=True)
+            wait(lambda: svc._ttr_grabs_active and hot._grab_sync, time.monotonic() + 1.5)
+            code, mask = next(iter(hot._grab_sync))
+            assert keyboard() == X.AlreadyGrabbed
+
+            def passive():
+                refused = []
+                root.grab_key(code, mask, False, X.GrabModeAsync, X.GrabModeSync,
+                              onerror=lambda *args: refused.append(True) or True)
+                probe.sync()
+                return not refused
+
+            assert not passive()
+            beat.pulse()
+            start = time.monotonic()
+            wait(lambda: keyboard() == X.GrabSuccess, start + 2.5)
+            keyboard_ms = (time.monotonic() - start) * 1000
+            wait(passive, start + 2.5)
+            hotkey_ms = (time.monotonic() - start) * 1000
+            assert min(keyboard_ms, hotkey_ms) >= 1950 and blocker.is_alive()
+            print(f"Independent grants after {keyboard_ms:.1f} ms (keyboard) and "
+                  f"{hotkey_ms:.1f} ms (hotkey) with the hold lock still held")
+        finally:
+            resume.set()
+            blocker.join(2)
+            hot.stop()
+            grabber.stop()
+            probe.close()

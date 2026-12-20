@@ -153,33 +153,10 @@ def send_to_window(win_id: str, window_ids: list[str], action: str, keysym: str,
     cannot be prepared quickly; callers should fall back to their normal input
     backend in that case.
     """
-    try:
-        index = [str(w) for w in window_ids].index(str(win_id))
-    except ValueError:
+    target = prepare_window(win_id, window_ids)
+    if target is None:
         return False
-
-    try:
-        from utils.game_registry import GameRegistry
-        pid = GameRegistry._get_host_pid_for_window_xres(str(win_id))
-    except Exception:
-        pid = None
-    if pid is None:
-        pid = x11_discovery.get_window_pid(str(win_id))
-    if pid is None:
-        return False
-
-    bridge = _bridge_for_pid(pid)
-    if bridge is None:
-        return False
-
-    if not bridge.cross_check_sort_order([str(w) for w in window_ids]):
-        print(
-            f"[wine_input_bridge] sort-order disagreement between X11 and Win32 "
-            f"for prefix={bridge.prefix}; falling back to Xlib"
-        )
-        return False
-
-    active_index = _active_index(window_ids)
+    bridge, index, active_index = target
 
     if action == "keydown":
         return bridge.send("down", index, keysym, active_index)
@@ -198,6 +175,37 @@ def send_to_window(win_id: str, window_ids: list[str], action: str, keysym: str,
                 ok = bridge.send("up", index, mod_key, active_index) and ok
         return ok
     return False
+
+
+def prepare_window(win_id: str, window_ids: list[str]):
+    """Resolve, start and check the helper before a serialized hold send."""
+    try:
+        index = [str(w) for w in window_ids].index(str(win_id))
+    except ValueError:
+        return None
+
+    try:
+        from utils.game_registry import GameRegistry
+        pid = GameRegistry._get_host_pid_for_window_xres(str(win_id))
+    except Exception:
+        pid = None
+    if pid is None:
+        pid = x11_discovery.get_window_pid(str(win_id))
+    if pid is None:
+        return None
+
+    bridge = _bridge_for_pid(pid)
+    if bridge is None:
+        return None
+
+    if not bridge.cross_check_sort_order([str(w) for w in window_ids]):
+        print(
+            f"[wine_input_bridge] sort-order disagreement between X11 and Win32 "
+            f"for prefix={bridge.prefix}; falling back to Xlib"
+        )
+        return None
+
+    return bridge, index, _active_index(window_ids)
 
 
 def _active_index(window_ids: list[str]) -> int:
@@ -464,6 +472,10 @@ class WineInputBridge:
     def send(self, op: str, index: int, keysym: str, active_index: int = -1) -> bool:
         if not self.ensure_running():
             return False
+        return self.send_prepared(op, index, keysym, active_index)
+
+    def send_prepared(self, op: str, index: int, keysym: str, active_index: int) -> bool:
+        """A prepared send never tries to (re)start a helper under a hold lock."""
         response = self._request(f"{op} {index} {keysym} {active_index}")
         return bool(response and response.startswith("OK "))
 

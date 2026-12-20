@@ -110,6 +110,7 @@ class MovementKeyGrabber:
         self.authorized_epoch = None
         self._live_epoch = None
         self._lost = False
+        self._recovery_epoch = None
         self._install_refusal = None
         self._actions: "_queue.Queue[tuple]" = _queue.Queue()
         self._grabbed: list[tuple[int, int]] = []
@@ -163,6 +164,11 @@ class MovementKeyGrabber:
         window in front got FocusOut(Grab) when it was taken (its engine
         released every key it held; InputService._take_over_native_presses)."""
         return self._keyboard_grabbed
+
+    def take_recovery_epoch(self):
+        """Called from the actual route_all grant callback on this worker."""
+        epoch, self._recovery_epoch = self._recovery_epoch, None
+        return epoch
 
     def withholds_now(self, keysym, press=True) -> bool:
         """Whether a key pressed now goes to us and not to the window in
@@ -236,6 +242,7 @@ class MovementKeyGrabber:
         self._beat = gui_heartbeat()
         self._live_epoch = self.authorized_epoch = self._beat.epoch
         self._lost = False
+        self._recovery_epoch = None
         self._install_refusal = None
         self._on_key = on_key
         self._on_passthrough = on_passthrough
@@ -606,6 +613,9 @@ class MovementKeyGrabber:
                             continue
                         self._install_refusal = None
                         if self._lost:
+                            # Worker-owned from the first authorized decision
+                            # through refusals and passive grabs to a real grant.
+                            self._recovery_epoch = live
                             self._lost = False
                             print("[Input] GUI heartbeat restored, X11 routing rechecked", flush=True)
                         self._install_grabs_inline(canonical_set, passthrough, route_all)

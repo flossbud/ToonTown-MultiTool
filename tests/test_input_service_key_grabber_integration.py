@@ -535,7 +535,7 @@ def test_focus_change_to_empty_window_id_uninstalls(monkeypatch):
 
 
 @pytest.mark.parametrize("platform, missing", [
-    ("linux", "takes_the_keyboard"), ("linux", "withholds_now"),
+    ("linux", "takes_the_keyboard"), ("linux", "withholds_now"), ("linux", "take_recovery_epoch"),
     ("linux", None), ("win32", None), ("darwin", None),
 ])
 def test_grabber_reports_missing_platform_bridges_once_at_creation(svc, monkeypatch, capsys,
@@ -548,6 +548,7 @@ def test_grabber_reports_missing_platform_bridges_once_at_creation(svc, monkeypa
     grabber = SimpleNamespace(prepare=lambda **kwargs: True)
     if platform == "linux":
         grabber.takes_the_keyboard = lambda: False
+        grabber.take_recovery_epoch = lambda: None
         grabber.withholds_now = lambda key: True
         if missing:
             delattr(grabber, missing)

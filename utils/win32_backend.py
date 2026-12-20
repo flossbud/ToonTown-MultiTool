@@ -243,7 +243,8 @@ class Win32Backend:
         except (_PyWinError, ValueError, OSError) as e:
             # Not sent, whatever the reason: the caller treats a False like
             # a window that is gone, as for _post_mouse.
-            print(f"[Win32Backend] PostMessage failed: {e}")
+            from utils.hold_delivery import after_delivery
+            after_delivery(print, f"[Win32Backend] PostMessage failed: {e}")
             return False
 
     def send_keydown(self, win_id_str: str, keysym_str: str, state: int = 0,

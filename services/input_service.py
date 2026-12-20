@@ -16,6 +16,7 @@ from services import key_events
 from services.chat_ledger import KEYBOARD, MIRROR, OURS, SOFT, TYPED, ChatLedger
 from utils.cc_isolation import MOVEMENT_ACTIONS as _MOVEMENT_ACTIONS
 from utils.held_key_registry import HoldKind, HeldKeyRegistry
+from utils.hold_delivery import after_delivery, hold_delivery, prepared_routes
 from utils.key_registry import NAMED_KEYSYMS_FROM_REGISTRY, PASSTHROUGH_KEYSYMS
 from utils.input_trace import trace as _itrace, ENABLED as _ITRACE
 # Re-exported so existing `from services.input_service import STRICT_TTR_SEPARATION`
@@ -370,6 +371,10 @@ class InputService(QObject):
         # worked out here from the enabled slots (see _sets_in_use).
         self.get_sets_in_use = None
 
+        # Lock order: chat gate (when already held), hold, backend. Neither
+        # X11 worker takes this lock, even to publish a loss or a grant.
+        self._hold_lock = threading.RLock()
+        self._drain_count = 0
         self.holds = HeldKeyRegistry()
         # Focus moves (window that lost the focus, window that gained it),
         # handed from the GUI thread to the run loop, where the holds live;
@@ -379,7 +384,6 @@ class InputService(QObject):
         # thread): the run loop takes over the presses the window in front had
         # natively (_take_over_native_presses).
         self._grab_takeovers: queue.Queue = queue.Queue()
-        self._grab_recovery_before: float | None = None
         # Toons whose seat came from their names (or whose name wait ended)
         # while keys may be held: redecide_holds, _run_seat_changes.
         self._seat_changes: queue.Queue = queue.Queue()
@@ -783,11 +787,7 @@ class InputService(QObject):
             enabled, assignments = [], []
         self._strict_drain_active = True
         try:
-            for entry in self.holds.drain():
-                try:
-                    self._release_drained(entry, enabled, assignments)
-                except Exception as e:  # noqa: BLE001
-                    self._note_router_error(e)
+            self._drain_held(enabled, assignments, best_effort=True)
             try:
                 self._drain_focused_passthrough()
             except Exception as e:  # noqa: BLE001
@@ -865,6 +865,7 @@ class InputService(QObject):
             # here, never on the per-key path.
             for name, effect in (
                 ("takes_the_keyboard", "held native keys are not taken over on an X11 grab"),
+                ("take_recovery_epoch", "held sends are not restored after an X11 heartbeat loss"),
                 ("withholds_now", "X11 presses read native, so the focused game misses grabbed keys"),
             ):
                 if not callable(getattr(grabber, name, None)):
@@ -922,10 +923,6 @@ class InputService(QObject):
         if not self.window_manager.focus_read_since(epoch):
             return
         decision = self._routing_decision(self.window_manager.get_active_window() or "")
-        if grabber.authorized_epoch is not None:
-            # A new GUI run after a gap. Keep the cutoff through refusals
-            # until the worker reports a real route_all grant.
-            self._grab_recovery_before = epoch
         grabber.authorized_epoch = epoch
         self._apply_routing(decision, "after GUI heartbeat")
 
@@ -1219,8 +1216,8 @@ class InputService(QObject):
             except Exception:  # noqa: BLE001
                 took = False
             if took:
-                self._grab_takeovers.put(self._grab_recovery_before)
-                self._grab_recovery_before = None
+                take = getattr(self._key_grabber, "take_recovery_epoch", None)
+                self._grab_takeovers.put(take() if callable(take) else None)
 
     def _on_strict_ttr_setting_changed(self, key: str = "", value=None) -> None:
         """React to the strict_ttr_separation toggle changing at runtime.
@@ -1949,7 +1946,7 @@ class InputService(QObject):
     # ── Keymap-aware send methods ──────────────────────────────────────────
 
     def _send_logical_action_km(self, action, key, enabled, assignments,
-                                only_windows=None, skip_windows=None):
+                                only_windows=None, skip_windows=None, *, plan_release=False):
         """Route a movement-class action to toons.
 
         only_windows / skip_windows (optional sets of window ids) restrict
@@ -1978,7 +1975,9 @@ class InputService(QObject):
         game's default (set 0) binding so the bg toon's settings.json
         (the user's native customization) is honored.
 
-        Returns the list of (window_id, keysym) pairs actually delivered, so
+        plan_release computes the same key-up targets without sending, so a
+        drain can resolve the session and prepare its backends before locking.
+        Otherwise returns the list of (window_id, keysym) pairs actually delivered, so
         keydown callers can record them on the hold (HeldKey.sends) and the
         keyup can release exactly what the keydown pressed.
         """
@@ -2022,7 +2021,8 @@ class InputService(QObject):
                     continue
                 keysym = self._resolve_keysym(canonical)
                 if keysym:
-                    self._send_via_backend(action, win, keysym)
+                    if not plan_release:
+                        self._send_via_backend(action, win, keysym)
                     sent.append((win, keysym))
                     if self.logging_enabled and action == "keydown" and key != canonical:
                         self.input_log.emit(
@@ -2061,7 +2061,8 @@ class InputService(QObject):
                             )
                     continue
                 if keysym:
-                    self._send_via_backend(action, win, keysym)
+                    if not plan_release:
+                        self._send_via_backend(action, win, keysym)
                     sent.append((win, keysym))
                     if self.logging_enabled and action == "keydown" and key != outbound:
                         self.input_log.emit(
@@ -2194,30 +2195,44 @@ class InputService(QObject):
             self._take_over_native_presses(enabled, assignments, window_ids, recovery)
 
     def _take_over_native_presses(self, enabled, assignments, window_ids, recovery=None) -> None:
-        native = [key for key, withheld in self._press_marks.items() if not withheld]
-        if not native and recovery is None:
+        if not self._press_marks:
             return
-        for key in native:
-            self._press_marks[key] = True
-        if self._line_open() or self.keymap_manager is None:
-            return
+        # Resolve focus, game and the session's keysets before the transaction.
+        # Only the router creates native marks. A drain can remove a candidate
+        # in the meantime, so the decision uses the live records under the lock.
         try:
             active = str(self.window_manager.get_active_window() or "")
         except Exception:  # noqa: BLE001
-            return
+            active = ""
         ids = [str(w) for w in window_ids]
-        if active not in ids:
-            return
-        i = ids.index(active)
-        if i >= len(enabled) or not enabled[i]:
-            return
-        from utils.game_registry import GameRegistry
-        game = GameRegistry.instance().get_game_for_window(active) or "ttr"
-        if game != "ttr":
-            return
-        set_idx = assignments[i] if i < len(assignments) else 0
-        now = time.monotonic()
+        i = ids.index(active) if active in ids else -1
+        bindings = {}
+        if 0 <= i < len(enabled) and enabled[i] and self.keymap_manager is not None:
+            from utils.game_registry import GameRegistry
+            if (GameRegistry.instance().get_game_for_window(active) or "ttr") == "ttr":
+                set_idx = assignments[i] if i < len(assignments) else 0
+                bindings = {key: self._toon_binding("ttr", set_idx, key)
+                            for key in self._press_marks.copy()}
         said = []
+        with hold_delivery(self._hold_lock, {}):
+            if self._routing_suspended or self._router_down() or not self._ttr_grabs_active:
+                return
+            native = [key for key, withheld in self._press_marks.items() if not withheld]
+            for key in native:
+                self._press_marks[key] = True
+            if bindings and not self._line_open():
+                self._take_over_held(active, native, bindings, recovery, said)
+        if said:
+            line = (f"[Input] held keys pressed again in {active}: the keyboard grab took "
+                    f"them from it ({', '.join(said)})")
+            print(line, flush=True)
+            if self.logging_enabled:
+                self.input_log.emit(line)
+
+    def _take_over_held(self, active, native, bindings, recovery, said):
+        """The listed front TTR window only. Its line is closed and no
+        background ledger rule or Wine destination applies to these sends."""
+        now = time.monotonic()
         restore = []
         if recovery is not None and self._ttr_grabs_active:
             # FocusOut(Grab) also dropped keys we already sent in front.
@@ -2235,7 +2250,7 @@ class InputService(QObject):
                     continue
             elif self._key_phys_state(key) is False:
                 continue        # released: its key-up is on its way
-            action, out_key = self._toon_binding(game, set_idx, key)
+            action, out_key = bindings.get(key, (None, None))
             if action not in REPRESS_ACTIONS:
                 continue
             keysym = self._resolve_keysym(out_key)
@@ -2246,13 +2261,14 @@ class InputService(QObject):
                 # Reuse the original send and owner record for one key-up.
                 if (entry is None or entry.kind is not HoldKind.MOVEMENT
                         or not any(str(w) == active and ks == keysym for w, ks in entry.sends or ())
-                        or self._owner_changed(active, dict(entry.owners).get(active))):
+                        or self._owner_changed(active, dict(entry.owners).get(active))
+                        or self.holds.get(key) is not entry):
                     continue
                 self._send_via_backend("keydown", active, keysym)
             elif entry is None:
                 # A caret key held through chat, or a native press whose
                 # background sends drained. Resume it for this window alone.
-                if not self.holds.acquire(key, HoldKind.MOVEMENT, now):
+                if not self.holds.acquire(key, HoldKind.MOVEMENT, now) or not self.holds.contains(key):
                     continue
                 self.bg_typing_held.discard(key)
                 self._line_typed.pop(key, None)
@@ -2266,12 +2282,6 @@ class InputService(QObject):
             else:
                 continue
             said.append(f"'{key}' ({keysym})")
-        if said:
-            line = (f"[Input] held keys pressed again in {active}: the keyboard grab took "
-                    f"them from it ({', '.join(said)})")
-            print(line, flush=True)
-            if self.logging_enabled:
-                self.input_log.emit(line)
 
     # ── a seat that came from a toon's name while keys are held ─────────
 
@@ -2491,40 +2501,35 @@ class InputService(QObject):
         else:
             self._send_via_backend("key", win, keysym)
 
-    def _dispatch_keyup_for_entry(self, entry, enabled, assignments) -> None:
-        """Single-site keyup routing by HoldKind. Used by _dispatch_keyup
-        on individual releases and by the drain helpers on bulk drains.
-        Extracted so any future change to a kind's dispatch path lands
-        in one place."""
-        if entry.kind == HoldKind.MODIFIER:
-            self._send_modifier_to_bg("keyup", entry.key, enabled, assignments)
-        elif entry.kind == HoldKind.MOVEMENT:
-            sends = getattr(entry, "sends", None)
-            if sends is not None:
-                # Release exactly what the keydown delivered. Re-translating
-                # the physical key here reads the CURRENT assignments, and a
-                # keyset switched mid-hold makes the keyup resolve to nothing
-                # — the synthesized keydown is then never released and the
-                # toon keeps moving (live darwin float repro: the overlay's
-                # nonactivating panel switches keysets with no focus change,
-                # so no grab reinstall or cleanup drain intervenes either).
-                # Chat gate mirrors _send_logical_action_km: while a capture
-                # is active (and this is not the FSM's own entry drain),
-                # keydowns were never dispatched, so keyups must not be.
-                if not (self.global_chat_active and not self._fsm_draining):
-                    owners = dict(entry.owners)
-                    for win, keysym in sends:
-                        if self._owner_changed(win, owners.get(str(win), 0)):
-                            self._say_not_released(entry.key, win)
-                            continue
-                        self._send_via_backend("keyup", win, keysym)
-            else:
-                # No record (hold acquired outside the movement router, e.g.
-                # BackSpace's tap path or a phantom-suppressed press): keep
-                # the legacy re-translate dispatch.
-                self._send_logical_action_km("keyup", entry.key, enabled, assignments)
-        elif entry.kind == HoldKind.ACTION:
-            self._send_action_keyup_to_bg(entry.key, enabled, assignments)
+    def _release_targets(self, entry, enabled, assignments):
+        """Compute key-up targets before serializing delivery. The recorded
+        movement pairs survive a keyset change. Only an unrecorded press
+        (legacy or acquired outside the movement router) is retranslated."""
+        if entry.kind is HoldKind.MOVEMENT:
+            if self.global_chat_active and not self._fsm_draining:
+                return ()
+            if entry.sends is not None:
+                return entry.sends
+            return self._send_logical_action_km(
+                "keyup", entry.key, enabled, assignments, plan_release=True)
+        active = self.window_manager.get_active_window()
+        keysym = self._resolve_keysym(entry.key)
+        if not keysym:
+            return ()
+        return [(win, keysym) for on, win in zip(enabled, self.window_manager.get_window_ids())
+                if on and win != active]
+
+    def _dispatch_keyup_for_entry(self, entry, enabled, assignments, targets=None) -> None:
+        """Pair a recorded movement send only if its window is still there
+        and still has the same owner, including during a bulk drain."""
+        if targets is None:
+            targets = self._release_targets(entry, enabled, assignments)
+        owners = dict(entry.owners)
+        for win, keysym in targets:
+            if entry.sends is not None and self._owner_changed(win, owners.get(str(win), 0)):
+                after_delivery(self._say_not_released, entry.key, win)
+                continue
+            self._send_via_backend("keyup", win, keysym)
 
     # ── Whose window a key-up goes to ───────────────────────────────────────
     # A key-up is replayed to the windows its key-down went to (HeldKey.sends,
@@ -2621,48 +2626,60 @@ class InputService(QObject):
                 self._send_via_backend("keydown", win, keysym)
 
     def _send_action_keyup_to_bg(self, key, enabled, assignments):
-        """Send a keyup matching a previously-sent action keydown to bg toons."""
-        keysym = self._resolve_keysym(key)
-        if not keysym:
-            return
-        active_window = self.window_manager.get_active_window()
-        window_ids = self.window_manager.get_window_ids()
-        for i, is_enabled in enumerate(enabled):
-            if not is_enabled or i >= len(window_ids):
-                continue
-            win = window_ids[i]
-            if win != active_window:
-                self._send_via_backend("keyup", win, keysym)
+        self._send_modifier_to_bg("keyup", key, enabled, assignments)
 
-    def _release_drained(self, entry, enabled, assignments):
+    def _release_drained(self, entry, enabled, assignments, targets):
         # A drain fully releases a withheld press, even if its physical
         # key-up never arrives. For a native press the focused game still
         # has the key, so keep its mark and focus for X11 grab takeover.
         try:
-            self._dispatch_keyup_for_entry(entry, enabled, assignments)
+            self._dispatch_keyup_for_entry(entry, enabled, assignments, targets)
         finally:
             if self._press_withheld(entry.key):
                 self._retire_press(entry.key)
 
     def _drain_kind(self, kind, enabled, assignments):
-        """Drain held keys of one kind, dispatching keyup via that kind's
-        send path. Used when the caller wants to clear only one bucket
-        (e.g. chat-opens path wants to clear ACTION but keep modifiers
-        and movement). Drain paths intentionally skip per-key logging;
-        callers log the regime change instead."""
-        for key in list(self.holds.keys_by_kind(kind)):
-            entry = self.holds.release(key)
-            if entry is None:
-                continue
-            self._release_drained(entry, enabled, assignments)
+        self._drain_held(enabled, assignments, kind=kind)
 
     def _drain_all_held(self, enabled, assignments):
-        """Drain every held key across all kinds, dispatching keyup via
-        each kind's send path. Used on focus loss and shutdown. Drain
-        paths intentionally skip per-key logging; callers log the regime
-        change instead."""
-        for entry in self.holds.drain():
-            self._release_drained(entry, enabled, assignments)
+        self._drain_held(enabled, assignments)
+
+    def _drain_held(self, enabled, assignments, *, kind=None, best_effort=False):
+        """Prepare outside the lock. If a takeover changed a hold, its new
+        send belongs in this drain too. Retry before removing anything."""
+        while True:
+            snapshot = self.holds.entries()
+            plan = []
+            for entry in snapshot:
+                if kind is not None and entry.kind != kind:
+                    continue
+                try:
+                    targets = self._release_targets(entry, enabled, assignments)
+                except Exception as exc:
+                    if not best_effort:
+                        raise
+                    self._note_router_error(exc)
+                    targets = ()
+                plan.append((entry, targets))
+            routes = self._prepare_routes(win for _, pairs in plan for win, _ in pairs)
+            with hold_delivery(self._hold_lock, routes):
+                if self.holds.entries() != snapshot:
+                    continue
+                self._drain_count += 1
+                if kind is None:
+                    # Independent of release(): that operation itself may
+                    # have failed and brought us to the error drain.
+                    self.holds.drain()
+                for entry, targets in plan:
+                    if kind is not None and self.holds.release(entry.key) is not entry:
+                        continue
+                    try:
+                        self._release_drained(entry, enabled, assignments, targets)
+                    except Exception as exc:
+                        if not best_effort:
+                            raise
+                        after_delivery(self._note_router_error, exc)
+                return
 
     def _send_typing_to_bg(self, key, enabled, assignments, movement_keys=None,
                            only=None):
@@ -4414,6 +4431,30 @@ class InputService(QObject):
             if registry.get_game_for_window(str(w)) == "cc"
         ]
 
+    def _prepare_routes(self, windows):
+        """Resolve games and start a Wine helper before taking the hold lock.
+        The protected path can issue one request to an existing helper."""
+        routes = {}
+        if sys.platform == "linux":
+            for win in dict.fromkeys(windows):
+                try:
+                    from utils.game_registry import GameRegistry
+                    if GameRegistry.instance().get_game_for_window(str(win)) == "cc":
+                        from utils import wine_input_bridge
+                        routes[win] = wine_input_bridge.prepare_window(str(win), self._cc_window_ids())
+                except Exception as exc:
+                    if self.logging_enabled:
+                        self.input_log.emit(f"[Input] Wine bridge unavailable; falling back ({type(exc).__name__})")
+        return routes
+
+    def _trace_send(self, action, win, keysym, modifiers):
+        try:
+            active = self.window_manager.get_active_window()
+        except Exception:
+            active = "?"
+        _itrace("send", f"action={action} target={win} active={active} "
+                        f"keysym={keysym} mods={modifiers}")
+
     def _send_via_backend(self, action: str, win_id: str, keysym: str, modifiers: list = None):
         """Route a synthetic key event through the active backend: the
         platform backend (Xlib / Win32 / MacOS), dropped-with-notice when that
@@ -4424,7 +4465,8 @@ class InputService(QObject):
         rules hold for all of them: a press for a background window whose
         line is open is kept from it unless it is that line's own (b), and a
         letter that opens a line by chat by typing is recorded (f)."""
-        if self._ledger is not None:
+        routes = prepared_routes()
+        if routes is None and self._ledger is not None:
             if self._line_blocks(action, win_id):
                 if _ITRACE:
                     _itrace("send", f"KEPT (its chat line is open) action={action} "
@@ -4432,29 +4474,27 @@ class InputService(QObject):
                 return
             self._note_typed_line(action, win_id, keysym)
         if _ITRACE:
-            try:
-                _active = self.window_manager.get_active_window()
-            except Exception:
-                _active = "?"
-            _itrace("send", f"action={action} target={win_id} active={_active} "
-                            f"keysym={keysym} mods={modifiers}")
-        import sys
+            after_delivery(self._trace_send, action, win_id, keysym, modifiers)
         if sys.platform == "linux":
             try:
-                from utils.game_registry import GameRegistry
-                if GameRegistry.instance().get_game_for_window(str(win_id)) == "cc":
-                    from utils import wine_input_bridge
-                    if wine_input_bridge.send_to_window(
-                        str(win_id),
-                        self._cc_window_ids(),
-                        action,
-                        keysym,
-                        modifiers,
-                    ):
-                        return
+                if routes is not None:
+                    target = routes.get(win_id)
+                    if target is not None:
+                        bridge, index, active = target
+                        op = "up" if action == "keyup" else "down"
+                        if bridge.send_prepared(op, index, keysym, active):
+                            return
+                else:
+                    from utils.game_registry import GameRegistry
+                    if GameRegistry.instance().get_game_for_window(str(win_id)) == "cc":
+                        from utils import wine_input_bridge
+                        if wine_input_bridge.send_to_window(
+                                str(win_id), self._cc_window_ids(), action, keysym, modifiers):
+                            return
             except Exception as e:
                 if self.logging_enabled:
-                    self.input_log.emit(f"[Input] Wine bridge unavailable; falling back ({type(e).__name__})")
+                    after_delivery(self.input_log.emit,
+                                   f"[Input] Wine bridge unavailable; falling back ({type(e).__name__})")
 
         success = True
         # A send that raises is a send that failed: reported, and the next
@@ -4479,34 +4519,45 @@ class InputService(QObject):
                 # portal the app deliberately avoids and can leave a stuck
                 # auto-repeating key. Drop the event and surface once.
                 if _ITRACE:
-                    _itrace("send", f"DROP (xlib unavailable) action={action} "
+                    after_delivery(_itrace, "send", f"DROP (xlib unavailable) action={action} "
                                     f"target={win_id} keysym={keysym}")
                 if not self._xlib_unavailable_logged:
                     self._xlib_unavailable_logged = True
-                    print("[InputService] input backend unavailable; dropping synthetic input")
+                    after_delivery(print, "[InputService] input backend unavailable; dropping synthetic input")
                     if self.logging_enabled:
-                        self.input_log.emit(
+                        after_delivery(self.input_log.emit,
                             "[Input] Input delivery unavailable; key input is being skipped."
                         )
                 return
             else:
                 # User explicitly selected the xdotool backend (intended; the
                 # settings UI warns about the Wayland portal on GNOME).
-                if action == "keydown":
-                    success = self._safe_run(["xdotool", "keydown", "--window", win_id, keysym])
-                elif action == "keyup":
-                    success = self._safe_run(["xdotool", "keyup", "--window", win_id, keysym])
-                elif action == "key":
-                    if modifiers:
-                        combo = '+'.join(modifiers + [keysym])
-                        success = self._safe_run(["xdotool", "key", "--window", win_id, combo])
-                    else:
-                        success = self._safe_run(["xdotool", "key", "--window", win_id, keysym])
+                after_delivery(self._send_xdotool, action, win_id, keysym, modifiers,
+                               self._drain_count if routes is not None else None)
+                return
         except Exception as e:  # noqa: BLE001
-            self._note_router_error(e)
+            after_delivery(self._note_router_error, e)
             success = False
 
         if not success:
+            after_delivery(self.window_manager.assign_windows)
+
+    def _send_xdotool(self, action, win_id, keysym, modifiers, checked_at):
+        """A subprocess can wait indefinitely. Run it outside the lock and
+        repair a down overtaken by a drain, even if that drain sent up first."""
+        try:
+            if action == "key" and modifiers:
+                keysym = "+".join(modifiers + [keysym])
+            ok = self._safe_run(["xdotool", action, "--window", win_id, keysym])
+            if ok and action == "keydown" and checked_at is not None:
+                with self._hold_lock:
+                    drained = self._drain_count != checked_at
+                if drained:
+                    ok = self._safe_run(["xdotool", "keyup", "--window", win_id, keysym])
+        except Exception as exc:
+            self._note_router_error(exc)
+            ok = False
+        if not ok:
             self.window_manager.assign_windows()
 
     def _safe_run(self, cmd):

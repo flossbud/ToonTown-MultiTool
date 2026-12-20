@@ -12,6 +12,7 @@ again in that window, recorded so the release pairs; no other key is pressed
 again (a one-shot the game dropped is not fired twice), and its release
 sends that window nothing.
 """
+import threading
 import time
 
 import pytest
@@ -28,6 +29,11 @@ SET0 = [0] * 3
 class _Grabber:
     def __init__(self, takes=True):
         self.takes = takes
+        self.recovery = None
+
+    def take_recovery_epoch(self):
+        epoch, self.recovery = self.recovery, None
+        return epoch
 
     def takes_the_keyboard(self):
         return self.takes
@@ -196,6 +202,8 @@ def test_a_paused_router_uses_queue_order_for_native_presses(svc, monkeypatch, b
     if not before_return:
         put(q, "keydown", "Up", False)
     T._drive(svc, q, [])
+    # _drive has stopped its thread. This test drives the next router pass here.
+    svc.thread = threading.current_thread()
     assert svc._press_marks["Up"] is False and not svc.holds.contains("Up")
     _grant(svc)
     assert _to(svc, "w1") == ([] if before_return else [("keydown", "w1", "Up")])
@@ -239,6 +247,7 @@ def _recover(svc, monkeypatch):
     monkeypatch.setattr(svc, "_routing_decision", lambda wid: None)
     monkeypatch.setattr(svc, "_apply_routing", lambda *args: None)
     svc._on_x11_heartbeat(time.monotonic())
+    svc._key_grabber.recovery = svc._key_grabber.authorized_epoch
     # A refusal must not consume the pending recovery.
     svc._on_grabs_changed(None)
 
@@ -281,3 +290,153 @@ def test_recovery_cannot_replay_other_keys_or_windows(svc, monkeypatch, skip):
     svc._run_grab_takeovers([skip != "disabled", True, True], SET0,
                             WINDOWS[1:] if skip == "unlisted" else WINDOWS)
     assert svc._sent_log == []
+
+
+@pytest.mark.parametrize("path", ["restore", "native", "native with hold"])
+def test_stop_during_takeover_leaves_no_unpaired_down(svc, monkeypatch, path):
+    """The GUI arrives while the router is about to send to the front."""
+    from concurrent.futures import ThreadPoolExecutor, wait
+    monkeypatch.setattr(svc, "_window_owner", lambda w: 42)
+    monkeypatch.setattr(svc, "_key_phys_state", lambda k: True)
+    _press(svc, "Up", path == "restore")
+    if path == "restore":
+        _recover(svc, monkeypatch)
+    elif path == "native":
+        svc.release_all_keys()
+    entered, resume, stopping = threading.Event(), threading.Event(), threading.Event()
+    send = svc._send_via_backend
+
+    def pause(action, win, key):
+        if action == "keydown" and win == "w1":
+            entered.set()
+            assert resume.wait(5)
+        send(action, win, key)
+
+    def stop():
+        stopping.set()
+        svc.set_routing_suspended(True)
+
+    monkeypatch.setattr(svc, "_send_via_backend", pause)
+    with ThreadPoolExecutor(2) as pool:
+        router = pool.submit(_grant, svc)
+        try:
+            assert entered.wait(5)
+            gui = pool.submit(stop)
+            assert stopping.wait(5)
+            wait([gui], timeout=.1)
+        finally:
+            resume.set()
+        router.result(5)
+        gui.result(5)
+    assert not svc.holds.contains("Up")
+    assert _to(svc, "w1")[-1] == ("keyup", "w1", "Up")
+    assert _to(svc, "w1").count(("keyup", "w1", "Up")) == 1
+    sent = svc._sent_log.copy()
+    svc._dispatch_keyup("Up", ON, SET0)
+    assert svc._sent_log == sent
+
+
+@pytest.mark.parametrize("path", ["restore", "native"])
+def test_reentrant_drain_invalidates_a_takeover_in_progress(svc, monkeypatch, path):
+    monkeypatch.setattr(svc, "_window_owner", lambda w: 42)
+    monkeypatch.setattr(svc, "_key_phys_state", lambda k: True)
+    _press(svc, "Up", path == "restore")
+    if path == "restore":
+        _recover(svc, monkeypatch)
+        target, name = svc, "_owner_changed"
+    else:
+        svc.release_all_keys()
+        target, name = svc.holds, "acquire"
+    call = getattr(target, name)
+
+    def drain(*args):
+        result = call(*args)
+        svc.release_all_keys()
+        return result
+
+    monkeypatch.setattr(target, name, drain)
+    _grant(svc)
+    assert not svc.holds.contains("Up")
+    assert not _to(svc, "w1") or _to(svc, "w1")[-1][0] == "keyup"
+
+
+@pytest.mark.parametrize("cause", ["stop", "lost", "failed"])
+def test_queued_grant_is_rechecked_before_converting_the_native_mark(svc, monkeypatch, cause):
+    monkeypatch.setattr(svc, "_key_phys_state", lambda k: True)
+    _press(svc, "Up", False)
+    svc._on_grabs_changed("arrows")
+    if cause == "stop":
+        svc.set_routing_suspended(True)
+    elif cause == "failed":
+        svc._router_failure = "stuck"
+    else:
+        svc._on_grabs_changed(None)
+    svc._run_grab_takeovers(ON, SET0, WINDOWS)
+    assert not _to(svc, "w1")
+    assert svc._press_marks["Up"] is False
+
+
+def test_no_session_read_or_reporting_under_hold_lock(svc, monkeypatch):
+    """A GUI drain may wait for delivery but never for a logger or session."""
+    pytest.importorskip("Xlib")
+    from utils import xlib_backend
+    from utils.game_registry import GameRegistry
+    from unittest.mock import MagicMock
+
+    def outside():
+        assert not svc._hold_lock._is_owned()
+        return True
+
+    def send(*_):
+        assert svc._hold_lock._is_owned()
+        xlib_backend._report("test error")
+        return False
+
+    def read():
+        outside()
+        return {"ttr": {0}}
+
+    reports = []
+    svc.get_sets_in_use = read
+    svc._xlib = MagicMock()
+    svc._xlib.send_keydown.side_effect = svc._xlib.send_keyup.side_effect = send
+    svc._xlib.window_owner.return_value = 42
+    svc._xlib.key_physically_down.return_value = True
+    registry = GameRegistry.instance()
+    monkeypatch.setattr(GameRegistry, "instance", lambda: registry)
+    monkeypatch.setattr(registry, "get_game_for_window", lambda _: outside() and "ttr")
+    monkeypatch.setattr(xlib_backend, "print",
+                        lambda *a, **kw: reports.append(("log", outside())), raising=False)
+    monkeypatch.setattr(svc.window_manager, "assign_windows",
+                        lambda: reports.append(("rescan", outside())))
+    monkeypatch.delattr(svc, "_send_via_backend")
+    mark(svc, "Up", False)
+    svc._press_focus["Up"] = "w1"
+    _grant(svc)
+    svc.release_all_keys()
+    assert reports == [("log", True), ("rescan", True)] * 2
+
+
+def test_stop_wins_while_the_takeover_checks_the_binding(svc, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    _press(svc, "Up", False)
+    entered, resume = threading.Event(), threading.Event()
+    binding = svc._toon_binding
+
+    def delayed(*args):
+        assert not svc._hold_lock._is_owned()
+        entered.set()
+        assert resume.wait(5)
+        return binding(*args)
+
+    monkeypatch.setattr(svc, "_toon_binding", delayed)
+    with ThreadPoolExecutor(1) as pool:
+        router = pool.submit(_grant, svc)
+        try:
+            assert entered.wait(5)
+            svc.set_routing_suspended(True)
+        finally:
+            resume.set()
+        router.result(5)
+    assert not _to(svc, "w1") and not svc.holds.contains("Up")
+    assert svc._press_marks["Up"] is False
