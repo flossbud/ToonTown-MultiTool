@@ -28,7 +28,7 @@ def test_gui():
     owner = QObject()
     child = Receiver(owner)
     child.ping.connect(lambda: None)
-    run(lambda: child.objectName())
+    run(lambda held=child: None)
 
 
 def test_drop():
@@ -56,6 +56,10 @@ def cleanup():
 
 def test_late(cleanup):
     pass
+
+
+def test_orphan():
+    pass
 """
 
 
@@ -64,11 +68,21 @@ def test_late(cleanup):
     ("drop", "finalize=1 connect=0"),
     ("connect", "finalize=0 connect=1"),
     ("late", "finalize=1 connect=0"),
+    ("orphan", "finalize=1 connect=0"),
 ])
 def test_pytest_enforces_worker_ownership(tmp_path, case, counts):
     test = tmp_path / "test_trial.py"
     test.write_text(CASES, encoding="utf-8")
-    env = dict(os.environ, TTMT_QOBJECT_CHECK="1")
+    if case == "orphan":
+        (tmp_path / "conftest.py").write_text("""
+import pytest
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_sessionfinish(session, exitstatus):
+    from test_trial import run, Receiver
+    run(lambda: Receiver())
+""", encoding="utf-8")
+    env = os.environ.copy()
     env.pop("TTMT_QOBJECT_TRACE", None)
     result = subprocess.run(
         [sys.executable, "-m", "pytest", "-p", "tests.conftest", "-p", "no:cacheprovider",
