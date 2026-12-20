@@ -438,6 +438,10 @@ class WebPanels(QObject):
         if on:
             self._preload()
             return
+        if not site(site_id).sign_in:
+            # With no sign-in the switch is the entire opt-in.
+            self._close_and_clear(site_id)
+            return
         for key in self.keys(site_id):  # includes instances without a strip
             if self._instance(key).presentation != S.WINDOW and key not in self._setup_pages:
                 self._unload_instance(key)
@@ -449,7 +453,7 @@ class WebPanels(QObject):
         instance a window shows loads now; the others as their strips
         appear (or on their first click). A site with no sign-in is
         connected already."""
-        if not self.available() or not is_site(site_id):
+        if not self.available() or not is_site(site_id) or not self._can_open(site_id):
             return
         self._update_site(site_id, connected=True)
         for key in self.keys(site_id):
@@ -464,7 +468,11 @@ class WebPanels(QObject):
         has nothing to disconnect."""
         if not self.available() or not is_site(site_id) or not site(site_id).sign_in:
             return
+        self._close_and_clear(site_id)
+
+    def _close_and_clear(self, site_id: str) -> None:
         for key in self.keys(site_id):
+            self._setup_pages.discard(key)
             self._update(key, presentation=S.BACKGROUND, strip=None)
         self._clear_session(site_id)
         for key in self.keys(site_id):
@@ -502,6 +510,8 @@ class WebPanels(QObject):
         """Into its own window (section 3). Already out: raised instead."""
         key = key_of(key) if is_instance(key) else key
         if not self.available() or not is_instance(key):
+            return
+        if not self._can_open(site_of(key)):
             return
         if self._instance(key).presentation == S.WINDOW:
             self.raise_window(key)
@@ -565,7 +575,8 @@ class WebPanels(QObject):
         window. Nothing while the site is off (no page of a site loads
         before the player's opt-in) or once it is loading or loaded."""
         key = key_of(key) if is_instance(key) else key
-        if self.available() and is_instance(key) and self._sites[site_of(key)].connected:
+        if (self.available() and is_instance(key) and self._can_open(site_of(key))
+                and self._sites[site_of(key)].connected):
             if slot_of(key) == SETUP_SLOT:
                 self._setup_pages.add(key)
             self._load_if_needed(key)
@@ -802,6 +813,10 @@ class WebPanels(QObject):
             for s in SITES:
                 if s.shows_for(strip.game) and self._switched_on(s.id):
                     self._load_if_needed(instance_key(s.id, strip.slot))
+
+    def _can_open(self, site_id: str) -> bool:
+        """Only a sign-in site can be opened deliberately while hidden."""
+        return site(site_id).sign_in or self._sites[site_id].show_on_strips
 
     def _switched_on(self, site_id: str) -> bool:
         """A background page needs both the connection and a visible button."""
@@ -1097,9 +1112,8 @@ class FakeWebPanels(WebPanels):
     def _clear_session(self, site_id: str) -> None:
         for key in [k for k in set(self._pages) | set(self._pending) | set(self._allowed)
                     if site_of(k) == site_id]:
-            self._pending.pop(key, None)
             self._allowed.discard(key)
-            self._delete_page(key)
+            self._unload(key)
         print(f"[WebPanels] fake: {site_id} signed out")
 
     def _game_port_changed(self, key: str) -> None:
