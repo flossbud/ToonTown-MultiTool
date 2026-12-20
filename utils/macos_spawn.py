@@ -178,10 +178,18 @@ class GameProcess:
 
     def _collect(self):
         if self.returncode is None:
-            pid, status = os.waitpid(self.pid, os.WNOHANG)
-            if pid:
+            try:
+                pid, status = os.waitpid(self.pid, os.WNOHANG)
+            except ChildProcessError:
+                # SIGCHLD may have been inherited as ignored. The system
+                # already reaped this child, so use Popen's unknown-status
+                # convention and never signal this PID again.
+                self.returncode = 0
+            else:
+                if not pid:
+                    return None
                 self.returncode = os.waitstatus_to_exitcode(status)
-                self._done.set()
+            self._done.set()
         return self.returncode
 
     def _reap(self):

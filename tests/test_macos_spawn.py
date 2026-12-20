@@ -203,3 +203,24 @@ def test_mac_failure_identifies_only_the_step_and_number(monkeypatch, capsys, st
         assert f"{step} errno={number}" in log
     assert "official launcher" in caught.value.reason
     assert not any(s in log for s in ("fake-engine", "private/work", "secret", "TT_PLAYCOOKIE"))
+
+
+@pytest.mark.skipif(not hasattr(os, "posix_spawn"), reason="POSIX only")
+def test_child_reaped_by_the_system_finishes_wait_and_poll():
+    # Isolate SIGCHLD from pytest and any unrelated children it may own.
+    import subprocess
+    import sys
+    code = """
+import signal
+from tests.test_macos_spawn import LinuxAdapter
+from utils import macos_spawn as m
+m.DarwinSpawn = LinuxAdapter
+signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+p = m.GameProcess(["/usr/bin/true"], None, {}, None, None)
+assert p.wait(3) == p.poll() == p.returncode == 0
+assert p.wait(0) == 0
+p.kill()
+"""
+    run = subprocess.run([sys.executable, "-c", code], capture_output=True,
+                         timeout=10, text=True)
+    assert run.returncode == 0, run.stderr
