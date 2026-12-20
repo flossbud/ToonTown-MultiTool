@@ -232,6 +232,17 @@ def _dbg(msg: str):
         print(msg)
     except Exception:
         pass
+    append_probe_log(msg)
+    cb = _DEBUG_LOG_CALLBACK
+    if cb is not None:
+        try:
+            cb(msg)
+        except Exception:
+            pass
+
+
+def append_probe_log(msg: str):
+    """File only. Shutdown can save pending lines without calling UI code."""
     try:
         with _DEBUG_LOG_LOCK:
             os.makedirs(os.path.dirname(_DEBUG_LOG_PATH), exist_ok=True)
@@ -245,12 +256,6 @@ def _dbg(msg: str):
                 f.write(f"[{datetime.now():%Y-%m-%d %H:%M:%S.%f}] {msg}\n")
     except Exception:
         pass
-    cb = _DEBUG_LOG_CALLBACK
-    if cb is not None:
-        try:
-            cb(msg)
-        except Exception:
-            pass
 
 
 class CredentialsManager:
@@ -282,6 +287,8 @@ class CredentialsManager:
         self._legacy_fallback_deleted = False
         self._deferred_v1_migration = False
         self._primary_backend_name = None
+        self._move_lock = threading.Lock()
+        self._closing = threading.Event()
         self._change_callbacks: list[Callable[[], None]] = []  # subscribers fired on add/delete/clear_passwords
 
         # macOS credential vault (darwin only). On Linux/Windows both handles
@@ -399,37 +406,26 @@ class CredentialsManager:
             decrypted = fernet.decrypt(encrypted)
             old_accounts = json.loads(decrypted.decode())
             
-            added = []
-            unconfirmed = 0
-            for acc in old_accounts:
-                account_id = str(uuid.uuid4())
-                password = acc.get("password", "")
+            # A retry of this exact file must reuse each keyring slot, even
+            # if quit interrupted the move between the write and the save.
+            # Index by source row, since labels and usernames can repeat.
+            source = uuid.uuid5(uuid.NAMESPACE_OID, encrypted.decode("ascii"))
+            ids = []
+            saved = {a.get("id") for a in self._accounts}
+            for index, acc in enumerate(old_accounts):
+                account_id = str(uuid.uuid5(source, str(index)))
+                ids.append(account_id)
+                if account_id in saved:
+                    continue
+                with self._move_lock:
+                    if self._closing.is_set():
+                        return
+                    if not self._move_v1_login(account_id, acc):
+                        _dbg("[CredentialsManager] v1 login not confirmed; retrying next start.")
+                        return
 
-                if password:
-                    self._set_password(account_id, password)
-                    if not self._password_is_stored(account_id, password):
-                        unconfirmed += 1
-
-                added.append({
-                    "id": account_id,
-                    "label": acc.get("label", ""),
-                    "username": acc.get("username", "")
-                })
-
-            self._accounts.extend(added)
-            self._save()
-
-            if unconfirmed or not self._saved_ids_include(a["id"] for a in added):
-                # Not all of it is safe elsewhere: take this attempt back and
-                # keep the file, so the next start tries again (no doubles).
-                for a in added:
-                    self._accounts.remove(a)
-                    self._delete_password(a["id"])
-                self._save()
-                _dbg(f"[CredentialsManager] v1 migration not confirmed ({unconfirmed} passwords "
-                     "did not read back from the keyring); the v1 file is kept for the next start.")
+            if ids and not self._saved_ids_include(ids):
                 return
-
             if self._shred(old_path):
                 _dbg("[CredentialsManager] Migration successful. The v1 file is overwritten and removed.")
             else:
@@ -439,6 +435,26 @@ class CredentialsManager:
             
         except Exception as e:
             _dbg(f"[CredentialsManager] Failed to migrate v1 credentials: {type(e).__name__}")
+
+    def _move_v1_login(self, account_id, acc):
+        """Publish one login atomically before starting the next one."""
+        row = {"id": account_id, "label": acc.get("label", ""),
+               "username": acc.get("username", "")}
+        self.recovery.before_save()
+        password = acc.get("password", "")
+        if password:
+            self._set_password(account_id, password)
+            if not self._password_is_stored(account_id, password):
+                self._delete_password(account_id)
+                return False
+        try:
+            write_accounts(self._path, [*self._accounts, row])
+        except Exception:
+            if password:
+                self._delete_password(account_id)
+            raise
+        self._accounts.append(row)
+        return True
 
     def _load(self):
         accounts = self.recovery.load(list)
@@ -565,6 +581,8 @@ class CredentialsManager:
         open it stays open for the session, so subsequent _get_password calls
         (which use a short 1.5s timeout) succeed without re-prompting.
         """
+        if self._closing.is_set():
+            return False
         if self._macos_vault is not None:
             # Darwin: the launch-time "probe" is the single biometric gate plus a
             # vault load and the one-time legacy migration. No keyring probe. The
@@ -576,6 +594,8 @@ class CredentialsManager:
         ok, value = self._try_keyring_call(
             keyring.get_password, keyring_service(), "__ttmt_probe__", timeout=timeout
         )
+        if self._closing.is_set():
+            return False
         _dbg(f"[Credentials] Probe step1 (get): ok={ok} value={'present' if value else 'none/empty'}")
         if not ok:
             self._use_keyring = False
@@ -598,6 +618,8 @@ class CredentialsManager:
                 _dbg("[CredentialsManager] Keyring write failed (wallet dismissed?); passwords will not be saved between sessions.")
                 return False
 
+        if self._closing.is_set():
+            return False
         self._wake_kwallet_if_relevant(timeout)
         self._use_keyring = True
         self._probe_complete = True
@@ -608,8 +630,22 @@ class CredentialsManager:
         return True
 
     def run_deferred_v1_migration(self):
-        if self._deferred_v1_migration and self.keyring_available:
+        if (self._deferred_v1_migration and self.keyring_available
+                and not self._closing.is_set()):
             self._migrate_from_v1(os.path.dirname(self._path))
+
+    def finish_moves(self):
+        """Stop between logins. Only an active move gets up to two seconds.
+
+        The wallet and biometric prompts are outside the lock. Neither move
+        calls the UI or waits for log delivery. Probe diagnostics go to an
+        unbounded queue that the GUI can drain after this returns.
+        """
+        if self._closing.is_set():
+            return
+        self._closing.set()
+        if self._move_lock.acquire(timeout=2.0):
+            self._move_lock.release()
 
     # ── macOS launch-unlock (darwin only) ───────────────────────────────────
 
@@ -663,6 +699,8 @@ class CredentialsManager:
             self._emit_vault_stamp("denied", migrated)
             return False
 
+        if self._closing.is_set():
+            return False
         BR = gate.BiometricResult
         if result == BR.SUCCESS:
             state = self._macos_vault.load()
@@ -720,8 +758,11 @@ class CredentialsManager:
                 continue
             game = a.get("game", "ttr")
             try:
-                if self._macos_migrate_one_account(account_id, game):
-                    migrated += 1
+                with self._move_lock:
+                    if self._closing.is_set():
+                        break
+                    if self._macos_migrate_one_account(account_id, game):
+                        migrated += 1
             except Exception as e:
                 # A VaultError (CORRUPT / KEY_MISSING) means a write refused, so
                 # nothing was deleted for this account - STOP the whole migration

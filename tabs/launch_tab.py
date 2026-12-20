@@ -3367,6 +3367,9 @@ class LaunchTab(QWidget):
 
     def shutdown(self):
         self._shutting_down = True
+        from utils.credentials_manager import append_probe_log
+        self.cred_manager.finish_moves()
+        self._probe_job.shutdown(save_message=append_probe_log)
         # Tear down the tab's own transient resources. Deliberately does NOT
         # kill running game launchers: closing the TTMT UI leaves already-running
         # games alive (a multitoon launcher you can close while still playing).
@@ -3393,4 +3396,3 @@ class LaunchTab(QWidget):
                         pass
                     slot.worker = None
             self._loading[game] = []
-        self._probe_job.shutdown()
