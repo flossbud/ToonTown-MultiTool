@@ -19,6 +19,7 @@ def tracing(monkeypatch, tmp_path):
     target = tmp_path / "trace.log"
     monkeypatch.setenv("TTMT_CONFIG_DIR", str(tmp_path))
     monkeypatch.setattr(input_trace, "_PATH", str(target))
+    monkeypatch.setattr(input_trace, "_mac_target", None)
     monkeypatch.setattr(input_trace, "ENABLED", True)
     monkeypatch.setattr(input_trace, "_made_private", False)
     input_trace.trace("start", "trace enabled")

@@ -19,8 +19,10 @@ InputService boundaries when a bug cannot be reproduced from code alone.
 from __future__ import annotations
 
 import os
+import stat
 import sys
 import time
+from pathlib import Path
 
 
 def _runs_as_administrator() -> bool:
@@ -44,6 +46,8 @@ IGNORED_LINE = ("[Elevation] key trace off: MultiTool runs as administrator "
 # Not /tmp: there every user of the machine could read the keys. Worked out
 # at the first line, not at import (the config folder can change before).
 _PATH = os.environ.get("TTMT_INPUT_TRACE_FILE") or ""
+_mac_target = None
+_warned = False
 _made_private = False
 _t0 = time.monotonic()
 
@@ -76,12 +80,66 @@ def confirm_on_start() -> None:
 
 
 def path() -> str:
-    """Where the trace goes."""
-    global _PATH
+    """Resolve the Mac destination once, for both the prompt and the writer."""
+    global _PATH, _mac_target
+    if sys.platform == "darwin":
+        if _mac_target is None:
+            from utils.build_flavor import config_dir
+            root = Path(config_dir()).resolve()
+            target = root / "input-trace.log"
+            if _PATH:
+                try:
+                    requested = Path(_PATH)
+                    resolved = requested.resolve()
+                    if (resolved == root or not resolved.is_relative_to(root)
+                            or requested.is_symlink() or not str(resolved).isprintable()):
+                        raise ValueError
+                    target = resolved
+                except (OSError, ValueError, RuntimeError):
+                    print("[Input] TTMT_INPUT_TRACE_FILE ignored, using the default key trace")
+            _mac_target = target
+        return str(_mac_target)
     if not _PATH:
         from utils.build_flavor import config_dir
         _PATH = os.path.join(config_dir(), "input-trace.log")
     return _PATH
+
+
+def _open_mac_trace(target: Path) -> int:
+    """An approved name is not permission to follow a link substituted later.
+    Open each directory relative to its checked parent, including config itself.
+    A second link or a foreign owner also rules out chmod and append."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    parent = os.open(target.anchor, flags)
+    try:
+        for part in target.parent.parts[1:]:
+            try:
+                child = os.open(part, flags, dir_fd=parent)
+            except FileNotFoundError:
+                os.mkdir(part, 0o700, dir_fd=parent)
+                child = os.open(part, flags, dir_fd=parent)
+            os.close(parent)
+            parent = child
+        flags = os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK
+        try:
+            fd = os.open(target.name, flags | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent)
+        except FileExistsError:
+            info = os.stat(target.name, dir_fd=parent, follow_symlinks=False)
+            if not stat.S_ISREG(info.st_mode):
+                raise PermissionError
+            fd = os.open(target.name, flags, dir_fd=parent)
+    finally:
+        os.close(parent)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
+            raise PermissionError
+        if stat.S_IMODE(info.st_mode) != 0o600:
+            os.fchmod(fd, 0o600)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
 
 
 def on_line() -> str:
@@ -91,12 +149,19 @@ def on_line() -> str:
 
 def trace(tag: str, msg: str) -> None:
     """Append one trace line. No-op unless TTMT_INPUT_TRACE is set."""
-    global _made_private
+    global _made_private, _warned
     if not ENABLED:
         return
     try:
         line = f"{(time.monotonic() - _t0) * 1000:10.1f}ms [{tag}] {msg}\n"
         target = path()
+        if sys.platform == "darwin":
+            fd = _open_mac_trace(Path(target))
+            try:
+                os.write(fd, line.encode("utf-8", "replace"))
+            finally:
+                os.close(fd)
+            return
         if not _made_private:
             folder = os.path.dirname(target)
             if folder:
@@ -112,4 +177,9 @@ def trace(tag: str, msg: str) -> None:
         finally:
             os.close(fd)
     except Exception:
-        pass
+        if sys.platform == "darwin" and not _warned:
+            _warned = True
+            try:
+                print("[Input] cannot safely write the key trace, skipping the write")
+            except Exception:
+                pass
