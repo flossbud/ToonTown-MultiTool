@@ -290,11 +290,34 @@ def test_start_cleans_an_interrupted_zero_overwrite_before_the_wallet_probe(ring
     assert not path.exists()
 
 
-def test_clear_preserves_a_nonempty_unreadable_original(unfinished):
+@pytest.mark.parametrize("deny_read", [False, True])
+def test_clear_removes_an_undecryptable_original_and_temp(unfinished, tmp_path, deny_read):
     cm, path = unfinished
     path.write_bytes(b"truncated")
-    assert not cm.clear_passwords().complete
-    assert path.read_bytes() == b"truncated"
+    path.with_name("credentials.enc.tmp").write_bytes(b"unfinished rewrite")
+    if deny_read:
+        path.chmod(0)
+    assert cm.clear_passwords().complete
+    assert _left(tmp_path) == []
+
+
+def test_clear_reports_failure_to_remove_an_undecryptable_original(unfinished, monkeypatch):
+    from utils.credentials_manager import NOT_REMOVED_V1
+    cm, path = unfinished
+    path.write_bytes(b"truncated")
+    temp = path.with_name("credentials.enc.tmp")
+    temp.write_bytes(b"unfinished rewrite")
+    remove = os.remove
+
+    def refuse(name):
+        if os.fspath(name) == str(path):
+            raise PermissionError
+        return remove(name)
+
+    monkeypatch.setattr(os, "remove", refuse)
+    report = cm.clear_passwords()
+    assert report.not_removed == {"": NOT_REMOVED_V1}
+    assert path.exists() and not temp.exists()
 
 
 def test_v1_rewrite_uses_private_fixed_temp(unfinished, monkeypatch):
