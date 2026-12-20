@@ -83,7 +83,20 @@ def test_hook_and_router_keep_unrouted_letters_out_of_diagnostics(
     captured = capsys.readouterr()
     text = tracing.read_text() + captured.out + captured.err + "\n".join(logs)
     assert "trace enabled" in text
-    assert not re.search(r"\b[qjzx]\b|raw=|kc=|keysym=|keycode=", text), text
+    assert not _marker_in(text), text
+
+
+def _marker_in(text):
+    # Q J Z X, Windows virtual-key numbers and the fake Darwin keycodes.
+    # A timing such as 81.000ms isn't a stand-alone key number.
+    return re.search(r"\b[qjzx]\b|(?<![\w.])(?:81|74|90|88|12|38|6|7)(?![\w.])"
+                     r"|\b(?:raw|kc|keysym|keycode|vk|scancode)=", text, re.I)
+
+
+@pytest.mark.parametrize("line", ["key Q", "vk=81", "key 81", "code 38"])
+def test_marker_catches_case_and_code(line):
+    assert _marker_in(line)
+    assert not _marker_in("81.000ms [hook] keydown")
 
 
 def test_only_successful_game_sends_get_a_name(monkeypatch, tmp_path, tracing):
@@ -115,36 +128,167 @@ def test_only_successful_game_sends_get_a_name(monkeypatch, tmp_path, tracing):
     assert text.count("keysym=") == 1
 
 
+# Include hook consumers too. A new module importing a hook, a grabber or a
+# synthetic keyboard backend must not become an unchecked diagnostic path.
+_INPUT_MODULES = {
+    "hotkey_manager", "input_service", "key_events", "chat_fsm", "chat_ledger",
+    "global_hotkeys", "hotkey_wiring", "xrecord_capture", "input_trace",
+    "win32_backend", "macos_backend", "xlib_backend", "wine_input_bridge",
+    "win32_movement_grabber", "macos_movement_grabber", "x11_movement_grabber",
+    "pynput", "keyboard",
+}
+_KEY_FIELDS = {
+    "key", "keysym", "keysym_name", "keysym_str", "normalized", "hook_key",
+    "stale_key", "raw", "keycode", "vk", "vkCode", "char", "detail", "scanCode",
+    "drained", "event", "symbol", "sym", "scan_code", "raw_key", "key_name",
+    "modifiers", "outbound", "ks", "want", "chord_keys", "action_id", "_ent",
+}
+_OUTPUTS = {
+    "_itrace", "_trace", "trace", "print", "_said_line", "_log_key", "log",
+    "_log", "debug", "info", "warning", "error", "exception", "critical",
+    "sys.stderr.write", "sys.stdout.write",
+}
+
+
+def _input_modules(root):
+    files = [*root.glob("*.py"), *(p for d in ("services", "utils", "tabs")
+                                   for p in (root / d).rglob("*.py"))]
+    for path in files:
+        source = path.read_text(encoding="utf-8")
+        if path.stem in _INPUT_MODULES or any(word in source for word in _INPUT_MODULES):
+            tree = ast.parse(source)
+            imports = {part for node in ast.walk(tree) if isinstance(node, (ast.Import, ast.ImportFrom))
+                       for alias in node.names
+                       for part in ((getattr(node, "module", "") or "") + "." + alias.name).split(".")}
+            if path.stem in _INPUT_MODULES or imports & _INPUT_MODULES:
+                yield path.relative_to(root).as_posix(), tree
+
+
+def _output(expr):
+    name = ast.unparse(expr)
+    return (name in _OUTPUTS or name.split(".")[-1] in _OUTPUTS
+            or name.endswith((".input_log.emit", ".log_signal.emit")))
+
+
+def _private_fields(expr, fields):
+    # An exception's type is useful. Its message can include the lookup key.
+    if (isinstance(expr, ast.Attribute) and expr.attr == "__name__"
+            and isinstance(expr.value, ast.Call) and ast.unparse(expr.value.func) == "type"):
+        return set()
+    if isinstance(expr, ast.Call) and ast.unparse(expr.func) == "event.isAccepted":
+        return set()  # Qt close event
+    names = {expr.id} if isinstance(expr, ast.Name) else set()
+    if isinstance(expr, ast.Attribute):
+        names.add(expr.attr)
+    for child in ast.iter_child_nodes(expr):
+        names.update(_private_fields(child, fields))
+    return fields & names
+
+
+# Setup failures (e.g. a display that cannot connect) have no key event.
+# Keep their reason. In general UI/launcher consumers of the input modules
+# check exception messages only in scopes which handle key data.
+_SETUP = {
+    "services/input_service.py": {"_start_key_grabber", "_apply_backend_setting",
+                                  "_start_uipi_refresh", "shutdown"},
+    "services/global_hotkeys.py": {"start"},
+    "services/hotkey_manager.py": {"__init__"},
+    "utils/x11_movement_grabber.py": {"_run", "_take_keyboard"},
+    "utils/wine_input_bridge.py": {"_write_record", "shutdown_for_prefix",
+                                    "shutdown_all", "ensure_running", "_ensure_compiled"},
+}
+
+
+def _copies_text(expr):
+    # Follow aliases and built-up lines, not arbitrary results such as
+    # the Boolean returned by is_down(key) or the id of a focused game.
+    if isinstance(expr, ast.Call):
+        return ast.unparse(expr.func).split(".")[-1] in {"format", "str", "repr", "join"}
+    return isinstance(expr, (ast.Name, ast.Attribute, ast.JoinedStr, ast.BinOp, ast.Subscript))
+
+
+def _unsafe_diagnostics(path, tree):
+    # Track local formatting and sink aliases within each scope. Include
+    # module statements, lambdas and coroutines as well as ordinary functions.
+    scopes = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+    parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    for scope in [tree, *(n for n in ast.walk(tree) if isinstance(n, scopes))]:
+        nodes = [scope]
+        for node in nodes:
+            nodes.extend(n for n in ast.iter_child_nodes(node) if not isinstance(n, scopes))
+        fields = _KEY_FIELDS.copy()
+        aliases = set()
+        fn = getattr(scope, "name", "")
+        if fn == "_on_hotkey_action" and path in {"main.py", "utils/launchpad_window.py"}:
+            fields.remove("action_id")  # a command name, never the physical key
+        if fn == "_bridge_for_pid" and path == "utils/wine_input_bridge.py":
+            fields.remove("key")  # canonical Wine prefix
+        core = Path(path).stem in _INPUT_MODULES and fn not in _SETUP.get(path, ())
+        for handler in (n for n in nodes if isinstance(n, ast.ExceptHandler) and n.name):
+            if core or any(_private_fields(stmt, fields) for stmt in parents[handler].body):
+                fields.add(handler.name)
+        for node in sorted((n for n in nodes if isinstance(n, (ast.Assign, ast.AnnAssign))
+                            and n.value is not None), key=lambda n: n.lineno):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            for target in targets:
+                if not isinstance(target, ast.Name):
+                    continue
+                if _output(node.value) or ast.unparse(node.value) in aliases:
+                    aliases.add(target.id)
+                if _copies_text(node.value) and _private_fields(node.value, fields):
+                    fields.add(target.id)
+        for call in (n for n in nodes if isinstance(n, ast.Call)):
+            sink, args = call.func, call.args
+            if ast.unparse(sink) == "after_delivery" and args:
+                sink, *args = args
+            if not (_output(sink) or ast.unparse(sink) in aliases):
+                continue
+            owner = parents.get(scope)
+            if (path == "services/input_service.py" and isinstance(owner, ast.ClassDef)
+                    and owner.name == "InputService" and getattr(scope, "name", "") == "_trace_send"
+                    and call is getattr(scope.body[-1], "value", None)
+                    and ast.unparse(sink) == "_itrace" and ast.unparse(args[0]) == "'send'"):
+                continue  # only the final, post-delivery, gated trace call
+            for value in [*args, *call.keywords]:
+                if hits := _private_fields(value, fields):
+                    yield path, call.lineno, sorted(hits)
+
+
 def test_key_data_is_formatted_only_by_the_game_send_trace():
     root = Path(__file__).resolve().parents[1]
-    paths = ("services/hotkey_manager.py", "services/input_service.py", "services/key_events.py",
-             "services/chat_fsm.py", "utils/x11_movement_grabber.py", "services/global_hotkeys.py")
-    sensitive = {"key", "keysym", "keysym_name", "normalized", "hook_key", "stale_key", "raw",
-                 "keycode", "vk", "vkCode", "char", "detail", "scanCode", "drained", "event", "symbol", "scan_code", "raw_key", "key_name",
-                 "modifiers", "outbound", "ks", "want", "chord_keys", "action_id", "_ent"}
-    errors = []
-    sinks = {"_itrace", "_trace", "trace", "print", "_said_line", "_log_key",
-             "self.input_log.emit", "self.log_signal.emit"}
-    for path in paths:
-        tree = ast.parse((root / path).read_text(encoding="utf-8"))
-        for fn in ast.walk(tree):
-            if not isinstance(fn, ast.FunctionDef):
-                continue
-            if path == "services/input_service.py" and fn.name == "_trace_send":
-                continue
-            for call in ast.walk(fn):
-                if not isinstance(call, ast.Call):
-                    continue
-                sink = ast.unparse(call.func)
-                if sink == "after_delivery" and call.args:
-                    sink = ast.unparse(call.args[0])
-                if sink not in sinks:
-                    continue
-                fields = {n.id for n in ast.walk(call) if isinstance(n, ast.Name)}
-                fields.update(n.attr for n in ast.walk(call) if isinstance(n, ast.Attribute))
-                if fields & sensitive:
-                    errors.append((path, call.lineno, sorted(fields & sensitive)))
-    assert not errors
+    errors = [err for rel, tree in _input_modules(root) for err in _unsafe_diagnostics(rel, tree)]
+    assert not errors, errors
+
+
+@pytest.mark.parametrize("body", [
+    "def f(key):\n    line = f'pressed {key}'\n    print(line)",
+    "def f(sym): print(sym)",
+    "def f(table, key):\n    try: table[key]\n    except Exception as problem: print(problem)",
+    "def f(key): sys.stderr.write(str(key))",
+    "def f(key): logging.getLogger().warning('pressed %s', key)",
+    "def f(self, key):\n    say = self.input_log.emit\n    say(key)",
+    "report = lambda key: print(key)",
+    "async def f(key): print(key)",
+    "def _trace_send(key): print(key)",
+])
+def test_guard_rejects_unrouted_diagnostics(tmp_path, monkeypatch, body):
+    for rel in ("services/hotkey_manager.py", "services/key_events.py",
+                "services/chat_fsm.py", "utils/x11_movement_grabber.py",
+                "services/global_hotkeys.py"):
+        path = tmp_path / rel
+        path.parent.mkdir(exist_ok=True)
+        path.touch()
+    # The same guard must reach new files, including one that only imports
+    # a backend, and must never exempt a function by its name alone.
+    for rel, prefix in (("services/input_service.py", ""),
+                        ("utils/new_hook.py", "from utils import xlib_backend\n")):
+        path = tmp_path / rel
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(prefix + body + "\n", encoding="utf-8")
+        monkeypatch.setitem(globals(), "__file__", str(tmp_path / "tests/test_guard.py"))
+        with pytest.raises(AssertionError, match=rel):
+            test_key_data_is_formatted_only_by_the_game_send_trace()
+        path.write_text("", encoding="utf-8")
 
 
 def test_input_callback_errors_report_class_without_lookup_values(capsys):
