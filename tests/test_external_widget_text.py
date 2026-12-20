@@ -153,7 +153,10 @@ def test_server_failure_dialog(qapp, monkeypatch, marker):
     monkeypatch.setattr(QMessageBox, "exec", lambda box: seen.append(box))
     LaunchTab._show_failure_dialog(tab, "ttr", "id", marker)
     info, = [child for child in seen[0].findChildren(QLabel) if child.text() == marker]
-    _one_line(info, marker)
+    # The dialog wraps a long path. Only its literal content matters.
+    assert info.textFormat() == Qt.TextFormat.PlainText
+    assert info.text() == marker
+    assert info.pixmap().isNull()
 
 
 def test_two_factor_prompt_preserves_the_banner(qapp, marker, monkeypatch):
