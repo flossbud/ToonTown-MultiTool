@@ -1,5 +1,8 @@
 name: Test macOS
 
+permissions:
+  contents: read
+
 on:
   workflow_call:
 

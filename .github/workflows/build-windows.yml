@@ -1,5 +1,8 @@
 name: Build Windows
 
+permissions:
+  contents: read
+
 on:
   workflow_call:
     inputs:
@@ -51,8 +54,10 @@ jobs:
 
       - name: Package onedir as zip
         shell: pwsh
+        env:
+          VERSION_LABEL: ${{ inputs.version_label }}
         run: |
-          $tag = "${{ inputs.version_label }}"
+          $tag = $env:VERSION_LABEL
           Compress-Archive -Path "dist\ToonTownMultiTool\*" -DestinationPath "ToonTownMultiTool-Portable-$tag.zip"
 
       - uses: actions/upload-artifact@v7
@@ -187,8 +192,9 @@ jobs:
         shell: pwsh
         env:
           PAYLOAD_BYTES: ${{ steps.payload.outputs.PAYLOAD_BYTES }}
+          VERSION_LABEL: ${{ inputs.version_label }}
         run: |
-          $tag = "${{ inputs.version_label }}"
+          $tag = $env:VERSION_LABEL
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           & $iscc `
             "/DMyAppVersion=$tag" `
@@ -217,8 +223,9 @@ jobs:
         shell: pwsh
         env:
           PAYLOAD_BYTES: ${{ steps.payload.outputs.PAYLOAD_BYTES }}
+          VERSION_LABEL: ${{ inputs.version_label }}
         run: |
-          $tag = "${{ inputs.version_label }}"
+          $tag = $env:VERSION_LABEL
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           $out = Join-Path $PWD 'packaging\windows\OutputUpdater'
           & $iscc `

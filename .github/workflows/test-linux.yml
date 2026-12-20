@@ -1,5 +1,8 @@
 name: Test Linux
 
+permissions:
+  contents: read
+
 on:
   workflow_call:
     inputs:
@@ -366,7 +369,7 @@ jobs:
         run: |
           # Beta tags carry a '-suffix' (e.g. v2.3.0-a) -> ttmt-beta.
           # Stable tags (e.g. v2.3.0) -> toontown-multitool.
-          if [[ "${{ github.ref_name }}" == *-* ]]; then
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
             echo "pkg=ttmt-beta" >> "$GITHUB_OUTPUT"
           else
             echo "pkg=toontown-multitool" >> "$GITHUB_OUTPUT"
