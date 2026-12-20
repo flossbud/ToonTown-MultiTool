@@ -21,8 +21,7 @@ import weakref
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.update(QT_QPA_PLATFORM="offscreen", TTMT_NO_VENV_REEXEC="1",
-                  TTMT_SELF_CHECK="1", TTMT_GRANDSTAND="1",
-                  PYTHON_KEYRING_BACKEND="keyring.backends.null.Keyring")
+                  TTMT_SELF_CHECK="1", TTMT_GRANDSTAND="1")
 os.environ["TTMT_CONFIG_DIR"] = tempfile.mkdtemp(prefix="ttmt-probe-cfg-")
 os.environ["HOME"] = tempfile.mkdtemp(prefix="ttmt-probe-home-")
 
@@ -45,6 +44,8 @@ def _spin(app, ms: int = 50) -> None:
 
 
 def run(n: int) -> int:
+    from scripts.rig_keyring import install_null_keyring
+    install_null_keyring()
     app = QApplication.instance() or QApplication([])
     import utils.launchpad_window as lw
     import utils.update_checker as uc

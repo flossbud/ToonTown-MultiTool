@@ -304,6 +304,8 @@ def test_the_window_turns_off_quit_on_last_window(isolated, qapp):
 
 _SURVIVAL_SCRIPT = r"""
 import os, sys
+from scripts.rig_keyring import install_null_keyring
+install_null_keyring()
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication, QWidget
 app = QApplication([])
@@ -336,8 +338,7 @@ def test_a_transient_window_closing_while_hidden_does_not_quit(tmp_path):
     repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     env = {**os.environ, "QT_QPA_PLATFORM": "offscreen", "TTMT_NO_VENV_REEXEC": "1",
            "TTMT_SELF_CHECK": "1", "TTMT_GRANDSTAND": "1",
-           "TTMT_CONFIG_DIR": str(tmp_path / "cfg"), "HOME": str(tmp_path),
-           "PYTHON_KEYRING_BACKEND": "keyring.backends.null.Keyring"}
+           "TTMT_CONFIG_DIR": str(tmp_path / "cfg"), "HOME": str(tmp_path)}
     out = subprocess.run([sys.executable, "-c", _SURVIVAL_SCRIPT], cwd=repo, env=env,
                          capture_output=True, text=True, timeout=120)
     assert "SURVIVED" in out.stdout, out.stdout[-2000:] + out.stderr[-2000:]

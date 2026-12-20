@@ -47,3 +47,37 @@ keyring.set_password("sample", "account", "marker")
 assert backend.store == {("sample", "account"): "marker"}
 assert keyring.get_password("sample", "account") == "marker"
 """)
+
+
+@pytest.mark.parametrize("platform", ["win32", "darwin", "linux"])
+def test_child_rigs_keep_null_store_through_app_import(tmp_path, platform):
+    _child(tmp_path, platform, """
+from scripts.rig_keyring import install_null_keyring
+install_null_keyring()
+from utils.credentials_manager import CredentialsManager
+assert type(keyring.core.get_keyring()) is null.Keyring
+""")
+
+
+@pytest.mark.parametrize("path,entry", [
+    ("scripts/standin_app_main.py", "main"),
+    ("scripts/input_release_win32_check.py", "role_app"),
+    ("scripts/standin_win32_check.py", "role_app"),
+    ("scripts/launchpad_lifetime_probe.py", "run"),
+    ("tests/test_launchpad_window_lifecycle.py", "_SURVIVAL_SCRIPT"),
+])
+def test_child_selects_test_store_before_window_start(path, entry):
+    import ast
+    module = ast.parse((ROOT / path).read_text(encoding="utf-8"))
+    if entry == "_SURVIVAL_SCRIPT":
+        script = next(node.value.value for node in module.body if isinstance(node, ast.Assign)
+                      and getattr(node.targets[0], "id", "") == entry)
+        body = ast.parse(script)
+    else:
+        body = next(node for node in module.body if isinstance(node, ast.FunctionDef)
+                    and node.name == entry)
+    calls = [node for node in ast.walk(body) if isinstance(node, ast.Call)]
+    select = [node.lineno for node in calls if getattr(node.func, "id", "") == "install_null_keyring"]
+    start = [node.lineno for node in calls if getattr(node.func, "id", "") == "QApplication"
+             or getattr(node.func, "attr", "") == "run_path"]
+    assert len(select) == 1 and select[0] < min(start)
