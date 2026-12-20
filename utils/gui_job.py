@@ -74,7 +74,17 @@ class GuiJob(QObject):
             else:
                 self.message.emit(data)
 
-    def shutdown(self):
+    def shutdown(self, *, save_message=None):
         self._stop.set()
         self._timer.stop()
-        self._queue = None
+        queue, self._queue = self._queue, None
+        if save_message is not None and queue is not None:
+            # Snapshot the backlog. Never wait for a producer or dispatch a
+            # completion, progress signal or UI callback during shutdown.
+            for _ in range(queue.qsize()):
+                try:
+                    kind, data = queue.get_nowait()
+                except Empty:
+                    break
+                if kind == "message":
+                    save_message(data)

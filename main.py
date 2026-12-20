@@ -894,11 +894,8 @@ class MultiToonTool(QMainWindow):
             self.settings_tab.set_update_checker(self.update_checker)
 
     def _maybe_kick_off_startup_check(self):
-        # --self-check is a build oracle (does the frozen app import + build the
-        # UI?). It must NOT start the update-check QThread / network / keychain
-        # work: that thread can block mid-flight (e.g. a frozen app's keychain
-        # read) and abort at interpreter teardown (QThread destroyed while
-        # running).
+        # The frozen self-check builds the UI offline. Skip the background
+        # update request just as the launcher skips its keyring probe.
         if os.environ.get("TTMT_SELF_CHECK"):
             return
         if not bool(self.settings_manager.get("check_for_updates_at_startup", False)):
