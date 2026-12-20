@@ -257,6 +257,10 @@ def _detect_bottle_distribution(bottle_root: str) -> str:
         root_real = os.path.realpath(os.path.expanduser(root_template))
         if bottle_real == root_real or bottle_real.startswith(root_real + os.sep):
             return distribution
+    # A custom bottle on macOS can only be local. Check bottles-cli at
+    # launch, even if it wasn't installed when the folder was selected.
+    if sys.platform == "darwin":
+        return "native"
     return "native" if _host_command_exists("bottles-cli") else "flatpak"
 
 

@@ -123,3 +123,24 @@ def test_returns_none_for_unrecognized_path(tmp_path):
     exe.parent.mkdir(parents=True)
     exe.write_text("")
     assert classify_path(str(exe)) is None
+
+
+@pytest.mark.parametrize("available", [False, True])
+def test_mac_custom_bottle_never_probes_or_selects_flatpak(tmp_path, monkeypatch, available):
+    from services.wine_runtimes import is_launcher_available
+    exe, _ = _make_bottle(tmp_path / "custom", "Outside")
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr("utils.host_spawn.host_check_output",
+                        lambda *a, **kw: pytest.fail("external command lookup"))
+    monkeypatch.setattr("utils.host_spawn.host_run",
+                        lambda *a, **kw: pytest.fail("flatpak probe"))
+
+    def which(name):
+        assert name == "bottles-cli"
+        return "/usr/local/bin/bottles-cli" if available else None
+
+    monkeypatch.setattr("shutil.which", which)
+    install = classify_path(str(exe))
+    assert install.launcher == "bottles"
+    assert install.metadata["distribution"] == "native"
+    assert is_launcher_available(install.launcher) is available
