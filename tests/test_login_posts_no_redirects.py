@@ -1,4 +1,4 @@
-"""The three requests that carry a password never follow a redirect.
+"""Requests carrying credentials or a queue token never follow a redirect.
 
 requests follows redirects by default, and a 307 or 308 sends the body (the
 password) on to the new address. With allow_redirects=False a 3xx is just a
@@ -91,3 +91,28 @@ def test_a_launcher_token_is_not_in_an_account_s_repr():
     acct = AccountCredential(id="a", username="u", password="SENTINEL-pw",
                              game="cc", launcher_token="SENTINEL-token")
     assert "SENTINEL" not in repr(acct)
+
+
+@pytest.mark.parametrize("status", [307, 308])
+def test_queue_token_does_not_follow_redirects(qapp, monkeypatch, status):
+    from services import ttr_login_service as login
+    calls, failed, ok = [], [], []
+
+    def post(url, **kwargs):
+        resp = _redirect(calls)(url, **kwargs)
+        resp.status_code = status
+        return resp
+
+    worker = login.TTRLoginWorker()
+    worker._state = login.LoginState.QUEUED
+    worker._queue_token = "queue-marker"
+    worker.login_failed.connect(failed.append)
+    worker.login_success.connect(lambda *args: ok.append(args))
+    monkeypatch.setattr(login, "time", MagicMock())
+    monkeypatch.setattr(login.requests, "post", post)
+    worker._start_queue_polling()
+    assert _wait(lambda: failed or ok)
+    assert len(calls) == 1 and calls[0]["data"] == {"queueToken": "queue-marker"}
+    assert calls[0].get("allow_redirects") is False
+    assert failed == [f"Invalid response while polling queue. (HTTP {status})"]
+    assert not ok and not worker.credentials_rejected
