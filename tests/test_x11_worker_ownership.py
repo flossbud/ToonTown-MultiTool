@@ -1,5 +1,8 @@
 """The GUI can abandon a worker, but it cannot touch that worker's Display."""
 import os
+from pathlib import Path
+import subprocess
+import sys
 import threading
 from types import SimpleNamespace
 
@@ -114,3 +117,72 @@ def test_slow_open_times_out_and_worker_owns_eventual_cleanup(worker, capsys):
     display.leave.set()
     assert display.closed.wait(5)
     assert "events" not in [op for op, t in display.calls]
+
+
+def _late_provider(fail, destroy_app):
+    """Child process only. Keep the real worker blocked across GUI abandonment."""
+    import shiboken6
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication([])
+    cls = global_hotkeys.X11GlobalHotkeys
+    entered = threading.Event()
+    release = threading.Event()
+    display = Connection()
+
+    def open_late():
+        entered.set()
+        assert release.wait(8)
+        if fail:
+            raise OSError("simulated failure opening X")
+        return display.open()
+
+    global_hotkeys.open_display = open_late
+    provider = cls()
+    provider.WORKER_TIMEOUT_S = .1
+    try:
+        assert not provider.start() and entered.is_set()
+        thread = provider._thread
+        assert provider.parent() is app and not shiboken6.ownedByPython(provider)
+        assert thread.is_alive() and not provider.start()
+        assert app.findChildren(cls) == [provider]
+        del provider
+        if destroy_app:
+            shiboken6.delete(app)
+        release.set()
+        thread.join(5)
+        assert not thread.is_alive()
+        if not destroy_app:
+            assert len(app.findChildren(cls)) == 1
+            # A second provider adds only itself. Repeated start is idempotent.
+            other = Connection()
+            global_hotkeys.open_display = other.open
+            second = cls()
+            assert second.start()
+            assert second.start()
+            assert len(app.findChildren(cls)) == 2
+            second.stop()
+            second._thread.join(5)
+            assert not second._thread.is_alive()
+        if not fail:
+            assert display.closed.is_set()
+            assert {t for op, t in display.calls} == {thread}
+            assert "events" not in [op for op, t in display.calls]
+    finally:
+        release.set()
+        if not display.closed.is_set():
+            display.close()
+
+
+@pytest.mark.parametrize("fail", [False, True])
+@pytest.mark.parametrize("destroy_app", [False, True])
+def test_app_owns_the_provider_through_a_late_open(fail, destroy_app):
+    result = subprocess.run(
+        [sys.executable, "-c",
+         "from tests.test_x11_worker_ownership import _late_provider; "
+         f"_late_provider({fail}, {destroy_app})"],
+        cwd=Path(__file__).resolve().parents[1],
+        env=dict(os.environ, QT_QPA_PLATFORM="offscreen"),
+        capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert "[GlobalHotkeys] X11 provider owner=QApplication" in result.stdout
