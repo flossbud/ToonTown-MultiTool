@@ -323,3 +323,20 @@ def test_windows_a_refused_cc_launcher_start_returns_false(monkeypatch, capsys):
     _path, ok = _windows_cc_button(monkeypatch, refused)
     assert ok is False
     assert f"[CCLauncherBtn] not started: {NO_SHELL}" in capsys.readouterr().out
+
+
+def test_darwin_official_clash_button_takes_the_separate_start(monkeypatch):
+    import sys
+    install = _make_install("/games/Clash")
+    seen = []
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(launcher_runners, "discover_cc_installs", lambda: [install])
+    monkeypatch.setattr(launcher_runners, "_cc_launcher_exe_path", lambda _: "/games/launcher")
+    monkeypatch.setattr(launcher_runners, "build_launch_command",
+                        lambda *a, **kw: (["/games/launcher"], {"MARK": "test"}))
+    monkeypatch.setattr(launcher_runners, "start_game", lambda argv, **kw: seen.append((argv, kw)))
+    with patch.object(launcher_runners.subprocess, "Popen",
+                      side_effect=AssertionError("ordinary child")):
+        assert launcher_runners.run_official_cc_launcher()
+    assert seen[0][0] == ["/games/launcher"] and seen[0][1]["cwd"] == "/games"
+    assert seen[0][1]["env"]["MARK"] == "test"

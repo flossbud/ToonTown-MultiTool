@@ -164,11 +164,12 @@ def run_official_cc_launcher(settings_manager=None) -> bool:
         return False
     try:
         merged_env = {**os.environ, **env_overrides}
-        if sys.platform == "win32":
+        if sys.platform in ("win32", "darwin"):
             # Clash's own launcher starts the game in its turn: it never gets
             # this program's administrator rights (utils/game_start.py).
             start_game(argv, cwd=os.path.dirname(launcher_path), env=merged_env)
-            print(f"[CCLauncherBtn] spawned cmd[0]={argv[0]!r}")
+            if sys.platform == "win32":
+                print(f"[CCLauncherBtn] spawned cmd[0]={argv[0]!r}")
             return True
         # cwd MUST be the launcher's own directory. The launcher (PyInstaller
         # windowed Python build) loads resources and writes its bootstrap log

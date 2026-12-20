@@ -2704,6 +2704,10 @@ if __name__ == "__main__":
                 _guard.release()
             sys.exit(0)
 
+    if sys.platform == "darwin":
+        from utils.macos_spawn import method_line
+        print(method_line())
+
     # Identity must be set BEFORE QApplication is constructed; Qt reads these
     # at construction time to populate X11 WM_CLASS and Wayland app_id.
     # Without them Qt falls back to argv[0] ("python3" inside the Flatpak)

@@ -9,7 +9,12 @@ from __future__ import annotations
 import ctypes as c
 import os
 import posixpath
+import shutil
+import signal
+import subprocess
 import sys
+import threading
+from contextlib import ExitStack
 
 METHOD = "[Launch] macOS game start uses posix_spawn with separate responsibility"
 UNAVAILABLE = "[Launch] macOS game start unavailable, separate responsibility unsupported"
@@ -67,8 +72,8 @@ class DarwinSpawn:
 
     def spawn(self, argv, cwd, env, stdout_fd, stderr_fd):
         args = [_bytes(arg) for arg in argv]
-        if not args or not posixpath.isabs(args[0]):
-            raise ValueError("An absolute executable path is required")
+        if not args or not args[0]:
+            raise ValueError("An executable is required")
         directory = _bytes(cwd)
         records = []
         for name, value in env.items():
@@ -76,6 +81,14 @@ class DarwinSpawn:
             if not name or b"=" in name:
                 raise ValueError("Invalid launch environment name")
             records.append(name + b"=" + _bytes(value))
+        executable = args[0]
+        if b"/" not in executable:
+            # Some Clash launches start a named Wine runtime. Resolve the
+            # image only. Preserve argv[0] as the launcher supplied it.
+            search = os.pathsep.join(os.get_exec_path(env))
+            executable = shutil.which(executable, path=search)
+            if not executable or not posixpath.isabs(executable):
+                raise FileNotFoundError("Game runtime unavailable")
 
         attr, actions, pid = c.c_void_p(), c.c_void_p(), c.c_int()
         a, f = c.byref(attr), c.byref(actions)
@@ -96,10 +109,93 @@ class DarwinSpawn:
                         _check(self.posix_spawn_file_actions_addopen(f, dest, b"/dev/null", mode, 0))
                     else:
                         _check(self.posix_spawn_file_actions_adddup2(f, source, dest))
-                _check(self.posix_spawn(c.byref(pid), args[0], f, a,
+                _check(self.posix_spawn(c.byref(pid), executable, f, a,
                                         _vector(args), _vector(records)))
                 return pid.value
             finally:
                 self.posix_spawn_file_actions_destroy(f)
         finally:
             self.posix_spawnattr_destroy(a)
+
+
+def method_line():
+    try:
+        DarwinSpawn()
+    except (AttributeError, OSError):
+        return UNAVAILABLE
+    return METHOD
+
+
+def _capture_fd(stream, stack):
+    if stream is None:
+        return None
+    fd = stream.fileno()
+    if fd < 3:
+        # A windowed parent can have closed standard descriptors. Preserve
+        # their contents before the file actions replace descriptors 0..2.
+        import fcntl
+        fd = fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 3)
+        stack.callback(os.close, fd)
+    return fd
+
+
+class GameProcess:
+    """A single reaper even when the official-launcher button drops its handle.
+
+    Only a non-blocking waitpid runs under the signal lock. The pid cannot
+    be recycled between a successful running check and kill by another
+    thread reaping it. A waiting launcher never holds the lock.
+    """
+    def __init__(self, argv, cwd, env, stdout, stderr):
+        self.args = argv
+        self.returncode = None
+        self._lock = threading.Lock()
+        self._done = threading.Event()
+        api = DarwinSpawn()
+        with ExitStack() as stack:
+            self.pid = api.spawn(argv, cwd or os.getcwd(), os.environ if env is None else env,
+                                 _capture_fd(stdout, stack), _capture_fd(stderr, stack))
+        try:
+            threading.Thread(target=self._reap, daemon=True, name="game-wait").start()
+        except RuntimeError:
+            # No other thread or caller has the handle yet.
+            try:
+                os.kill(self.pid, signal.SIGKILL)
+            finally:
+                os.waitpid(self.pid, 0)
+            raise
+
+    def _collect(self):
+        if self.returncode is None:
+            pid, status = os.waitpid(self.pid, os.WNOHANG)
+            if pid:
+                self.returncode = os.waitstatus_to_exitcode(status)
+                self._done.set()
+        return self.returncode
+
+    def _reap(self):
+        while self.poll() is None:
+            self._done.wait(0.05)
+
+    def poll(self):
+        with self._lock:
+            return self._collect()
+
+    def wait(self, timeout=None):
+        if not self._done.wait(timeout) and self.poll() is None:
+            raise subprocess.TimeoutExpired(self.args, timeout)
+        return self.returncode
+
+    def _signal(self, number):
+        with self._lock:
+            if self._collect() is None:
+                try:
+                    os.kill(self.pid, number)
+                except ProcessLookupError:
+                    self._collect()
+
+    def kill(self):
+        self._signal(signal.SIGKILL)
+
+    def terminate(self):
+        self._signal(signal.SIGTERM)
