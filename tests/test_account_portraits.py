@@ -337,3 +337,47 @@ def test_a_lost_file_does_not_hide_a_substitute_during_the_first_sweep(rig, qapp
     r.pf.fire_probe_now()
     r.jobs.finish(qapp)
     assert sorted(r.calls) == [(A, "portrait"), (A, "waving")]
+
+
+@pytest.mark.parametrize("classic", [True, False])
+def test_a_late_account_link_rediscovers_the_same_outfit_once(rig, qapp, monkeypatch, classic):
+    from services.toon_session import ToonSession
+    from tabs.multitoon._tab import MultitoonTab
+    from utils.game_registry import GameRegistry
+
+    r = rig()
+    sm = Settings()
+    bridge = ToonCaptureBridge(RecentToonsStore(sm))
+    host = SimpleNamespace(_render_seen={}, _last_captured={}, _last_captured_toon={})
+    cls = MultitoonTab if classic else ToonSession
+    cls.set_toon_capture_sink(host, bridge.capture, bridge.account_for_pid)
+    reads, discoveries = [], []
+    monkeypatch.setattr(GameRegistry, "pid_for_window",
+                        staticmethod(lambda wid: reads.append(wid) or 42))
+    monkeypatch.setattr(GameRegistry.instance(), "get_game_for_window", lambda wid: "ttr")
+    discover = r.f.discovered
+
+    def record(game, name, dna, *, account_id=""):
+        discoveries.append((name, dna, account_id))
+        discover(game, name, dna, account_id=account_id)
+
+    def poll():
+        if classic:
+            cls._capture_account_toon(host, "w", NAME, A)
+        else:
+            cls._capture(host, SimpleNamespace(window_id="w", game="ttr", name=NAME, dna=A))
+
+    monkeypatch.setattr(r.f, "discovered", record)
+    poll()
+    r.jobs.finish(qapp)
+    poll()
+    assert reads == ["w"] and discoveries == [(NAME, A, "")]
+    assert r.f.pixmap_for("ttr", NAME, "portrait", account_id="one") is None
+    bridge.record_launch(42, "ttr", "one")
+    poll()
+    poll()
+    assert discoveries == [(NAME, A, ""), (NAME, A, "one")]
+    assert reads == ["w", "w"]  # validate the new link once, then skip unchanged polls
+    assert RecentToonsStore(sm).get("one").dna == A
+    assert colour(r.f.pixmap_for("ttr", NAME, "portrait", account_id="one")[0]) == COLOURS[A]
+    assert not r.jobs.jobs

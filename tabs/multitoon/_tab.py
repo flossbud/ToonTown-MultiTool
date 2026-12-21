@@ -1558,11 +1558,9 @@ class MultitoonTab(QWidget):
 
         self._account_for_pid = None
         self._toon_capture_sink = None   # set by the coordinator: callable(pid, toon_name, dna)
-        # Per-window dedup of the last captured (toon_name, dna) so an unchanged
-        # toon skips the synchronous pid_for_window X round-trip + sink call.
-        self._last_captured_toon: dict[str, tuple[str, str]] = {}
-        # wid -> (toon, dna) already handed to the render cache; skips the PID lookup on unchanged polls
-        self._render_seen: dict[str, tuple[str, str]] = {}
+        # Remember the host PID for a cheap check of a late account link.
+        self._last_captured_toon: dict[str, tuple] = {}  # name, DNA, laff, PID
+        self._render_seen: dict[str, tuple] = {}         # name, DNA, owner
 
         self.refresh_timer = QTimer(self)
         self.refresh_timer.setInterval(5000)

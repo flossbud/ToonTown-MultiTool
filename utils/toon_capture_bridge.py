@@ -41,7 +41,7 @@ class ToonCaptureBridge:
 def toon_changed(last_seen: dict, wid_key: str, toon_name: str, dna: str,
                  laff=None) -> bool:
     """True if (toon_name, dna, laff) for wid_key differs from the last captured value."""
-    return last_seen.get(wid_key) != (toon_name, dna, laff)
+    return last_seen.get(wid_key, ())[:3] != (toon_name, dna, laff)
 
 
 def capture_window(wid: str, game: str | None, name: str, dna: str, *,
@@ -53,19 +53,26 @@ def capture_window(wid: str, game: str | None, name: str, dna: str, *,
     if not name:
         return
     changed = sink and toon_changed(captured, wid, name, dna, laff)
-    needs_art = dna and rendered.get(wid) != (name, dna)
-    if not changed and not needs_art:
-        return
+    previous = rendered.get(wid)
+    if not changed and (not dna or (previous and previous[:2] == (name, dna))):
+        # The launcher may learn the owner after the first window poll.
+        # Use the last PID only to check its in-memory mapping. Re-read the
+        # actual window PID before accepting a new link, even for the same DNA.
+        if not (sink and account_for_pid and dna):
+            return
+        if account_for_pid(captured[wid][3]) == previous[2]:
+            return
 
     from utils.game_registry import GameRegistry
     pid = GameRegistry.pid_for_window(wid) if sink else None
     owner = account_for_pid(pid) if pid is not None and account_for_pid else None
-    if game is None and (needs_art or owner):
+    if game is None and (dna or owner):
         game = GameRegistry.instance().get_game_for_window(wid)
     if owner and owner[0] != game:
         # A reused PID is not evidence for linking different games.
         owner = pid = None
-    if needs_art and game in ("ttr", "cc"):
+    render_key = (name, dna, owner)
+    if dna and previous != render_key and game in ("ttr", "cc"):
         try:
             from utils.toon_renders import ToonRenders
             renders = ToonRenders.instance()
@@ -73,9 +80,9 @@ def capture_window(wid: str, game: str | None, name: str, dna: str, *,
                 renders.discovered(game, name, dna, account_id=owner[1])
             else:
                 renders.discovered(game, name, dna)
-            rendered[wid] = (name, dna)
+            rendered[wid] = render_key
         except Exception as exc:  # noqa: BLE001
             print(f"[ToonRenders] discovery hook failed: {exc}")
-    if changed and pid is not None:
+    if sink and pid is not None and (changed or (owner and previous != render_key)):
         sink(pid, name, dna, laff=laff, max_laff=max_laff, species=species, accent=accent)
-        captured[wid] = (name, dna, laff)
+        captured[wid] = (name, dna, laff, pid)
