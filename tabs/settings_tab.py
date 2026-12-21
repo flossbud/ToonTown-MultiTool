@@ -25,7 +25,7 @@ from utils.widgets import install_modern_scrollbar
 from utils.widgets.card_surface import CardSurface
 from utils.widgets.inset_row import InsetRow
 from utils.widgets.pill_controls import (
-    DropdownPill, GhostExpander, PillButton, SegmentedPill,
+    DropdownPill, PillButton, SegmentedPill,
 )
 from utils.widgets.portrait_badge import _qcolor_from_rgba
 from services.ttr_login_service import (
@@ -67,6 +67,7 @@ CATEGORY_META = {
     "games":    ("#b34848", "#e05252", "make_nav_gamepad"),      # red
     "keysets":  ("#d4a017", "#e8c14d", "make_nav_keyboard"),     # yellow
     "features": ("#3da343", "#56d66a", "make_radio_waves_icon"), # green
+    "hotkeys":  ("#5264da", "#8795ff", "make_nav_keyboard"),
     "advanced": ("#8B4FD6", "#a97ce6", "make_wrench_icon"),      # purple
 }
 
@@ -235,6 +236,7 @@ class SettingsTab(SettingsRowsMixin, QWidget):
         ("games", "Games"),
         ("keysets", "Keysets"),
         ("features", "Features"),
+        ("hotkeys", "Hotkeys"),
         ("advanced", "Advanced"),
     ]
 
@@ -309,6 +311,8 @@ class SettingsTab(SettingsRowsMixin, QWidget):
         self._build_general_page(self.pages["general"])
         self._build_games_page(self.pages["games"])
         self._build_features_page(self.pages["features"])
+        self._build_hotkeys_card(self.pages["hotkeys"])
+        self._refresh_hotkey_status()
         self._build_advanced_page(self.pages["advanced"])
 
         persisted = self.settings_manager.get(SETTINGS_ACTIVE_CATEGORY, "general")
@@ -333,6 +337,8 @@ class SettingsTab(SettingsRowsMixin, QWidget):
         # get_accounts_basic never touches the keyring.
         if getattr(self, "_hotkey_accounts_provider", None) is not None:
             self._rebuild_hotkey_slot_rows()
+        if self._current_page_key == "hotkeys":
+            self._refresh_hotkey_status()
 
     # ── Category routing ──────────────────────────────────────────────────
     def _on_category_selected(self, key: str):
@@ -357,6 +363,8 @@ class SettingsTab(SettingsRowsMixin, QWidget):
         if key not in keys:
             key = "general"
         self._current_page_key = key
+        if key == "hotkeys":
+            self._refresh_hotkey_status()
         self.rail.set_active_category(key)
         idx = keys.index(key)
         self._stack.setCurrentIndex(idx)

@@ -36,7 +36,7 @@ from utils.widgets import install_modern_scrollbar
 from utils.widgets.card_surface import CardSurface
 from utils.widgets.inset_row import InsetRow
 from utils.widgets.pill_controls import (
-    DropdownPill, GhostExpander, PillButton, SegmentedPill,
+    DropdownPill, PillButton, SegmentedPill,
 )
 from utils.widgets.portrait_badge import _qcolor_from_rgba
 from services.ttr_login_service import (
@@ -55,6 +55,18 @@ from utils.settings_keys import (
     CLICK_SYNC_ENABLED, GHOST_CURSORS_ENABLED, GHOST_CURSORS_CONTROL_CARDS,
     KEEP_ALIVE_ENABLED, KEEP_ALIVE_CONSENT_ACKNOWLEDGED,
 )
+
+
+HOTKEY_HELP = ("Select a shortcut and press the keys together. Release to save. "
+               "Esc cancels. Backspace clears. Shortcuts work system-wide.")
+HOTKEY_GROUPS = {
+    "All toons": "Click Sync and Keep-Alive turn off if any toon is using them. Otherwise they turn on for all eligible toons.",
+    "Focused toon": "Click the game window first. Turn optional controls on in Features.",
+    "Keysets": "Switch the focused toon. Numbers match the game's keysets. Hidden and missing sets are skipped.",
+    "Launch accounts": "Choose a saved account, then set its shortcut.",
+    "Float strips": "Show or hide the controls on your game windows.",
+    "Float UI": "These shortcuts work while Float UI is open.",
+}
 
 
 class SettingsRowsMixin:
@@ -107,25 +119,6 @@ class SettingsRowsMixin:
         combo.setFixedWidth(200)
         self._v2_dropdowns.append(combo)
         return combo
-
-    def _hotkey_more_parts(self):
-        """(container, add_row, toggle, toggle_row): where the rows below the
-        fold go, how one is added, the Show more control (set_state, clicked)
-        and the widget that goes on the card for it."""
-        container = QWidget()
-        container.setStyleSheet("background: transparent;")
-        more_lay = QVBoxLayout(container)
-        more_lay.setContentsMargins(0, 0, 0, 0)
-        more_lay.setSpacing(12)
-        toggle = GhostExpander()
-        toggle_row = QWidget()
-        toggle_row.setStyleSheet("background: transparent;")
-        toggle_lay = QHBoxLayout(toggle_row)
-        toggle_lay.setContentsMargins(0, 0, 0, 0)
-        toggle_lay.addStretch(1)
-        toggle_lay.addWidget(toggle)
-        toggle_lay.addStretch(1)
-        return container, more_lay.addWidget, toggle, toggle_row
 
     def _chat_mode_picker(self, items, accent_key: str):
         """The Chat handling choice: set_value (silent), value_changed."""
@@ -729,7 +722,6 @@ class SettingsRowsMixin:
     def _build_features_page(self, page):
         self._build_keep_alive_card(page)
         self._build_click_sync_card(page)
-        self._build_hotkeys_card(page)
         self._build_chat_handling_card(page)
 
     def _build_keep_alive_card(self, page):
@@ -824,8 +816,8 @@ class SettingsRowsMixin:
         card.add_row(row)
         self._click_sync_switch = switch
 
-        # External flips (the clicksync.toggle hotkey, another Settings
-        # surface) must move this switch too. The isChecked guard breaks the
+        # Changes from another Settings surface must move this switch too.
+        # The isChecked guard breaks the
         # set -> on_change -> setChecked -> toggled -> set loop.
         on_change = getattr(self.settings_manager, "on_change", None)
         if on_change is not None:
@@ -878,156 +870,147 @@ class SettingsRowsMixin:
         lay.insertWidget(insert_at, card)
 
     def _hotkey_actions(self):
-        """The hotkey actions this surface lists and checks for conflicts:
-        every registry action on the Settings page."""
-        from utils.hotkey_actions import ACTIONS
-        return ACTIONS
+        from utils.hotkey_actions import ACTIONS, STRIP_ONLY
+        return tuple(action for action in ACTIONS if action.id not in STRIP_ONLY)
+
+    def _hotkey_heading(self, title, help_text):
+        return self._v2_row(title, help_text)
+
+    def _add_hotkey_buttons(self, line, button, clear):
+        # InsetRow puts multiple controls on a second line. Keep the recorder
+        # and its Clear button together, beside the name on ordinary rows.
+        if line.control_widget is not None:  # launch slot already has a picker
+            line.add_control(button)
+            line.add_control(clear)
+            return
+        controls = QWidget()
+        layout = QHBoxLayout(controls)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+        layout.addWidget(button)
+        layout.addWidget(clear)
+        line.set_control(controls)
 
     def _build_hotkeys_card(self, page):
-        ACTIONS = self._hotkey_actions()
+        from utils.hotkey_actions import effective_bindings
         from utils.icon_factory import make_nav_keyboard
 
-        lay = page._panel_layout
-        insert_at = lay.count() - 1
-
         card = self._new_card(
-            "hotkeys", "green", title="Hotkeys",
-            sub=("Trigger app actions from anywhere with keyboard shortcuts. "
-                 "Shortcuts are grabbed system-wide while the app runs."),
+            "hotkeys", "green", title="Hotkeys", sub=HOTKEY_HELP,
             icon=make_nav_keyboard(20, None))
         self._cards.append(card)
         self._hotkeys_panel = card
-        self._hotkey_rows: dict = {}
-        self._hotkey_status: dict = {}
-        self._hotkey_slot_combos: dict = {}
+        self._hotkey_rows = {}
+        self._hotkey_lines = {}
+        self._hotkey_clear = {}
+        self._hotkey_status = {}
+        self._hotkey_slot_combos = {}
         self._hotkey_accounts_provider = None
-        self._v2_dropdowns: list = []
+        self._v2_dropdowns = []
 
-        # One capture row per registry action, grouped by category.
-        categories: list[str] = []
-        for action in ACTIONS:
-            if action.category not in categories:
-                categories.append(action.category)
-        first_category = categories[0]
+        groups = {}
+        for action in self._hotkey_actions():
+            groups.setdefault(action.category, []).append(action)
+        self._hotkey_groups = {}
+        self._shortcuts = effective_bindings(self.settings_manager)
+        self._keyset_labels = None
 
-        # The card is tall (16 rows), so only the first category shows by
-        # default; every later row lives in this collapsible container,
-        # revealed by the Show more toggle added below. Collapsed is the
-        # default on every construction - no persistence by design.
-        more_container, add_more_row, toggle, toggle_row = self._hotkey_more_parts()
-        self._hotkey_more_container = more_container
-
-        for category in categories:
-            for action in ACTIONS:
-                if action.category != category:
-                    continue
-                # Skip the prefix when the label already leads with the
-                # category name ("Launch account slot 1" under Launch):
-                # prefixing would double the word.
-                if action.label.lower().startswith(category.lower()):
-                    field_label = action.label
-                else:
-                    field_label = f"{category} - {action.label}"
-                row = self._v2_row(field_label)
+        picker = self._hotkey_filter = self._hotkey_slot_picker()
+        picker.addItem("All shortcuts", None)
+        picker.addItem("Assigned only", "assigned")
+        row = self._v2_row("Show")
+        row.set_control(picker)
+        card.add_row(row)
+        for category, help_text in HOTKEY_GROUPS.items():
+            if category not in groups:
+                continue
+            picker.addItem(category, category)
+            head = self._hotkey_heading(category, help_text)
+            self._hotkey_groups[category] = (head, groups[category])
+            card.add_row(head)
+            for action in groups[category]:
+                aid = action.id
+                # The helper becomes visible if the system rejects a binding.
+                line = self._v2_row(action.label, " ")
+                self._hotkey_lines[aid] = line
                 button = self._hotkey_chord_button(
-                    self._hotkey_stored_chord(action.id),
-                    lambda text, aid=action.id: self._on_hotkey_chord(aid, text),
-                    self._refresh_hotkey_status,
-                )
-                if action.id.startswith("launch.slot_"):
-                    # The slot's account picker sits inline between the
-                    # label and the chord button. Built empty here; main
-                    # wires the accounts provider after tab construction
-                    # and the combos repopulate then (and on every show).
-                    slot = action.id.rsplit("_", 1)[-1]
+                    self._shortcuts.get(aid),
+                    lambda text, key=aid: self._on_hotkey_chord(key, text),
+                    self._refresh_hotkey_status)
+                button.setAccessibleName(f"{category}, {action.label}")
+                if aid.startswith("launch.slot_"):
+                    slot = aid.rsplit("_", 1)[-1]
                     combo = self._hotkey_slot_picker()
                     combo.currentIndexChanged.connect(
                         lambda _i, s=slot, c=combo:
                         self._on_hotkey_slot_selected(s, c.currentData()))
-                    row.add_control(combo)
-                    row.add_control(button)
+                    line.add_control(combo)
                     self._hotkey_slot_combos[slot] = combo
-                else:
-                    row.set_control(button)
-                if category == first_category:
-                    card.add_row(row)
-                else:
-                    add_more_row(row)
-                self._hotkey_rows[action.id] = button
+                self._hotkey_rows[aid] = button
+                clear = self._v2_button("Clear")
+                clear.setAccessibleName(f"Clear shortcut for {action.label}")
+                clear.clicked.connect(lambda _checked=False, key=aid: self._on_hotkey_chord(key, None))
+                self._add_hotkey_buttons(line, button, clear)
+                self._hotkey_clear[aid] = clear
+                card.add_row(line)
 
-        self._hotkey_more_count = sum(
-            1 for a in ACTIONS if a.category != first_category)
-
-        toggle.set_state(expanded=False, more_count=self._hotkey_more_count)
-        toggle.clicked.connect(self._on_hotkey_more_toggled)
-        self._hotkey_more_toggle = toggle
-        card.add_row(toggle_row)
-        card.add_row(more_container)
-        more_container.hide()
-
+        self._hotkey_empty = self._hotkey_heading(
+            "No shortcuts assigned", "Choose All shortcuts to set one.")
+        card.add_row(self._hotkey_empty)
+        picker.currentIndexChanged.connect(self._filter_hotkeys)
         self._rebuild_hotkey_slot_rows()
+        lay = page._panel_layout
+        lay.insertWidget(lay.count() - 1, card)
 
-        lay.insertWidget(insert_at, card)
-
-    def _on_hotkey_more_toggled(self) -> None:
-        """Expand/collapse the below-the-fold hotkey rows. Collapsed is the
-        default on every construction - no persistence by design."""
-        container = self._hotkey_more_container
-        show = container.isHidden()
-        container.setVisible(show)
-        self._hotkey_more_toggle.set_state(
-            expanded=show, more_count=self._hotkey_more_count)
-
-    def _hotkey_stored_chord(self, action_id):
-        """The chord this row should DISPLAY: stored override (None = cleared)
-        or the registry default when the id is absent from the store."""
-        from utils.hotkey_actions import action_by_id
-        from utils.settings_keys import HOTKEY_BINDINGS
-        stored = self.settings_manager.get(HOTKEY_BINDINGS, {}) or {}
-        if not isinstance(stored, dict):
-            stored = {}
-        if action_id in stored:
-            return stored[action_id]
-        return action_by_id(action_id).default_chord
+    def _filter_hotkeys(self):
+        selected = self._hotkey_filter.currentData()
+        any_shown = False
+        for category, (head, actions) in self._hotkey_groups.items():
+            show_group = False
+            for action in actions:
+                aid = action.id
+                bound = self._shortcuts.get(aid) is not None
+                visible = selected in (None, category) or (selected == "assigned" and bound)
+                button = self._hotkey_rows[aid]
+                if (not bound and aid.startswith("keyset.select_")
+                        and self._keyset_labels is not None and aid not in self._keyset_labels):
+                    visible = False
+                if not visible and button.is_capturing():
+                    button.cancel()
+                self._hotkey_lines[aid].setVisible(visible)
+                self._hotkey_clear[aid].setVisible(bound)
+                show_group |= visible
+            head.setVisible(show_group)
+            any_shown |= show_group
+        self._hotkey_empty.setVisible(not any_shown)
 
     def _on_hotkey_chord(self, action_id, chord_text):
         """Persist a capture-row change. Binding an in-use chord (stored OR
         registry default) prompts steal-or-cancel; stealing clears the other
         action's binding explicitly (None) so the default cannot re-arm it."""
         from utils.hotkey_capture import display_chord
-        ACTIONS = self._hotkey_actions()
-        from utils.hotkey_chords import format_chord, parse_chord
+        from utils.hotkey_actions import effective_bindings
         from utils.settings_keys import HOTKEY_BINDINGS
         raw = self.settings_manager.get(HOTKEY_BINDINGS, {}) or {}
         stored = dict(raw) if isinstance(raw, dict) else {}
         if chord_text is not None:
-            holder = None
-            for action in ACTIONS:
-                if action.id == action_id:
-                    continue
-                current = (stored[action.id] if action.id in stored
-                           else action.default_chord)
-                if current is not None:
-                    # Canonicalize before comparing: a hand-edited store can
-                    # hold "alt+ctrl+H" for the same chord as "ctrl+alt+h".
-                    try:
-                        current = format_chord(parse_chord(current))
-                    except ValueError:
-                        pass                     # garbage: compare raw
-                if current == chord_text:
-                    holder = action.id
-                    break
-            if holder is not None:
-                if not self._confirm_hotkey_move(
-                        display_chord(chord_text),
-                        next(a.label for a in ACTIONS if a.id == holder)):
-                    self._hotkey_rows[action_id].set_chord(
-                        self._hotkey_stored_chord(action_id))
+            # Compare canonical chords, including defaults and assignments
+            # saved while a feature is off, using the provider's parser.
+            bindings = effective_bindings(self.settings_manager)
+            conflict = next((a for a in self._hotkey_actions()
+                             if a.id != action_id and bindings.get(a.id) == chord_text), None)
+            if conflict is not None:
+                if not self._confirm_hotkey_move(display_chord(chord_text), conflict.label):
+                    self._hotkey_rows[action_id].set_chord(bindings.get(action_id))
                     return
+                holder = conflict.id
+                self._hotkey_status.pop(holder, None)
                 stored[holder] = None
                 self._hotkey_rows[holder].set_chord(None)
         stored[action_id] = chord_text
+        self._hotkey_status.pop(action_id, None)
         self.settings_manager.set(HOTKEY_BINDINGS, stored)
+        self._refresh_hotkey_status()
 
     def set_hotkey_accounts_provider(self, fn) -> None:
         """Late-bound accounts source for the launch-slot pickers: a callable
@@ -1048,13 +1031,14 @@ class SettingsRowsMixin:
                 accounts = list(self._hotkey_accounts_provider() or [])
             except Exception:
                 accounts = []
+        self._hotkey_account_ids = [aid for aid, _, _ in accounts]
         raw = self.settings_manager.get(HOTKEY_LAUNCH_SLOTS, {}) or {}
         assigned = raw if isinstance(raw, dict) else {}
         for slot, combo in self._hotkey_slot_combos.items():
             combo.blockSignals(True)
             try:
                 combo.clear()
-                combo.addItem("(none)", None)
+                combo.addItem("Choose account", None)
                 for account_id, game, label in accounts:
                     combo.addItem(f"{label} ({str(game).upper()})", account_id)
                 idx = combo.findData(assigned.get(slot))
@@ -1068,6 +1052,7 @@ class SettingsRowsMixin:
         assigned = dict(raw) if isinstance(raw, dict) else {}
         assigned[slot] = account_id
         self.settings_manager.set(HOTKEY_LAUNCH_SLOTS, assigned)
+        self._refresh_hotkey_status()
 
     def set_hotkey_status(self, failures: dict) -> None:
         """Push the provider's failure map. Rows mid-capture are left alone
@@ -1079,13 +1064,25 @@ class SettingsRowsMixin:
         self._refresh_hotkey_status()
 
     def _refresh_hotkey_status(self) -> None:
+        from utils.hotkey_actions import effective_bindings
+        from utils.hotkey_wiring import inactive_reason, keyset_labels
+        self._shortcuts = effective_bindings(self.settings_manager)
+        self._keyset_labels = keyset_labels(self.keymap_manager)
         for action_id, btn in self._hotkey_rows.items():
             if btn.is_capturing():
                 continue
-            btn.set_chord(self._hotkey_stored_chord(action_id))  # base text
-            reason = self._hotkey_status.get(action_id)
-            if reason:
-                btn.setText(btn.text() + " - " + reason)
+            chord = self._shortcuts.get(action_id)
+            btn.set_chord(chord)
+            note = self._hotkey_status.get(action_id)
+            if chord and not note:
+                note = inactive_reason(action_id, self.settings_manager, self._keyset_labels,
+                                       self._hotkey_account_ids)
+            if not note and self._keyset_labels:
+                note = self._keyset_labels.get(action_id)
+            helper = self._hotkey_lines[action_id].helper_widget
+            helper.setText(note or "")
+            helper.setVisible(bool(note))
+        self._filter_hotkeys()
 
     def _build_chat_handling_card(self, page):
         from utils.settings_keys import (
@@ -1444,9 +1441,6 @@ class SettingsRowsMixin:
             pill.apply_theme(is_dark)
         for combo in getattr(self, "_v2_dropdowns", []):
             combo.apply_theme(is_dark)
-        toggle = getattr(self, "_hotkey_more_toggle", None)
-        if toggle is not None:
-            toggle.apply_theme(is_dark)
 
 
 class SettingsRows(SettingsRowsMixin, QObject):

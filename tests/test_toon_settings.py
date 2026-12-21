@@ -75,16 +75,16 @@ def _row_titles(page):
 
 
 # ── frame and tabs ──────────────────────────────────────────────────────
-def test_eight_tabs_with_their_accents(qapp, quiet):
+def test_settings_tabs_with_their_accents(qapp, quiet):
     s = _sheet()
     assert s.title() == "Settings"
-    assert s.tabs.keys() == ["features", "strips", "sites", "games", "app", "advanced",
+    assert s.tabs.keys() == ["features", "hotkeys", "strips", "sites", "games", "app", "advanced",
                              "logs", "about"]
     labels = [s.tabs.key_widget(k).tab.label for k in s.tabs.keys()]
-    assert labels == ["Features", "Float strips", "Sites", "Games", "App", "Advanced",
+    assert labels == ["Features", "Hotkeys", "Float strips", "Sites", "Games", "App", "Advanced",
                       "Logs", "About"]
     accents = {k: s.tabs.key_widget(k).tab.accent.lower() for k in s.tabs.keys()}
-    assert accents == {"features": "#ff9500", "strips": "#1fb8a6", "sites": "#b03064",
+    assert accents == {"features": "#ff9500", "hotkeys": "#5264da", "strips": "#1fb8a6", "sites": "#b03064",
                        "games": "#4a8fe7", "app": "#d4a017", "advanced": "#e05252",
                        "logs": "#8749e0", "about": "#0077ff"}
     logs = s.tabs.key_widget("logs")
@@ -124,10 +124,9 @@ def test_the_surface_is_named_on_the_look_line(qapp):
 def test_features_rows_in_order_with_the_handoff_copy(qapp, quiet):
     s = _sheet()
     titles = _row_titles(s.features_page)
-    assert titles[:9] == [
+    assert titles == [
         "Keep-Alive", "  Action", "  Interval", "Click Sync", "Ghost Cursors",
-        "  Ghost cursors can use card controls", "Instant action", "Chat handling",
-        "Hotkeys"]
+        "  Ghost cursors can use card controls", "Instant action", "Chat handling"]
     assert s.keep_alive_row().description() == (
         "Presses a key on idle toons so they don't automatically log off. Against TTR "
         "and CC ToS, so it is off by default. Use at your own risk.")
@@ -339,33 +338,25 @@ def test_building_the_sheet_writes_nothing(qapp, quiet):
     assert sm.order == []
 
 
-# ── Features: hotkeys ───────────────────────────────────────────────────
-def test_hotkeys_list_the_launchpad_actions_folded(qapp, quiet):
+# ── Hotkeys ───────────────────────────────────────────────────
+def test_hotkeys_list_the_launchpad_actions_by_scope(qapp, quiet):
     from utils.widgets.launchpad import hotkeys
     s = _opened(qapp)
     r = s.rows
     actions = hotkeys.actions()
     assert set(r._hotkey_rows) == {a.id for a in actions}
     assert all(isinstance(b, ChordKey) for b in r._hotkey_rows.values())
-    more = r._hotkey_more_container
-    assert isinstance(more, tk.SubRows) and more.isHidden()
-    first = actions[0].category
-    below = [a for a in actions if a.category != first]
-    toggle = r._hotkey_more_toggle
-    assert toggle.text() == f"Show {len(below)} more"
-    assert len([w for w in more.items() if isinstance(w, tk.Row)]) == len(below)
-    QTest.mouseClick(toggle, Qt.LeftButton)
-    assert not more.isHidden() and toggle.text() == "Show less"
-    QTest.mouseClick(toggle, Qt.LeftButton)
-    assert more.isHidden()
+    s.set_tab("hotkeys")
+    assert all(b.isVisibleTo(s.pages()["hotkeys"]) for b in r._hotkey_rows.values())
+    assert {a.category for a in actions} == set(r._hotkey_groups)
     assert all(isinstance(c, tk.DropKey) for c in r._hotkey_slot_combos.values())
 
 
 def test_hotkeys_leave_out_scaling_and_name_the_strips_toggle(qapp, quiet):
     s = _sheet()
     assert "overlay.scale_up" not in s.rows._hotkey_rows
-    titles = [r.title() for r in s.features_page.findChildren(tk.Row)]     # folded too
-    assert "Float strips - Hide / show strips" in titles
+    titles = [r.title() for r in s.pages()["hotkeys"].findChildren(tk.Row)]
+    assert "Hide / show strips" in titles
     assert not any("Scale cluster" in t for t in titles)
     assert not any(t.startswith("Float UI") for t in titles)
 
@@ -406,22 +397,24 @@ def test_hotkey_slot_pickers_fill_from_the_accounts(qapp, quiet):
                                             ("acct-b", "cc", "Second")])
     one, two = r._hotkey_slot_combos["1"], r._hotkey_slot_combos["2"]
     assert [one.itemText(i) for i in range(one.count())] == [
-        "(none)", "Flossbud (TTR)", "Second (CC)"]
+        "Choose account", "Flossbud (TTR)", "Second (CC)"]
     assert one.currentData() is None and two.currentData() == "acct-b"
     assert sm.order == []                                    # filling writes nothing
     one.setCurrentIndex(1)
     assert sm.data[sk.HOTKEY_LAUNCH_SLOTS] == {"2": "acct-b", "1": "acct-a"}
 
 
-def test_hotkey_status_shows_on_the_key(qapp, quiet):
+def test_hotkey_status_leaves_the_shortcut_readable(qapp, quiet):
     s = _opened(qapp)
     r = s.rows
     action_id = next(iter(r._hotkey_rows))
     key = r._hotkey_rows[action_id]
     base = key.text()
     r.set_hotkey_status({action_id: "in use by another app"})
-    assert key.text() == base + " - in use by another app"
+    assert key.text() == base
+    assert r._hotkey_lines[action_id].description() == "in use by another app"
     r.set_hotkey_status({})
+    assert not r._hotkey_lines[action_id].description()
     assert key.text() == base
 
 
@@ -440,7 +433,7 @@ def test_chord_key_paints_bound_unbound_and_recording(qapp):
     key.apply_theme(True)
     assert key.grab().toImage().pixelColor(5, key.height() // 2).name() == \
         tk.tokens(True).kbg.name()
-    assert ChordKey(None, lambda _c: None).text() == "Not set"
+    assert ChordKey(None, lambda _c: None).text() == "Set shortcut"
 
 
 # ── the other tabs: every setting is still there ────────────────────────
@@ -998,7 +991,7 @@ def test_theme_reaches_every_page(qapp, quiet, panels):
     assert s.logs.is_dark and s.logs.search.is_dark and s.logs.pane._dark
     assert s._site_parts["toonhq"][1].is_dark
     s.apply_theme(False)
-    assert not s.rows._hotkey_more_toggle.is_dark and s.rows._is_dark is False
+    assert not s.rows._hotkey_filter.is_dark and s.rows._is_dark is False
     assert not s.logs.search.is_dark
 
 
@@ -1022,7 +1015,7 @@ def test_sticker_is_a_stock_head_until_the_app_knows_a_toon(qapp, quiet, monkeyp
     s = _opened(qapp)
     assert not s.sticker.is_empty() and seen[-1] == (0, False)
     s.set_tab("games")
-    assert seen[-1] == (3, False)
+    assert seen[-1] == (s.tabs.keys().index("games"), False)
 
 
 def test_sticker_shows_the_players_own_toons_when_known(qapp, quiet, monkeypatch):
@@ -1101,3 +1094,77 @@ def test_escape_closes_the_sheet_from_a_features_control(qapp, quiet):
     e = QKeyEvent(QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier)
     qapp.sendEvent(sw, e)
     assert not host.is_open()
+
+
+def test_record_filter_clear_and_cancel_on_the_hotkeys_page(qapp, quiet):
+    sm = _Settings()
+    s = _opened(qapp, sm)
+    s.set_tab("hotkeys")
+    qapp.processEvents()
+    assert s.tab() == "hotkeys"
+    r = s.rows
+    choose = r._hotkey_filter
+    choose.setCurrentIndex(choose.findData("Keysets"))
+    key = r._hotkey_rows["keyset.next"]
+    clear = r._hotkey_clear["keyset.next"]
+    assert key.isVisible() and not clear.isVisible()
+    assert not r._hotkey_rows["app.refresh"].isVisible()
+    QTest.mouseClick(key, Qt.LeftButton)
+    QTest.keyClick(key, Qt.Key_J, Qt.ControlModifier)
+    assert sm.get(sk.HOTKEY_BINDINGS)["keyset.next"] == "ctrl+j"
+    assert key.text() == "Ctrl+J" and clear.isVisible()
+    choose.setCurrentIndex(choose.findData("assigned"))
+    assert key.isVisible() and not r._hotkey_rows["keyset.previous"].isVisible()
+    QTest.mouseClick(key, Qt.LeftButton)
+    QTest.keyClick(key, Qt.Key_Escape)
+    assert key.text() == "Ctrl+J"
+    QTest.mouseClick(clear, Qt.LeftButton)
+    assert not key.isVisible()
+    assert sm.get(sk.HOTKEY_BINDINGS)["keyset.next"] is None
+
+
+def test_leaving_hotkeys_ends_recording_even_when_the_button_lacks_focus(qapp, quiet):
+    from utils import chord_capture_state
+    s = _opened(qapp)
+    s.set_tab("hotkeys")
+    qapp.processEvents()
+    button = s.rows._hotkey_rows["clicksync.toggle"]
+    button.begin_capture()
+    try:
+        assert chord_capture_state.is_active()
+        s.set_tab("features")
+        qapp.processEvents()
+        assert not button.is_capturing() and not chord_capture_state.is_active()
+    finally:
+        button.cancel()
+
+
+@pytest.mark.parametrize("binding", [None, "ctrl+shift+j", "ctrl+1+t"])
+def test_hotkey_button_has_room_for_the_whole_label(qapp, binding):
+    key = ChordKey(binding, lambda _c: None)
+    assert key.sizeHint().width() - 2 * key.PAD >= tk.paint.text_width(key.text(), key._font())
+
+
+def test_keysets_list_available_numbers_and_keep_missing_assignments_clearable(
+        qapp, quiet, tmp_path, monkeypatch):
+    from tests.toon_session_harness import make_keymaps
+    monkeypatch.setenv("TTMT_CONFIG_DIR", str(tmp_path))
+    km = make_keymaps()
+    km.set_hidden("ttr", "t1", True)
+    sm = _Settings({sk.HOTKEY_BINDINGS: {"keyset.select_7": "ctrl+7"}})
+    s = _opened(qapp, sm, keymap_manager=km)
+    s.set_tab("hotkeys")
+    qapp.processEvents()
+    r = s.rows
+    assert not r._hotkey_rows["keyset.select_8"].isVisible()
+    assert "Clash 2" in r._hotkey_lines["keyset.select_2"].description()
+    assert "Arrows" not in r._hotkey_lines["keyset.select_2"].description()
+    assert "Third" in r._hotkey_lines["keyset.select_3"].description()
+    assert r._hotkey_clear["keyset.select_7"].isVisible()
+    assert "unavailable" in r._hotkey_lines["keyset.select_7"].description()
+    r._hotkey_clear["keyset.select_7"].click()
+    assert not r._hotkey_rows["keyset.select_7"].isVisible()
+    s.set_tab("features")
+    km.set_hidden("ttr", "t1", False)
+    s.set_tab("hotkeys")
+    assert "Arrows" in r._hotkey_lines["keyset.select_2"].description()

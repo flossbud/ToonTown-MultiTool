@@ -1,6 +1,6 @@
 """Tests for the Settings Hotkeys card - capture rows, steal prompt,
 inline launch-slot pickers, provider failure badges, and the partial
-collapse (first category visible + Show more toggle)."""
+filtering and scope groups."""
 
 import os
 import sys
@@ -22,7 +22,6 @@ _REFRESH_DISPLAY = "+".join(
     p.capitalize() if p in ("ctrl", "alt", "shift", "super")
     else (p.upper() if len(p) == 1 else p)
     for p in _REFRESH.split("+"))
-
 
 
 @pytest.fixture(scope="module")
@@ -58,11 +57,11 @@ def settings_tab(qapp, settings_manager):
 
 
 def test_hotkeys_card_lists_every_action(settings_tab):
-    from utils.hotkey_actions import ACTIONS
-    assert set(settings_tab._hotkey_rows) == {a.id for a in ACTIONS}
-    # defaulted actions show their chord, unbound show Not set
+    from utils.hotkey_actions import ACTIONS, STRIP_ONLY
+    assert set(settings_tab._hotkey_rows) == {a.id for a in ACTIONS} - STRIP_ONLY
+    # defaulted actions show their chord, unbound show Set shortcut
     assert settings_tab._hotkey_rows["app.refresh"].text() == _REFRESH_DISPLAY
-    assert settings_tab._hotkey_rows["overlay.toggle_cards"].text() == "Not set"
+    assert settings_tab._hotkey_rows["overlay.toggle_cards"].text() == "Set shortcut"
 
 
 def test_binding_persists_and_conflict_prompts_steal(settings_tab, monkeypatch):
@@ -77,7 +76,7 @@ def test_binding_persists_and_conflict_prompts_steal(settings_tab, monkeypatch):
     stored = tab.settings_manager.get(HOTKEY_BINDINGS)
     assert stored["clicksync.toggle"] == "ctrl+alt+h"
     assert stored["overlay.toggle_cards"] is None
-    assert tab._hotkey_rows["overlay.toggle_cards"].text() == "Not set"
+    assert tab._hotkey_rows["overlay.toggle_cards"].text() == "Set shortcut"
 
 
 def test_conflict_decline_keeps_both(settings_tab, monkeypatch):
@@ -91,7 +90,7 @@ def test_conflict_decline_keeps_both(settings_tab, monkeypatch):
     stored = tab.settings_manager.get(HOTKEY_BINDINGS)
     assert stored["overlay.toggle_cards"] == "ctrl+alt+h"
     assert stored.get("clicksync.toggle") is None or "clicksync.toggle" not in stored
-    assert tab._hotkey_rows["clicksync.toggle"].text() == "Not set"
+    assert tab._hotkey_rows["clicksync.toggle"].text() == "Set shortcut"
 
 
 def test_default_conflict_is_detected(settings_tab, monkeypatch):
@@ -105,7 +104,7 @@ def test_default_conflict_is_detected(settings_tab, monkeypatch):
     stored = tab.settings_manager.get(HOTKEY_BINDINGS)
     assert stored["overlay.toggle_cards"] == _REFRESH
     assert stored["app.refresh"] is None          # default explicitly cleared
-    assert tab._hotkey_rows["app.refresh"].text() == "Not set"
+    assert tab._hotkey_rows["app.refresh"].text() == "Set shortcut"
 
 
 def test_clear_stores_explicit_null(settings_tab):
@@ -136,7 +135,7 @@ def test_conflict_detects_noncanonical_stored_chord(settings_tab, monkeypatch):
     stored = tab.settings_manager.get(HOTKEY_BINDINGS)
     assert stored["overlay.toggle_cards"] == "ctrl+alt+h"
     assert stored["app.refresh"] is None
-    assert tab._hotkey_rows["app.refresh"].text() == "Not set"
+    assert tab._hotkey_rows["app.refresh"].text() == "Set shortcut"
 
 
 def test_slot_pickers_refresh_on_show(settings_tab):
@@ -156,7 +155,7 @@ def test_slot_pickers_refresh_on_show(settings_tab):
 def test_hotkey_status_badges_failures_and_respects_capture(settings_tab):
     tab = settings_tab
     tab.set_hotkey_status({"app.refresh": "in use by another application"})
-    assert "in use" in tab._hotkey_rows["app.refresh"].text()
+    assert "in use" in tab._hotkey_lines["app.refresh"].helper_widget.text()
     # badge clears when failures go away
     tab.set_hotkey_status({})
     assert tab._hotkey_rows["app.refresh"].text() == _REFRESH_DISPLAY
@@ -164,13 +163,13 @@ def test_hotkey_status_badges_failures_and_respects_capture(settings_tab):
     btn = tab._hotkey_rows["app.refresh"]
     btn.begin_capture()
     tab.set_hotkey_status({"app.refresh": "in use by another application"})
-    assert "Press a chord" in btn.text()
+    assert "Press keys" in btn.text()
     # cancelling the capture via Esc re-applies the pending status by
     # itself (the button's on_capture_end hook) - no manual refresh
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QKeyEvent
     btn.keyPressEvent(QKeyEvent(QKeyEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier))
-    assert "in use" in btn.text()
+    assert "in use" in tab._hotkey_lines["app.refresh"].helper_widget.text()
 
 
 def test_click_sync_switch_tracks_external_flip(settings_tab):
@@ -191,42 +190,17 @@ def test_launch_slot_combo_sits_inline_with_chord_button(settings_tab):
     assert isinstance(combo.parentWidget().parentWidget(), InsetRow)
 
 
-def test_card_partially_collapsed_by_default(settings_tab):
-    from utils.hotkey_actions import ACTIONS
+def test_shortcuts_have_their_own_page_with_a_scope_filter(settings_tab):
     tab = settings_tab
     card = tab._hotkeys_panel
-    assert tab._hotkey_more_container.isHidden()
-    first_category = ACTIONS[0].category
-    visible_ids = [a.id for a in ACTIONS if a.category == first_category]
-    hidden_ids = [a.id for a in ACTIONS if a.category != first_category]
-    assert len(visible_ids) == 3
-    assert len(hidden_ids) == 14
-    for aid in visible_ids:
-        assert tab._hotkey_rows[aid].isVisibleTo(card)
-    for aid in hidden_ids:
-        assert not tab._hotkey_rows[aid].isVisibleTo(card)
-        # ...because the row sits inside the hidden container
-        assert tab._hotkey_rows[aid].isVisibleTo(tab._hotkey_more_container)
-    assert tab._hotkey_more_toggle.text() == f"Show {len(hidden_ids)} more..."
-
-
-def test_show_more_toggle_reveals_and_collapses(settings_tab):
-    tab = settings_tab
-    tab._hotkey_more_toggle.click()
-    assert not tab._hotkey_more_container.isHidden()
-    assert tab._hotkey_more_toggle.text() == "Show less"
-    tab._hotkey_more_toggle.click()
-    assert tab._hotkey_more_container.isHidden()
-    assert tab._hotkey_more_toggle.text() == (
-        f"Show {tab._hotkey_more_count} more...")
-
-
-def test_status_badge_applies_to_hidden_rows(settings_tab):
-    # A failure badge pushed while the card is collapsed lands on the
-    # hidden row's button, so expanding shows it immediately.
-    tab = settings_tab
-    assert tab._hotkey_more_container.isHidden()      # collapsed default
-    tab.set_hotkey_status({"profile.load_1": "in use by another application"})
-    btn = tab._hotkey_rows["profile.load_1"]
-    assert btn.text().startswith("Ctrl+1")
-    assert "in use" in btn.text()
+    assert tab.pages["hotkeys"].isAncestorOf(card)
+    assert all(button.isVisibleTo(card) for button in tab._hotkey_rows.values())
+    picker = tab._hotkey_filter
+    picker.setCurrentIndex(picker.findData("Focused toon"))
+    assert tab._hotkey_rows["clicksync.toggle"].isVisibleTo(card)
+    assert not tab._hotkey_rows["clicksync.toggle_all"].isVisibleTo(card)
+    tab.set_hotkey_status({"app.refresh": "in use"})
+    picker.setCurrentIndex(picker.findData("assigned"))
+    assert tab._hotkey_lines["app.refresh"].helper_widget.isVisibleTo(card)
+    tab._hotkey_clear["app.refresh"].click()
+    assert tab._hotkey_empty.isVisibleTo(card)

@@ -10,7 +10,7 @@ import pytest
 from utils.hotkey_actions import ACTIONS, effective_bindings, make_hotkey_hook
 from utils.hotkey_chords import parse_chord
 from utils.hotkey_dispatch import build_dispatch
-from utils.hotkey_wiring import _WithoutActions
+from utils.hotkey_wiring import HotkeySettings
 from utils.settings_keys import HOTKEY_BINDINGS
 from utils.widgets.launchpad import hotkeys
 
@@ -49,7 +49,7 @@ class _Session:
 def _dispatch(strips):
     return build_dispatch(mode_controller=hotkeys.StripsHotkeyMode(lambda: strips),
                           launch_tab=object(), settings_manager=_Settings(),
-                          load_profile=lambda i: None, session=_Session())
+                          session=_Session())
 
 
 # ── the list ────────────────────────────────────────────────────────────────
@@ -62,7 +62,7 @@ def test_shell_actions_drop_scaling_and_relabel_the_cards_toggle():
     assert toggle.label == "Hide / show strips"
     assert toggle.category == "Float strips"
     assert len(acts) == len(ACTIONS) - 2
-    # The registry itself is untouched (the classic window lists it all).
+    # The registry itself is untouched (the classic window keeps Float UI).
     from utils.hotkey_actions import action_by_id
     assert action_by_id("overlay.toggle_cards").label == "Hide/Show cards"
     assert action_by_id("overlay.toggle_cards").category == "Float UI"
@@ -99,7 +99,7 @@ def test_excluded_actions_are_not_grabbed_even_when_bound():
     sm = _Settings({HOTKEY_BINDINGS: {"overlay.scale_up": "ctrl+alt+u",
                                       "overlay.scale_down": "ctrl+alt+d",
                                       "overlay.toggle_cards": "ctrl+alt+h"}})
-    view = _WithoutActions(sm, hotkeys.HIDDEN)
+    view = HotkeySettings(sm, hotkeys.HIDDEN)
     eff = effective_bindings(view)
     assert "overlay.scale_up" not in eff and "overlay.scale_down" not in eff
     assert eff["overlay.toggle_cards"] == "ctrl+alt+h"
@@ -114,7 +114,7 @@ def test_excluded_actions_are_not_grabbed_even_when_bound():
 
 def test_the_view_follows_binding_changes():
     sm = _Settings()
-    view = _WithoutActions(sm, hotkeys.HIDDEN)
+    view = HotkeySettings(sm, hotkeys.HIDDEN)
     hook = make_hotkey_hook(view)
     sm.set(HOTKEY_BINDINGS, {"overlay.scale_up": "ctrl+alt+u", "service.toggle": "ctrl+alt+s"})
     s = parse_chord("ctrl+alt+s")
@@ -124,7 +124,7 @@ def test_the_view_follows_binding_changes():
 
 
 def test_a_corrupt_store_still_excludes():
-    view = _WithoutActions(_Settings({HOTKEY_BINDINGS: ["not", "a", "dict"]}), hotkeys.HIDDEN)
+    view = HotkeySettings(_Settings({HOTKEY_BINDINGS: ["not", "a", "dict"]}), hotkeys.HIDDEN)
     assert "overlay.scale_up" not in effective_bindings(view)
 
 
@@ -143,7 +143,79 @@ def quiet(monkeypatch):
 # prompt) are tested on the toon sheet: tests/test_toon_settings.py.
 
 
-def test_old_settings_page_still_lists_every_action(qapp, quiet):
+def test_classic_page_leaves_strip_only_controls_free(qapp, quiet):
     from tests._settings_rows_harness import RowsUnderTest
     rows = RowsUnderTest(_Settings())
-    assert set(rows._hotkey_rows) == {a.id for a in ACTIONS}
+    from utils.hotkey_actions import STRIP_ONLY
+    assert set(rows._hotkey_rows) == {a.id for a in ACTIONS} - STRIP_ONLY
+    saved = _Settings({HOTKEY_BINDINGS: {"passthru.toggle": "ctrl+1"}})
+    assert "passthru.toggle" not in effective_bindings(HotkeySettings(saved, STRIP_ONLY))
+    assert effective_bindings(saved)["passthru.toggle"] == "ctrl+1"
+
+
+def test_inactive_feature_does_not_reserve_a_key_or_lose_the_saved_shortcut():
+    from utils.settings_keys import CLICK_SYNC_ENABLED, HOTKEY_LAUNCH_SLOTS
+    saved = {"clicksync.toggle": "ctrl+1", "launch.slot_1": "ctrl+2"}
+    sm = _Settings({HOTKEY_BINDINGS: saved})
+    hook = make_hotkey_hook(HotkeySettings(sm, hotkeys.HIDDEN))
+    assert hook({"ctrl"}, {"1"}) is None
+    assert hook({"ctrl"}, {"2"}) is None
+    sm.set(CLICK_SYNC_ENABLED, True)
+    sm.set(HOTKEY_LAUNCH_SLOTS, {"1": "a"})
+    assert hook({"ctrl"}, {"1"}) == "clicksync.toggle"
+    assert hook({"ctrl"}, {"2"}) == "launch.slot_1"
+    sm.set(CLICK_SYNC_ENABLED, False)
+    sm.set(HOTKEY_LAUNCH_SLOTS, {"1": None})
+    assert hook({"ctrl"}, {"1"}) is None
+    assert hook({"ctrl"}, {"2"}) is None
+    assert sm.get(HOTKEY_BINDINGS) == saved
+
+
+def test_worker_rebuild_reads_a_snapshot_and_registered_numbers_follow_visibility(
+        tmp_path, monkeypatch):
+    from tests.toon_session_harness import make_keymaps
+    monkeypatch.setenv("TTMT_CONFIG_DIR", str(tmp_path))
+    sm = _Settings({HOTKEY_BINDINGS: {"keyset.select_3": "ctrl+3"}})
+    keymaps = make_keymaps()
+    view = HotkeySettings(sm, hotkeys.HIDDEN, keymaps)
+    hook = make_hotkey_hook(view)
+    assert hook({"ctrl"}, {"3"}) == "keyset.select_3"
+    keymaps.set_hidden("ttr", "t2", True)
+    assert hook({"ctrl"}, {"3"}) is None
+    keymaps.set_hidden("ttr", "t2", False)
+    assert hook({"ctrl"}, {"3"}) == "keyset.select_3"
+    # The X11 grabber compiles its own table. No settings or keymap locks there.
+    sm.get = keymaps.get_sets = lambda *a: pytest.fail("worker read a live manager")
+    assert effective_bindings(view)["keyset.select_3"] == "ctrl+3"
+
+
+def test_deleting_a_launch_target_releases_its_keys_until_reassigned(qapp, quiet):
+    from tests._settings_rows_harness import RowsUnderTest
+    from utils.settings_keys import HOTKEY_LAUNCH_SLOTS
+
+    class Accounts:
+        roster = [("one", "ttr", "One"), ("two", "cc", "Two")]
+
+        def on_change(self, callback):
+            self.changed = callback
+
+        def get_accounts_basic(self):
+            return self.roster
+
+    accounts = Accounts()
+    sm = _Settings({HOTKEY_BINDINGS: {"launch.slot_1": "ctrl+1"},
+                    HOTKEY_LAUNCH_SLOTS: {"1": "one"}})
+    rows = RowsUnderTest(sm)
+    rows.set_hotkey_accounts_provider(accounts.get_accounts_basic)
+    hook = make_hotkey_hook(HotkeySettings(sm, hotkeys.HIDDEN, credentials_manager=accounts))
+    assert hook({"ctrl"}, {"1"}) == "launch.slot_1"
+    accounts.roster.pop(0)
+    accounts.changed()
+    assert hook({"ctrl"}, {"1"}) is None
+    rows._rebuild_hotkey_slot_rows()
+    rows._refresh_hotkey_status()
+    assert "Choose an account" in rows._hotkey_lines["launch.slot_1"].helper_widget.text()
+    assert rows._hotkey_rows["launch.slot_1"].text() == "Ctrl+1"
+    rows._hotkey_slot_combos["1"].setCurrentIndex(1)
+    assert hook({"ctrl"}, {"1"}) == "launch.slot_1"
+    assert sm.get(HOTKEY_LAUNCH_SLOTS) == {"1": "two"}

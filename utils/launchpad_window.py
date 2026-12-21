@@ -29,7 +29,6 @@ from utils import app_style, elevation_offer, perf_trace
 from utils.build_flavor import app_name, window_title
 from utils.game_registry import GameRegistry
 from utils.keymap_manager import KeymapManager
-from utils.profile_manager import ProfileManager
 from utils.settings_manager import SettingsManager
 from utils.theme_manager import (
     SystemThemeWatcher, apply_theme, get_theme_colors, resolve_theme,
@@ -143,7 +142,6 @@ class LaunchpadWindow(QMainWindow):
         self.settings_manager.on_change(motion.on_settings_change)
 
         self.keymap_manager = KeymapManager()
-        self.profile_manager = ProfileManager()
         self.hotkeys = None
 
         # The default keyset follows the user's TTR config without a manual
@@ -164,7 +162,6 @@ class LaunchpadWindow(QMainWindow):
             self.window_manager,
             settings_manager=self.settings_manager,
             keymap_manager=self.keymap_manager,
-            profile_manager=self.profile_manager,
             logger=self.logger,
         )
 
@@ -434,11 +431,11 @@ class LaunchpadWindow(QMainWindow):
         from utils.hotkey_wiring import HotkeyWiring
         from utils.widgets.launchpad import hotkeys
         self._hotkey_dispatch = build_dispatch(
+            window_manager=self.window_manager, keymap_manager=self.keymap_manager,
             mode_controller=hotkeys.StripsHotkeyMode(lambda: getattr(self, "strips", None)),
             launch_tab=self.launch_tab,
             session=self.session,
             settings_manager=self.settings_manager,
-            load_profile=self.load_profile_slot,
         )
         self.hotkeys = HotkeyWiring(
             window_manager=self.window_manager,
@@ -448,6 +445,8 @@ class LaunchpadWindow(QMainWindow):
             on_action=self._on_hotkey_action,
             parent=self,
             exclude_actions=hotkeys.HIDDEN,
+            keymap_manager=self.keymap_manager,
+            credentials_manager=self.launch_tab.cred_manager,
         )
 
     def _on_hotkey_action(self, action_id: str) -> None:
@@ -465,12 +464,6 @@ class LaunchpadWindow(QMainWindow):
             handler()
         except Exception as e:  # noqa: BLE001
             print(f"[GlobalHotkeys] {action_id} handler error: {e}")
-
-    @Slot(int)
-    def load_profile_slot(self, index: int) -> None:
-        self.session.load_profile(index)
-        self.settings_manager.set("active_profile", index)
-        self.log(f"[Profile] Loaded profile {index + 1}")
 
     # ── Looks ──────────────────────────────────────────────────────────────
 

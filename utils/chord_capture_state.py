@@ -10,7 +10,7 @@ app's own machinery:
 - the router must not enqueue keydowns (a recorded 'w' is a chord key,
   not movement);
 - hotkey providers must not FIRE a currently-bound chord the user is
-  re-recording (pressing ctrl+1 to rebind it must not load profile 1).
+  re-recording (pressing F5 to rebind it must not refresh).
 
 This module is the single source of that mode. It is deliberately pure
 (no Qt, no platform imports) so the tap thread, the router thread and

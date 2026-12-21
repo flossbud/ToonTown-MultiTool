@@ -2,7 +2,7 @@
 
 ``ToonSession`` owns everything about the running toons that is not painting:
 which game windows exist, each toon's toggles and counters, the broadcast
-service, keep-alive, click sync and profiles. It imports no widget code.
+service, keep-alive and click sync. It imports no widget code.
 
 State is keyed by **window id** (the id ``WindowManager`` hands out), never by
 list position. Consumers read immutable ``ToonState`` snapshots and react to
@@ -92,16 +92,6 @@ _MODIFIER_KEYSYMS = frozenset({"Shift_L", "Shift_R", "Control_L", "Control_R",
                                "Alt_L", "Alt_R", "Super_L", "Super_R", "Meta_L", "Meta_R"})
 
 
-def slot_flags(values) -> list[bool]:
-    """A profile's per-seat flags, read defensively: MAX_TOONS entries, True
-    only where the stored value is the JSON true. Anything else (a missing
-    or short list, a string, a number, null) reads as off."""
-    if not isinstance(values, (list, tuple)):
-        values = ()
-    flags = [v is True for v in list(values)[:MAX_TOONS]]
-    return flags + [False] * (MAX_TOONS - len(flags))
-
-
 # Colour a toon gets before it has one of its own.
 GAME_ACCENTS = {GAME_TTR: "#4a8fe7", GAME_CC: "#f26d21"}
 
@@ -161,8 +151,6 @@ class ToonState:
         return toon_identity(self.game, self.name)
 
 
-
-
 class _Keysets:
     """The keysets of a game as the session needs them, by stable id.
 
@@ -197,25 +185,6 @@ class _Keysets:
         manager = self._keymap_manager
         entry = manager.get_set_by_id(game, keyset_id) if manager is not None else None
         return entry.get("name", "Default") if entry else "Default"
-
-    def id_for_name(self, game: str, name: str) -> str | None:
-        """Id of the first visible set called ``name``. Profiles store sets
-        by name, and names are not unique; a toon never sits on a hidden
-        set, so a hidden one is passed over."""
-        manager = self._keymap_manager
-        if manager is None:
-            return None
-        for entry in manager.get_sets(game):
-            if entry.get("name") == name and entry.get("hidden") is not True:
-                return entry.get("id")
-        return None
-
-    def hidden_named(self, game: str, name: str) -> bool:
-        """Whether a hidden set is called ``name``."""
-        manager = self._keymap_manager
-        return manager is not None and any(
-            entry.get("name") == name and entry.get("hidden") is True
-            for entry in manager.get_sets(game))
 
     def lowest_visible(self, game: str) -> str:
         manager = self._keymap_manager
@@ -322,7 +291,7 @@ class ToonSession(QObject):
     NAME_WAIT_S = 6.0
 
     def __init__(self, window_manager, *, settings_manager=None,
-                 keymap_manager=None, profile_manager=None, logger=None,
+                 keymap_manager=None, logger=None,
                  customizations=None, prefs=None, sleep_inhibitor=None,
                  input_service_factory=None, click_sync_builder=None,
                  activate: bool = True, parent: QObject | None = None):
@@ -337,7 +306,6 @@ class ToonSession(QObject):
         self._window_manager = window_manager
         self._settings = settings_manager
         self._keymap_manager = keymap_manager
-        self._profile_manager = profile_manager
         self._logger = logger
         self._keysets = _Keysets(keymap_manager)
 
@@ -360,7 +328,6 @@ class ToonSession(QObject):
         self._running = True         # broadcast is on from the start
         self._activated = False
         self._shut_down = False
-        self._active_profile = -1
         self._last_refresh_monotonic = float("-inf")
         # keyset / counter-lock choices carried across a refresh, which drops
         # and re-detects every window.
@@ -553,11 +520,6 @@ class ToonSession(QObject):
         return bool(self._settings.get(INSTANT_ACTION_ENABLED,
                                        INSTANT_ACTION_ENABLED_DEFAULT))
 
-    @property
-    def active_profile(self) -> int:
-        """Index of the profile last loaded, -1 when none."""
-        return self._active_profile
-
     # ── Per-toon setters ───────────────────────────────────────────────────
 
     def set_keep_alive(self, window_id: str, on: bool) -> None:
@@ -575,10 +537,6 @@ class ToonSession(QObject):
             # starts from the normal interval.
             toon.rapid_fire = False
         self._publish()
-        # A save point, like a keyset choice: under a profile a window
-        # that reappears (a refresh re-detects them all) takes the profile's
-        # keep-alive, and what the user switched off must not come back on.
-        self._autosave_active_profile()
 
     def set_instant_action(self, window_id: str, on: bool) -> None:
         """Instant action for one toon: its Perform Action key goes out as a
@@ -592,13 +550,11 @@ class ToonSession(QObject):
         self._stamp(f"[Input] {self._label(toon)}: instant action "
                     f"{'on' if on else 'off'}")
         self._publish()
-        # Saved per seat with the profile, like keep-alive.
-        self._autosave_active_profile()
 
     def set_chat(self, window_id: str, on: bool) -> None:
         """Per-toon chat: in the Per-toon chat mode, whether this toon's chat
-        line follows the player's. Remembered by toon name, like the keyset;
-        a profile does not decide it. Nothing changes for a toon on passthru
+        line follows the player's. Remembered by toon name, like the keyset.
+        Nothing changes for a toon on passthru
         (it takes no chat, and its block is disabled): its value is kept for
         when passthru ends."""
         toon = self._toons.get(window_id)
@@ -679,7 +635,6 @@ class ToonSession(QObject):
             self._reroute(change)
         else:
             change()
-        self._autosave_active_profile()
 
     def set_passthru(self, window_id: str, on: bool) -> None:
         """Passthru: the toon on no keyset. Nothing pressed in another window
@@ -699,7 +654,6 @@ class ToonSession(QObject):
 
         self._stamp(f"[Input] {self._label(toon)}: passthru {'on' if on else 'off'}")
         self._reroute(change)
-        self._autosave_active_profile()
 
     def _remember_keyset(self, toon: _Toon) -> None:
         """The toon's keyset choice, in what is remembered for it. Passthru
@@ -790,67 +744,6 @@ class ToonSession(QObject):
         self._input_service.stop(wait=True)
         self._input_service.start()
         self._log("[Service] Restarted due to input backend change.")
-
-    def load_profile(self, index: int) -> None:
-        """Apply profile ``index`` to the live toons, by slot."""
-        manager = self._profile_manager
-        if not manager:
-            return
-        self._autosave_active_profile()     # the one being switched away from
-        profile = manager.get_profile(index)
-        self._active_profile = index
-        for wid in self._order:
-            self._apply_profile_slot(self._toons[wid], profile)
-        self._publish()
-        self._log(f"[Profile] Loaded '{manager.get_name(index)}'")
-
-    def _active_profile_data(self):
-        """The profile in force, or None when no profile is active."""
-        manager = self._profile_manager
-        if self._active_profile < 0 or not manager:
-            return None
-        try:
-            return manager.get_profile(self._active_profile)
-        except Exception:  # noqa: BLE001
-            return None
-
-    def _profile_keyset(self, toon: _Toon, mode: str) -> str | None:
-        """The set a profile slot names for ``toon``: the first visible set
-        called ``mode``, or None, and the toon keeps its set. A name the game
-        has only on a hidden set says so in the log, so a player can tell
-        why the profile did not apply fully."""
-        keyset_id = self._keysets.id_for_name(toon.game, mode)
-        if keyset_id is None and self._keysets.hidden_named(toon.game, mode):
-            kept = self._keysets.name(toon.game, toon.keyset_id)
-            self._log(f"[Profile] {self._label(toon)}: keyset '{mode}' is hidden; "
-                      f"kept '{kept}'")
-        return keyset_id
-
-    def _apply_profile_slot(self, toon: _Toon, profile) -> None:
-        """Give a toon what ``profile`` holds for its slot: keyset (profiles
-        name sets, and only a name the toon's game has applies), passthru,
-        keep-alive and rapid fire. A seat a profile kept switched off is no
-        longer read: no toon is ever off, passthru is the way to leave one
-        out."""
-        slot = toon.slot
-        modes = profile.movement_modes or []
-        keep_alive = profile.keep_alive or []
-        rapid_fire = profile.rapid_fire or []
-        mode = modes[slot] if slot < len(modes) else "Default"
-        keyset_id = self._profile_keyset(toon, mode)
-        passthru = slot_flags(getattr(profile, "passthru", None))[slot]
-        if (keyset_id is not None and keyset_id != toon.keyset_id) or passthru != toon.passthru:
-            if keyset_id is not None:
-                toon.keyset_id = keyset_id
-            toon.passthru = passthru
-            toon.keyset_chosen = True
-            self._remember_keyset(toon)
-        # Flags are taken as stored even while keep-alive is unavailable:
-        # the loop only runs once the feature is on.
-        toon.keep_alive = bool(keep_alive[slot]) if slot < len(keep_alive) else False
-        toon.rapid_fire = bool(rapid_fire[slot]) if slot < len(rapid_fire) else False
-        toon.instant_action = slot_flags(
-            getattr(profile, "instant_action", None))[slot] if slot < MAX_TOONS else False
 
     def customization_changed(self, game: str | None = None,
                               name: str | None = None) -> None:
@@ -1090,11 +983,10 @@ class ToonSession(QObject):
         waiting = [False] * MAX_TOONS
         instant_on = self.instant_action_available()
         in_use: dict = {}
-        no_profile = self._active_profile_data() is None
         for wid in self._order:
             toon = self._toons[wid]
             slot = toon.slot
-            waiting[slot] = self._running and self._waits_for_name(toon, no_profile)
+            waiting[slot] = self._running and self._waits_for_name(toon)
             # A toon on passthru takes nothing routed: it reads as not
             # enabled to the router (keys and chat), and its own window
             # gets its keys natively (InputService, _routing_decision).
@@ -1231,13 +1123,6 @@ class ToonSession(QObject):
     def _new_toon(self, window_id: str, slot: int) -> _Toon:
         game = self._game_of(window_id)
         toon = _Toon(window_id, slot, game, self._keysets.lowest_visible(game))
-        profile = self._active_profile_data()
-        if profile is not None:
-            # A profile describes four slots. A toon started after it was
-            # loaded takes its slot's setup, exactly as the toons running at
-            # the time did; otherwise the next autosave would write this
-            # toon's defaults over the profile.
-            self._apply_profile_slot(toon, profile)
         carried = self._refresh_carry.pop(window_id, None)
         if carried is not None:
             keyset_id, counters_locked, passthru = carried
@@ -1282,7 +1167,7 @@ class ToonSession(QObject):
     # from another window until its name is in, or that scan has answered
     # for it without one, or the player picks its seat, or NAME_WAIT_S has
     # passed -- and only while toon_session.json holds a seat that differs
-    # from the default and no profile is in force: otherwise no name can
+    # from the default: otherwise no name can
     # change a seat. When it stops waiting because of its name, the scan or
     # the bound (not the player), and when its name restores a seat, the
     # router decides each key still held again for it (redecide_holds), as
@@ -1319,13 +1204,12 @@ class ToonSession(QObject):
     def _start_name_wait(self, toon: _Toon) -> None:
         if (toon.keyset_chosen or toon.game in self._first_scan_done
                 or toon.game not in (GAME_TTR, GAME_CC) or not self._names_on(toon.game)
-                or self._active_profile_data() is not None
                 or not self._saved_seat_differs()):
             return
         toon.name_wait_until = time.monotonic() + self.NAME_WAIT_S
         self._arm_name_wait_timer()
 
-    def _waits_for_name(self, toon: _Toon, no_profile: bool = True) -> bool:
+    def _waits_for_name(self, toon: _Toon) -> bool:
         """Read from the state alone, never the clock: a wait ends only when
         its deadline is cleared, by the bound's pass (_end_name_waits, the
         one place that reads the clock) or by the scan's answer
@@ -1333,7 +1217,7 @@ class ToonSession(QObject):
         clock read here too let an answer landing between the deadline and a
         late bound's pass end the wait with neither (case Q3, 1 run in 5)."""
         return (toon.name_wait_until is not None
-                and toon.name is None and not toon.keyset_chosen and no_profile)
+                and toon.name is None and not toon.keyset_chosen)
 
     def _arm_name_wait_timer(self) -> None:
         ends = [t.name_wait_until for t in self._toons.values() if t.name_wait_until is not None]
@@ -1369,9 +1253,7 @@ class ToonSession(QObject):
         stored = self._prefs.get(identity)
         if toon.keyset_chosen:
             self._remember_keyset(toon)
-        elif self._active_profile_data() is None:
-            # The remembered keyset (and passthru) applies only while no
-            # profile is in force: a profile decides the keyset of its slots.
+        else:
             keyset_id = stored.get("keyset_id")
             if isinstance(keyset_id, str) and self._keysets.usable(toon.game, keyset_id):
                 toon.keyset_id = keyset_id
@@ -1416,14 +1298,6 @@ class ToonSession(QObject):
             toon.chat = True
             toon.keyset_id = self._keysets.lowest_visible(toon.game)
             toon.passthru = False
-            profile = self._active_profile_data()
-            if profile is not None:
-                modes = profile.movement_modes or []
-                mode = modes[toon.slot] if toon.slot < len(modes) else "Default"
-                keyset_id = self._profile_keyset(toon, mode)
-                if keyset_id is not None and self._keysets.usable(toon.game, keyset_id):
-                    toon.keyset_id = keyset_id
-                toon.passthru = slot_flags(getattr(profile, "passthru", None))[toon.slot]
         toon.named_as = name
         self._adopt_identity(toon)
 
@@ -1723,50 +1597,6 @@ class ToonSession(QObject):
                        sink=self._toon_capture_sink, account_for_pid=self._account_for_pid,
                        captured=self._last_captured, rendered=self._render_seen,
                        laff=laff, max_laff=max_laff, species=species, accent=accent)
-
-    # ── Profiles ───────────────────────────────────────────────────────────
-
-    def _autosave_active_profile(self) -> None:
-        """Persist the live state to the active profile, if one is.
-
-        Only the slots that have a toon are written. A slot with no window
-        keeps what the profile already holds for it: a four-toon profile
-        loaded with two toons running must come back intact when the other
-        two are started.
-        """
-        manager = self._profile_manager
-        if self._active_profile < 0 or not manager:
-            return
-        try:
-            stored = manager.get_profile(self._active_profile)
-        except Exception:  # noqa: BLE001
-            stored = None
-
-        def kept(field: str, default):
-            values = list(getattr(stored, field, None) or [])[:MAX_TOONS]
-            return values + [default] * (MAX_TOONS - len(values))
-
-        enabled = kept("enabled_toons", False)
-        modes = kept("movement_modes", self._keysets.name(
-            GAME_TTR, self._keysets.lowest_visible(GAME_TTR)))
-        keep_alive = kept("keep_alive", False)
-        rapid_fire = kept("rapid_fire", False)
-        instant = slot_flags(getattr(stored, "instant_action", None))
-        passthru = slot_flags(getattr(stored, "passthru", None))
-        for wid in self._order:
-            slot = self._toons[wid].slot
-            enabled[slot] = True       # every toon is on; the field stays for older versions
-            modes[slot] = self._slot_modes[slot]
-            keep_alive[slot] = self._slot_keep_alive[slot]
-            rapid_fire[slot] = self._slot_rapid_fire[slot]
-            if self._toons[wid].game == GAME_TTR:
-                instant[slot] = self._toons[wid].instant_action
-            passthru[slot] = self._toons[wid].passthru
-        manager.save_profile(
-            self._active_profile, enabled, modes,
-            keep_alive=keep_alive, rapid_fire=rapid_fire,
-            instant_action=instant, passthru=passthru,
-        )
 
     # ── Keep-alive engine ──────────────────────────────────────────────────
 

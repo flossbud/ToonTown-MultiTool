@@ -20,14 +20,13 @@ SCRIPT = textwrap.dedent('''
     from services.window_manager import WindowManager
     from utils.settings_manager import SettingsManager
     from utils.keymap_manager import KeymapManager
-    from utils.profile_manager import ProfileManager
     from services.toon_session import ToonSession
 
     settings = SettingsManager()
     window_manager = WindowManager(settings)        # never started: no polling
     session = ToonSession(
         window_manager, settings_manager=settings, keymap_manager=KeymapManager(),
-        profile_manager=ProfileManager(), activate=False)
+        activate=False)
 
     out = {}
     out["input_service"] = type(session.input_service).__name__

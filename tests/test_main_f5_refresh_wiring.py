@@ -28,7 +28,7 @@ def _make_window(monkeypatch, tmp_path):
     monkeypatch.setattr("utils.update_checker.UpdateChecker.check_async",
                         lambda self, *, manual: True)
     # Keep the test off the live X server: a started provider would install
-    # real passive grabs for the default bindings (F5, Ctrl+1..5).
+    # real passive grabs for the default bindings (F5).
     monkeypatch.setattr("services.global_hotkeys.X11GlobalHotkeys.start",
                         lambda self: False)
     from main import MultiToonTool

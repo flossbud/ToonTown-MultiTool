@@ -20,18 +20,15 @@ class _FakeSettings:
 
 def test_registry_ids_and_defaults():
     ids = [a.id for a in ACTIONS]
-    assert ids == [
-        "overlay.toggle_cards", "overlay.scale_up", "overlay.scale_down",
-        "launch.slot_1", "launch.slot_2", "launch.slot_3", "launch.slot_4",
-        "service.toggle", "keepalive.toggle_all", "clicksync.toggle",
-        "chat.line_toggle", "app.refresh",
-        "profile.load_1", "profile.load_2", "profile.load_3",
-        "profile.load_4", "profile.load_5",
-    ]
+    from utils.keymap_manager import KeymapManager
+    assert len(set(ids)) == len(ids)
+    assert {"clicksync.toggle", "clicksync.toggle_all", "chat.line_toggle",
+            "keepalive.toggle", "keyset.next", "keyset.previous"} <= set(ids)
+    assert {i for i in ids if i.startswith("keyset.select_")} == {
+        f"keyset.select_{n}" for n in range(1, KeymapManager.MAX_SETS_PER_GAME + 1)}
     import sys
     assert action_by_id("app.refresh").default_chord == (
         "ctrl+alt+r" if sys.platform == "darwin" else "F5")
-    assert action_by_id("profile.load_3").default_chord == "ctrl+3"
     assert action_by_id("overlay.toggle_cards").default_chord is None
     assert action_by_id("overlay.scale_up").repeat_ok is True
     assert action_by_id("service.toggle").repeat_ok is False
@@ -41,7 +38,7 @@ def test_effective_bindings_defaults_absent_null():
     # Empty config -> only the actions with defaults are bound.
     eff = effective_bindings(_FakeSettings())
     assert eff["app.refresh"] == _REFRESH
-    assert eff["profile.load_1"] == "ctrl+1"
+    assert eff == {"app.refresh": _REFRESH}
     assert "overlay.toggle_cards" not in eff
     # Explicit null CLEARS a default; explicit chord overrides it.
     eff = effective_bindings(_FakeSettings({
@@ -97,7 +94,7 @@ def test_make_hotkey_hook_matches_and_tracks_changes():
     s = _S()
     hook = make_hotkey_hook(s)
     assert hook(_REFRESH_MODS, _REFRESH_KEYS) == "app.refresh"
-    assert hook(frozenset({"ctrl"}), frozenset({"2"})) == "profile.load_2"
+    assert hook(frozenset({"ctrl"}), frozenset({"2"})) is None
     assert hook(frozenset({"ctrl", "alt"}), frozenset({"h"})) is None
     s.set(HOTKEY_BINDINGS, {"overlay.toggle_cards": "ctrl+alt+h"})
     assert hook(frozenset({"ctrl", "alt"}),
@@ -132,3 +129,14 @@ def test_make_hotkey_hook_multikey_keyset_matching():
     assert hook(frozenset({"ctrl"}), frozenset({"h", "t", "x"})) is None
     # default bindings still resolve
     assert hook(_REFRESH_MODS, _REFRESH_KEYS) == "app.refresh"
+
+
+def test_retired_profile_shortcuts_never_take_a_key():
+    from utils.hotkey_actions import make_hotkey_hook
+    settings = _FakeSettings({HOTKEY_BINDINGS: {"profile.load_2": "ctrl+alt+w"}})
+    hook = make_hotkey_hook(settings)
+    assert not any(a.id.startswith("profile.") for a in ACTIONS)
+    for n in range(1, 6):
+        assert hook({"ctrl"}, {str(n)}) is None
+    assert hook(frozenset({"ctrl", "alt"}), frozenset({"w"})) is None
+    assert not any(key.startswith("profile.") for key in effective_bindings(settings))

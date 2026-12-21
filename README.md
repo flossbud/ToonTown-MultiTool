@@ -31,7 +31,7 @@
 
 ## Project Status
 
-**ToonTown MultiTool is in active alpha development.** Features are still being added and some may change between alpha releases. Updates usually go smoothly: your saved accounts, profiles, and key layouts carry over.
+**ToonTown MultiTool is in active alpha development.** Features are still being added and some may change between alpha releases. Updates usually go smoothly: your saved accounts and key layouts carry over.
 
 The project has moved to a pre-1.0 alpha line to better reflect maturity.
 Past releases v1.0 through v2.3.0-a1 have been retagged to v0.1.0-alpha.1 through v0.6.0-alpha.2. Releases will follow this structure moving forward.
@@ -69,8 +69,10 @@ Past releases v1.0 through v2.3.0-a1 have been retagged to v0.1.0-alpha.1 throug
 
 ### ⌨️ Global hotkeys
 - Trigger MultiTool actions while a game holds focus, without switching windows.
-- Assign single keys or up to three-key chords under Settings > Features > Hotkeys.
-- Bind launching an account, starting and stopping the input service, toggling Keep-Alive or Click Sync, showing and hiding the Float UI cards, resizing them, refreshing the toon list, and loading a profile.
+- Open **Settings > Hotkeys**. Click **Set shortcut** or an existing shortcut, then press the keys together. Use an F-key by itself or hold a modifier like Ctrl with one or two keys. Release to save, press Esc to cancel, or click **Clear**. **Assigned only** shows what you have set.
+- Use **Keysets** to switch the focused toon by number or cycle through its visible sets. The numbers match that game's strip. Ctrl+1 through Ctrl+5 are free to assign.
+- **Toggle Click Sync** adds or removes the focused TTR toon from the group. The all-toons shortcut switches the group off if anyone is in it, or adds all eligible toons if the group is empty. Turn Click Sync on in Features first.
+- You can also set shortcuts for Keep-Alive, chat, showing the strips and launching saved accounts.
 
 ### 🖱️ Click Sync
 - Mouse input forwarding: clicks, drags, and hover movement mirror from the window you're playing into your other selected windows, landing at the corresponding spot in each.
@@ -93,12 +95,8 @@ Past releases v1.0 through v2.3.0-a1 have been retagged to v0.1.0-alpha.1 throug
 - The same portraits appear in the Float UI radial menu's accounts ring.
 - Passwords are stored securely; the app never writes them into plain files. See [PRIVACY.md](PRIVACY.md) for details.
 
-### 💾 Session profiles
-- Save up to 5 profiles (saves which toons are active, plus their movement keys and anti-idle settings).
-- Switch setups instantly with Ctrl+1 through Ctrl+5, rebindable under Settings > Features > Hotkeys.
-
 ### ⚙️ Settings and Keysets
-- Settings is organized into five categories: General, Games, Keysets, Features, and Advanced.
+- Settings has a dedicated Hotkeys page. Keysets are edited separately.
 - Keysets draws your layout as a keyboard. Click a row to spotlight its key, or click a keycap to rebind it. When both games are installed you pick the game first.
 
 ---
@@ -234,7 +232,7 @@ Because the app is ad-hoc signed rather than signed with a Developer ID, macOS m
 
 ## Configuration
 
-Your settings, profiles, and account list live in one directory:
+Your settings and account list live in one directory:
 
 | Platform | Location |
 |---|---|

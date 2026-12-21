@@ -262,7 +262,7 @@ def test_the_hotkey_is_listed_unbound_and_reaches_the_session():
     from utils.widgets.launchpad import hotkeys
 
     action = hotkey_actions.action_by_id("chat.line_toggle")
-    assert (action.label, action.default_chord) == ("Chat line open / closed", None)
+    assert (action.label, action.default_chord) == ("Mark chat line open / closed", None)
     assert "chat.line_toggle" in [a.id for a in hotkeys.actions()]
 
     class _SM:
@@ -280,7 +280,7 @@ def test_the_hotkey_is_listed_unbound_and_reaches_the_session():
             calls.append("toggle")
 
     d = build_dispatch(mode_controller=None, launch_tab=None, settings_manager=_SM(),
-                       load_profile=lambda i: None, session=_Session())
+                       session=_Session())
     d["chat.line_toggle"]()
     assert calls == ["toggle"]
 

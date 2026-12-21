@@ -283,7 +283,7 @@ def _keep_headless_heartbeats(monkeypatch, join_workers):
 
 @pytest.fixture(autouse=True)
 def _no_real_hotkey_grabs(monkeypatch):
-    """Full-window tests must never install real X root grabs (F5, Ctrl+1..5)
+    """Full-window tests must never install real X root grabs (F5)
     on the developer's live session; provider behavior is unit-tested against
     fakes in tests/test_global_hotkeys_x11.py."""
     try:

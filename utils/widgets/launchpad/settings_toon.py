@@ -1,9 +1,9 @@
 """The Settings sheet in the toon look: a SheetFrame for the toon SheetHost.
 
-Eight tabs: Features, Float strips, Sites, Games, App, Advanced, then Logs
+Nine tabs: Features, Hotkeys, Float strips, Sites, Games, App, Advanced, then Logs
 and About, every one built from the toon kit.
 
-No setting's logic lives here. The rows of Features, Games, App and Advanced
+No setting's logic lives here. The rows of Features, Hotkeys, Games, App and Advanced
 come from the shared Settings rows (utils/widgets/settings_rows.py): the
 rows class below hands the shared builders kit widgets with the names they
 expect, so every handler (the Keep-Alive consent, the hotkey conflict
@@ -17,6 +17,7 @@ Wiring for the window: `sheet.rows` is the SettingsRows instance, as before.
 from __future__ import annotations
 
 import html
+import math
 import re
 import sys
 
@@ -34,7 +35,7 @@ from utils.toonkit import tokens as T
 from utils.widgets.launchpad import game_windows as gw
 from utils.widgets.launchpad import integrations as sites_ui
 from utils.widgets.launchpad.strip_settings import StripSettingsLogic
-from utils.widgets.settings_rows import SettingsRows
+from utils.widgets.settings_rows import HOTKEY_HELP, SettingsRows
 
 look.register("settings")
 
@@ -42,6 +43,7 @@ TITLE = "Settings"
 # key, label, description (the handoff's copy)
 TABS = (
     ("features", "Features", "Extras that run with TTMT. All optional."),
+    ("hotkeys", "Hotkeys", HOTKEY_HELP),
     ("strips", "Float strips", "The controls that sit on each game window."),
     ("sites", "Sites", "Sites that open in a small window under the strip."),
     ("games", "Games", "Where each game lives and how it runs."),
@@ -127,12 +129,11 @@ CHAT_COPY = {
     sk.CHAT_HANDLING_PER_TOON: ("Per-toon", "Pick the toons one by one"),
 }
 CHAT_TITLE = "Chat handling"
-HOTKEYS_TITLE = "Hotkeys"
 INSTANT_TITLE = "Instant action"
 # A card's switches take its page's colour, but for Click Sync's pink.
 CARD_ACCENT = {
     "keep_alive": T.CATEGORY["features"], "click_sync": T.FEATURE["click_sync"],
-    "hotkeys": T.CATEGORY["features"], "chat_handling": T.CATEGORY["features"],
+    "hotkeys": T.CATEGORY["hotkeys"], "chat_handling": T.CATEGORY["features"],
     "ttr": T.CATEGORY["games"], "cc": T.CATEGORY["games"],
     "appearance": T.CATEGORY["app"], "updates": T.CATEGORY["app"], "macos": T.CATEGORY["app"],
     "diagnostics": T.CATEGORY["advanced"], "storage": T.CATEGORY["advanced"],
@@ -174,7 +175,7 @@ class ChordKey(ChordCaptureButton):
         return tk.fonts.mono(11.5, 500) if self._bound() else tk.fonts.ui(12, 700)
 
     def sizeHint(self) -> QSize:                       # noqa: N802
-        w = round(tk.paint.text_width(self.text(), self._font())) + 2 * self.PAD
+        w = math.ceil(tk.paint.text_width(self.text(), self._font())) + 2 * self.PAD + 2
         return QSize(max(self.MIN_W, w), T.H_KEY + self.lip)
 
     minimumSizeHint = sizeHint                         # noqa: N815
@@ -221,48 +222,6 @@ class ChordKey(ChordCaptureButton):
         tk.paint.text_line(p, inner.adjusted(self.PAD - 2, 0, -(self.PAD - 2), 0), self.text(),
                            self._font(), ink, Qt.AlignCenter)
         p.end()
-
-
-class _MoreKey(tk.SoftKey):
-    """Show N more / Show less, for the hotkeys below the fold."""
-
-    def __init__(self, parent=None, is_dark: bool | None = None):
-        super().__init__("", "plain", "launcher", icon="chevron_down", parent=parent,
-                         is_dark=is_dark)
-
-    def set_state(self, *, expanded: bool, more_count: int) -> None:
-        self.setText("Show less" if expanded else f"Show {more_count} more")
-        self.set_icon("chevron_up" if expanded else "chevron_down")
-
-
-class _KeyLine(tk.ToonWidget):
-    """One key on a line of its own, at the sub-options' indent."""
-
-    def __init__(self, key: QWidget, indent: int = 25, parent=None,
-                 is_dark: bool | None = None):
-        super().__init__(parent, is_dark)
-        self._key, self._indent = key, indent
-        key.setParent(self)
-        key.show()
-
-    def height_for(self, _width: int) -> int:
-        return self._key.sizeHint().height() + 12
-
-    def sizeHint(self) -> QSize:                       # noqa: N802
-        return QSize(200, self.height_for(200))
-
-    def _place(self) -> None:
-        hint = self._key.sizeHint()
-        self._key.setGeometry(QRect(self._indent, 2, hint.width(), hint.height()))
-
-    def resizeEvent(self, e) -> None:
-        super().resizeEvent(e)
-        self._place()
-
-    def event(self, e) -> bool:
-        if e.type() == e.Type.LayoutRequest:
-            self._place()
-        return super().event(e)
 
 
 class _CardSink:
@@ -341,7 +300,7 @@ class ToonSettingsRows(SettingsRows):
     def _v2_row(self, label, helper=None):
         dark = self._is_dark
         if self._card_id == "hotkeys":
-            return tk.Row(label, None, sub=True, is_dark=dark)
+            return tk.Row(label, None, sub=label != "Show", is_dark=dark)
         if label == VERSION_LABEL:
             row = tk.Row(VERSION_TITLE, None, is_dark=dark)
             row.set_helper_filter(version_line)
@@ -373,10 +332,12 @@ class ToonSettingsRows(SettingsRows):
     def _hotkey_slot_picker(self):
         return tk.DropKey(180, is_dark=self._is_dark)
 
-    def _hotkey_more_parts(self):
-        container = tk.SubRows(is_dark=self._is_dark)
-        toggle = _MoreKey(is_dark=self._is_dark)
-        return container, container.add, toggle, _KeyLine(toggle, is_dark=self._is_dark)
+    def _add_hotkey_buttons(self, line, button, clear):
+        line.add_control(button)
+        line.add_control(clear)
+
+    def _hotkey_heading(self, title, help_text):
+        return tk.Row(title, help_text, is_dark=self._is_dark)
 
     def _chat_mode_picker(self, items, accent_key):
         return tk.OptionPicker(
@@ -614,6 +575,7 @@ class ToonSettingsSheet(StripSettingsLogic, gw.GameWindowsLogic, tk.SheetFrame):
         self.rows._build_general_page(stub)
         self.rows._build_games_page(stub)
         self.rows._build_features_page(stub)
+        self.rows._build_hotkeys_card(stub)
         self.rows._build_advanced_page(stub)
 
         self.set_tabs([tk.Tab(key, label, T.CATEGORY[key], small=key in SMALL_TABS,
@@ -631,6 +593,7 @@ class ToonSettingsSheet(StripSettingsLogic, gw.GameWindowsLogic, tk.SheetFrame):
         self.logs_page = self._tab_pages["logs"]
         self.about_page = self._tab_pages["about"]
         self.page_changed.connect(self.tab_changed)
+        self.tab_changed.connect(self._refresh_hotkeys)
         self._set_art(self.current())
 
     # ── public API (as the sheet it replaces) ───────────────────────────
@@ -642,6 +605,10 @@ class ToonSettingsSheet(StripSettingsLogic, gw.GameWindowsLogic, tk.SheetFrame):
         if key in self._tab_pages and key != self.current():
             self.show_page(key)
             self.tab_changed.emit(key)
+
+    def _refresh_hotkeys(self, key: str) -> None:
+        if key == "hotkeys":
+            self.rows._refresh_hotkey_status()
 
     def keep_alive_row(self):
         return self._keep_alive_row
@@ -749,20 +716,10 @@ class ToonSettingsSheet(StripSettingsLogic, gw.GameWindowsLogic, tk.SheetFrame):
         chat.set_full_width_control(rows._chat_handling_tiles)
         self._chat_row = page.add(chat)
 
-        hotkeys_sink = self._sinks["hotkeys"]
-        self._hotkeys_row = page.add(tk.Row(HOTKEYS_TITLE, hotkeys_sink.sub, is_dark=self._dark))
-        first = tk.SubRows(is_dark=self._dark)
-        more = rows._hotkey_more_container
-        for item in hotkeys_sink.rows:
-            if item is more:
-                continue
-            if isinstance(item, tk.Row):
-                first.add(item)
-        page.add(first)
-        key_line = next(w for w in hotkeys_sink.rows if isinstance(w, _KeyLine))
-        page.add(key_line)
-        page.add(more)
-        more.hide()                               # folded until Show more
+    def _fill_hotkeys(self, page: tk.Page) -> None:
+        for row in self._sinks["hotkeys"].rows:
+            page.add(row)
+        self.rows._refresh_hotkey_status()
 
     # ── Float strips ────────────────────────────────────────────────────
     def _fill_strips(self, page: tk.Page) -> None:
@@ -993,6 +950,7 @@ class ToonSettingsSheet(StripSettingsLogic, gw.GameWindowsLogic, tk.SheetFrame):
         # launch-slot pickers repopulate (as SettingsTab.showEvent does).
         if getattr(self.rows, "_hotkey_accounts_provider", None) is not None:
             self.rows._rebuild_hotkey_slot_rows()
+        self._refresh_hotkeys(self.current())
 
 
 def _set_silently(switch, on: bool) -> None:

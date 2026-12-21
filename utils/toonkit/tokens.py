@@ -70,7 +70,7 @@ def ink_on(color) -> QColor:
 
 # ── Accents (the same in both themes) ───────────────────────────────────
 CATEGORY = {
-    "features": "#ff9500", "strips": "#1fb8a6", "sites": "#b03064",
+    "features": "#ff9500", "hotkeys": "#5264da", "strips": "#1fb8a6", "sites": "#b03064",
     "games": "#4A8FE7", "app": "#d4a017", "advanced": "#E05252",
     "logs": "#8749E0", "about": "#0077ff",
 }

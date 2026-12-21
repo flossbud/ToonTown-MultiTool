@@ -10,7 +10,7 @@ import pytest
 
 from services.toon_session import ToonSession, ToonState
 from tests.toon_session_harness import (
-    KEEP_ALIVE_ON, FakeProfiles, Rig, profile,
+    KEEP_ALIVE_ON, Rig,
 )
 from utils.settings_keys import CLICK_SYNC_ENABLED
 
@@ -48,7 +48,6 @@ def test_starts_empty_and_running(make):
     assert rig.session.toons() == []
     assert rig.session.toon("nope") is None
     assert rig.session.is_running()
-    assert rig.session.active_profile == -1
 
 
 def test_not_activated_starts_nothing(make):
@@ -843,113 +842,12 @@ def test_a_keyset_chosen_this_session_survives_a_refresh(make):
     assert (b.keyset_id, b.counters_locked) == ("t0", False)
 
 
-# ── Profiles ───────────────────────────────────────────────────────────────
-
-def test_load_profile_applies_to_live_toons_by_slot(make):
-    profiles = FakeProfiles({1: profile(
-        [True, False, True, True], modes=["Arrows", "Default", "Third", "Default"],
-        keep_alive=[True, False, False, False])})
-    rig = make(settings=KEEP_ALIVE_ON, profiles=profiles)
-    rig.wm.set_windows(["a", "b"])
-    rig.spy.events.clear()
-
-    rig.session.load_profile(1)
-
-    a, b = rig.session.toon("a"), rig.session.toon("b")
-    assert (a.keyset_id, a.keep_alive) == ("t1", True)
-    assert (b.keyset_id, b.keep_alive) == ("t0", False)
-    # The seat the profile kept switched off is not read: b is routed to.
-    assert rig.session._get_enabled_toons() == [True, True, False, False]
-    assert rig.spy.events == [("toon", "a")]
-    assert rig.session.active_profile == 1
-    assert any("Loaded 'Profile 2'" in m for m in rig.logs)
-    assert rig.session._keep_alive_running is True
-
-
-def test_load_profile_without_a_manager_is_a_no_op(make):
-    rig = make()
-    rig.session._profile_manager = None
-    rig.session.load_profile(0)
-    assert rig.session.active_profile == -1
-
-
-def test_a_profile_set_name_the_game_does_not_have_leaves_the_keyset(make):
-    profiles = FakeProfiles({0: profile([True] * 4, modes=["Nope"] * 4)})
-    rig = make(profiles=profiles)
-    rig.wm.set_windows(["a"])
-    rig.session.set_keyset("a", "t1")
-    rig.session.load_profile(0)
-    assert rig.session.toon("a").keyset_id == "t1"
-
-
-def test_a_profile_naming_a_hidden_set_leaves_the_keyset_and_says_so_once(make):
-    profiles = FakeProfiles({0: profile([True] * 4, modes=["Arrows"] * 4)})
-    rig = make(profiles=profiles)
-    rig.keymaps.set_hidden("ttr", "t1", True)
-    rig.wm.set_windows(["a"])
-    rig.session.load_profile(0)
-    assert rig.session.toon("a").keyset_id == "t0"
-    said = [m for m in rig.logs if "is hidden" in m]
-    assert said == ["[Profile] Toon 1 (slot 1): keyset 'Arrows' is hidden; kept 'Default'"]
-
-
-def test_a_toon_started_under_the_profile_falls_back_the_same_way(make):
-    profiles = FakeProfiles({0: profile([True] * 4, modes=["Arrows"] * 4)})
-    rig = make(profiles=profiles)
-    rig.keymaps.set_hidden("ttr", "t1", True)
-    rig.session.load_profile(0)
-    rig.wm.set_windows(["a"])
-    assert rig.session.toon("a").keyset_id == "t0"
-    assert sum("is hidden" in m for m in rig.logs) == 1
-
-
-def test_a_profile_set_name_a_hidden_and_a_visible_set_share_takes_the_visible(make):
-    profiles = FakeProfiles({0: profile([True] * 4, modes=["Arrows"] * 4)})
-    rig = make(profiles=profiles)
-    rig.keymaps.update_set_name("ttr", 2, "Arrows")      # t2 is "Arrows" too
-    rig.keymaps.set_hidden("ttr", "t1", True)
-    rig.wm.set_windows(["a"])
-    rig.session.load_profile(0)
-    assert rig.session.toon("a").keyset_id == "t2"
-    assert not any("is hidden" in m for m in rig.logs)
-
-
 def test_a_hidden_set_cannot_be_chosen(two):
     assert two.keymaps.set_hidden("ttr", "t1", True)
     two.spy.events.clear()
     two.session.set_keyset("a", "t1")
     assert two.session.toon("a").keyset_id == "t0"
     assert two.spy.events == []
-
-
-def test_the_active_profile_is_saved_when_a_toon_or_keyset_changes(make):
-    profiles = FakeProfiles({0: profile([True] * 4)})
-    rig = make(settings=KEEP_ALIVE_ON, profiles=profiles)
-    rig.wm.set_windows(["a", "b"])
-    rig.session.set_keep_alive("a", True)
-    assert profiles.saved == []                     # no profile active yet
-    rig.session.load_profile(0)
-    rig.session.set_keep_alive("b", True)           # a save point under a profile
-    assert profiles.saved[-1][3] == [False, True, False, False]
-    rig.session.set_passthru("a", True)
-    # Every live seat is saved as on (the field is kept for older versions);
-    # slots 2 and 3 have no toon: the profile keeps what it held for them.
-    assert profiles.saved[-1] == (
-        0, [True, True, True, True], ["Default"] * 4,
-        [False, True, False, False], [False] * 4)
-    assert profiles.saved_passthru[-1] == [True, False, False, False]
-    rig.session.set_keyset("b", "t1")
-    assert profiles.saved[-1][2] == ["Default", "Arrows", "Default", "Default"]
-
-
-def test_switching_profiles_saves_the_one_left_behind(make):
-    profiles = FakeProfiles({0: profile([True] * 4), 1: profile([False] * 4)})
-    rig = make(profiles=profiles)
-    rig.wm.set_windows(["a"])
-    rig.session.load_profile(0)
-    rig.session.load_profile(1)
-    assert [s[0] for s in profiles.saved] == [0]
-    assert rig.session._get_enabled_toons()[0] is True     # its off seat is not read
 
 
 # ── Shutdown ───────────────────────────────────────────────────────────────

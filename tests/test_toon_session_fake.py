@@ -328,12 +328,6 @@ def test_a_click_sync_error_puts_members_in_the_error_state(demo):
     assert len(seen) == 2
 
 
-def test_active_profile_follows_load(demo):
-    assert demo.active_profile == -1
-    demo.load_profile(3)
-    assert demo.active_profile == 3
-
-
 def test_refresh_is_recorded_and_silent(demo, spy):
     demo.refresh()
     demo.refresh()
@@ -401,27 +395,4 @@ def test_update_cannot_change_the_window_id(demo):
 
 def test_update_of_an_unknown_window_is_ignored(demo, spy):
     demo.update_toon("gone", beans=1)
-    assert spy.events == []
-
-
-# ── Profiles ───────────────────────────────────────────────────────────────
-
-def test_load_profile_applies_by_slot_and_emits_per_changed_toon(demo, spy):
-    demo.set_profile(2, {
-        0: {"passthru": False, "keep_alive": True},       # Flossbud: no change
-        1: {"passthru": True, "keyset_id": "demo-ttr-1"},  # Hector: two fields
-        3: {"passthru": False},                           # Linux: one field
-        6: {"passthru": True},                            # no toon in that slot
-    })
-    demo.load_profile(2)
-    assert demo.loaded_profiles == [2]
-    assert spy.events == [("toon", "demo-2"), ("toon", "demo-4")]
-    assert (demo.toon("demo-2").passthru, demo.toon("demo-2").keyset_id) == (
-        True, "demo-ttr-1")
-    assert demo.toon("demo-4").passthru is False
-
-
-def test_load_of_an_unregistered_profile_is_recorded_and_silent(demo, spy):
-    demo.load_profile(4)
-    assert demo.loaded_profiles == [4]
     assert spy.events == []

@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from tests.toon_session_harness import KEEP_ALIVE_ON, FakeProfiles, Rig, profile
+from tests.toon_session_harness import KEEP_ALIVE_ON, Rig
 from utils.settings_keys import CLICK_SYNC_ENABLED
 
 
@@ -166,28 +166,11 @@ def test_a_setting_written_with_the_same_availability_announces_nothing(make):
     assert rig.spy.events == []
 
 
-def test_load_profile_respects_the_gate(make):
-    """A profile with keep-alive on, loaded while the feature is off, must not
-    start the loop, and must keep the flags for when it is switched on."""
-    profiles = FakeProfiles({0: profile([True] * 4, keep_alive=[True] * 4,
-                                        rapid_fire=[False, True, False, False])})
-    rig = make(profiles=profiles)
-    rig.wm.set_windows(["a", "b"])
-    rig.session.load_profile(0)
-    assert rig.session._keep_alive_running is False
-    assert [t.keep_alive for t in rig.session.toons()] == [True, True]
-    assert rig.session._slot_rapid_fire == [False, True, False, False]
-    rig.settings.set("keep_alive_consent_acknowledged", True)
-    rig.settings.set("keep_alive_enabled", True)
-    assert rig.session._keep_alive_running is True
-
-
 def test_turning_keep_alive_off_clears_rapid_fire(make):
-    profiles = FakeProfiles({0: profile([True] * 4, keep_alive=[True] * 4,
-                                        rapid_fire=[True] * 4)})
-    rig = make(settings=KEEP_ALIVE_ON, profiles=profiles)
+    rig = make(settings=KEEP_ALIVE_ON)
     rig.wm.set_windows(["a"])
-    rig.session.load_profile(0)
+    rig.session._toons["a"].rapid_fire = True
+    rig.session.set_keep_alive("a", True)
     assert rig.session._slot_rapid_fire[0] is True
     rig.session.set_keep_alive("a", False)
     rig.session.set_keep_alive("a", True)

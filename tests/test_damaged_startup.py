@@ -8,7 +8,6 @@ from types import SimpleNamespace
 import pytest
 
 from utils.credentials_manager import CredentialsManager
-from utils.profile_manager import DEFAULT_NAMES, ProfileManager
 from utils.toon_customizations_manager import ToonCustomizationsManager
 
 
@@ -16,7 +15,6 @@ from utils.toon_customizations_manager import ToonCustomizationsManager
     ("accounts.json", b"null"),
     ("accounts.json", b"{}"),
     ("accounts.json", b"\x80"),
-    ("profiles.json", b"[1, 2, 3]"),
     ("toon_customizations.json", b"\x80"),
     ("cc_race_overrides.json", b"\x80"),
 ])
@@ -29,8 +27,6 @@ def test_unreadable_data_starts_with_defaults_and_keeps_original(
 
     if name == "accounts.json":
         assert CredentialsManager()._accounts == []
-    elif name == "profiles.json":
-        assert ProfileManager().get_all_names() == DEFAULT_NAMES
     else:
         assert ToonCustomizationsManager().all() == {}
     assert original.read_bytes() == contents
@@ -58,18 +54,6 @@ def test_partial_accounts_renew_the_list_without_losing_good_ids(stores):
     assert (stores / "accounts.json.damaged").read_bytes() == original
 
 
-def test_profile_positions_survive_bad_entries(stores):
-    path = stores / "profiles.json"
-    data = b'[{"name":"A"},null,{"name":"C"}]'
-    path.write_bytes(data)
-    manager = ProfileManager()
-    assert manager.get_all_names()[:3] == ["A", DEFAULT_NAMES[1], "C"]
-    assert manager.recovery.skipped == 1
-    manager.rename_profile(1, "B")
-    assert ProfileManager().get_all_names()[:3] == ["A", "B", "C"]
-    assert (stores / "profiles.json.damaged").read_bytes() == data
-
-
 def test_good_toon_entries_survive(stores):
     path = stores / "toon_customizations.json"
     data = b'{"cc::A":{"accent":"red"}, "cc::B":42, "invalid":{}}'
@@ -83,7 +67,6 @@ def test_good_toon_entries_survive(stores):
 
 @pytest.mark.parametrize("filename,make", [
     ("accounts.json", CredentialsManager),
-    ("profiles.json", ProfileManager),
     ("toon_customizations.json", ToonCustomizationsManager),
 ])
 def test_unreadable_file_is_saved_privately_once_before_replacement(stores, filename, make):
@@ -128,10 +111,9 @@ def test_both_windows_tell_the_player_once_without_disclosing_data(stores, monke
     from utils.settings_manager import SettingsManager
     from utils.widgets.launchpad import popups
     (stores / "accounts.json").write_bytes(b'[{"label":"private"},null]')
-    (stores / "profiles.json").write_bytes(b"null")
+    (stores / "toon_customizations.json").write_bytes(b"null")
     window = SimpleNamespace(launch_tab=SimpleNamespace(cred_manager=CredentialsManager()),
-                             keymap_manager=KeymapManager(), settings_manager=SettingsManager(),
-                             profile_manager=ProfileManager())
+                             keymap_manager=KeymapManager(), settings_manager=SettingsManager())
     owner = SimpleNamespace(customizations=ToonCustomizationsManager())
     setattr(window, "multitoon_tab" if classic else "session", owner)
     shown = []
@@ -149,29 +131,29 @@ def test_both_windows_tell_the_player_once_without_disclosing_data(stores, monke
         message.setHtml(words)
         words = message.toPlainText()
     assert "Some of your saved accounts couldn't be read (1 entry in accounts.json)." in words
-    assert "Your saved profiles couldn't be read (profiles.json)." in words
+    assert "Your saved toon looks couldn't be read (toon_customizations.json)." in words
     assert ".damaged" in words and "private" not in words
 
 
-def test_incomplete_backup_does_not_replace_profiles_or_occupy_the_backup_name(
+def test_incomplete_backup_does_not_replace_accounts_or_occupy_the_backup_name(
         stores, monkeypatch):
-    path = stores / "profiles.json"
+    path = stores / "accounts.json"
     path.write_bytes(b"null")
-    manager = ProfileManager()
+    manager = CredentialsManager()
     with monkeypatch.context() as patch:
         def disk_full(_fd):
             raise OSError("disk full")
         patch.setattr(os, "fsync", disk_full)
-        manager.rename_profile(0, "A")
+        manager._save()
         assert path.read_bytes() == b"null"
-        assert not (stores / "profiles.json.damaged").exists()
-    manager.rename_profile(0, "B")
-    assert (stores / "profiles.json.damaged").read_bytes() == b"null"
-    assert ProfileManager().get_name(0) == "B"
+        assert not (stores / "accounts.json.damaged").exists()
+    manager._save()
+    assert (stores / "accounts.json.damaged").read_bytes() == b"null"
+    assert json.loads(path.read_bytes()) == []
 
 
 def test_clean_files_and_first_run_need_no_notice_or_copy(stores):
-    for make in (CredentialsManager, ProfileManager, ToonCustomizationsManager):
+    for make in (CredentialsManager, ToonCustomizationsManager):
         make()._save()
         manager = make()
         assert manager.recovery.take_notice() is None
@@ -221,7 +203,6 @@ def test_non_text_account_ids_are_counted_and_never_reach_the_store(stores, monk
 
 @pytest.mark.parametrize("filename,category", [
     ("accounts.json", "accounts"),
-    ("profiles.json", "profiles"),
     ("toon_customizations.json", "toon looks"),
     ("keymaps.json", "key sets"),
     ("settings.json", "settings"),
@@ -235,3 +216,15 @@ def test_notice_names_the_players_data_before_the_file(stores, filename, categor
         subject = "Some of your" if count else "Your"
         assert recovery.take_notice() == f"{subject} saved {category} couldn't be read ({detail})."
         assert recovery.take_notice() is None
+
+
+def test_retired_profiles_file_is_left_untouched(stores):
+    path = stores / "profiles.json"
+    data = b"unused data from an older version"
+    path.write_bytes(data)
+    from utils.settings_manager import SettingsManager
+    settings = SettingsManager()
+    assert settings.get("active_profile") is None
+    settings.set("theme", "dark")
+    assert path.read_bytes() == data
+    assert not (stores / "profiles.json.damaged").exists()

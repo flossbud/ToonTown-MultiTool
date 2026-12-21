@@ -63,7 +63,7 @@ def test_escape_cancels_backspace_clears(qapp):
     assert seen == [] and b.text() == "F5"
     b.begin_capture()
     _press(b, Qt.Key_Backspace)
-    assert seen == [None] and b.text() == "Not set"
+    assert seen == [None] and b.text() == "Set shortcut"
 
 
 def test_guardrail_refuses_bare_letter(qapp):
@@ -377,3 +377,22 @@ def test_end_capture_deregisters_only_self(qapp):
     assert hotkey_capture._active_capture is None
     b2.begin_capture()
     assert hotkey_capture._active_capture is b2
+
+
+@pytest.mark.parametrize("modifier, expected, label, mask", [
+    (Qt.ControlModifier, "super+h", "Cmd+H", 0x0100),
+    (Qt.MetaModifier, "ctrl+h", "Ctrl+H", 0x1000),
+    (Qt.MetaModifier | Qt.AltModifier, "ctrl+alt+h", "Ctrl+Option+H", 0x1800),
+])
+def test_cocoa_records_the_physical_modifiers_the_mac_provider_registers(
+        qapp, monkeypatch, modifier, expected, label, mask):
+    from services.global_hotkeys import CARBON_MOD_MASKS
+    monkeypatch.setattr(QApplication, "platformName", lambda: "cocoa")
+    seen = []
+    b = ChordCaptureButton(None, on_chord=seen.append)
+    b.begin_capture()
+    _press(b, Qt.Key_H, modifier, "h")
+    _release(b, Qt.Key_H)
+    assert seen == [expected]
+    assert b.text() == label
+    assert sum(CARBON_MOD_MASKS[m] for m in parse_chord(seen[0]).mods) == mask

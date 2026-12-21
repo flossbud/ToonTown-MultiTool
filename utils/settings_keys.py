@@ -7,7 +7,6 @@ THEME = "theme"
 SHOW_DEBUG_TAB = "show_debug_tab"
 KEEP_ALIVE_ACTION = "keep_alive_action"
 KEEP_ALIVE_DELAY = "keep_alive_delay"
-ACTIVE_PROFILE = "active_profile"
 INPUT_BACKEND = "input_backend"
 STRICT_TTR_SEPARATION = "strict_ttr_separation"
 TTR_ENGINE_DIR = "ttr_engine_dir"
@@ -231,7 +230,7 @@ ARRANGE_MAIN_SCREEN = "arrange_main_screen"
 ARRANGE_MAIN_SCREEN_DEFAULT = ""
 
 # Instant action as a whole: the bolt block on the strips and the taps it
-# asks for. Each toon's own flag is kept underneath (ToonSession, profiles);
+# asks for. Each toon's own flag is kept underneath (ToonSession);
 # with this off nothing taps and no strip shows the block.
 INSTANT_ACTION_ENABLED = "instant_action_enabled"
 INSTANT_ACTION_ENABLED_DEFAULT = True

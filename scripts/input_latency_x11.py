@@ -21,7 +21,7 @@ The stand-in is a plain X window classed "Toontown Rewritten"; its process is
 registered as a TTR game the way the launcher registers a game it started, so
 the app's own window manager finds it, assigns it a slot and arms strict
 routing for it. The app side is the objects the launchpad window builds
-(settings, keysets, profiles, WindowManager, ToonSession with its real
+(settings, keysets, WindowManager, ToonSession with its real
 InputService, HotkeyWiring with its pynput listener), each in a fresh config
 folder. The only instrument inside the app is a timestamp on each put into the
 key queue (and, in the hold run, one XQueryKeymap on a key-up).
@@ -272,17 +272,15 @@ def role_app(game_pid: int, tap_path: str, phys: bool) -> int:
     from services.window_manager import WindowManager
     from utils.hotkey_wiring import HotkeyWiring
     from utils.keymap_manager import KeymapManager
-    from utils.profile_manager import ProfileManager
     from utils.settings_manager import SettingsManager
     from utils.widgets.launchpad import hotkeys as launchpad_hotkeys
 
     settings = SettingsManager()
     keymaps = KeymapManager()
-    profiles = ProfileManager()
     wm = WindowManager(settings)
     wm.start()
     session = ToonSession(wm, settings_manager=settings, keymap_manager=keymaps,
-                          profile_manager=profiles, logger=None)
+                          logger=None)
 
     # The one instrument: a timestamp on each put into the key queue.
     tap: list = []

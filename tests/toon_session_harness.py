@@ -189,43 +189,6 @@ def make_keymaps():
     return keymaps
 
 
-class FakeProfiles:
-    def __init__(self, profiles=None):
-        self.profiles = profiles or {}
-        self.saved = []
-        self.saved_instant = []         # instant_action per save, in order
-        self.saved_passthru = []        # passthru per save, in order
-
-    def get_profile(self, index):
-        return self.profiles[index]
-
-    def get_name(self, index):
-        return f"Profile {index + 1}"
-
-    def save_profile(self, index, enabled_toons, movement_modes,
-                     keep_alive=None, rapid_fire=None, instant_action=None,
-                     passthru=None):
-        self.saved.append((index, list(enabled_toons), list(movement_modes),
-                           list(keep_alive), list(rapid_fire)))
-        self.saved_instant.append(
-            None if instant_action is None else list(instant_action))
-        self.saved_passthru.append(None if passthru is None else list(passthru))
-
-
-def profile(enabled, modes=None, keep_alive=None, rapid_fire=None,
-            instant_action=None, passthru=None):
-    return SimpleNamespace(
-        passthru=list(passthru) if passthru is not None else [False] * 4,
-        enabled_toons=list(enabled),
-        movement_modes=list(modes or ["Default"] * 4),
-        keep_alive=list(keep_alive or [False] * 4),
-        rapid_fire=list(rapid_fire or [False] * 4),
-        instant_action=(list(instant_action) if isinstance(instant_action, list)
-                        else instant_action if instant_action is not None
-                        else [False] * 4),
-    )
-
-
 class Spy:
     """Every emission of the session's public signals, in order."""
 
@@ -245,14 +208,13 @@ class Rig:
     no timer, no window detection."""
 
     def __init__(self, tmp_path, *, settings=None, windows=(), games=None,
-                 click_sync=True, activate=False, keymaps=None, profiles=None):
+                 click_sync=True, activate=False, keymaps=None):
         self.settings = FakeSettings(settings)
         self.wm = FakeWindowManager()
         if windows:
             self.wm.ttr_window_ids = list(windows)
             self.wm.window_games = {w: (games or {}).get(w, "ttr") for w in windows}
         self.keymaps = keymaps if keymaps is not None else make_keymaps()
-        self.profiles = profiles if profiles is not None else FakeProfiles()
         self.customizations = FakeCustomizations()
         self.prefs_path = str(tmp_path / "toon_session.json")
         self.prefs = ToonPrefs(self.prefs_path)
@@ -268,7 +230,6 @@ class Rig:
             self.wm,
             settings_manager=self.settings,
             keymap_manager=self.keymaps,
-            profile_manager=self.profiles,
             logger=SimpleNamespace(
                 append_log=lambda msg, level=None: self.logs.append(msg)),
             customizations=self.customizations,

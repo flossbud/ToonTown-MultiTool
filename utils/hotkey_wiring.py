@@ -20,30 +20,107 @@ import sys
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
+from utils import settings_keys as sk
 from utils.settings_keys import HOTKEY_BINDINGS
 
 
-class _WithoutActions:
-    """A settings view in which some hotkey actions read as cleared, so
-    every place that resolves bindings from settings (the provider, the
-    in-process hook, the grabber's lookup) leaves their chords ungrabbed."""
+BINDING_SETTINGS = frozenset({
+    sk.HOTKEY_BINDINGS, sk.HOTKEY_LAUNCH_SLOTS, sk.CLICK_SYNC_ENABLED,
+    sk.KEEP_ALIVE_ENABLED, sk.KEEP_ALIVE_CONSENT_ACKNOWLEDGED,
+    sk.INSTANT_ACTION_ENABLED, sk.CHAT_HANDLING_MODE,
+})
 
-    def __init__(self, settings_manager, excluded):
+
+def keyset_labels(manager):
+    """Number -> game and set names. A hidden set leaves a gap on the strip."""
+    if manager is None:
+        return None
+    labels = {}
+    for game in ("ttr", "cc"):
+        for number, entry in enumerate(manager.get_sets(game), 1):
+            if entry.get("id") and entry.get("hidden") is not True:
+                name = entry.get("name") or f"Keyset {number}"
+                labels.setdefault(number, []).append(f"{game.upper()} · {name}")
+    return {f"keyset.select_{n}": "   /   ".join(names) for n, names in labels.items()}
+
+
+def inactive_reason(action_id, settings, keysets, account_ids=None):
+    """Keep a shortcut saved and editable while leaving its keys free."""
+    if action_id.startswith("clicksync.") and not settings.get(sk.CLICK_SYNC_ENABLED, False):
+        return "Turn on Click Sync in Features to use this shortcut."
+    if action_id.startswith("keepalive."):
+        from services.keep_alive import keep_alive_permitted
+        if not keep_alive_permitted(settings):
+            return "Turn on Keep-Alive in Features to use this shortcut."
+    if action_id == "instant.toggle" and not settings.get(
+            sk.INSTANT_ACTION_ENABLED, sk.INSTANT_ACTION_ENABLED_DEFAULT):
+        return "Turn on Instant Action in Features to use this shortcut."
+    if action_id == "chat.toggle" and sk.normalize_chat_handling_mode(
+            settings.get(sk.CHAT_HANDLING_MODE)) != sk.CHAT_HANDLING_PER_TOON:
+        return "Choose Per-toon chat in Features to use this shortcut."
+    if action_id.startswith("launch.slot_"):
+        slots = settings.get(sk.HOTKEY_LAUNCH_SLOTS, {})
+        account = slots.get(action_id.rsplit("_", 1)[1]) if isinstance(slots, dict) else None
+        if not account or (account_ids is not None and account not in account_ids):
+            return "Choose an account to use this shortcut."
+    if (action_id.startswith("keyset.select_") and keysets is not None
+            and action_id not in keysets):
+        return "Keyset unavailable. Add or show this number in Keysets."
+    return ""
+
+
+class HotkeySettings:
+    """Give the hook, OS provider and grabber the same active shortcuts.
+    The editor still sees the original assignments, including inactive ones."""
+
+    def __init__(self, settings_manager, excluded, keymap_manager=None, credentials_manager=None):
         self._settings = settings_manager
         self._excluded = frozenset(excluded)
+        self._keymaps = keymap_manager
+        self._accounts = credentials_manager
+        # Publish a new snapshot on change. The X11 grabber compiles its
+        # lookup on its own thread and must not wait on the managers.
+        self._callbacks = []
+        self._bindings = self._snapshot()
+        self._settings.on_change(self._setting_changed)
+        if self._keymaps is not None:
+            self._keymaps.on_change(self._refresh)
+        if self._accounts is not None:
+            self._accounts.on_change(self._refresh)
+
+    def _snapshot(self):
+        value = self._settings.get(HOTKEY_BINDINGS, {})
+        bindings = dict(value) if isinstance(value, dict) else {}
+        labels = keyset_labels(self._keymaps)
+        # Only the in-memory roster. A deleted target leaves the assignment
+        # editable, without intercepting the keys or launching another account.
+        ids = None
+        if self._accounts is not None:
+            ids = [aid for aid, _, _ in self._accounts.get_accounts_basic()]
+        for aid in bindings:
+            if isinstance(aid, str) and inactive_reason(aid, self._settings, labels, ids):
+                bindings[aid] = None
+        bindings.update({aid: None for aid in self._excluded})
+        return bindings
 
     def get(self, key, default=None):
-        value = self._settings.get(key, default)
         if key == HOTKEY_BINDINGS:
-            value = dict(value) if isinstance(value, dict) else {}
-            value.update({action_id: None for action_id in self._excluded})
-        return value
+            return self._bindings
+        return self._settings.get(key, default)
+
+    def _setting_changed(self, key, _value):
+        if key in BINDING_SETTINGS:
+            self._refresh()
+
+    def _refresh(self):
+        bindings = self._snapshot()
+        if bindings != self._bindings:
+            self._bindings = bindings
+            for callback in self._callbacks:
+                callback(HOTKEY_BINDINGS, None)
 
     def on_change(self, callback) -> None:
-        self._settings.on_change(callback)
-
-    def __getattr__(self, name):
-        return getattr(self._settings, name)
+        self._callbacks.append(callback)
 
 
 # The input service's bridges the hook reads by getattr, with what a missing
@@ -76,15 +153,15 @@ class HotkeyWiring(QObject):
 
     def __init__(self, *, window_manager, settings_manager, input_service,
                  key_event_queue, on_action, parent: QObject | None = None,
-                 exclude_actions=()):
+                 exclude_actions=(), keymap_manager=None, credentials_manager=None):
         """`exclude_actions`: hotkey action ids this window does not offer;
         their bindings are never grabbed."""
         super().__init__(parent)
         from services.hotkey_manager import HotkeyManager
         from utils.hotkey_actions import ACTIONS, effective_bindings, make_hotkey_hook
 
-        if exclude_actions:
-            settings_manager = _WithoutActions(settings_manager, exclude_actions)
+        settings_manager = HotkeySettings(
+            settings_manager, exclude_actions, keymap_manager, credentials_manager)
         self._settings = settings_manager
         self._window_manager = window_manager
         self._input_service = input_service

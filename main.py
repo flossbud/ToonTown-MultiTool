@@ -164,7 +164,6 @@ from utils.version import APP_VERSION
 from utils.settings_manager import SettingsManager
 import utils.ttr_api as ttr_api
 from utils.keymap_manager import KeymapManager
-from utils.profile_manager import ProfileManager
 from services.window_manager import WindowManager
 from utils.game_registry import GameRegistry
 from utils.theme_manager import (
@@ -367,7 +366,6 @@ class MultiToonTool(QMainWindow):
         self.settings_manager.on_change(motion.on_settings_change)
 
         self.keymap_manager = KeymapManager()
-        self.profile_manager = ProfileManager()
         self.hotkey_manager = None
 
         # Auto-detect TTR settings at startup so the default keyset reflects
@@ -390,7 +388,6 @@ class MultiToonTool(QMainWindow):
             logger=self.logger,
             settings_manager=self.settings_manager,
             keymap_manager=self.keymap_manager,
-            profile_manager=self.profile_manager,
             window_manager=self.window_manager,
         )
         self.customization_overlay: ToonCustomizationOverlay | None = None
@@ -582,18 +579,21 @@ class MultiToonTool(QMainWindow):
 
         # Global hotkeys (registry + settings driven; spec 2026-07-02).
         from utils.hotkey_actions import (
-            ACTIONS, effective_bindings, make_hotkey_hook,
+            ACTIONS, STRIP_ONLY, effective_bindings, make_hotkey_hook,
         )
         from utils.hotkey_dispatch import build_dispatch
         from utils.settings_keys import HOTKEY_BINDINGS
         self._hotkey_dispatch = build_dispatch(
+            window_manager=self.window_manager, keymap_manager=self.keymap_manager,
             mode_controller=self._mode_controller,
             launch_tab=self.launch_tab,
             multitoon_tab=self.multitoon_tab,
             settings_manager=self.settings_manager,
-            load_profile=self.load_profile_slot,
         )
-        self._hotkey_hook = make_hotkey_hook(self.settings_manager)
+        from utils.hotkey_wiring import HotkeySettings
+        hotkey_settings = HotkeySettings(
+            self.settings_manager, STRIP_ONLY, self.keymap_manager, self.launch_tab.cred_manager)
+        self._hotkey_hook = make_hotkey_hook(hotkey_settings)
         repeat_ok_ids = frozenset(a.id for a in ACTIONS if a.repeat_ok)
 
         from services.hotkey_manager import HotkeyManager
@@ -624,10 +624,10 @@ class MultiToonTool(QMainWindow):
             if provider.start():
                 provider.action_triggered.connect(self._on_hotkey_action)
                 provider.apply_bindings(
-                    effective_bindings(self.settings_manager))
-                self.settings_manager.on_change(
+                    effective_bindings(hotkey_settings))
+                hotkey_settings.on_change(
                     lambda key, _v: provider.apply_bindings(
-                        effective_bindings(self.settings_manager))
+                        effective_bindings(hotkey_settings))
                     if key == HOTKEY_BINDINGS else None)
                 self.global_hotkeys = provider
         elif sys.platform == "darwin":
@@ -636,10 +636,10 @@ class MultiToonTool(QMainWindow):
             if provider.start():
                 provider.action_triggered.connect(self._on_hotkey_action)
                 provider.apply_bindings(
-                    effective_bindings(self.settings_manager))
-                self.settings_manager.on_change(
+                    effective_bindings(hotkey_settings))
+                hotkey_settings.on_change(
                     lambda key, _v: provider.apply_bindings(
-                        effective_bindings(self.settings_manager))
+                        effective_bindings(hotkey_settings))
                     if key == HOTKEY_BINDINGS else None)
                 self.global_hotkeys = provider
                 # CP9: the session tap PRECEDES Carbon dispatch, so the tap
@@ -661,7 +661,7 @@ class MultiToonTool(QMainWindow):
                 except Exception:
                     pass
             QTimer.singleShot(1000, _push_hotkey_status)   # startup apply
-            self.settings_manager.on_change(
+            hotkey_settings.on_change(
                 lambda key, _v: QTimer.singleShot(300, _push_hotkey_status)
                 if key == HOTKEY_BINDINGS else None)
 
@@ -695,10 +695,10 @@ class MultiToonTool(QMainWindow):
                 def lookup(keycode, kstate, is_down):
                     compiled = state["lookup"]
                     if compiled is None:
-                        compiled = state["lookup"] = grabber.make_hotkey_lookup(self.settings_manager)
+                        compiled = state["lookup"] = grabber.make_hotkey_lookup(hotkey_settings)
                     return compiled(keycode, kstate, is_down) if compiled else None
 
-                self.settings_manager.on_change(
+                hotkey_settings.on_change(
                     lambda key, _v: state.update(lookup=None)
                     if key == HOTKEY_BINDINGS else None)
                 provider = self.global_hotkeys
@@ -1957,14 +1957,6 @@ class MultiToonTool(QMainWindow):
             print(f"[main] TTR settings parse failed: {e}")
             return None
 
-    # ── Profiles ────────────────────────────────────────────────────────────
-
-    @Slot(int)
-    def load_profile_slot(self, index: int):
-        self.multitoon_tab.load_profile(index)
-        self.settings_manager.set("active_profile", index)
-        self.log(f"[Profile] Loaded profile {index + 1}")
-
     # ── Lifecycle ──────────────────────────────────────────────────────────
 
     def shutdown(self):
@@ -2579,7 +2571,7 @@ def _leave_install_folder(platform: str = sys.platform,
 def _report_damaged_settings(window):
     """Show one warning for all affected files after the main window opens."""
     owner = window.session if hasattr(window, "session") else window.multitoon_tab
-    stores = (window.launch_tab.cred_manager, window.profile_manager, owner.customizations,
+    stores = (window.launch_tab.cred_manager, owner.customizations,
               window.keymap_manager, window.settings_manager)
     lines = [line for store in stores if (line := store.recovery.take_notice())]
     if not lines:

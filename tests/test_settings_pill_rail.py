@@ -26,7 +26,7 @@ def test_rail_replaces_sidebar(app):
     tab = SettingsTab(FakeSettings())
     assert not hasattr(tab, "sidebar")
     assert [p.key for p in tab.rail.pills] == [
-        "general", "games", "keysets", "features", "advanced"]
+        "general", "games", "keysets", "features", "hotkeys", "advanced"]
 
 
 def test_category_click_persists_and_switches(app):

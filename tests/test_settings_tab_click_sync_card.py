@@ -57,11 +57,11 @@ def test_features_page_has_pink_click_sync_card(qapp, settings_manager):
 
 
 def test_features_card_order_keep_alive_click_sync_chat(qapp, settings_manager):
-    """Cards must appear in spec order: Keep-Alive, Click Sync, Hotkeys,
+    """Cards must appear in spec order: Keep-Alive, Click Sync,
     Chat Handling. Assert against the actual page layout order (what the
     user sees), not findChildren -- findChildren reflects QObject creation
     order, which can diverge from layout order if an insertWidget index is
-    wrong. All four Features cards are v2 CardSurfaces."""
+    wrong. All three Features cards are v2 CardSurfaces."""
     from tests._settings_rows_harness import RowsUnderTest
     from utils.widgets.card_surface import CardSurface
     tab = RowsUnderTest(settings_manager)
@@ -71,7 +71,7 @@ def test_features_card_order_keep_alive_click_sync_chat(qapp, settings_manager):
         w = layout.itemAt(i).widget()
         if isinstance(w, CardSurface):
             titles.append(w.title_label.text())
-    assert titles == ["Keep-Alive", "Click Sync", "Hotkeys", "Chat Handling"]
+    assert titles == ["Keep-Alive", "Click Sync", "Chat Handling"]
 
 
 def test_click_sync_toggle_lives_inside_the_pink_card(qapp, settings_manager):

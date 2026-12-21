@@ -6,7 +6,7 @@ it on that seat (case Q, R1). So a toon seen before its game's first name
 scan has answered is routed nothing from another window until its name is
 in, the scan has answered for it, the player picks its seat, or the bound
 has passed; only while toon_session.json holds a seat that differs from the
-default and no profile is in force. Its own window keeps its own keys.
+default. Its own window keeps its own keys.
 
 When it stops waiting because of its name, the scan or the bound, and when
 a name restores a seat, the router decides the held keys again for it
@@ -20,7 +20,6 @@ import time
 import pytest
 
 from tests.test_toon_session import make, pump  # noqa: F401  (fixtures)
-from tests.toon_session_harness import profile, FakeProfiles
 
 
 def _rig(make, saved=None, settings=None, **kw):
@@ -84,13 +83,6 @@ def test_a_saved_passthru_differs_from_the_default(make):
     rig = _rig(make, {"ttr::Charlie": {"passthru": True}})
     rig.wm.set_windows(["a"])
     assert _waiting(rig) == [1]
-
-
-def test_no_wait_under_a_profile(make):
-    rig = _rig(make, BRAVO_ON_ARROWS, profiles=FakeProfiles([profile([True] * 4)]))
-    rig.session._active_profile = 0
-    rig.wm.set_windows(["a", "b"])
-    assert _waiting(rig) == []
 
 
 def test_no_wait_when_the_game_s_names_are_switched_off(make):

@@ -1,13 +1,13 @@
 """Passthru in the session: a toon on no keyset. It reads as not enabled to
 the router, its keyset is kept for when it comes off, the router releases
 held keys before the change and decides the focused window's grabs again
-after it, and it is remembered per toon and per profile seat."""
+after it, and it is remembered per toon."""
 
 import pytest
 
 from services.toon_prefs import ToonPrefs
 from tests.test_toon_session import make  # noqa: F401  (fixture)
-from tests.toon_session_harness import FakeProfiles, StubInputService, profile
+from tests.toon_session_harness import StubInputService
 
 
 @pytest.fixture
@@ -149,18 +149,6 @@ def test_a_refresh_carries_it(make):
     assert rig.session.toon("a").passthru is True
 
 
-def test_it_is_saved_per_seat_with_the_active_profile_and_loaded_from_it(make):
-    profiles = FakeProfiles({0: profile([True, True], passthru=[False, True]),
-                             1: profile([True, True])})
-    rig = make(windows=["a", "b"], profiles=profiles)
-    rig.session.load_profile(0)
-    assert [t.passthru for t in rig.session.toons()] == [False, True]
-    rig.session.set_passthru("a", True)
-    assert profiles.saved_passthru[-1] == [True, True, False, False]
-    rig.session.load_profile(1)                            # a profile without it
-    assert [t.passthru for t in rig.session.toons()] == [False, False]
-
-
 # ── any change to what the router reads ─────────────────────────────────────
 
 def test_a_toon_put_on_another_keyset_has_the_focused_window_s_grabs_decided_again(make, routed):
@@ -174,4 +162,3 @@ def test_a_toon_put_on_another_keyset_has_the_focused_window_s_grabs_decided_aga
     assert rig.session._get_keymap_assignments()[0] == rig.session._keysets.index(
         "ttr", "t2")
     assert [c for c in routed if c[0] == "recheck"], routed
-

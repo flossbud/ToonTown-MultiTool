@@ -523,12 +523,25 @@ def test_hotkey_actions_are_ignored_while_a_chord_is_being_recorded(window, monk
     assert window.session.is_running()
 
 
-def test_profile_hotkey_loads_through_the_session(window, monkeypatch):
-    loaded = []
-    monkeypatch.setattr(window.session, "load_profile", loaded.append)
-    window._hotkey_dispatch["profile.load_3"]()
-    assert loaded == [2]
-    assert window.settings_manager.get("active_profile") == 2
+def test_the_assigned_keyset_shortcut_reaches_only_the_focused_game(window, monkeypatch):
+    from utils.settings_keys import HOTKEY_BINDINGS
+    wm = window.window_manager
+    wm.ttr_window_ids = ["101", "102"]
+    wm.window_games = {"101": "ttr", "102": "ttr"}
+    monkeypatch.setattr(wm, "get_active_window", lambda: "102")
+    window.session._on_window_ids(wm.ttr_window_ids)
+    window.keymap_manager.add_set("ttr", name="Arrows")
+    first, second = window.keymap_manager.get_set_ids("ttr")[:2]
+    window.settings_manager.set(HOTKEY_BINDINGS, {"keyset.select_2": "ctrl+2"})
+    hook = window.hotkeys.hotkey_manager._hotkey_hook
+    aid = hook({"ctrl"}, {"2"})
+    assert aid == "keyset.select_2"
+    window._on_hotkey_action(aid)
+    assert [toon.keyset_id for toon in window.session.toons()] == [first, second]
+    window.keymap_manager.set_hidden("ttr", second, True)
+    assert hook({"ctrl"}, {"2"}) is None
+    window.keymap_manager.set_hidden("ttr", second, False)
+    assert hook({"ctrl"}, {"2"}) == aid
 
 
 def test_a_look_saved_in_the_launcher_reaches_the_session(window, monkeypatch):

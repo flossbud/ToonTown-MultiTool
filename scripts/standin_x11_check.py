@@ -199,7 +199,6 @@ def role_app() -> int:
     from standin_windows import role_windows
     from utils.hotkey_wiring import HotkeyWiring
     from utils.keymap_manager import KeymapManager
-    from utils.profile_manager import ProfileManager
     from utils.settings_keys import (CHAT_HANDLING_MODE, CLICK_SYNC_ENABLED,
                                      KEEP_ALIVE_CONSENT_ACKNOWLEDGED, KEEP_ALIVE_ENABLED)
     from utils.settings_manager import SettingsManager
@@ -214,11 +213,10 @@ def role_app() -> int:
     settings.set(KEEP_ALIVE_ENABLED, True)
     settings.set(KEEP_ALIVE_CONSENT_ACKNOWLEDGED, True)
     settings.set(CLICK_SYNC_ENABLED, True)
-    profiles = ProfileManager()
     wm = WindowManager(settings)
     wm.start()
     session = ToonSession(wm, settings_manager=settings, keymap_manager=keymaps,
-                          profile_manager=profiles, logger=None)
+                          logger=None)
     # Every event the app's hooks queue for the router, with its time: whether
     # the app saw a press at all (case G, the press before it listens). Focus
     # markers share the FIFO but are not physical keys.

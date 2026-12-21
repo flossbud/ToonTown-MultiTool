@@ -162,18 +162,16 @@ def role_app(game_pid: int) -> int:
     from services.window_manager import WindowManager
     from utils.hotkey_wiring import HotkeyWiring
     from utils.keymap_manager import KeymapManager
-    from utils.profile_manager import ProfileManager
     from utils.settings_manager import SettingsManager
     from utils.widgets.launchpad import hotkeys as launchpad_hotkeys
     from utils.win32_movement_grabber import _hook_vk_for_keysym
 
     settings = SettingsManager()
     keymaps = KeymapManager()
-    profiles = ProfileManager()
     wm = WindowManager(settings)
     wm.start()
     session = ToonSession(wm, settings_manager=settings, keymap_manager=keymaps,
-                          profile_manager=profiles, logger=None)
+                          logger=None)
 
     # The one instrument: a timestamp on each put into the key queue.
     tap: list = []

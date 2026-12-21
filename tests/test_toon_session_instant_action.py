@@ -1,15 +1,13 @@
 """Instant action in the session: the per-toon flag, what InputService reads,
-the per-seat profile storage, the focused-window caveat and the stamps."""
+the focused-window caveat and the stamps."""
 
 import pytest
 
 from services import toon_session
 from services.toon_session import (
     INSTANT_NOTE_KEYSET, INSTANT_NOTE_PLATFORM, INSTANT_NOTE_STRICT_OFF,
-    slot_flags,
 )
 from tests.test_toon_session import make  # noqa: F401  (fixture)
-from tests.toon_session_harness import FakeProfiles, profile
 from utils.settings_keys import INSTANT_ACTION_ENABLED, STRICT_TTR_SEPARATION
 
 
@@ -56,77 +54,6 @@ def test_the_flag_follows_the_toon_when_its_slot_changes(make):
     rig.session.set_instant_action("b", True)
     rig.wm.set_windows(["b"])                  # a's game closed: b is slot 0
     assert _instant(rig) == [True, False, False, False]
-
-
-# ── the profile, per seat ───────────────────────────────────────────────────
-
-def test_it_is_saved_per_seat_with_the_active_profile(make):
-    profiles = FakeProfiles({0: profile([True] * 4)})
-    rig = make(windows=["a", "b"], profiles=profiles)
-    rig.session.set_instant_action("a", True)
-    assert profiles.saved_instant == []        # no profile active: nothing saved
-    rig.session.load_profile(0)
-    rig.session.set_instant_action("b", True)
-    assert profiles.saved_instant[-1] == [False, True, False, False]
-
-
-def test_a_seat_without_a_toon_keeps_what_the_profile_held(make):
-    profiles = FakeProfiles({0: profile([True] * 4,
-                                        instant_action=[False, False, True, True])})
-    rig = make(windows=["a"], profiles=profiles)
-    rig.session.load_profile(0)
-    rig.session.set_instant_action("a", True)
-    assert profiles.saved_instant[-1] == [True, False, True, True]
-
-
-def test_loading_a_profile_gives_each_seat_its_flag(make):
-    profiles = FakeProfiles({1: profile([True] * 4,
-                                        instant_action=[False, True, False, False])})
-    rig = make(windows=["a", "b"], profiles=profiles)
-    rig.session.load_profile(1)
-    assert [t.instant_action for t in rig.session.toons()] == [False, True]
-    assert _instant(rig) == [False, True, False, False]
-
-
-@pytest.mark.parametrize("stored, expected", [
-    (None, [False] * 4),
-    ("yes", [False] * 4),
-    (1, [False] * 4),
-    ({"0": True}, [False] * 4),
-    ([True], [True, False, False, False]),
-    ([1, "true", None, True], [False, False, False, True]),
-    ([True] * 9, [True] * 4),
-])
-def test_bad_profile_data_reads_as_off(make, stored, expected):
-    assert slot_flags(stored) == expected
-    profiles = FakeProfiles({0: profile([True] * 4, instant_action=stored)})
-    rig = make(windows=["a", "b", "c", "d"], profiles=profiles)
-    rig.session.load_profile(0)
-    assert [t.instant_action for t in rig.session.toons()] == expected
-
-
-def test_a_profile_from_before_instant_action_loads(make):
-    old = profile([True] * 4)
-    del old.instant_action
-    rig = make(windows=["a"], profiles=FakeProfiles({0: old}))
-    rig.session.load_profile(0)
-    assert rig.session.toon("a").instant_action is False
-
-
-def test_the_real_profile_store_keeps_it(tmp_path, monkeypatch):
-    import json
-    monkeypatch.setenv("TTMT_CONFIG_DIR", str(tmp_path))
-    from utils.profile_manager import ProfileManager
-    (tmp_path / "profiles.json").write_text(json.dumps([{"name": "Old"}]))
-    manager = ProfileManager()
-    assert manager.get_profile(0).instant_action == [False] * 4   # back-filled
-    manager.save_profile(0, [True] * 4, ["Default"] * 4,
-                         instant_action=[True, False, True, False])
-    again = ProfileManager()
-    assert again.get_profile(0).instant_action == [True, False, True, False]
-    # A save that does not mention it (the classic window's) keeps it.
-    again.save_profile(0, [False] * 4, ["Default"] * 4)
-    assert ProfileManager().get_profile(0).instant_action == [True, False, True, False]
 
 
 # ── the focused-window caveat ───────────────────────────────────────────────

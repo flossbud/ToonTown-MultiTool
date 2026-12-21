@@ -237,7 +237,6 @@ class _CardStripe(QFrame):
         p.end()
 
 
-
 # Full-mode card height. Replaces the prior `int(natural * 1.5)`
 # rule once the placeholder grew (which would make natural * 1.5
 # balloon past 270). Derived from: 13 (margins) + 120 (placeholder/
@@ -679,17 +678,9 @@ class _FullContent(QWidget):
         clear_layout(self._service_layout)
         self._service_layout.addWidget(self._tab.service_status_bar)
 
-        # Config row. Refresh button moved into the status bar; the
-        # profile-save button slot is filled in Task 5.
         clear_layout(self._config_row)
         self._config_row.addWidget(self._tab.config_label)
         self._config_row.addStretch()
-        self._config_row.addWidget(self._tab.profile_pills_label)
-        self._config_row.addSpacing(8)
-        for pill in self._tab.profile_pills:
-            self._config_row.addWidget(pill)
-        self._config_row.addSpacing(6)
-        self._config_row.addWidget(self._tab.profile_save_button)
 
         # Each card slot
         for i, slot in enumerate(self._card_slots):

@@ -17,7 +17,7 @@ and keeps capturing. on_chord receives the canonical chord string.
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QPushButton
+from PySide6.QtWidgets import QApplication, QPushButton
 
 from utils import chord_capture_state
 from utils.hotkey_chords import Chord, chord_error, format_chord
@@ -25,6 +25,11 @@ from utils.overlay import key_session
 
 _QT_MODS = ((Qt.ControlModifier, "ctrl"), (Qt.AltModifier, "alt"),
             (Qt.ShiftModifier, "shift"), (Qt.MetaModifier, "super"))
+# Cocoa reports Command as Qt Control and Control as Qt Meta by default.
+# Carbon and the hook use physical modifiers (Command is "super").
+_COCOA_MODS = ((Qt.MetaModifier, "ctrl"), (Qt.AltModifier, "alt"),
+               (Qt.ShiftModifier, "shift"), (Qt.ControlModifier, "super"))
+_COCOA_LABELS = {"super": "Cmd", "alt": "Option"}
 _MOD_KEYS = {Qt.Key_Control, Qt.Key_Alt, Qt.Key_AltGr, Qt.Key_Shift,
              Qt.Key_Meta, Qt.Key_Super_L, Qt.Key_Super_R}
 _MOD_NAMES = frozenset(("ctrl", "alt", "shift", "super"))
@@ -76,11 +81,12 @@ def _display(chord_text: str | None) -> str:
     """Human form of a canonical chord, per part: 'ctrl+alt+h' ->
     'Ctrl+Alt+H', 'shift+1+t' -> 'Shift+1+T'."""
     if not chord_text:
-        return "Not set"
+        return "Set shortcut"
+    labels = _COCOA_LABELS if QApplication.platformName() == "cocoa" else {}
     parts = []
     for p in chord_text.split("+"):
         if p in _MOD_NAMES:
-            parts.append(p.capitalize())     # the four modifier names
+            parts.append(labels.get(p, p.capitalize()))
         elif len(p) == 1:
             parts.append(p.upper())          # single key: H, 1
         else:
@@ -159,7 +165,7 @@ class ChordCaptureButton(QPushButton):
         # focusOutEvent cancels (and releases its grab) right now, so our
         # grab below is never stomped by that release.
         self.setFocus(Qt.MouseFocusReason)
-        self.setText("Press a chord... (Esc cancels, Backspace clears)")
+        self.setText("Press keys…")
         # Input holiday FIRST: the flag gates the session tap / router /
         # hotkey providers, and its edge drains held keys - all before any
         # chord key can arrive. Then the keyboard session: on cocoa the
@@ -230,17 +236,19 @@ class ChordCaptureButton(QPushButton):
             return                               # wait for a terminal key
         name = _key_name(event)
         if name is None:
-            self.setText("Refused: unsupported key - use letters, digits, "
-                         "F-keys, or common punctuation")
+            self.setText("Unsupported key")
             return                               # keep capturing, held intact
         identity = _identity(event, name)
         if identity not in self._held:
             if len(self._held) >= 2:
-                self.setText("Refused: chords support at most two keys")
+                self.setText("Use at most two keys")
                 return                           # third key never joins
             self._held[identity] = name
+        swapped = (QApplication.platformName() == "cocoa"
+                   and not QApplication.testAttribute(Qt.AA_MacDontSwapCtrlAndMeta))
+        mapping = _COCOA_MODS if swapped else _QT_MODS
         self._mods_at_last_press = frozenset(
-            m for qt_m, m in _QT_MODS if event.modifiers() & qt_m)
+            m for qt_m, m in mapping if event.modifiers() & qt_m)
         would_be = Chord(mods=self._mods_at_last_press,
                          keys=frozenset(self._held.values()))
         self.setText(_display(format_chord(would_be)) + "...")
@@ -261,7 +269,7 @@ class ChordCaptureButton(QPushButton):
         chord = Chord(mods=self._mods_at_last_press, keys=keys)
         err = chord_error(chord)
         if err is not None:
-            self.setText(f"Refused: {err}")
+            self.setText("Add a modifier or use an F-key")
             self._reset_held()
             return                               # keep capturing, retry OK
         text = format_chord(chord)

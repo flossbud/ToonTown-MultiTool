@@ -16,7 +16,7 @@ from PySide6.QtWidgets import QVBoxLayout, QWidget
 from utils.theme_manager import resolve_theme
 from utils.widgets.settings_rows import SettingsRows
 
-PAGES = ("general", "games", "features", "advanced")
+PAGES = ("general", "games", "features", "hotkeys", "advanced")
 CONTENT_MAX_W = 768        # tabs/settings_tab.py SETTINGS_CONTENT_MAX_W
 
 
@@ -42,6 +42,8 @@ class RowsUnderTest(SettingsRows):
         self._build_general_page(self.pages["general"])
         self._build_games_page(self.pages["games"])
         self._build_features_page(self.pages["features"])
+        self._build_hotkeys_card(self.pages["hotkeys"])
+        self._refresh_hotkey_status()
         self._build_advanced_page(self.pages["advanced"])
         self.refresh_theme()
 

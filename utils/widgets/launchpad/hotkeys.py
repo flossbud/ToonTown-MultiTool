@@ -8,7 +8,7 @@ actions. In this shell:
 - "overlay.scale_up" / "overlay.scale_down" do not exist: they are left out
   of the bindings that get grabbed (so their chords stay free for the
   games) and out of the Settings sheet.
-The classic window keeps the registry as it is.
+The classic window keeps Float UI and omits strip-only controls.
 """
 from __future__ import annotations
 

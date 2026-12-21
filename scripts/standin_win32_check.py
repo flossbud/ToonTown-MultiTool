@@ -190,7 +190,6 @@ def role_app() -> int:
     from standin_chat import print_hotkey, role_chat
     from utils.hotkey_wiring import HotkeyWiring
     from utils.keymap_manager import KeymapManager
-    from utils.profile_manager import ProfileManager
     from utils.settings_keys import (CLICK_SYNC_ENABLED,
                                      KEEP_ALIVE_CONSENT_ACKNOWLEDGED, KEEP_ALIVE_ENABLED)
     from utils.settings_manager import SettingsManager
@@ -205,11 +204,10 @@ def role_app() -> int:
     settings.set(KEEP_ALIVE_ENABLED, True)
     settings.set(KEEP_ALIVE_CONSENT_ACKNOWLEDGED, True)
     settings.set(CLICK_SYNC_ENABLED, True)
-    profiles = ProfileManager()
     wm = WindowManager(settings)
     wm.start()
     session = ToonSession(wm, settings_manager=settings, keymap_manager=keymaps,
-                          profile_manager=profiles, logger=None)
+                          logger=None)
     wiring = HotkeyWiring(
         window_manager=wm, settings_manager=settings,
         input_service=session.input_service, key_event_queue=session.key_event_queue,

@@ -119,10 +119,18 @@ All platforms
 
 ## Settings
 
-- [ ] Every page opens: Features, Float strips, Sites, Games, App, Advanced,
+- [ ] Every page opens: Features, Hotkeys, Float strips, Sites, Games, App, Advanced,
   Logs, About.
 - [ ] Hotkeys: a chord key turns blue and waits for a chord. A chord already
   in use asks "Keep it there" / "Move it here".
+- [ ] In Hotkeys, choose Keysets. Record a shortcut for Next keyset and
+  one for a numbered set. Focus a game and try both. Only that toon changes.
+  Next skips hidden sets. Release Ctrl first and try the same shortcut again.
+- [ ] Assign Toggle Click Sync to the focused toon. With Click Sync enabled
+  in Features, press the shortcut twice in a TTR window. The strip button
+  stays visible while that toon joins and leaves the group.
+- [ ] Choose Assigned only. Clear a shortcut. Its row leaves the list and
+  pressing the old keys no longer triggers the action.
 - [ ] Advanced > Clear stored credentials (spare profile, or be ready to type
   every password again): the accounts stay in the list and each reads "No
   password". A toon already in game keeps playing.
@@ -146,8 +154,8 @@ All platforms
   opens the same menu under its own strip, and only that emblem gets the
   ring. Closing toon 1's game leaves the other strips as they were.
 - [ ] No strip has a green power button: the row ends with the + (or the
-  site emblems). A profile saved with a toon switched off brings it back on,
-  following its keyset; passthru is the only way to leave a toon out.
+  site emblems). Switch a toon to passthru to leave it out, then pick a
+  keyset to bring it back in.
 - [ ] Right-click a portrait or name: the menu has only Stop all toons
   (Start all toons once stopped). The counters' padlock still locks them.
 - [ ] Settings > Float strips > "Hide this window once toons are up": the

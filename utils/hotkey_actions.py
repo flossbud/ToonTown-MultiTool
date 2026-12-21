@@ -4,8 +4,8 @@ Dispatch deliberately lives elsewhere (utils/hotkey_dispatch.py wires ids
 to live objects); this module must stay importable with no Qt/X deps.
 
 Binding resolution: settings[HOTKEY_BINDINGS] maps action_id -> chord
-string or None. ABSENT id = use the registry default (so F5/Ctrl+1..5
-work on first run with no migration); EXPLICIT None = user cleared the
+string or None. ABSENT id = use the registry default (so refresh
+works on first run with no migration); EXPLICIT None = user cleared the
 binding. Invalid ids/chords are dropped defensively (hand-edited config).
 """
 from __future__ import annotations
@@ -34,35 +34,35 @@ class HotkeyAction:
     repeat_ok: bool = False   # accept X auto-repeat while held
 
 
+# These are strip controls. The classic window has no equivalent.
+STRIP_ONLY = frozenset({"passthru.toggle", "instant.toggle", "chat.toggle"})
+KEYSET_NUMBERS = range(1, 9)  # The numbers on the strip, including gaps.
+
 ACTIONS = (
     HotkeyAction("overlay.toggle_cards", "Hide/Show cards", "Float UI"),
-    HotkeyAction("overlay.scale_up", "Scale cluster up", "Float UI",
-                 repeat_ok=True),
-    HotkeyAction("overlay.scale_down", "Scale cluster down", "Float UI",
-                 repeat_ok=True),
-    HotkeyAction("launch.slot_1", "Launch account slot 1", "Launch"),
-    HotkeyAction("launch.slot_2", "Launch account slot 2", "Launch"),
-    HotkeyAction("launch.slot_3", "Launch account slot 3", "Launch"),
-    HotkeyAction("launch.slot_4", "Launch account slot 4", "Launch"),
-    HotkeyAction("service.toggle", "Start/Stop service", "Multitoon"),
-    HotkeyAction("keepalive.toggle_all", "Toggle keep-alive (all)",
-                 "Multitoon"),
-    HotkeyAction("clicksync.toggle", "Toggle Click Sync", "Multitoon"),
-    # Unbound by default: the player's word on the focused toon's chat line
-    # when the app's belief is wrong (input_service.toggle_chat_line).
-    HotkeyAction("chat.line_toggle", "Chat line open / closed", "Multitoon"),
-    HotkeyAction("app.refresh", "Refresh", "Multitoon",
+    HotkeyAction("overlay.scale_up", "Scale cluster up", "Float UI", repeat_ok=True),
+    HotkeyAction("overlay.scale_down", "Scale cluster down", "Float UI", repeat_ok=True),
+    *(HotkeyAction(f"launch.slot_{n}", f"Account {n}", "Launch accounts")
+      for n in range(1, 5)),
+
+    HotkeyAction("service.toggle", "Start / stop all toons", "All toons"),
+    HotkeyAction("clicksync.toggle_all", "Toggle Click Sync for all TTR toons", "All toons"),
+    HotkeyAction("keepalive.toggle_all", "Toggle Keep-Alive for all", "All toons"),
+    HotkeyAction("app.refresh", "Refresh game windows", "All toons",
                  default_chord=_REFRESH_DEFAULT),
-    HotkeyAction("profile.load_1", "Load profile 1", "Profiles",
-                 default_chord="ctrl+1"),
-    HotkeyAction("profile.load_2", "Load profile 2", "Profiles",
-                 default_chord="ctrl+2"),
-    HotkeyAction("profile.load_3", "Load profile 3", "Profiles",
-                 default_chord="ctrl+3"),
-    HotkeyAction("profile.load_4", "Load profile 4", "Profiles",
-                 default_chord="ctrl+4"),
-    HotkeyAction("profile.load_5", "Load profile 5", "Profiles",
-                 default_chord="ctrl+5"),
+
+    HotkeyAction("clicksync.toggle", "Toggle Click Sync (TTR)", "Focused toon"),
+    HotkeyAction("keepalive.toggle", "Toggle Keep-Alive", "Focused toon"),
+    HotkeyAction("instant.toggle", "Toggle Instant Action (TTR)", "Focused toon"),
+    HotkeyAction("chat.toggle", "Toggle per-toon chat", "Focused toon"),
+    # A correction to the app's belief. Does not type into the game.
+    HotkeyAction("chat.line_toggle", "Mark chat line open / closed", "Focused toon"),
+
+    HotkeyAction("keyset.next", "Next keyset", "Keysets"),
+    HotkeyAction("keyset.previous", "Previous keyset", "Keysets"),
+    HotkeyAction("passthru.toggle", "Toggle passthru", "Keysets"),
+    *(HotkeyAction(f"keyset.select_{n}", f"Switch to keyset {n}", "Keysets")
+      for n in KEYSET_NUMBERS),
 )
 
 _BY_ID = {a.id: a for a in ACTIONS}

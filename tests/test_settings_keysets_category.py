@@ -31,7 +31,7 @@ def km(tmp_path, monkeypatch):
 def test_keysets_category_registered_and_ordered(app, km):
     st = SettingsTab(FakeSettings(), keymap_manager=km, credentials_manager=FakeCreds())
     keys = [k for k, _ in st.CATEGORIES]
-    assert keys == ["general", "games", "keysets", "features", "advanced"]
+    assert keys == ["general", "games", "keysets", "features", "hotkeys", "advanced"]
 
 def test_keysets_identity_is_yellow(app):
     assert CATEGORY_META["keysets"][0] == "#d4a017"

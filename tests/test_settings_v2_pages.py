@@ -87,21 +87,14 @@ def test_chat_handling_tiles_same_key_same_values(app):
     assert fired == [CHAT_HANDLING_ALL_TOONS]
 
 
-def test_hotkeys_card_uses_chord_pills_and_expander(app):
-    from utils.widgets.pill_controls import ChordPill, GhostExpander
+def test_hotkey_page_uses_chord_pills_and_filters(app):
+    from utils.widgets.pill_controls import ChordPill, DropdownPill
     tab = SettingsTab(FakeSettings())
+    tab._on_category_selected("hotkeys")
+    assert tab._current_page_key == "hotkeys"
+    assert tab.pages["hotkeys"].isAncestorOf(tab._hotkeys_panel)
     assert all(isinstance(b, ChordPill) for b in tab._hotkey_rows.values())
-    assert isinstance(tab._hotkey_more_toggle, GhostExpander)
-    assert tab._hotkey_more_container.isHidden()          # collapsed on open
-
-
-def test_hotkey_expander_toggles(app):
-    tab = SettingsTab(FakeSettings())
-    tab._on_hotkey_more_toggled()
-    assert not tab._hotkey_more_container.isHidden()
-    assert tab._hotkey_more_toggle.text() == "Show less"
-    tab._on_hotkey_more_toggled()
-    assert tab._hotkey_more_container.isHidden()
+    assert isinstance(tab._hotkey_filter, DropdownPill)
 
 
 def test_advanced_page_teal_and_red_cards(app):

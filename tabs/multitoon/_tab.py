@@ -48,9 +48,6 @@ if TYPE_CHECKING:
 # ── Custom Widgets ─────────────────────────────────────────────────────────
 
 
-
-
-
 # ── Toon Portrait Widget ────────────────────────────────────────────────────
 
 def _lighten_hex(hex_color: str, amount: float = 0.25) -> str:
@@ -1038,7 +1035,7 @@ class SetSelectorWidget(QWidget):
         self.update()
 
     def _refresh_conflict(self):
-        game = self._toon_game or "ttr"
+        game = self.toon_game
         idx = self.currentIndex()
         if not self.keymap_manager:
             self.set_has_conflict(False)
@@ -1216,7 +1213,7 @@ class SetSelectorWidget(QWidget):
 
     def _count(self):
         if self.keymap_manager:
-            return len(self.keymap_manager.get_set_names(self._toon_game or "ttr"))
+            return len(self.keymap_manager.get_set_names(self.toon_game))
         return 1
 
     def _prev(self):
@@ -1247,7 +1244,7 @@ class SetSelectorWidget(QWidget):
 
     def currentText(self) -> str:
         if self.keymap_manager:
-            names = self.keymap_manager.get_set_names(self._toon_game or "ttr")
+            names = self.keymap_manager.get_set_names(self.toon_game)
             if self._index < len(names):
                 return names[self._index]
         return ""
@@ -1257,7 +1254,7 @@ class SetSelectorWidget(QWidget):
 
     def findText(self, text: str) -> int:
         if self.keymap_manager:
-            names = self.keymap_manager.get_set_names(self._toon_game or "ttr")
+            names = self.keymap_manager.get_set_names(self.toon_game)
             for i, name in enumerate(names):
                 if name == text:
                     return i
@@ -1274,10 +1271,14 @@ class SetSelectorWidget(QWidget):
         self._refresh_display()
 
     def _refresh_display(self):
-        names = self.keymap_manager.get_set_names(self._toon_game or "ttr") if self.keymap_manager else ["Default"]
+        names = self.keymap_manager.get_set_names(self.toon_game) if self.keymap_manager else ["Default"]
         name = names[self._index] if self._index < len(names) else "Default"
         self._display_text = name
         self.apply_colors()
+
+    @property
+    def toon_game(self) -> str:
+        return self._toon_game or "ttr"
 
     def set_toon_game(self, game: str | None):
         """Update which game this toon's set list comes from."""
@@ -1289,7 +1290,7 @@ class SetSelectorWidget(QWidget):
     def _rebuild_for_game(self):
         """Re-fetch the set names from KeymapManager scoped to the current game,
         and clamp the selected index if the list shrank."""
-        game = self._toon_game or "ttr"
+        game = self.toon_game
         names = self.keymap_manager.get_set_names(game) if self.keymap_manager else ["Default"]
         prev = self.currentIndex()
         if prev >= len(names):
@@ -1443,12 +1444,11 @@ class MultitoonTab(QWidget):
     # lifecycle. Chosen to exceed the ~1200ms delayed toon-data fetch timer.
     _REFRESH_COOLDOWN_S = 1.5
 
-    def __init__(self, logger=None, settings_manager=None, keymap_manager=None, profile_manager=None, window_manager=None):
+    def __init__(self, logger=None, settings_manager=None, keymap_manager=None, window_manager=None):
         super().__init__()
         self.logger = logger
         self.settings_manager = settings_manager
         self.keymap_manager = keymap_manager
-        self.profile_manager = profile_manager
         self.window_manager = window_manager
         # Service implicitly on per the Direction D redesign - the new
         # ServiceStatusBar's play/stop button is the only explicit
@@ -1484,7 +1484,6 @@ class MultitoonTab(QWidget):
         self.ka_groups = []
         self.set_selectors = []     # replaces movement_dropdowns
         self.toon_cards = []
-        self.profile_pills = []     # list of QPushButton pills
         self._compact_cc_subtitles: list[QLabel] = []
         self.enabled_toons = [False] * 4
         self.chat_enabled  = [True]  * 4
@@ -1502,7 +1501,6 @@ class MultitoonTab(QWidget):
         self._refresh_gen     = 0
         self._toon_fetch_inflight_keys = set()
         self._counter_reveal = CounterReveal()
-        self._active_profile  = -1  # no profile active initially
         self._last_window_ids = []
         self.customizations = ToonCustomizationsManager()
 
@@ -1643,33 +1641,6 @@ class MultitoonTab(QWidget):
 
         # Toon config row widgets
         self.config_label = plain_label("TOON CONFIGURATION")
-        for i in range(5):
-            pill = QPushButton(str(i + 1))
-            pill.setFixedSize(28, 28)
-            set_tooltip(pill, f"Load Profile {i+1} (Ctrl+{i+1})")
-            pill.clicked.connect(lambda checked, idx=i: self.load_profile(idx))
-            self.profile_pills.append(pill)
-
-        # Profile save button - chrome only for now (behaviour pending the
-        # save-mechanics decision in the spec's "Deferred decisions"
-        # section). Sized to match the profile pill height for visual
-        # consistency.
-        from utils.icon_factory import make_save_icon
-        from PySide6.QtCore import QSize
-        self.profile_save_button = QPushButton()
-        self.profile_save_button.setIcon(make_save_icon(14))
-        self.profile_save_button.setIconSize(QSize(14, 14))
-        self.profile_save_button.setFixedSize(28, 28)
-        self.profile_save_button.setObjectName("profile_save_button")
-        self.profile_save_button.setToolTip("Save profile (behavior pending)")
-        self.profile_save_button.clicked.connect(self._on_profile_save_clicked)
-
-        # Profile-row label — sits just before the round 1-5 pills so the
-        # affordance reads as "profile presets" rather than unattributed
-        # numeric chips. Reused across compact and full layouts.
-        self.profile_pills_label = plain_label("PROFILE")
-        self.profile_pills_label.setObjectName("profile_pills_label")
-
         # Per-slot widgets
         for i in range(4):
             badge = ToonPortraitWidget(i + 1)
@@ -1770,7 +1741,6 @@ class MultitoonTab(QWidget):
             selector = SetSelectorWidget(self.keymap_manager)
             selector.setFixedHeight(28)
             selector.setToolTip("Movement set for this toon")
-            selector.index_changed.connect(lambda _, idx=i: self._autosave_active_profile())
             self.set_selectors.append(selector)
 
         # Initial classification — `apply_visual_state` will update as windows resolve.
@@ -1958,129 +1928,6 @@ class MultitoonTab(QWidget):
 
     # ── Set selector rebuild ───────────────────────────────────────────────
 
-    # ── Profile methods ────────────────────────────────────────────────────
-
-    def load_profile(self, index: int):
-        """Load a profile by index and mark it active."""
-        if not self.profile_manager:
-            return
-        # Save current profile state before switching away
-        self._autosave_active_profile()
-        profile = self.profile_manager.get_profile(index)
-        self._active_profile = index
-
-        enabled = profile.enabled_toons
-        modes = profile.movement_modes
-
-        for i in range(4):
-            state = enabled[i] if i < len(enabled) else False
-            self.enabled_toons[i] = state
-            self.toon_buttons[i].setChecked(state)
-            self.chat_enabled[i] = state
-            self.chat_buttons[i].setChecked(state)
-
-        for i, selector in enumerate(self.set_selectors):
-            mode = modes[i] if i < len(modes) else "Default"
-            idx = selector.findText(mode)
-            if idx >= 0:
-                selector.setCurrentIndex(idx)
-
-        ka_states = profile.keep_alive or [False] * 4
-        rf_states = profile.rapid_fire or [False] * 4
-        for i in range(4):
-            self.keep_alive_enabled[i] = ka_states[i] if i < len(ka_states) else False
-            self.rapid_fire_enabled[i] = rf_states[i] if i < len(rf_states) else False
-            self.keep_alive_buttons[i].setChecked(self.keep_alive_enabled[i])
-            self.keep_alive_buttons[i].is_rapid_fire = self.rapid_fire_enabled[i]
-            self._apply_keep_alive_btn_style(i, self._c())
-
-        if any(self.keep_alive_enabled) and self._keep_alive_globally_enabled():
-            self._start_keep_alive()
-        else:
-            self._stop_keep_alive()
-
-        self.apply_all_visual_states()
-        self.update_status_label()
-        self._update_pill_styles()
-        self.log(f"[Profile] Loaded '{self.profile_manager.get_name(index)}'")
-
-    def _autosave_active_profile(self):
-        """Persist current state to the active profile if one is selected."""
-        if self._active_profile < 0 or not self.profile_manager:
-            return
-        self.profile_manager.save_profile(
-            self._active_profile,
-            list(self.enabled_toons),
-            self.get_movement_modes(),
-            keep_alive=list(self.keep_alive_enabled),
-            rapid_fire=list(self.rapid_fire_enabled),
-        )
-
-    def refresh_profile_pills(self):
-        """Re-read profile names from manager and update pill labels."""
-        if not self.profile_manager:
-            return
-        names = self.profile_manager.get_all_names()
-        for i, pill in enumerate(self.profile_pills):
-            pill.setText(names[i] if i < len(names) else f"Profile {i+1}")
-            set_tooltip(pill, f"Load {pill.text()} (Ctrl+{i+1})")
-        self._update_pill_styles()
-
-    def _update_pill_styles(self):
-        if not hasattr(self, 'profile_pills'):
-            return
-        c = self._c()
-        pill_colors = ["#4A8FE7", "#E05252", "#E8A838", "#56c856", "#C87EE8"]
-        for i, pill in enumerate(self.profile_pills):
-            active = i == self._active_profile
-            color = pill_colors[i] if i < len(pill_colors) else c['accent_blue_btn']
-            
-            if active:
-                base_color = QColor(color)
-                border_color = base_color.lighter(120).name()
-                hover_color = base_color.lighter(110).name()
-                pill.setStyleSheet(f"""
-                    QPushButton {{
-                        background-color: {color};
-                        color: white;
-                        border: 2px solid {border_color};
-                        border-radius: 14px;
-                        font-size: 11px;
-                        font-weight: bold;
-                        padding: 0px;
-                        margin: 0px;
-                        text-align: center;
-                    }}
-                    QPushButton:hover {{
-                        background-color: {hover_color};
-                    }}
-                """)
-            else:
-                pill.setStyleSheet(f"""
-                    QPushButton {{
-                        background-color: {c['btn_bg']};
-                        color: {c['text_secondary']};
-                        border: 1px solid {c['border_muted']};
-                        border-radius: 14px;
-                        font-size: 11px;
-                        padding: 0px;
-                        margin: 0px;
-                        text-align: center;
-                    }}
-                    QPushButton:hover {{
-                        background-color: {c['toon_btn_inactive_hover']};
-                        color: {c['text_primary']};
-                        border: 1px solid {color};
-                    }}
-                """)
-
-    def _on_profile_save_clicked(self) -> None:
-        """Stub - profile save behaviour is deferred (see spec
-        2026-05-24-multitoon-tab-compact-redesign-design.md "Deferred
-        decisions"). Logs and no-ops for now."""
-        if self.logger:
-            self.logger.log("[multitoon] profile save clicked (no-op stub)")
-
     def _rebuild_set_selectors(self):
         """Refresh selectors when keymap sets change."""
         if not self.keymap_manager:
@@ -2117,18 +1964,12 @@ class MultitoonTab(QWidget):
             f"font-size: 10px; font-weight: 600; color: {c['text_muted']}; "
             f"background: transparent; border: none; letter-spacing: 0.8px; margin-top: 4px;"
         )
-        if hasattr(self, "profile_pills_label"):
-            self.profile_pills_label.setStyleSheet(
-                f"font-size: 10px; font-weight: 600; "
-                f"color: {c['text_muted']}; letter-spacing: 0.8px;"
-            )
         # CC subtitle (Compact-only) tracks the theme's muted text color.
         for sub in getattr(self, "_compact_cc_subtitles", []):
             sub.setStyleSheet(
                 f"color: {c['text_muted']}; font-size: 10px; "
                 f"font-style: italic; background: transparent; border: none;"
             )
-        self._update_pill_styles()
 
         # ServiceStatusBar manages its own per-state QSS + dot palette;
         # we just hand it the current theme.
@@ -2924,7 +2765,6 @@ class MultitoonTab(QWidget):
         self.log(f"[Input] {name} (slot {index + 1}): input {state}")
         self.apply_visual_state(index)
         self.update_status_label()
-        self._autosave_active_profile()
 
     def toggle_chat(self, index):
         self.chat_enabled[index] = not self.chat_enabled[index]
@@ -3370,7 +3210,7 @@ class MultitoonTab(QWidget):
         if not self._keep_alive_globally_enabled():
             # Master flag is off — suppress toggle. The button should already
             # be visually disabled; this guards against programmatic callers
-            # like load_profile or hotkey-driven paths.
+            # like hotkey-driven paths.
             return
         self.keep_alive_enabled[index] = not self.keep_alive_enabled[index]
         self.keep_alive_buttons[index].setChecked(self.keep_alive_enabled[index])

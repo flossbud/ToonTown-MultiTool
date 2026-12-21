@@ -12,7 +12,6 @@ from itertools import count
 
 _CATEGORIES = {
     "accounts.json": "accounts",
-    "profiles.json": "profiles",
     "toon_customizations.json": "toon looks",
     "keymaps.json": "key sets",
     "settings.json": "settings",

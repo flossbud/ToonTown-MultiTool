@@ -6,9 +6,9 @@ render-tested against this; ``FakeToonSession.demo()`` gives the four toons
 of the design handoff.
 
 Beyond the shared surface it has a few driver methods for tests and harnesses
-(``add_toon``, ``remove_toon``, ``update_toon``, ``set_features``,
-``set_profile``) that play the part of the outside world: a game window
-opening, the game API reporting new numbers, a setting being flipped.
+(``add_toon``, ``remove_toon``, ``update_toon``, ``set_features``)
+that play the part of the outside world: a game window opening, the game API
+reporting new numbers, a setting being flipped.
 """
 
 from __future__ import annotations
@@ -25,9 +25,6 @@ DEMO_KEYSET_IDS = {
     GAME_TTR: ["demo-ttr-1", "demo-ttr-2", "demo-ttr-3"],
     GAME_CC: ["demo-cc-1", "demo-cc-2", "demo-cc-3"],
 }
-
-# Fields a profile may carry in the fake, in the order the real one applies them.
-_PROFILE_FIELDS = ("keep_alive", "keyset_id", "passthru")
 
 
 class FakeToonSession(QObject):
@@ -57,17 +54,14 @@ class FakeToonSession(QObject):
         self._instant_action_available = bool(instant_action_available)
         self._chat_switch_shown = bool(chat_switch_shown)
         self._chat_lines: set[str] = set()
-        self._profiles: dict[int, dict[int, dict]] = {}
         self._key_event_queue: queue.Queue = queue.Queue()
         self._toon_capture_sink = None
         self._shut_down = False
-        self._active_profile = -1
         self._click_sync_error: str | None = None
 
         # Call records, for tests that only need to know an action was asked for.
         self.refresh_count = 0
         self.router_restarts = 0
-        self.loaded_profiles: list[int] = []
 
     # ── Demo data ──────────────────────────────────────────────────────────
 
@@ -148,10 +142,6 @@ class FakeToonSession(QObject):
 
     def chat_switch_shown(self) -> bool:
         return self._chat_switch_shown
-
-    @property
-    def active_profile(self) -> int:
-        return self._active_profile
 
     def click_sync_state(self, window_id: str) -> str:
         """"error" for members while an error is set, "active" with two or
@@ -243,17 +233,6 @@ class FakeToonSession(QObject):
 
     def restart_router(self) -> None:
         self.router_restarts += 1
-
-    def load_profile(self, index: int) -> None:
-        """Apply the profile registered with ``set_profile``, if any."""
-        self.loaded_profiles.append(index)
-        self._active_profile = index
-        for slot, fields in self._profiles.get(index, {}).items():
-            state = self._toon_at_slot(slot)
-            if state is None:
-                continue
-            changes = {k: fields[k] for k in _PROFILE_FIELDS if k in fields}
-            self._apply(state.window_id, changes)
 
     def shutdown(self) -> None:
         if self._shut_down:
@@ -366,18 +345,7 @@ class FakeToonSession(QObject):
         self._click_sync_error = message
         self.click_sync_state_changed.emit()
 
-    def set_profile(self, index: int, by_slot: dict[int, dict]) -> None:
-        """Register what ``load_profile(index)`` applies: ``{slot: {field: value}}``
-        with fields from ``keep_alive``, ``keyset_id``, ``passthru``."""
-        self._profiles[index] = {int(s): dict(f) for s, f in by_slot.items()}
-
     # ── Internals ──────────────────────────────────────────────────────────
-
-    def _toon_at_slot(self, slot: int) -> ToonState | None:
-        for state in self._toons.values():
-            if state.slot == slot:
-                return state
-        return None
 
     def _set_field(self, window_id: str, field: str, value) -> None:
         self._apply(window_id, {field: value})

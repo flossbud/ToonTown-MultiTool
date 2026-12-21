@@ -68,7 +68,7 @@ def test_both_files_share_one_startup_notice(config, monkeypatch):
     (config / "settings.json").write_bytes(b"{")
     clean = SimpleNamespace(recovery=SimpleNamespace(take_notice=lambda: None))
     window = SimpleNamespace(launch_tab=SimpleNamespace(cred_manager=clean),
-                             profile_manager=clean, session=SimpleNamespace(customizations=clean),
+                             session=SimpleNamespace(customizations=clean),
                              keymap_manager=KeymapManager(), settings_manager=SettingsManager())
     messages = []
     monkeypatch.setattr(popups, "can_ask", lambda _: True)
