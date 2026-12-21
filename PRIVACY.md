@@ -64,7 +64,7 @@ For each item below: what is stored, where, and *why*.
 
 ### Cached game art
 
-- **`rendition_cache/`** inside the configuration directory. Toon portrait PNG files fetched from `rendition.toontownrewritten.com`, kept in two forms. Files named `<dna>__<pose>__<size>.png` count as fresh for 24 hours and are refetched after that. Under `toons/<game>/<toon>/`, each toon the app has seen has a folder holding a `manifest.json` (the toon's name and game, the DNA strings of its outfits, and a timestamp) and the images of its current and previous outfit. Those folders do not expire; they stay until you delete them. **Why:** so portrait images don't refetch on every UI redraw, and a toon's last complete outfit can be shown while a new one downloads.
+- **`rendition_cache/`** inside the configuration directory. Toon portrait PNG files fetched from `rendition.toontownrewritten.com`, kept in two forms. Files named `<dna>__<pose>__<size>.png` count as fresh for 24 hours and are refetched after that. Under `toons/<game>/<toon>/`, each toon the app has seen has a folder holding a `manifest.json` (the toon's name and game, the DNA strings of its outfits, and a timestamp) and the images of its current and previous outfit. A toon that belongs to one of your launcher accounts gets its own folder, `toons/<game>/<start of the toon's name>_<code>/`, where the code is worked out from the account's local ID but is not the ID, and the folder name does not contain your username. Those folders do not expire; they stay until you delete them. **Why:** so portrait images don't refetch on every UI redraw, and a toon's last complete outfit can be shown while a new one downloads.
 
 ### Diagnostic logs
 
