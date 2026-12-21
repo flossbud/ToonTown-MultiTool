@@ -467,6 +467,16 @@ class X11GlobalHotkeys(GlobalHotkeyProvider):
         try:
             if event.type not in (X.KeyPress, X.KeyRelease):
                 return
+            if event.type == X.KeyRelease:
+                # A modifier may have lifted first, so the release mask can
+                # differ from the press or have no binding at all. Retire
+                # only this physical key, and keep it through auto-repeat.
+                # Releases arrive unfrozen and never need AllowEvents.
+                code = int(event.detail)
+                held = {key for key in self._down if key[0] == code}
+                if held and not self._key_physically_down(code):
+                    self._down.difference_update(held)
+                return
             key = (int(event.detail), int(event.state) & _USER_MOD_MASK)
             entry = self._table.get(key)
             if not entry:
@@ -477,15 +487,6 @@ class X11GlobalHotkeys(GlobalHotkeyProvider):
             # A slot is a LIST: one single (partner None), or one-or-more pair
             # members that share this key (each with its own partner).
             is_pair = entry[0][1] is not None
-            if event.type == X.KeyRelease:
-                # No AllowEvents on releases, ever: after AsyncKeyboard the
-                # activated grab continues ASYNC (the terminating release
-                # arrives unfrozen); after ReplayKeyboard the grab was
-                # released (the release goes to the focus window, not here).
-                # Neither path can deliver a frozen release.
-                if not self._key_physically_down(int(event.detail)):
-                    self._down.discard(key)       # real release, not auto-repeat
-                return
             if is_pair:
                 # Sync-frozen pair-member press: fire every chord on this key
                 # whose PARTNER is physically held, then thaw NO MATTER WHAT.

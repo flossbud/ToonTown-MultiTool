@@ -444,6 +444,25 @@ def test_pair_release_no_allow_events_and_down_cleared():
     assert prov._display.allow_calls == []      # releases never AllowEvents
 
 
+@pytest.mark.parametrize("modifier_first", [True, False])
+@pytest.mark.parametrize("pair", [True, False])
+def test_next_press_fires_in_either_release_order(modifier_first, pair):
+    from Xlib import X
+    table = _pair_table() if pair else {(43, X.ControlMask): [("single", None)]}
+    prov = _handler_provider(table, keymap_down=(10, 43))
+    fired = []
+    prov.action_triggered.connect(fired.append)
+    prov._handle_event(_Ev(43, X.KeyPress, X.ControlMask))
+    if modifier_first:
+        prov._handle_event(_Ev(37, X.KeyRelease, X.ControlMask))
+        assert (43, X.ControlMask) in prov._down
+    prov._display.set_key_up(43)
+    prov._handle_event(_Ev(43, X.KeyRelease, 0 if modifier_first else X.ControlMask))
+    prov._display.set_key_down(43)
+    prov._handle_event(_Ev(43, X.KeyPress, X.ControlMask))
+    assert fired == ["a.pair" if pair else "single"] * 2
+
+
 def test_unmatched_keypress_thaws_defensively():
     # Rebuild-race guard: a KeyPress sync-frozen under a grab that a rebind
     # just removed would otherwise never reach an allow_events (system-wide
