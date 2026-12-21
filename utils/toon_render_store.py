@@ -221,6 +221,11 @@ class ToonRenderStore:
 
     # ── sets ──────────────────────────────────────────────────────────────
 
+    def has_entry(self, game: str, name: RenderName) -> bool:
+        """A pending or damaged record still owns its slot, even without art."""
+        folder, manifest = self._resolve_dir(game, name)
+        return manifest is not None or os.path.isfile(os.path.join(folder, _MANIFEST))
+
     def current_dna(self, game: str, name: RenderName) -> Optional[str]:
         return self._manifest(game, name)[1].get("current")
 

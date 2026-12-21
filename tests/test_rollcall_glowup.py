@@ -618,6 +618,72 @@ def test_refused_waving_never_tries_the_flat_file_or_the_network(tmp_path, monke
         assert not reads and pick.source == "default" and not pick.data
 
 
+@pytest.mark.parametrize("shared", [False, True])
+def test_roll_call_follows_the_selected_accounts_latest_outfit(tmp_path, shared):
+    from tests._render_fixtures import complete_set
+    from utils.toon_render_store import AccountToon, ToonRenderStore
+
+    recent = _recent(_rec("Ace", 10))
+    store = ToonRenderStore(str(tmp_path / "rendition_cache"))
+    complete_set(store, "ttr", "Ace", "74000001", "#ff0000")
+    if shared:
+        recent["accounts"]["a2"] = {"toons": [_rec("Ace", 9, dna="74000002")]}
+        complete_set(store, "ttr", AccountToon("Ace", "a2"), "74000002", "#0000ff")
+    owner = AccountToon("Ace", "a1")
+    complete_set(store, "ttr", owner, DNA, "#00ff00")
+    config = _settings(tmp_path, recent)
+    result = toons.pick(config, fetch=pytest.fail)
+    assert result.data == Path(store.path_for("ttr", owner, DNA, "waving")).read_bytes()
+    assert result.stamp == "cached pick=played_at"
+
+
+@pytest.mark.parametrize("case", ["ambiguous", "pending", "refused"])
+def test_roll_call_never_guesses_from_the_old_name_folder(tmp_path, case):
+    from tests._render_fixtures import complete_set
+    from utils.toon_render_store import AccountToon, ToonRenderStore
+
+    recent = _recent(_rec("Ace", 10))
+    cache = tmp_path / "rendition_cache"
+    store = ToonRenderStore(str(cache))
+    complete_set(store, "ttr", "Ace", "74000001", "#ff0000")
+    owner = AccountToon("Ace", "a1")
+    if case == "ambiguous":
+        recent["accounts"]["a2"] = {"toons": [_rec("Ace", 9, dna="74000001")]}
+    elif case == "pending":
+        store.note_dna("ttr", owner, DNA)
+    else:
+        complete_set(store, "ttr", owner, DNA, refused={"waving"})
+        for image in Path(store.toon_dir("ttr", owner)).rglob("*.png"):
+            image.unlink()
+        (cache / f"{DNA}__waving__512.png").write_bytes(_png())
+    config = _settings(tmp_path, recent)
+    before = set(cache.rglob("*"))
+    asked = []
+    result = toons.pick(config, fetch=lambda dna: (asked.append(dna), (_png(), ""))[1])
+    assert set(cache.rglob("*")) == before
+    if case == "refused":
+        assert result.reason == toons.POSE_UNAVAILABLE and not asked
+    else:
+        assert result.source == "fetched" and asked == [DNA]
+
+
+def test_roll_call_reads_the_account_cache_without_qt(tmp_path):
+    import subprocess
+    import sys
+    from tests._render_fixtures import complete_set
+    from utils.toon_render_store import AccountToon, ToonRenderStore
+
+    config = _settings(tmp_path, _recent(_rec("Ace", 10)))
+    store = ToonRenderStore(str(tmp_path / "rendition_cache"))
+    complete_set(store, "ttr", AccountToon("Ace", "a1"), DNA)
+    subprocess.run([sys.executable, "-S", "-c", """
+import sys
+sys.modules['PySide6'] = None
+from utils.rollcall import glowup_toon
+assert glowup_toon.pick(sys.argv[1], network=False).source == "cached"
+""", config], cwd=Path(__file__).resolve().parents[1], check=True)
+
+
 def test_the_render_store_comes_first(tmp_path, monkeypatch):
     config = _settings(tmp_path, _recent(_rec("Hector", 5)))
     stored = tmp_path / "store.png"
@@ -627,6 +693,11 @@ def test_the_render_store_comes_first(tmp_path, monkeypatch):
         def __init__(self, root, poses):
             assert root == os.path.join(config, "rendition_cache")
             assert poses.index("cake-topper") < poses.index("crying")
+
+        def has_entry(self, game, name):
+            from utils.toon_render_store import AccountToon
+            assert (game, name) == ("ttr", AccountToon("Hector", "a1"))
+            return False
 
         def render_options(self, game, name, pose):
             assert (game, name, pose) == ("ttr", "Hector", "waving")

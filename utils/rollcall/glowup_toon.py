@@ -11,8 +11,9 @@ into the window's stamp:
    written by 0.8.0-alpha.2, the orders it kept; then the first account's
    main toon). The stamp says which rule chose
    (``pick=played_at|legacy-order|primary``).
-2. The app's render cache: the per-toon store (utils/toon_render_store.py,
-   whose readers create nothing on disk), then the legacy flat file
+2. The app's render cache, read only. Look in the selected account first.
+   Only an unambiguous name with no account entry may use the old name
+   folder. The last local option is the outfit-specific flat file
    ``<dna>__waving__512.png``. If Rendition refused waving, stay within
    that outfit or show the default. Skip both the flat file and the fetch.
 3. The render service, once, with a short timeout. Never written to the
@@ -26,10 +27,11 @@ from __future__ import annotations
 import json
 import os
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from utils import last_toon as _last
 from utils.toon_poses import POSE_NAMES
+from utils.toon_render_store import AccountToon
 from utils.ttr_dna import is_render_dna
 
 RENDER_URL = "https://rendition.toontownrewritten.com/render/{dna}/waving/512x512.png"
@@ -62,6 +64,8 @@ class LastToon:
     name: str
     game: str
     dna: str
+    owner: AccountToon | None = field(default=None, repr=False)
+    shared_name: bool = False
 
 
 @dataclass(frozen=True)
@@ -100,9 +104,16 @@ def choose(settings: dict) -> tuple[LastToon | None, str]:
     found = _last.pick(settings.get("recent_toons"), settings.get("recent_launches"))
     if found is None:
         return None, ""
-    _account_id, rec, rule = found
-    dna = rec.get("dna")
-    return LastToon(rec["toon_name"], rec["game"], dna if isinstance(dna, str) else ""), rule
+    account_id, rec, rule = found
+    name, game, dna = rec["toon_name"], rec["game"], rec.get("dna")
+    owner = AccountToon(name, account_id) if isinstance(account_id, str) and account_id else None
+    shared = any(
+        other["game"] == game and other["toon_name"] == name
+        for aid, account in settings["recent_toons"]["accounts"].items()
+        if aid != account_id
+        for other in _last.records(account)
+    )
+    return LastToon(name, game, dna if isinstance(dna, str) else "", owner, shared), rule
 
 
 def last_toon(settings: dict) -> LastToon | None:
@@ -128,12 +139,16 @@ def cached_render(config_dir: str, toon: LastToon) -> bytes | None:
     try:
         from utils.toon_render_store import ToonRenderStore
         store = ToonRenderStore(root, poses=WELCOME_POSES)
-        for path, _tier, _shown in store.render_options(toon.game, toon.name, POSE):
-            if path is None:
-                return None
-            data = _read_png(path)
-            if data:
-                return data
+        identity = toon.owner
+        if identity is None or not store.has_entry(toon.game, identity):
+            identity = None if toon.shared_name else toon.name
+        if identity is not None:
+            for path, _tier, _shown in store.render_options(toon.game, identity, POSE):
+                if path is None:
+                    return None
+                data = _read_png(path)
+                if data:
+                    return data
     except Exception:  # noqa: BLE001 (a malformed manifest: try the old file)
         pass
     if is_render_dna(toon.dna):
