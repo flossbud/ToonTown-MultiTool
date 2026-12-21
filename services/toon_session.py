@@ -388,6 +388,7 @@ class ToonSession(QObject):
         # Toon polling.
         self._refresh_gen = 0
         self._fetch_inflight: set = set()
+        self._account_for_pid = None
         self._toon_capture_sink = None
         self._last_captured: dict[str, tuple] = {}
         self._render_seen: dict[str, tuple] = {}
@@ -889,10 +890,11 @@ class ToonSession(QObject):
             return None
         return self._click_sync.ghost_cursor_controller
 
-    def set_toon_capture_sink(self, sink) -> None:
+    def set_toon_capture_sink(self, sink, account_for_pid=None) -> None:
         """``sink(pid, name, dna, *, laff, max_laff, species, accent)`` receives
         each toon the game APIs report, for the launcher's recent toons."""
         self._toon_capture_sink = sink
+        self._account_for_pid = account_for_pid
 
     # ── What InputService reads (any thread) ───────────────────────────────
 
@@ -1698,27 +1700,11 @@ class ToonSession(QObject):
     def _capture(self, toon: _Toon, *, laff=None, max_laff=None,
                  species=None, accent=None) -> None:
         """Hand a resolved toon to the render cache and the launcher."""
-        wid, name, dna = toon.window_id, toon.name, toon.dna or ""
-        if name and dna and self._render_seen.get(wid) != (name, dna):
-            # A toon's name and DNA are all the render cache needs; it must
-            # not depend on whether this app launched the window.
-            try:
-                from utils.toon_renders import ToonRenders
-                ToonRenders.instance().discovered(toon.game, name, dna)
-                self._render_seen[wid] = (name, dna)
-            except Exception as exc:  # noqa: BLE001
-                print(f"[ToonRenders] discovery hook failed: {exc}")
-        if not self._toon_capture_sink or not name:
-            return
-        from utils.toon_capture_bridge import toon_changed
-        if not toon_changed(self._last_captured, wid, name, dna, laff):
-            return      # unchanged since the last poll: skip the pid lookup
-        from utils.game_registry import GameRegistry
-        pid = GameRegistry.pid_for_window(wid)   # host pid, matches the launch
-        if pid is not None:
-            self._toon_capture_sink(pid, name, dna, laff=laff, max_laff=max_laff,
-                                    species=species, accent=accent)
-            self._last_captured[wid] = (name, dna, laff)
+        from utils.toon_capture_bridge import capture_window
+        capture_window(toon.window_id, toon.game, toon.name, toon.dna or "",
+                       sink=self._toon_capture_sink, account_for_pid=self._account_for_pid,
+                       captured=self._last_captured, rendered=self._render_seen,
+                       laff=laff, max_laff=max_laff, species=species, accent=accent)
 
     # ── Profiles ───────────────────────────────────────────────────────────
 

@@ -15,6 +15,7 @@ from PySide6.QtCore import QPoint, QRect, QSize, Qt
 from PySide6.QtGui import QColor, QImage, QPainter
 from PySide6.QtWidgets import QApplication, QWidget
 
+from utils.toon_render_store import AccountToon
 from utils.widget_text import tooltip_words
 from utils.recent_toons import ToonRecord
 from utils.widgets.grandstand import palette as gp
@@ -29,6 +30,8 @@ from utils.widgets.grandstand.roster_card import (
     ART_INSET, CARD_ASPECT, CARD_H, CARD_MAX_H, CARD_MAX_W, CARD_W,
     TEXT_BLOCK, RosterCard, art_frame, card_layout, card_size_for,
 )
+
+OWNER = AccountToon("Flossbud", "a")
 
 DAY = 86400.0
 # A row the default 880x860 window gives the shelf (measured offscreen).
@@ -356,7 +359,7 @@ def test_a_long_name_is_elided_and_kept_in_its_tooltip(card):
 
 def test_the_card_draws_the_saved_pose(render_cache, card):
     _facade, store, _pf = render_cache
-    _land_set(store, "Flossbud", "#ff0000")
+    _land_set(store, OWNER, "#ff0000")
     card.set_entry(_entry(pose="waving", look={"pose": "waving"}))
     assert card.requested_pose() == "waving"
     assert card.portrait_pixmap() is not None
@@ -364,15 +367,15 @@ def test_the_card_draws_the_saved_pose(render_cache, card):
 
 def test_until_the_saved_pose_lands_the_stage_pose_stands_in(render_cache, card):
     facade, store, pf = render_cache
-    store.note_dna("ttr", "Flossbud", "74000000")
-    _land(store, "Flossbud", "portrait", "#ff0000")
+    store.note_dna("ttr", OWNER, "74000000")
+    _land(store, OWNER, "portrait", "#ff0000")
     card.set_entry(_entry(pose="crying", look={"pose": "crying"}))
     pm = card.portrait_pixmap()
     assert pm is not None
     assert pm.toImage().pixelColor(32, 32) == QColor("#ff0000")
-    key = ("ttr", "Flossbud", "74000000", "crying")
+    key = ("ttr", OWNER, "74000000", "crying")
     assert key in pf._queue or key in pf._in_flight          # asked for
-    _land(store, "Flossbud", "crying", "#00ff00")
+    _land(store, OWNER, "crying", "#00ff00")
     pf.render_landed.emit("ttr", "Flossbud", "crying")
     assert card.portrait_pixmap().toImage().pixelColor(32, 32) == QColor("#00ff00")
 
@@ -383,7 +386,7 @@ def test_until_the_saved_pose_lands_the_stage_pose_stands_in(render_cache, card)
 def test_the_art_area_is_the_toons_backdrop_with_the_toon_on_it(
         render_cache, qapp, is_dark):
     _facade, store, _pf = render_cache
-    _land_set(store, "Flossbud", "#ff0000")
+    _land_set(store, OWNER, "#ff0000")
     c = RosterCard()
     c.apply_theme(is_dark)
     c.set_entry(_entry(look={"portrait": {"color": "#12ab34"}}))
@@ -404,7 +407,7 @@ def test_the_art_area_is_the_toons_backdrop_with_the_toon_on_it(
 
 def test_a_look_with_no_backdrop_falls_back_to_the_neutral(render_cache, qapp):
     _facade, store, _pf = render_cache
-    _land_set(store, "Flossbud", "#ff0000")
+    _land_set(store, OWNER, "#ff0000")
     c = RosterCard()
     c.set_entry(_entry(look={}))
     host, img = _grab(c)
@@ -415,7 +418,7 @@ def test_a_look_with_no_backdrop_falls_back_to_the_neutral(render_cache, qapp):
 
 def test_the_pattern_is_drawn_over_the_backdrop(render_cache, qapp):
     _facade, store, _pf = render_cache
-    _land_set(store, "Flossbud", "#ff0000")
+    _land_set(store, OWNER, "#ff0000")
 
     def light_pixels(look):
         c = RosterCard()
@@ -437,7 +440,7 @@ def test_the_pattern_is_drawn_over_the_backdrop(render_cache, qapp):
 
 def test_a_gradient_backdrop_runs_corner_to_corner(render_cache, qapp):
     _facade, store, _pf = render_cache
-    _land_set(store, "Flossbud", "#ff0000")
+    _land_set(store, OWNER, "#ff0000")
     c = RosterCard()
     c.set_entry(_entry(look={"portrait": {"gradient": {"start": "#ff0000",
                                                        "end": "#0000ff"}}}))
@@ -457,7 +460,7 @@ def test_the_chips_stand_out_from_any_backdrop(render_cache, qapp, is_dark,
     read on a toon's brightest or darkest backdrop. Probed on the chip's edge
     band (ring and glass), away from its glyph."""
     _facade, store, _pf = render_cache
-    _land_set(store, "Flossbud", "#ff0000")
+    _land_set(store, OWNER, "#ff0000")
     c = RosterCard()
     c.apply_theme(is_dark)
     c.set_entry(_entry(look={"portrait": {"color": backdrop}}))

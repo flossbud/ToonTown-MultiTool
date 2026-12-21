@@ -16,7 +16,7 @@ from utils.widget_text import tooltip_words
 from utils.recent_toons import RecentToonsStore
 from utils.rendition_poses import DownloadError
 from utils.render_prefetcher import RenderPrefetcher
-from utils.toon_render_store import ToonRenderStore
+from utils.toon_render_store import AccountToon, ToonRenderStore
 from utils.toon_renders import PREVIOUS_LOOK_TOOLTIP, ToonRenders
 from utils.widgets.grandstand.model import CARD_POSE, RosterEntry
 from utils.widgets.grandstand.roster_card import RosterCard
@@ -93,8 +93,9 @@ def _drain(qapp, pf, rounds=40):
 
 def test_a_known_toon_keeps_its_previous_look_through_an_outage(world, qapp):
     facade, store, pf, origin = world
-    complete_set(store, "ttr", "Hiro", "74000009", "#ff0000")
-    facade.discovered("ttr", "Hiro", "7400000a")          # 13 downloads, all 524
+    owner = AccountToon("Hiro", "hiro")
+    complete_set(store, "ttr", owner, "74000009", "#ff0000")
+    facade.discovered("ttr", "Hiro", "7400000a", account_id="hiro")          # 13 downloads, all 524
     _drain(qapp, pf)
     assert pf.breaker_open is True
     card = RosterCard()
@@ -106,7 +107,7 @@ def test_a_known_toon_keeps_its_previous_look_through_an_outage(world, qapp):
     pf.fire_probe_now()
     _drain(qapp, pf)
     assert pf.breaker_open is False
-    assert store.current_dna("ttr", "Hiro") == "7400000a"
+    assert store.current_dna("ttr", owner) == "7400000a"
     assert card.portrait_tier() == "current"                # swapped in, no restart
     assert card.toolTip() == ""
 
@@ -120,13 +121,14 @@ def test_a_refused_pose_keeps_the_current_outfit_and_frames_the_pose_shown(world
     from utils.widgets.grandstand.toon.hero import ToonCrewLineup
 
     facade, store, pf, origin = world
-    complete_set(store, "ttr", "Hiro", "74000009", "#ff0000")
+    owner = AccountToon("Hiro", "hiro")
+    complete_set(store, "ttr", owner, "74000009", "#ff0000")
     dna = "7400000a"
     refused = {"waving"} if alternate == "crying" else {"waving", "crying", "cake-topper"}
-    complete_set(store, "ttr", "Hiro", dna, "#00ff00", refused=refused)
+    complete_set(store, "ttr", owner, dna, "#00ff00", refused=refused)
     if alternate is None:
         for pose in set(store.poses) - refused:
-            os.remove(store.path_for("ttr", "Hiro", dna, pose))
+            os.remove(store.path_for("ttr", owner, dna, pose))
     entry = replace(_entry("Hiro", dna), pose="waving")
     card, crew = RosterCard(), ToonCrewLineup()
     card.set_entry(entry)
@@ -146,8 +148,8 @@ def test_a_refused_pose_keeps_the_current_outfit_and_frames_the_pose_shown(world
     assert pf.pending_count == pf.in_flight_count == origin.calls == 0
 
     # An exact render returning later takes its place without editing the selection.
-    real_png(store.path_for("ttr", "Hiro", dna, "waving"), "#0000ff")
-    assert store.mark_landed("ttr", "Hiro", dna, "waving")
+    real_png(store.path_for("ttr", owner, dna, "waving"), "#0000ff")
+    assert store.mark_landed("ttr", owner, dna, "waving")
     facade.render_landed.emit("ttr", "Hiro", "waving")
     assert _pixel(card.portrait_pixmap()) == _pixel(slot.pixmap) == QColor("#0000ff")
     assert slot.size == STANDING and not tooltip_words(card)
@@ -196,9 +198,10 @@ def test_a_repaired_substitute_replaces_the_silhouette_for_a_refused_pose(world,
 
     _, store, pf, origin = world
     name, dna = "Flossbud", "7400000a"
-    complete_set(store, "ttr", name, "74000009", "#ff0000")
-    complete_set(store, "ttr", name, dna, refused=set(store.poses) - {"head"})
-    os.remove(store.path_for("ttr", name, dna, "head"))
+    owner = AccountToon(name, name.lower())
+    complete_set(store, "ttr", owner, "74000009", "#ff0000")
+    complete_set(store, "ttr", owner, dna, refused=set(store.poses) - {"head"})
+    os.remove(store.path_for("ttr", owner, dna, "head"))
     entry = replace(_entry(name, dna), pose="waving")
     card, crew = RosterCard(), ToonCrewLineup()
     card.set_entry(entry)
@@ -206,7 +209,7 @@ def test_a_repaired_substitute_replaces_the_silhouette_for_a_refused_pose(world,
     slot = crew.slot_for(entry.account_id)
     assert card.portrait_pixmap() is slot.pixmap is None
     origin.recover()
-    pf.sweep([("ttr", name, dna)])
+    pf.sweep([("ttr", owner, dna)])
     _drain(qapp, pf)
     assert origin.asked == [(dna, "head")]
     assert tooltip_words(card) == "This pose isn't available for this outfit. Showing Head."
@@ -215,7 +218,7 @@ def test_a_repaired_substitute_replaces_the_silhouette_for_a_refused_pose(world,
 
 def test_a_never_seen_toon_shows_a_silhouette_then_completes_on_recovery(world, qapp):
     facade, store, pf, origin = world
-    facade.discovered("ttr", "Blue Cat", "7400000b")
+    facade.discovered("ttr", "Blue Cat", "7400000b", account_id="blue cat")
     _drain(qapp, pf)
     assert pf.breaker_open is True
     calls_before = origin.calls
@@ -260,11 +263,12 @@ def test_the_day_of_2026_09_21_a_partial_flat_cache_and_a_cold_origin(world, qap
     for pose in ("head", "portrait"):
         real_png(str(flat / f"7400000c__{pose}__512.png"), "#ff0000")
     sm = _Settings()
-    RecentToonsStore(sm).record("acc1", "Hiro", "ttr", "7400000c")
+    owner = AccountToon("Hiro", "hiro")
+    RecentToonsStore(sm).record("hiro", "Hiro", "ttr", "7400000c")
     assert facade.import_once(sm, str(flat)) == 2
-    assert store.current_dna("ttr", "Hiro") is None         # 2/13: not promoted
-    assert store.candidate_dna("ttr", "Hiro") == "7400000c"
-    on_disk = tmp_path / "renders" / "toons" / "ttr" / "hiro" / "7400000c" / "head.png"
+    assert store.current_dna("ttr", owner) is None         # 2/13: not promoted
+    assert store.candidate_dna("ttr", owner) == "7400000c"
+    on_disk = tmp_path / "renders" / "toons" / "ttr" / f"hiro_{owner.key}" / "7400000c" / "head.png"
     assert on_disk.is_file()                                # what the user saw sitting there
 
     card = RosterCard()
@@ -284,7 +288,7 @@ def test_the_day_of_2026_09_21_a_partial_flat_cache_and_a_cold_origin(world, qap
     pf.fire_probe_now()
     _drain(qapp, pf)
     assert pf.breaker_open is False
-    assert store.current_dna("ttr", "Hiro") == "7400000c"
+    assert store.current_dna("ttr", owner) == "7400000c"
     assert card.portrait_tier() == "current"
     assert card.toolTip() == ""
     # The origin was asked only for the eleven poses the import could not
@@ -303,8 +307,9 @@ def test_switching_to_a_cached_look_updates_the_card_lineup_and_strip_together(w
 
     facade, store, pf, origin = world
     name, old, live = "Flossbud", "74000001", "74000002"
-    complete_set(store, "ttr", name, live, "#00ff00")
-    complete_set(store, "ttr", name, old, "#ff0000")
+    owner = AccountToon(name, name.lower())
+    complete_set(store, "ttr", owner, live, "#00ff00")
+    complete_set(store, "ttr", owner, old, "#ff0000")
     entry = _entry(name, old)
     view = GrandstandView(LaunchParty(_Settings()), toon=True)
     view.set_accounts("ttr", [entry])
@@ -316,7 +321,7 @@ def test_switching_to_a_cached_look_updates_the_card_lineup_and_strip_together(w
 
     changes = []
     pf.set_promoted.connect(lambda g, n: changes.append((g, n)))
-    facade.discovered("ttr", name, live)
+    facade.discovered("ttr", name, live, account_id=entry.account_id)
     qapp.processEvents()
     strip = PortraitProvider(renders=facade)
     toon = SimpleNamespace(game="ttr", name=name, dna=live)
@@ -331,7 +336,7 @@ def test_switching_to_a_cached_look_updates_the_card_lineup_and_strip_together(w
     QTest.mouseClick(card, Qt.LeftButton)
     after = colours()
     assert (before, after) == (["#00ff00"] * 3, ["#00ff00"] * 3)
-    facade.discovered("ttr", name, live)
+    facade.discovered("ttr", name, live, account_id=entry.account_id)
     assert changes == [("ttr", name)]
     assert origin.calls == 0
     view.deleteLater()

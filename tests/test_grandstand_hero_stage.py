@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QWidget
 
 import utils.widgets.grandstand.crew_lineup as crew_module
 from tests._render_fixtures import complete_set
+from utils.toon_render_store import AccountToon
 from utils.widgets.grandstand.crew_lineup import (
     BUST, BUST_BOTTOM, CREW_SLOTS, CrewLineup,
 )
@@ -230,7 +231,7 @@ def test_four_busts_are_never_clipped_at_the_left(hero, render_cache, qapp):
     _facade, store, _pf = render_cache
     colours = {"a": "#ff0000", "b": "#0000ff", "c": "#0000ff", "d": "#0000ff"}
     for aid, colour in colours.items():
-        complete_set(store, "ttr", aid.title(), "74000000", colour)
+        complete_set(store, "ttr", AccountToon(aid.title(), aid), "74000000", colour)
     hero.resize(820, 232)
     qapp.processEvents()
     hero.set_lineup([_lineup(aid) for aid in "abcd"])
@@ -264,7 +265,7 @@ def test_the_crew_respects_the_hero_corners(hero, render_cache, qapp,
     monkeypatch.setattr(crew_module.CrewLineup, "ROT", [0, 0, 0, 0])
     _facade, store, _pf = render_cache
     for aid in "abcd":
-        complete_set(store, "ttr", aid.title(), "74000000", "#ff0000")
+        complete_set(store, "ttr", AccountToon(aid.title(), aid), "74000000", "#ff0000")
     entries = [_lineup(aid) for aid in "abcd"]
     hero.resize(820, 232)
     qapp.processEvents()

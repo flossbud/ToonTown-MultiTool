@@ -400,7 +400,8 @@ class MultiToonTool(QMainWindow):
         self.launch_tab = LaunchTab(settings_manager=self.settings_manager, logger=self.logger, window_manager=self.window_manager)
         # Bridge resolved in-world toon names to the launching account's
         # recent_toons record (radial-menu last-toon capture).
-        self.multitoon_tab.set_toon_capture_sink(self.launch_tab.capture_toon)
+        self.multitoon_tab.set_toon_capture_sink(
+            self.launch_tab.capture_toon, self.launch_tab.account_for_pid)
         # Share the Multitoon tab's ToonCustomizationsManager so the Launch tab's
         # primary-toon portraits render the saved pose (matching the radial menu).
         self.launch_tab.set_customizations_manager(self.multitoon_tab.customizations)
@@ -2794,6 +2795,15 @@ if __name__ == "__main__":
     app.setFont(_appfont)
     settings = SettingsManager()
     apply_theme(app, resolve_theme(settings))
+    # Know the account keys and seed any matching legacy art before the
+    # launcher builds its first cards. No network on this path.
+    try:
+        from utils.build_flavor import config_dir as _cfg
+        from utils.toon_renders import ToonRenders as _ToonRenders
+        _ToonRenders.instance().import_once(
+            settings, os.path.join(_cfg(), "rendition_cache"))
+    except Exception as exc:                              # noqa: BLE001
+        print(f"[ToonRenders] startup import failed: {exc}")
     window = _main_window_class()()
     gui_gc.install(app, freeze=True)
     if _guard is not None:
@@ -2808,19 +2818,6 @@ if __name__ == "__main__":
         window.log(_input_trace.on_line())
     _wire_app_lifecycle(app, window)
     from PySide6.QtCore import QLibraryInfo as _QLI
-    # Render cache, part 1: import the legacy flat cache once, BEFORE the
-    # window shows. Synchronous and local (a copy of at most 13 files per
-    # remembered toon: ~40 ms for ten toons, 9 MB), so the first frame of the
-    # roster already has every render the old launcher ever fetched -- no
-    # silhouette flash, and the capture hook cannot re-download what the
-    # import was about to copy.
-    try:
-        from utils.build_flavor import config_dir as _cfg
-        from utils.toon_renders import ToonRenders as _ToonRenders
-        _ToonRenders.instance().import_once(
-            window.settings_manager, os.path.join(_cfg(), "rendition_cache"))
-    except Exception as exc:                              # noqa: BLE001
-        print(f"[ToonRenders] startup import failed: {exc}")
     # Show the window and/or honor "Start in Float UI mode". Float-first on
     # plain-show window modes: entering the overlay BEFORE the first show
     # means the main window is never mapped at all on a float launch, so it

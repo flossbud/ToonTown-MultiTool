@@ -183,7 +183,8 @@ class LaunchpadWindow(QMainWindow):
             settings_manager=self.settings_manager, logger=self.logger,
             window_manager=self.window_manager, toon_look=True)
         # Toons the game APIs resolve update the launching account's record.
-        self.session.set_toon_capture_sink(self.launch_tab.capture_toon)
+        self.session.set_toon_capture_sink(
+            self.launch_tab.capture_toon, self.launch_tab.account_for_pid)
         # One looks store: the launcher's portraits and the strips' accents.
         self.launch_tab.set_customizations_manager(self.session.customizations)
         self.launch_tab.look_saved.connect(self._on_look_saved)

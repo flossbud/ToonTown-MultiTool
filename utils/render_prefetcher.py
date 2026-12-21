@@ -18,7 +18,7 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QImage
 
 from utils.rendition_poses import BREAKER_KINDS, REFUSED_STATUSES, DownloadError, download_pose
-from utils.toon_render_store import PNG_SIGNATURE, ToonRenderStore
+from utils.toon_render_store import PNG_SIGNATURE, RenderName, ToonRenderStore, toon_name
 from utils.ttr_dna import is_render_dna
 
 PRIORITY_WANT = 0
@@ -35,7 +35,7 @@ CANARY_POSE = "head"
 BREAKER_THRESHOLD = 3
 BACKOFF_S = (30, 60, 120, 300)
 
-_Key = tuple[str, str, str, str]   # game, name, dna, pose
+_Key = tuple[str, RenderName, str, str]   # game, name, dna, pose
 
 
 class RenderPrefetcher(QObject):
@@ -44,7 +44,7 @@ class RenderPrefetcher(QObject):
     breaker_changed = Signal(bool)             # True = open (paused)
     # worker -> GUI thread. Always queued so a synchronous executor in tests
     # still delivers on processEvents, never re-entrantly inside submit().
-    _result = Signal(str, str, str, str, object, object)
+    _result = Signal(str, object, str, str, object, object)
 
     def __init__(self, store: ToonRenderStore, downloader=download_pose,
                  executor=None, max_in_flight: int = 3,
@@ -57,6 +57,10 @@ class RenderPrefetcher(QObject):
         self._backoff = tuple(backoff_s)
         self._queue: dict[_Key, tuple[int, int]] = {}   # key -> (priority, seq)
         self._in_flight: set[_Key] = set()
+        # Recheck each pre-status refusal once per process. A temporary
+        # answer leaves it unconfirmed on disk for the next start.
+        self._rechecked: set[_Key] = set()
+        self._rechecking: set[_Key] = set()
         self._seq = 0
         self._consecutive = 0
         self._open = False
@@ -64,10 +68,10 @@ class RenderPrefetcher(QObject):
         self._probe_key: Optional[_Key] = None
         # On-screen needs for toons whose DNA is not known yet (a card mounts
         # before the hook reports the toon). Honoured at discovery.
-        self._pending_wants: set[tuple[str, str, str]] = set()
+        self._pending_wants: set[tuple[str, RenderName, str]] = set()
         # Outfits waiting on their canary: (game, name, dna) -> the priority
         # the deferred poses get once the canary lands.
-        self._canaries: dict[tuple[str, str, str], int] = {}
+        self._canaries: dict[tuple[str, RenderName, str], int] = {}
         self._probe = QTimer(self)
         self._probe.setSingleShot(True)
         self._probe.timeout.connect(self.fire_probe_now)
@@ -75,7 +79,7 @@ class RenderPrefetcher(QObject):
 
     # ── inbound ────────────────────────────────────────────────────────────
 
-    def discovered(self, game: str, name: str, dna: str) -> None:
+    def discovered(self, game: str, name: RenderName, dna: str) -> None:
         if not is_render_dna(dna) or not name:
             return
         previous_target = self._store.target_dna(game, name)
@@ -84,10 +88,11 @@ class RenderPrefetcher(QObject):
         if status == "current" and previous_target != dna:
             # Switching back to cached art (or cancelling a pending look)
             # finishes without a download. Mounted cards still need to reload.
-            self.set_promoted.emit(game, name)
+            self.set_promoted.emit(game, toon_name(name))
         self._enqueue_missing(game, name, dna, PRIORITY_DISCOVERED)
+        self._recheck_old(game, name)
 
-    def sweep(self, toons: Iterable[tuple[str, str, str]]) -> None:
+    def sweep(self, toons: Iterable[tuple[str, RenderName, str]]) -> None:
         for game, name, dna in toons:
             if not is_render_dna(dna) or not name:
                 continue
@@ -95,8 +100,17 @@ class RenderPrefetcher(QObject):
             if target is None:
                 self._store.note_dna(game, name, dna)
             self._enqueue_missing(game, name, target or dna, PRIORITY_SWEEP)
+            self._recheck_old(game, name)
 
-    def want(self, game: str, name: str, pose: str) -> None:
+    def _recheck_old(self, game: str, name: RenderName) -> None:
+        for dna, pose in self._store.old_refusals(game, name):
+            key = (game, name, dna, pose)
+            if key not in self._rechecked:
+                self._rechecked.add(key)
+                self._rechecking.add(key)
+                self._enqueue(key, PRIORITY_SWEEP)
+
+    def want(self, game: str, name: RenderName, pose: str) -> None:
         """A consumer needs this pose on screen now: front of the queue."""
         dna = self._store.target_dna(game, name)
         if not is_render_dna(dna):
@@ -106,7 +120,7 @@ class RenderPrefetcher(QObject):
             return
         self._enqueue((game, name, dna, pose), PRIORITY_WANT)
 
-    def invalidate(self, game: str, name: str) -> None:
+    def invalidate(self, game: str, name: RenderName) -> None:
         dna = self._store.invalidate(game, name)
         self._purge_stale(game, name)
         if dna:
@@ -132,7 +146,7 @@ class RenderPrefetcher(QObject):
 
     # ── queue ──────────────────────────────────────────────────────────────
 
-    def _enqueue_missing(self, game: str, name: str, dna: str, priority: int) -> None:
+    def _enqueue_missing(self, game: str, name: RenderName, dna: str, priority: int) -> None:
         # A late canary can resume a refill of the fallback. Queue its
         # remaining poses without treating it as a fresh outfit selection.
         # No early return on "current": a complete set costs 13 stats here,
@@ -159,15 +173,20 @@ class RenderPrefetcher(QObject):
             else:
                 self._enqueue((game, name, dna, pose), priority)
 
-    def _live(self, game: str, name: str) -> set[Optional[str]]:
+    def _live(self, game: str, name: RenderName) -> set[Optional[str]]:
         """The DNAs the store still tracks for this toon; anything else is a
         superseded outfit whose bytes must not touch disk or the manifest."""
         return {self._store.current_dna(game, name), self._store.candidate_dna(game, name)}
 
-    def _purge_stale(self, game: str, name: str) -> None:
+    def _purge_stale(self, game: str, name: RenderName) -> None:
         """Drop queued work for outfits the store no longer tracks for this toon."""
         live = self._live(game, name)
         for key in [k for k in self._queue if k[0] == game and k[1] == name and k[2] not in live]:
+            if key in self._rechecking:
+                if key[2:] in self._store.old_refusals(game, name):
+                    continue  # the previous slot is still eligible
+                self._rechecking.remove(key)
+                self._rechecked.discard(key)
             del self._queue[key]
         for key in [k for k in self._canaries if k[0] == game and k[1] == name and k[2] not in live]:
             del self._canaries[key]
@@ -208,7 +227,7 @@ class RenderPrefetcher(QObject):
         self._in_flight.add(key)
         self._executor.submit(self._worker, *key)
 
-    def _worker(self, game: str, name: str, dna: str, pose: str) -> None:
+    def _worker(self, game: str, name: RenderName, dna: str, pose: str) -> None:
         """Pool thread. Bytes or an error — never a Qt object, never the store."""
         try:
             data = self._download(dna, pose)
@@ -223,16 +242,25 @@ class RenderPrefetcher(QObject):
 
     # ── results (GUI thread) ───────────────────────────────────────────────
 
-    def _on_result(self, game: str, name: str, dna: str, pose: str,
+    def _on_result(self, game: str, name: RenderName, dna: str, pose: str,
                    data, err) -> None:
         key = (game, name, dna, pose)
         self._in_flight.discard(key)
         was_probe = key == self._probe_key
         self._probe_key = None
+        recheck = key in self._rechecking
+        self._rechecking.discard(key)
         # The outfit changed while this was out: the store already dropped the
         # set. The bytes are worthless but the origin did answer, so the
         # breaker bookkeeping below still counts the result as evidence.
         stale = not is_render_dna(dna) or dna not in self._live(game, name)
+        if recheck:
+            # A swap can move this pose to the other slot in flight. A
+            # discarded outfit must never be recreated by a late reply.
+            # An explicit refresh can also turn the same request into
+            # the first download for a fresh set. Let that reply fill it.
+            recheck = (dna, pose) in self._store.old_refusals(game, name)
+            stale = stale and not recheck
 
         # Validate on the GUI thread before publishing even the file. If a
         # broken body lands, a widget can discard it and request it again
@@ -270,10 +298,11 @@ class RenderPrefetcher(QObject):
                     self._consecutive = 0
                     if self._open:
                         self._close_breaker()
-                    self.render_landed.emit(game, name, pose)
+                    self.render_landed.emit(game, toon_name(name), pose)
                     # A repaired substitute can restore a silhouette in a
                     # widget that normally listens only for its chosen pose.
-                    changed = self._store.needs_substitutes(game, name, dna)
+                    changed = (self._store.needs_substitutes(game, name, dna)
+                               or (recheck and self._store.current_dna(game, name) == dna))
                     self._promote(game, name, changed=changed)
                     deferred = self._canaries.pop((game, name, dna), None)
                     if deferred is not None:
@@ -302,7 +331,7 @@ class RenderPrefetcher(QObject):
             return
 
         # A breaker event (timeout / 5xx / other): keep the work, count it.
-        if not stale:
+        if not stale and not recheck:
             self._enqueue_silently(key)
         self._consecutive += 1
         if was_probe:
@@ -315,7 +344,7 @@ class RenderPrefetcher(QObject):
         else:
             self._pump()
 
-    def _promote(self, game: str, name: str, *, changed: bool = False) -> None:
+    def _promote(self, game: str, name: RenderName, *, changed: bool = False) -> None:
         """Try to promote; announce a change of served look. `promote_if_complete`
         returns False both when nothing changed and when it abandoned a dead
         (all-refused) candidate -- and the second case changes what consumers
@@ -324,7 +353,7 @@ class RenderPrefetcher(QObject):
         had = self._store.candidate_dna(game, name)
         promoted = self._store.promote_if_complete(game, name)
         if changed or promoted or (had and not self._store.candidate_dna(game, name)):
-            self.set_promoted.emit(game, name)
+            self.set_promoted.emit(game, toon_name(name))
 
     def _enqueue_silently(self, key: _Key) -> None:
         if key not in self._queue:

@@ -2,7 +2,7 @@
 
 Layout (one folder per toon, up to two complete DNA sets):
 
-    <root>/toons/<game>/<toon-slug>/
+    <root>/toons/<game>/<toon-slug>[_<account-key>]/
         manifest.json
         <current-dna>/   portrait.png ... head.png
         <previous-dna>/  the last complete set, kept until a newer one is whole
@@ -22,12 +22,14 @@ See docs/superpowers/specs/2026-09-21-toon-render-cache-design.md.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import shutil
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Iterable, Iterator, Optional
+from typing import Iterable, Iterator, Optional, Union
 
 from utils.toon_poses import FULL_BODY_POSES, POSE_NAMES
 from utils.ttr_dna import is_render_dna
@@ -39,6 +41,37 @@ _MANIFEST = "manifest.json"
 def _slugify(name: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
     return slug or "toon"
+
+
+@dataclass(frozen=True, init=False)
+class AccountToon:
+    """Local only. The downloader gets the DNA and pose alone."""
+    name: str
+    key: str
+
+    def __init__(self, name: str, account_id: str):
+        if not isinstance(account_id, str) or not account_id:
+            raise ValueError("Missing account id")
+        object.__setattr__(self, "name", name)
+        digest = hashlib.sha256(account_id.encode("utf-8", "surrogatepass")).hexdigest()
+        object.__setattr__(self, "key", digest[:32])
+
+
+# An unlinked game has no account. Its name alone can never equal an
+# AccountToon, even if a player names a toon after an account key.
+RenderName = Union[str, AccountToon]
+
+
+def toon_name(identity: RenderName) -> str:
+    return identity.name if isinstance(identity, AccountToon) else identity
+
+
+def _outfit(name: RenderName, dna: str) -> str:
+    # Keep both path components bounded on Windows. The manifest keeps the
+    # original DNA, and legacy paths are read with their original spelling.
+    if isinstance(name, AccountToon) and len(dna) > 34:
+        return "d-" + hashlib.sha256(dna.encode("ascii")).hexdigest()[:32]
+    return dna
 
 
 class ToonRenderStore:
@@ -56,48 +89,48 @@ class ToonRenderStore:
     def toons_root(self) -> str:
         return os.path.join(self._root, "toons")
 
-    def _resolve_dir(self, game: str, name: str) -> tuple[str, Optional[dict]]:
+    def _resolve_dir(self, game: str, name: RenderName) -> tuple[str, Optional[dict]]:
         """Read-only: the folder this toon uses -- or would use -- and its
         manifest (None when the folder has not been made yet). Walks the
         suffix chain and creates nothing, so a reader asking about a toon it
         has never seen leaves the disk exactly as it found it."""
         base = os.path.join(self._root, "toons", game)
-        slug = _slugify(name)
+        slug = _slugify(toon_name(name))
+        if isinstance(name, AccountToon):
+            # Legacy slugs cannot contain "_". Bound the human-readable
+            # part to leave room for the profile, DNA and .png.part on Windows.
+            slug = f"{slug[:12]}_{name.key}"
         n = 1
         while True:
             d = os.path.join(base, slug if n == 1 else f"{slug}-{n}")
             m = self._read_manifest(d)
-            if m is None or m.get("name") == name:
+            if m is None or m.get("name") == toon_name(name):
                 return d, m
             n += 1
 
-    def toon_dir(self, game: str, name: str) -> str:
+    def toon_dir(self, game: str, name: RenderName) -> str:
         """The toon's folder, creating it and its manifest on first use.
         Mutators only; readers resolve through `_resolve_dir`.
         Slugs collide ("Blue Cat" / "blue cat"); the manifest carries the exact
         name, so a collision gets a numeric suffix rather than a shared folder."""
-        # TODO(identity): the key is (game, toon_name) with no account, so two
-        # accounts that own a same-named toon share this folder. Candidate
-        # fixes: key the folder on the account as well, or refuse a second DNA
-        # for a name already current this session. See the 2026-09-21 HANDOFF.
         d, m = self._resolve_dir(game, name)
         if m is None:
             os.makedirs(d, exist_ok=True)
             self._write_manifest(d, self._blank(game, name))
         return d
 
-    def path_for(self, game: str, name: str, dna: str, pose: str) -> str:
+    def path_for(self, game: str, name: RenderName, dna: str, pose: str) -> str:
         if not is_render_dna(dna):
             raise ValueError("Invalid toon DNA")
-        d = os.path.join(self.toon_dir(game, name), dna)
+        d = os.path.join(self.toon_dir(game, name), _outfit(name, dna))
         os.makedirs(d, exist_ok=True)
         return os.path.join(d, f"{pose}.png")
 
     # ── manifest ──────────────────────────────────────────────────────────
 
     @staticmethod
-    def _blank(game: str, name: str) -> dict:
-        return {"name": name, "game": game, "current": None, "previous": None,
+    def _blank(game: str, name: RenderName) -> dict:
+        return {"name": toon_name(name), "game": game, "current": None, "previous": None,
                 "candidate": None, "sets": {}, "updated": None}
 
     @staticmethod
@@ -107,6 +140,8 @@ class ToonRenderStore:
         for record in sets.values():
             if not isinstance(record, dict):
                 return False
+            if not isinstance(record.get("confirmed", []), list):
+                record.pop("confirmed")
             for key in ("landed", "failed"):
                 poses = record.get(key)
                 if not isinstance(poses, list) or not all(isinstance(p, str) for p in poses):
@@ -141,12 +176,12 @@ class ToonRenderStore:
         except OSError as exc:
             self._warn(f"manifest write failed for {d}: {exc}")
 
-    def _manifest(self, game: str, name: str) -> tuple[str, dict]:
+    def _manifest(self, game: str, name: RenderName) -> tuple[str, dict]:
         """Read-only: the toon's dir and manifest (blank if none). Creates nothing."""
         d, m = self._resolve_dir(game, name)
         return d, (m or self._blank(game, name))
 
-    def _manifest_rw(self, game: str, name: str) -> tuple[str, dict]:
+    def _manifest_rw(self, game: str, name: RenderName) -> tuple[str, dict]:
         """For mutators: same as `_manifest`, but the folder exists afterwards
         so the write that follows has somewhere to land."""
         d = self.toon_dir(game, name)
@@ -174,25 +209,25 @@ class ToonRenderStore:
             self._warn(f"not a PNG, ignored: {path}")
         return ok
 
-    def _set_complete(self, d: str, m: dict, dna: Optional[str]) -> bool:
+    def _set_complete(self, d: str, m: dict, name: RenderName, dna: Optional[str]) -> bool:
         """Every pose is on disk or the server refused it. At least
         one pose must actually be on disk."""
         if not dna:
             return False
         failed = set(m.get("sets", {}).get(dna, {}).get("failed", []))
-        present = [self._valid_png(os.path.join(d, dna, f"{p}.png")) for p in self._poses]
+        present = [self._valid_png(os.path.join(d, _outfit(name, dna), f"{p}.png")) for p in self._poses]
         return any(present) and all(
             ok or p in failed for ok, p in zip(present, self._poses))
 
     # ── sets ──────────────────────────────────────────────────────────────
 
-    def current_dna(self, game: str, name: str) -> Optional[str]:
+    def current_dna(self, game: str, name: RenderName) -> Optional[str]:
         return self._manifest(game, name)[1].get("current")
 
-    def candidate_dna(self, game: str, name: str) -> Optional[str]:
+    def candidate_dna(self, game: str, name: RenderName) -> Optional[str]:
         return self._manifest(game, name)[1].get("candidate")
 
-    def target_dna(self, game: str, name: str) -> Optional[str]:
+    def target_dna(self, game: str, name: RenderName) -> Optional[str]:
         """The last outfit selected for this toon, even across restarts.
 
         A game can report a new look without being linked to a launcher
@@ -201,7 +236,7 @@ class ToonRenderStore:
         _, m = self._manifest(game, name)
         return m.get("candidate") or m.get("current")
 
-    def note_dna(self, game: str, name: str, dna: str) -> str:
+    def note_dna(self, game: str, name: RenderName, dna: str) -> str:
         """Record a freshly observed DNA. Returns "current" when nothing needs
         fetching (it already is, or it was the previous set and is swapped
         straight back), "invalid" for unusable input, else "candidate"."""
@@ -212,13 +247,13 @@ class ToonRenderStore:
             # The player changed back before the new set finished. A late
             # download must no longer be able to promote that set.
             if m.get("candidate"):
-                self._drop_set(d, m, m["candidate"])
+                self._drop_set(d, m, name, m["candidate"])
                 m["candidate"] = None
                 self._write_manifest(d, m)
             return "current"
-        if dna == m.get("previous") and self._set_complete(d, m, dna):
+        if dna == m.get("previous") and self._set_complete(d, m, name, dna):
             # Swapping back supersedes any outfit that was mid-download too.
-            self._drop_set(d, m, m.get("candidate"))
+            self._drop_set(d, m, name, m.get("candidate"))
             m["previous"], m["current"] = m["current"], dna
             m["candidate"] = None
             self._write_manifest(d, m)
@@ -226,27 +261,58 @@ class ToonRenderStore:
         if dna != m.get("candidate"):
             # An outfit that was tried and superseded before it finished would
             # otherwise sit on disk forever.
-            self._drop_set(d, m, m.get("candidate"))
+            self._drop_set(d, m, name, m.get("candidate"))
             m["candidate"] = dna
-            self._set_record(m, dna)
+            new_outfit = dna not in m["sets"]
+            rec = self._set_record(m, dna)
+            if new_outfit and isinstance(name, AccountToon):
+                self._seed_matching(d, rec, game, name, dna)
             self._write_manifest(d, m)
         return "candidate"
+
+    def _seed_matching(self, d: str, rec: dict, game: str, name: AccountToon,
+                       dna: str) -> None:
+        """Copy only a known outfit. The old current and previous slots can
+        belong to different accounts. Do not copy their order or change them."""
+        old, manifest = self._manifest(game, name.name)
+        source = manifest["sets"].get(dna)
+        if not source:
+            return
+        # Copy the refusal too. It protects against showing the previous
+        # outfit until the one-time recheck finishes, even during an outage.
+        rec["failed"] = [p for p in self._poses if p in source["failed"]]
+        rec["confirmed"] = [p for p in rec["failed"] if p in source.get("confirmed", [])]
+        for pose in self._poses:
+            src = os.path.join(old, dna, pose + ".png")
+            if not self._valid_png(src):
+                continue
+            dst = os.path.join(d, _outfit(name, dna), pose + ".png")
+            try:
+                if not self._valid_png(dst):
+                    os.makedirs(os.path.dirname(dst), exist_ok=True)
+                    shutil.copyfile(src, dst + ".part")
+                    os.replace(dst + ".part", dst)
+            except OSError as exc:
+                self._warn(f"could not copy a cached portrait: {exc}")
+                continue
+            if pose not in rec["landed"]:
+                rec["landed"].append(pose)
 
     @staticmethod
     def _set_record(m: dict, dna: str) -> dict:
         return m["sets"].setdefault(dna, {"landed": [], "failed": []})
 
-    def _drop_set(self, d: str, m: dict, dna: Optional[str]) -> None:
+    def _drop_set(self, d: str, m: dict, name: RenderName, dna: Optional[str]) -> None:
         """Delete a DNA's files unless something still references them."""
         if dna and dna not in (m.get("current"), m.get("previous")):
-            shutil.rmtree(os.path.join(d, dna), ignore_errors=True)
+            shutil.rmtree(os.path.join(d, _outfit(name, dna)), ignore_errors=True)
             m["sets"].pop(dna, None)
 
-    def mark_landed(self, game: str, name: str, dna: str, pose: str) -> bool:
+    def mark_landed(self, game: str, name: RenderName, dna: str, pose: str) -> bool:
         if not is_render_dna(dna):
             return False
         d, m = self._manifest_rw(game, name)
-        path = os.path.join(d, dna, f"{pose}.png")
+        path = os.path.join(d, _outfit(name, dna), f"{pose}.png")
         if not self._valid_png(path):          # _valid_png logs the fault itself
             return False
         rec = self._set_record(m, dna)
@@ -254,35 +320,56 @@ class ToonRenderStore:
             rec["landed"].append(pose)
         if pose in rec["failed"]:
             rec["failed"].remove(pose)
+        if pose in rec.get("confirmed", []):
+            rec["confirmed"].remove(pose)
         self._write_manifest(d, m)
         return True
 
-    def mark_failed(self, game: str, name: str, dna: str, pose: str) -> bool:
+    def mark_failed(self, game: str, name: RenderName, dna: str, pose: str) -> bool:
         """True if a repair just changed the pose served for the current outfit."""
         if not is_render_dna(dna):
             return False
         d, m = self._manifest_rw(game, name)
         rec = self._set_record(m, dna)
-        if pose in rec["failed"]:
+        if pose in rec.get("confirmed", []):
             return False
-        rec["failed"].append(pose)
+        changed = pose not in rec["failed"]
+        if changed:
+            rec["failed"].append(pose)
+        rec.setdefault("confirmed", []).append(pose)
         self._write_manifest(d, m)
-        return dna == m["current"] and not self._valid_png(os.path.join(d, dna, f"{pose}.png"))
+        path = os.path.join(d, _outfit(name, dna), f"{pose}.png")
+        return changed and dna == m["current"] and not self._valid_png(path)
 
-    def missing_poses(self, game: str, name: str, dna: str) -> list[str]:
+    def old_refusals(self, game: str, name: RenderName) -> list[tuple[str, str]]:
+        """Older builds also recorded temporary 4xx responses as refusals.
+        Each pose needs its own confirmation, including in the previous set."""
+        d, m = self._manifest(game, name)
+        pending = []
+        for dna in (m.get("current"), m.get("previous"), m.get("candidate")):
+            if not dna:
+                continue
+            rec = m["sets"].get(dna, {})
+            for pose in rec.get("failed", []):
+                if (pose in self._poses and pose not in rec.get("confirmed", [])
+                        and not self._valid_png(os.path.join(d, _outfit(name, dna), pose + ".png"))):
+                    pending.append((dna, pose))
+        return pending
+
+    def missing_poses(self, game: str, name: RenderName, dna: str) -> list[str]:
         if not is_render_dna(dna):
             return []
         d, m = self._manifest(game, name)
         failed = set(m["sets"].get(dna, {}).get("failed", []))
         return [p for p in self._poses
-                if p not in failed and not self._valid_png(os.path.join(d, dna, f"{p}.png"))]
+                if p not in failed and not self._valid_png(os.path.join(d, _outfit(name, dna), f"{p}.png"))]
 
-    def needs_substitutes(self, game: str, name: str, dna: str) -> bool:
+    def needs_substitutes(self, game: str, name: RenderName, dna: str) -> bool:
         """A repair to this set can change other displayed poses too."""
         _, m = self._manifest(game, name)
         return dna == m.get("current") and bool(m["sets"].get(dna, {}).get("failed"))
 
-    def promote_if_complete(self, game: str, name: str) -> bool:
+    def promote_if_complete(self, game: str, name: RenderName) -> bool:
         """Promote the candidate once it is complete. A candidate with nothing
         landed and every pose refused is dead -- it can never satisfy the
         >=1-landed rule -- so it is abandoned here (files and record dropped,
@@ -294,40 +381,43 @@ class ToonRenderStore:
             return False
         rec = m.get("sets", {}).get(cand, {})
         if not rec.get("landed") and set(rec.get("failed", [])) >= set(self._poses):
-            self._drop_set(d, m, cand)
+            self._drop_set(d, m, name, cand)
             m["candidate"] = None
             self._write_manifest(d, m)
-            self._warn(f"{game}/{name}: outfit {cand} refused for every pose; dropped")
+            self._warn(f"{game}/{toon_name(name)}: outfit {cand} refused for every pose; dropped")
             return False
-        if not self._set_complete(d, m, cand):
+        if not self._set_complete(d, m, name, cand):
             return False
         older = m.get("previous")
         m["previous"], m["current"], m["candidate"] = m.get("current"), cand, None
-        self._drop_set(d, m, older)
+        self._drop_set(d, m, name, older)
         self._write_manifest(d, m)
         return True
 
-    def lookup(self, game: str, name: str, pose: str) -> Optional[tuple[str, str]]:
+    def lookup(self, game: str, name: RenderName, pose: str) -> Optional[tuple[str, str]]:
         """The first usable file and its slot, for consumers that need only a path."""
         for path, tier, _shown in self.render_options(game, name, pose):
             return (path, tier) if path else None
         return None
 
     def render_options(
-        self, game: str, name: str, pose: str,
+        self, game: str, name: RenderName, pose: str,
     ) -> Iterator[tuple[Optional[str], str, Optional[str]]]:
         """Yield (file, slot, pose) in display order. A refusal ends with an
         explicit silhouette (no file or pose) so callers never reach across
         outfits, even if the decoder rejects every substitute."""
         d, m = self._manifest(game, name)
-        for tier in ("current", "previous"):
+        # With no complete set, a partially copied outfit supplies both
+        # exact poses and same-outfit substitutes during the first sweep.
+        tiers = ("current", "previous") if m.get("current") or m.get("previous") else ("candidate",)
+        for tier in tiers:
             dna = m.get(tier)
             if not dna:
                 continue
-            path = os.path.join(d, dna, f"{pose}.png")
+            path = os.path.join(d, _outfit(name, dna), f"{pose}.png")
             if self._valid_png(path):
                 yield path, tier, pose
-            if tier == "current" and pose in m["sets"].get(dna, {}).get("failed", ()):
+            if tier != "previous" and pose in m["sets"].get(dna, {}).get("failed", ()):
                 # Keep a standing figure standing when possible. Otherwise
                 # prefer the standard portrait, then head, then other poses.
                 standing = [p for p in self._poses if p in FULL_BODY_POSES] \
@@ -335,18 +425,13 @@ class ToonRenderStore:
                 for other in dict.fromkeys([*standing, "portrait", "head", *self._poses]):
                     if other == pose or other not in self._poses:
                         continue
-                    path = os.path.join(d, dna, f"{other}.png")
+                    path = os.path.join(d, _outfit(name, dna), f"{other}.png")
                     if self._valid_png(path):
                         yield path, tier, other
                 yield None, tier, None
                 return
-        cand = m.get("candidate")
-        if cand and m.get("current") is None and m.get("previous") is None:
-            path = os.path.join(d, cand, f"{pose}.png")
-            if self._valid_png(path):
-                yield path, "candidate", pose
 
-    def invalidate(self, game: str, name: str) -> Optional[str]:
+    def invalidate(self, game: str, name: RenderName) -> Optional[str]:
         """User-initiated refresh. If a newer outfit is already on its way,
         that IS the fresh art the user wants: return its DNA so the caller can
         re-prioritise it, and touch nothing — deleting current here would send
@@ -360,7 +445,7 @@ class ToonRenderStore:
         cur = m.get("current")
         if not cur:
             return None
-        shutil.rmtree(os.path.join(d, cur), ignore_errors=True)
+        shutil.rmtree(os.path.join(d, _outfit(name, cur)), ignore_errors=True)
         m["current"], m["candidate"] = None, cur
         m["sets"][cur] = {"landed": [], "failed": []}
         self._write_manifest(d, m)
@@ -369,7 +454,7 @@ class ToonRenderStore:
     # ── migration ─────────────────────────────────────────────────────────
 
     def import_flat_cache(self, flat_dir: str,
-                          toons: Iterable[tuple[str, str, str]]) -> dict[tuple[str, str], int]:
+                          toons: Iterable[tuple[str, RenderName, str]]) -> dict[tuple[str, RenderName], int]:
         """One-time copy from the legacy flat layout (`<dna>__<pose>__512.png`)
         for each remembered (game, name, dna). Complete sets promote; partial
         ones become the candidate the startup sweep fills in. Sources are left
@@ -377,7 +462,7 @@ class ToonRenderStore:
         Returns how many poses were copied per (game, name), for the toons
         that got at least one -- a partial set is servable too, so the caller
         announces every toon here, not just the promoted ones."""
-        copied: dict[tuple[str, str], int] = {}
+        copied: dict[tuple[str, RenderName], int] = {}
         if not os.path.isdir(flat_dir):
             return copied
         for game, name, dna in toons:

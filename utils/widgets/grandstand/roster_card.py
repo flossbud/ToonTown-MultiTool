@@ -628,9 +628,9 @@ class RosterCard(QFrame):
             return None
         e = self._entry
         pose = self.requested_pose()
-        hit = self._renders.portrait_for(e.game, e.toon_name, pose)
+        hit = self._renders.portrait_for(e.game, e.toon_name, pose, account_id=e.account_id)
         if hit is None and pose != STAGE_POSE:
-            hit = self._renders.portrait_for(e.game, e.toon_name, STAGE_POSE)
+            hit = self._renders.portrait_for(e.game, e.toon_name, STAGE_POSE, account_id=e.account_id)
         return hit
 
     def _show_portrait(self, hit: Optional[Portrait]) -> None:
@@ -644,7 +644,7 @@ class RosterCard(QFrame):
             return self._portrait.hint
         e = self._entry
         if self._pixmap is None and self._wants_render() and e is not None \
-                and self._renders.awaiting_render(e.game, e.toon_name):
+                and self._renders.awaiting_render(e.game, e.toon_name, account_id=e.account_id):
             return AWAITING_RENDER_TOOLTIP.format(name=e.toon_name)
         return ""
 

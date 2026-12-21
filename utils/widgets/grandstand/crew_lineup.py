@@ -216,9 +216,9 @@ class CrewLineup(QWidget):
         does not draw a rendition at all (cameo, placeholder, no toon)."""
         if slot.treatment in ("cameo", "placeholder") or not slot.dna or not slot.toon_name:
             return None
-        hit = self._renders.portrait_for(slot.game, slot.toon_name, slot.pose)
+        hit = self._renders.portrait_for(slot.game, slot.toon_name, slot.pose, account_id=slot.account_id)
         if hit is None and self.PENDING_POSE and slot.pose != self.PENDING_POSE:
-            hit = self._renders.portrait_for(slot.game, slot.toon_name, self.PENDING_POSE)
+            hit = self._renders.portrait_for(slot.game, slot.toon_name, self.PENDING_POSE, account_id=slot.account_id)
         if hit is None:
             return None
         slot.substitute = hit.pose if hit.pose != slot.pose else None

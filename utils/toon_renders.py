@@ -17,7 +17,8 @@ from PySide6.QtGui import QImage, QPixmap
 
 from utils.toon_poses import POSE_LABELS
 from utils.render_prefetcher import RenderPrefetcher
-from utils.toon_render_store import ToonRenderStore
+from utils.toon_render_store import AccountToon, RenderName, ToonRenderStore, toon_name
+from utils.ttr_dna import is_render_dna
 
 PREVIOUS_LOOK_TOOLTIP = "Showing previous look — new render pending."
 # A silhouette that persists: the toon has been discovered and asked for, but
@@ -82,7 +83,8 @@ class ToonRenders(QObject):
         # discovered() fires on every poll tick for every game window (every
         # few seconds, forever) with the same (game, name, dna); memoise so a
         # repeat costs nothing beyond a dict lookup instead of a manifest read.
-        self._seen: dict[tuple[str, str], str] = {}
+        self._seen: dict[tuple[str, RenderName], str] = {}
+        self._owners: dict[tuple[str, str], set[AccountToon]] = {}
 
     # ── singleton ─────────────────────────────────────────────────────────
 
@@ -101,29 +103,52 @@ class ToonRenders(QObject):
 
     # ── consumer API ──────────────────────────────────────────────────────
 
-    def pixmap_for(self, game: str, name: str, pose: str) -> Optional[tuple[QPixmap, str]]:
+    def _register(self, game: str, name: str, account_id: str) -> AccountToon:
+        owner = AccountToon(name, account_id)
+        self._owners.setdefault((game, name), set()).add(owner)
+        return owner
+
+    def _reader(self, game: str, name: str, account_id: str) -> Optional[RenderName]:
+        """Only settings and a confirmed launch establish an account's identity.
+        Until all surfaces carry an id, a name-only reader can share a unique
+        account's art. Never select between two owners by iteration order."""
+        if account_id:
+            return AccountToon(name, account_id)
+        owners = self._owners.get((game, name))
+        if not owners:
+            return name
+        if len(owners) == 1 and (game, name) not in self._seen:
+            return next(iter(owners))
+        return None
+
+    def pixmap_for(self, game: str, name: str, pose: str, *,
+                   account_id: str = "") -> Optional[tuple[QPixmap, str]]:
         """For displays that need only the picture and cache tier."""
-        hit = self.portrait_for(game, name, pose)
+        hit = self.portrait_for(game, name, pose, account_id=account_id)
         if hit and hit.pixmap is not None and hit.tier is not None:
             return hit.pixmap, hit.tier
         return None
 
-    def portrait_for(self, game: str, name: str, pose: str) -> Optional[Portrait]:
+    def portrait_for(self, game: str, name: str, pose: str, *,
+                     account_id: str = "") -> Optional[Portrait]:
         """A repairable miss returns None. A refusal is a result even if the
         only safe display is the silhouette. Never request a refused pose."""
-        for path, tier, shown in self.store.render_options(game, name, pose):
+        identity = self._reader(game, name, account_id)
+        if identity is None:
+            return None
+        for path, tier, shown in self.store.render_options(game, identity, pose):
             if path is None or shown is None:
                 return Portrait(None, None, None, True)
             pm = self._decode(path)
             if pm is None:
-                self.want(game, name, shown)
+                self.prefetcher.want(game, identity, shown)
                 continue
             # A pending candidate makes the whole current set a temporary
             # previous look. It never changes which file a tile represents.
-            if tier == "current" and self.store.candidate_dna(game, name):
+            if tier == "current" and self.store.candidate_dna(game, identity):
                 tier = "previous"
             return Portrait(pm, tier, shown, shown != pose)
-        self.want(game, name, pose)
+        self.prefetcher.want(game, identity, pose)
         return None
 
     def _decode(self, path: str) -> Optional[QPixmap]:
@@ -149,38 +174,48 @@ class ToonRenders(QObject):
             self._lru.move_to_end(path)
         return pm
 
-    def awaiting_render(self, game: str, name: str) -> bool:
+    def awaiting_render(self, game: str, name: str, *, account_id: str = "") -> bool:
         """True while the toon's newest outfit is known but nothing of it has
         landed: a consumer with no picture can say so instead of staying mute."""
-        dna = self.store.candidate_dna(game, name)
-        return bool(dna) and len(self.store.missing_poses(game, name, dna)) == len(self.store.poses)
+        identity = self._reader(game, name, account_id)
+        if identity is None:
+            return False
+        dna = self.store.candidate_dna(game, identity)
+        return bool(dna) and len(self.store.missing_poses(game, identity, dna)) == len(self.store.poses)
 
     def want(self, game: str, name: str, pose: str) -> None:
-        self.prefetcher.want(game, name, pose)
+        identity = self._reader(game, name, "")
+        if identity is not None:
+            self.prefetcher.want(game, identity, pose)
 
-    def discovered(self, game: str, name: str, dna: str) -> None:
-        key = (game, name)
+    def discovered(self, game: str, name: str, dna: str, *, account_id: str = "") -> None:
+        if not name or not is_render_dna(dna):
+            return
+        identity = self._register(game, name, account_id) if account_id else name
+        key = (game, identity)
         if self._seen.get(key) == dna:
             return
         self._seen[key] = dna
-        self.prefetcher.discovered(game, name, dna)
+        self.prefetcher.discovered(game, identity, dna)
 
-    def sweep(self, toons: Iterable[tuple[str, str, str]]) -> None:
+    def sweep(self, toons: Iterable[tuple[str, RenderName, str]]) -> None:
         self.prefetcher.sweep(toons)
 
     def invalidate(self, game: str, name: str) -> None:
         # Not cleared here: the prefetcher re-queues the invalidated DNA
         # itself, so a later identical discovered() call has nothing to add.
-        self._lru.clear()
-        self.prefetcher.invalidate(game, name)
+        identity = self._reader(game, name, "")
+        if identity is not None:
+            self._lru.clear()
+            self.prefetcher.invalidate(game, identity)
 
     # ── startup ───────────────────────────────────────────────────────────
 
-    def _remembered(self, settings_manager) -> list[tuple[str, str, str]]:
+    def _remembered(self, settings_manager) -> list[tuple[str, AccountToon, str]]:
         from utils.recent_toons import RecentToonsStore
-        return [(rec.game, rec.toon_name, rec.dna)
-                for _aid, rec in RecentToonsStore(settings_manager).all_records()
-                if rec.dna]
+        return [(rec.game, self._register(rec.game, rec.toon_name, aid), rec.dna)
+                for aid, rec in RecentToonsStore(settings_manager).all_records()
+                if isinstance(aid, str) and aid and is_render_dna(rec.dna)]
 
     def import_once(self, settings_manager, flat_dir: str) -> int:
         """First run only: copy remembered toons' renders out of the legacy
@@ -190,11 +225,17 @@ class ToonRenders(QObject):
         partial set is served too (tier "candidate") and a card mounted
         before this warm would otherwise keep its silhouette until something
         else rebuilt it. Returns the number of renders copied."""
+        remembered = self._remembered(settings_manager)
+        # The old import marker covers flat PNGs only. Even on an upgrade
+        # with that marker, seed matched outfits before the first frame.
+        for game, identity, dna in remembered:
+            if self.store.target_dna(game, identity) is None:
+                self.store.note_dna(game, identity, dna)
+                self.store.promote_if_complete(game, identity)
         marker = os.path.join(self.store.toons_root(), ".imported")
         if os.path.exists(marker):
             print("[ToonRenders] import skipped (marker present)")
             return 0
-        remembered = self._remembered(settings_manager)
         per_toon = self.store.import_flat_cache(flat_dir, remembered)
         try:
             os.makedirs(os.path.dirname(marker), exist_ok=True)
@@ -204,7 +245,7 @@ class ToonRenders(QObject):
             pass
         n = sum(per_toon.values())
         print(f"[ToonRenders] imported {n} renders for {len(per_toon)} toons")
-        for game, name in per_toon:
+        for game, name in dict.fromkeys((g, toon_name(n)) for g, n in per_toon):
             self.prefetcher.set_promoted.emit(game, name)
         return n
 

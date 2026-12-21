@@ -298,7 +298,7 @@ class FakeToonSession(QObject):
     def toggle_chat_line(self) -> None:
         """No focus in the fake: nothing to toggle."""
 
-    def set_toon_capture_sink(self, sink) -> None:
+    def set_toon_capture_sink(self, sink, account_for_pid=None) -> None:
         self._toon_capture_sink = sink
 
     # ── Drivers: the outside world, for tests and harnesses ────────────────

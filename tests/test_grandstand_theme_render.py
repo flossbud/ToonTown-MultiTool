@@ -18,6 +18,7 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 from tests._render_fixtures import complete_set
 from utils import theme_manager
+from utils.toon_render_store import AccountToon
 from utils.recent_toons import ToonRecord
 from utils.widgets.grandstand import palette as gp
 from utils.widgets.grandstand.account_sheet import PREVIEW_COL_W, AccountSheet
@@ -259,7 +260,7 @@ def test_card_portrait_is_the_disk_render_under_the_real_stylesheet(
     assert _distance(without, expected) > 100, (
         f"{theme}: probe at ({x},{y}) is not discriminating")
 
-    complete_set(store, "ttr", "Ta", "74000000", expected.name())
+    complete_set(store, "ttr", AccountToon("Ta", "a"), "74000000", expected.name())
     card = RosterCard()
     card.set_entry(_entry("a"))
     face = _render(card, CARD_W, CARD_H).pixelColor(x, y)
@@ -460,7 +461,8 @@ def test_sheet_preview_shows_the_disk_render_under_the_real_stylesheet(
     _qapp, theme = themed_app
     _facade, store, _pf = render_cache
     expected = QColor("#ff0000")
-    complete_set(store, "ttr", "Ta", "74000000", expected.name())
+    complete_set(store, "ttr", AccountToon("Ta", "a"), "74000000", expected.name())
+    _facade.discovered("ttr", "Ta", "74000000", account_id="a")
     shell, body = _sheet(theme)
     img = _render(shell, 818, 520)
     origin = body.preview.mapTo(shell, QPoint(0, 0))

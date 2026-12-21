@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QLineEdit
 
 from tests._render_fixtures import complete_set, real_png
 from utils.widget_text import tooltip_words
+from utils.toon_render_store import AccountToon
 from utils.toon_renders import AWAITING_RENDER_TOOLTIP
 from utils.recent_toons import ToonRecord
 from utils.widgets.grandstand import palette as gp
@@ -130,7 +131,7 @@ def test_preview_reads_the_toons_saved_pose_from_the_cache(sheet, render_cache):
     with the shelf's own look (the base entry) it asks for that pose; with
     none, the default one."""
     _facade, store, _pf = render_cache
-    complete_set(store, "ttr", "Flossbud", "74000000", "#ff0000")
+    complete_set(store, "ttr", AccountToon("Flossbud", "a"), "74000000", "#ff0000")
     _open(sheet)
     assert sheet.preview.portrait_pixmap() is not None
     assert sheet.preview.requested_pose() == "portrait"

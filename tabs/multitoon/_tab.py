@@ -1556,6 +1556,7 @@ class MultitoonTab(QWidget):
         self._toon_data_merge_ready.connect(self._apply_merged_toon_data)
         self._cc_toon_info_ready.connect(self._apply_cc_toon_info)
 
+        self._account_for_pid = None
         self._toon_capture_sink = None   # set by the coordinator: callable(pid, toon_name, dna)
         # Per-window dedup of the last captured (toon_name, dna) so an unchanged
         # toon skips the synchronous pid_for_window X round-trip + sink call.
@@ -3523,40 +3524,19 @@ class MultitoonTab(QWidget):
 
     # ── Name handling ──────────────────────────────────────────────────────
 
-    def set_toon_capture_sink(self, sink) -> None:
+    def set_toon_capture_sink(self, sink, account_for_pid=None) -> None:
         """Wire LaunchTab.capture_toon so resolved toon names update recent_toons.
         The sink now also receives keyword metadata (laff/max_laff/species/accent)."""
         self._toon_capture_sink = sink
+        self._account_for_pid = account_for_pid
 
     def _capture_account_toon(self, wid, toon_name: str, dna: str, *,
                               laff=None, max_laff=None, species=None, accent=None) -> None:
-        # Render cache first: a toon's name + DNA is all it needs, and it must
-        # not depend on whether this instance launched the window.
-        if toon_name and dna:
-            try:
-                render_key = str(wid)
-                if self._render_seen.get(render_key) != (toon_name, dna):
-                    from utils.game_registry import GameRegistry
-                    from utils.toon_renders import ToonRenders
-                    game = GameRegistry.instance().get_game_for_window(render_key)
-                    if game in ("ttr", "cc"):
-                        ToonRenders.instance().discovered(game, toon_name, dna)
-                        self._render_seen[render_key] = (toon_name, dna)
-            except Exception as exc:                     # noqa: BLE001
-                print(f"[ToonRenders] discovery hook failed: {exc}")
-        if not self._toon_capture_sink or not toon_name:
-            return
-        from utils.toon_capture_bridge import toon_changed
-        from utils.game_registry import GameRegistry
-        key = str(wid)
-        dna = dna or ""
-        if not toon_changed(self._last_captured_toon, key, toon_name, dna, laff):
-            return  # unchanged since last refresh -> skip X round-trip + sink
-        pid = GameRegistry.pid_for_window(key)   # HOST pid (Flatpak-safe), matches launch
-        if pid is not None:
-            self._toon_capture_sink(pid, toon_name, dna, laff=laff, max_laff=max_laff,
-                                    species=species, accent=accent)
-            self._last_captured_toon[key] = (toon_name, dna, laff)
+        from utils.toon_capture_bridge import capture_window
+        capture_window(str(wid), None, toon_name, dna or "",
+                       sink=self._toon_capture_sink, account_for_pid=self._account_for_pid,
+                       captured=self._last_captured_toon, rendered=self._render_seen,
+                       laff=laff, max_laff=max_laff, species=species, accent=accent)
 
     @Slot(list, list, list, list, list, list, list)
     def _apply_merged_toon_data(self, target_wids, names, styles, colors, laffs, max_laffs,
