@@ -150,9 +150,11 @@ def test_automatic_prewarm_skips_active_cards(qapp, tab):
 
 def test_duplicate_toon_data_fetch_is_deduped(monkeypatch, tab):
     """Service start and window update can ask for the same toon data at once."""
+    from PySide6.QtTest import QSignalSpy
     from tabs.multitoon import _tab as multitoon_tab
     from utils.game_registry import GameRegistry
 
+    delivered = QSignalSpy(tab._toon_data_merge_ready)
     calls = []
     release = threading.Event()
 
@@ -162,10 +164,7 @@ def test_duplicate_toon_data_fetch_is_deduped(monkeypatch, tab):
         return (
             ["Toon A", "Toon B"],
             ["dna-a", "dna-b"],
-            [None, None],
-            [None, None],
-            [None, None],
-            [None, None],
+            *([None, None] for _ in range(6)),  # colors, laff, max, jar, bank, tokens
         )
 
     monkeypatch.setattr(multitoon_tab, "get_toon_names_by_slot", fake_get_toon_names_by_slot)
@@ -185,12 +184,18 @@ def test_duplicate_toon_data_fetch_is_deduped(monkeypatch, tab):
 
     assert len(calls) == 1
 
-    release.set()
-    deadline = time.monotonic() + 1.0
-    while tab._toon_fetch_inflight_keys and time.monotonic() < deadline:
-        time.sleep(0.01)
+    def check_delivery(count):
+        deadline = time.monotonic() + 2.0
+        while tab._toon_fetch_inflight_keys and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert not tab._toon_fetch_inflight_keys
+        assert delivered.count() == count
+        assert delivered.at(count - 1)[:2] == [["wid-1", "wid-2"], ["Toon A", "Toon B"]]
 
+    release.set()
+    check_delivery(1)
     tab._fetch_names_if_enabled(2)
+    check_delivery(2)
     assert len(calls) == 2
 
 

@@ -48,7 +48,7 @@ The parts:
               request until the player approves (--api-mode approve):
               unnamed and lending nothing while it waits, the app's other
               toons stay shown and the app answers at once; approved while
-              a request is held, the name arrives with that answer
+              the first request is held, the name arrives with that answer
   jam         an approved, named toon whose port stops answering (JAM, as
               the game's port locks): its name drops out without changing
               its keyset, nothing is lent, the app answers at once; once
@@ -349,15 +349,6 @@ class ApiCases:
             time.sleep(every)
         return {"slowest": round(slowest), "names": names, "wrong": wrong}
 
-    def first_ask(self, sd, since, limit=20.0):
-        end = time.monotonic() + limit
-        while time.monotonic() < end:
-            r = next((r for r in sd.records(since) if r["k"] == "api-ask"), None)
-            if r is not None:
-                return r
-            time.sleep(0.1)
-        return None
-
     def approval(self, b):
         c = self.c
         own = {**{w: None for w in self.base}, str(b.hwnd): NAME_B}
@@ -370,29 +361,21 @@ class ApiCases:
         asks = [r for r in d.records(t0) if r["k"] == "api-ask"]
         c.ok("[A] approval: while the game waits for the player's approval it shows no name and "
              "lends nothing, B stays shown, and the app answers at once",
-             bool(asks) and all(n is None for n, _ in dn) and not w["wrong"]
+             len(asks) == 1 and all(n is None for n, _ in dn) and not w["wrong"]
              and [n for n, _ in bn] == [NAME_B] and w["slowest"] < 1000,
              f"D asked {len(asks)} times in 12 s; D's names {dn}; B's {bn}; wrong {w['wrong']}; "
              f"slowest STATUS {w['slowest']} ms")
-        # Approved while a request is held, as a player clicks the prompt. An
-        # unapproved port is asked again on the next full scan only (the
-        # windows change, or 30 s after the last).
-        tw = now()
-        ask = self.first_ask(d, tw, limit=45.0)
-        if ask is None:
-            c.ok("[A] approval: a request arrives to approve", False, "none in 45 s")
+        # Approve the original request after more than two poll intervals.
+        # The game must still be able to answer that very connection.
+        if not asks:
             return d
-        c.info("[A] approval: the app asked the waiting game again",
-               f"{round(ask['t'] - tw)} ms after the watch; {len(asks)} asks in its first 12 s")
-        time.sleep(1.5)
+        ask = asks[0]
         ta = now()
         d.send("APPROVE")
         t = self.wait_toon(d.hwnd, lambda t: t.get("name") == NAME_D, limit=10)
         named = round(now() - ta)
         time.sleep(0.5)
-        # Each request is logged once it ends; the one that arrived at the ask
-        # began `held` ms before its record (the earlier ones were let go at
-        # APPROVE too, to clients long gone).
+        # Match the completed GET by the time it began, before approval.
         first = next((r for r in d.records(ask["t"] - 1) if r["k"] == "api-get"
                       and abs(r["t"] - r["held"] - ask["t"]) < 100), {})
         c.ok("[A] approval: approved while a request is held, that request is answered and the "
@@ -415,7 +398,8 @@ class ApiCases:
         asks = [r for r in b.records(t0) if r["k"] == "api-ask"]
         c.ok("[A] jam: B's port stops answering: its name drops out, its keyset stays, nothing "
              "is lent, D stays shown, and the app answers at once",
-             bn and bn[-1][0] is None and after.get("keyset") == before.get("keyset")
+             len(asks) == 1 and bn and bn[-1][0] is None
+             and after.get("keyset") == before.get("keyset")
              and not w["wrong"] and [n for n, _ in dn] == [NAME_D] and w["slowest"] < 1000,
              f"B asked {len(asks)} times, none answered; B's names {bn}; keyset "
              f"{before.get('keyset')} -> {after.get('keyset')}; D's {dn}; wrong {w['wrong']}; "

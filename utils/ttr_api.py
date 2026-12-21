@@ -7,18 +7,18 @@ Architecture:
   - slot i -> window_ids[i] -> name : slot order comes from input_service (already left-to-right)
 
 Fix #7: Smart port scanning
-  - Known-good ports (previously responded) are queried every 5s cycle
-  - Full port range scan only triggers when new windows are detected or
-    every 30 seconds, avoiding 6 thread spawns on every refresh
+  - Poll known-good ports every 5s and wait on any pending replies
+  - Scan the range on window changes, while still looking for the first
+    game, and every 30 seconds
 
 Docs: https://www.toontownrewritten.com/api/localapi
 """
 
 from __future__ import annotations
 
+from concurrent.futures import FIRST_COMPLETED, Future, wait
 import http.client
 import json
-import queue
 import re
 import secrets
 import subprocess
@@ -30,6 +30,11 @@ TTR_API_PORT_END   = 1552
 TTR_API_HOSTS      = ["::1", "127.0.0.1"]  # TTR prefers IPv6, fall back to IPv4
 TTR_USER_AGENT     = "ToonTown MultiTool"
 _AUTH_TOKEN        = secrets.token_hex(16)
+
+# Approval of a new session can take longer than the five-second poll.
+# Allow the socket to wait across polls. Limit the time each scan spends
+# waiting for replies so the next tick can still update the other games.
+_SCAN_WAIT = 4.5
 
 _DEBUG = False
 _log_callback = None
@@ -63,11 +68,18 @@ def _debug_log(key: str, msg: str) -> None:
 
 
 def _fetch_toon(port: int, timeout: float = 5.0) -> dict | None:
-    """Query /all.json on the given port to get toon, laff, bean, bank and token data. Tries IPv6 then IPv4."""
+    """Try another address only if no request could have reached the game."""
     for host in TTR_API_HOSTS:
         conn_host = f"[{host}]" if ":" in host else host
+        conn = http.client.HTTPConnection(conn_host, port, timeout=timeout)
         try:
-            conn = http.client.HTTPConnection(conn_host, port, timeout=timeout)
+            try:
+                conn.connect()
+            except OSError as e:
+                _debug_log(f"connect_failed_{host}_{port}", f"[TTR API] Connect failed on port {port}: {e}")
+                continue
+            # Both addresses can serve the same consent prompt. Even a
+            # failed write could have delivered the request to the game.
             conn.request(
                 "GET", "/all.json",
                 headers={
@@ -76,12 +88,18 @@ def _fetch_toon(port: int, timeout: float = 5.0) -> dict | None:
                     "User-Agent":    TTR_USER_AGENT,
                 }
             )
+            # A client timeout cannot cancel a request the game is still
+            # holding for approval. Wait for a reply or a peer close. Only
+            # this port's daemon waits (at most six, no joins at shutdown).
+            conn.sock.settimeout(None)
             resp = conn.getresponse()
-            if resp.status == 200:
-                return json.loads(resp.read().decode())
-        except (OSError, ValueError, KeyError) as e:
+            if resp.status != 200:
+                return None
+            data = json.loads(resp.read().decode())
+            return data if isinstance(data, dict) else None
+        except (OSError, ValueError, http.client.HTTPException) as e:
             _debug_log(f"fetch_failed_{host}_{port}", f"[TTR API] Fetch failed on port {port}: {e}")
-            continue
+            return None
         finally:
             try:
                 conn.close()
@@ -356,10 +374,45 @@ def clear_stale_names(current_window_ids: list):
 # ── Smart port scanning state (fix #7) ────────────────────────────────────────
 _approved_ports: set = set()
 _approved_ports_lock = threading.Lock()
+_pending: dict[int, Future] = {}  # same lock; only live requests, never cached toon data
 _last_full_scan_time: float = 0.0
 _last_full_scan_wids: frozenset = frozenset()
 _full_scan_state_lock = threading.Lock()
 _FULL_SCAN_COOLDOWN = 30.0
+
+
+def _request(port: int, full_scan: bool) -> Future:
+    """Share one live GET per port across polls, including window changes."""
+    with _approved_ports_lock:
+        if port in _pending:
+            return _pending[port]
+        result = _pending[port] = Future()
+        timeout = 0.5 if port in _approved_ports else 5.0
+
+    def run():
+        data = None
+        try:
+            data = _fetch_toon(port, timeout=timeout)
+        finally:
+            # Even if the scan has ended, a late approval has to put the
+            # port in the next normal poll. Only this worker retires it.
+            toon = data.get("toon") if isinstance(data, dict) else None
+            with _approved_ports_lock:
+                if isinstance(toon, dict) and "name" in toon:
+                    _approved_ports.add(port)
+                elif full_scan:
+                    _approved_ports.discard(port)
+                del _pending[port]
+            result.set_result(data)
+
+    try:
+        threading.Thread(target=run, daemon=True).start()
+    except RuntimeError:
+        with _approved_ports_lock:
+            del _pending[port]
+        result.set_result(None)
+        raise
+    return result
 
 
 def _should_full_scan(current_window_ids: list) -> bool:
@@ -367,11 +420,13 @@ def _should_full_scan(current_window_ids: list) -> bool:
     now = time.monotonic()
     current_fp = frozenset(current_window_ids) if current_window_ids else frozenset()
     with _approved_ports_lock:
-        approved_ports_snapshot = set(_approved_ports)
+        # A game waiting for approval already has a request. With one
+        # outstanding for each window, leave the other ports alone.
+        still_searching = not _approved_ports and len(_pending) < max(1, len(current_fp))
     with _full_scan_state_lock:
         last_scan_time = _last_full_scan_time
         last_scan_wids = _last_full_scan_wids
-    if not approved_ports_snapshot:
+    if still_searching:
         return True
     if current_fp != last_scan_wids:
         return True
@@ -419,28 +474,20 @@ def get_toon_names_by_slot(num_slots: int, current_window_ids: list = None,
     all lists of length num_slots. `tokens` is None when the API omits the
     field (outside Cartoonival), never 0 - the card keys the cell off presence.
 
-    on_partial(result), when given, is called (from a thread of this scan)
+    on_partial(result), when given, is called on the scanning thread
     when a port's answer changes a name, with the same tuple as it stands
     then: a name is delivered when its own port answers, not once the closed
     ports have been refused (about 2 s per address on Windows, where a
     connect to a closed loopback port is refused only after its retries). A
     partial answer pairs only the ports the process join pairs, reuses the
-    cached join when it covers them, and forgets nothing; the return value
-    is the whole scan's, as before.
+    cached join when it covers them, and forgets nothing. The final result
+    covers the answers received within this scan's wait budget.
     """
     found = {}  # port -> (name, style, headColor, laff, max_laff, beans, bank, tokens)
-    found_lock = threading.Lock()
-    answered = queue.SimpleQueue() if on_partial is not None else None
 
-    def _query(port):
-        with _approved_ports_lock:
-            already_approved = port in _approved_ports
-        timeout = 0.5 if already_approved else 5.0
-        data = _fetch_toon(port, timeout=timeout)
-        if data and "toon" in data and "name" in data["toon"]:
-            with _approved_ports_lock:
-                _approved_ports.add(port)
-            toon_data = data["toon"]
+    def _record(port, data):
+        toon_data = data.get("toon") if data else None
+        if isinstance(toon_data, dict) and "name" in toon_data:
             name = toon_data["name"]
             style = toon_data.get("style")
             headColor = toon_data.get("headColor")
@@ -461,78 +508,58 @@ def get_toon_names_by_slot(num_slots: int, current_window_ids: list = None,
                     if _last_logged.get(port) != msg:
                         _last_logged[port] = msg
                         _log_callback(msg)
-            with found_lock:
-                found[port] = (name, style, headColor, current_laff, max_laff,
-                               jar_beans, bank_beans, tokens)
-            if answered is not None:
-                answered.put(port)
+            found[port] = (name, style, headColor, current_laff, max_laff,
+                           jar_beans, bank_beans, tokens)
 
     do_full_scan = _should_full_scan(current_window_ids)
     with _approved_ports_lock:
         ports_to_scan = (
             list(range(TTR_API_PORT_START, TTR_API_PORT_END + 1))
-            if do_full_scan else list(_approved_ports)
+            if do_full_scan else list(_approved_ports | _pending.keys())
         )
 
     if not ports_to_scan:
         return _empty_slots(num_slots)
 
-    threads = [
-        threading.Thread(target=_query, args=(port,), daemon=True)
-        for port in ports_to_scan
-    ]
-    for t in threads:
-        t.start()
-    delivering = None
+    # A single deadline for the scan, however many games are waiting.
+    # Pending requests continue on their daemon threads. A later scan can
+    # listen for the same reply and map it against its own window order.
+    deadline = time.monotonic() + _SCAN_WAIT
+    waiting = {_request(port, do_full_scan): port for port in ports_to_scan}
     if on_partial is not None:
-        done = threading.Event()
-        delivered = [_names_now(num_slots, current_window_ids)]
-        # Closed before the whole answer is made: no partial comes after it.
-        gate = threading.Lock()
-        closed = [False]
-
-        def _deliver():
-            while not done.is_set():
-                try:
-                    answered.get(timeout=0.05)
-                except queue.Empty:
-                    continue
-                with found_lock:
-                    so_far = dict(found)
-                try:
-                    res = _slots_from_found(so_far, num_slots, current_window_ids,
-                                            final=False)
-                    with gate:
-                        if not closed[0] and res[0] != delivered[0]:
-                            delivered[0] = list(res[0])
-                            on_partial(res)
-                except Exception as e:  # noqa: BLE001
-                    _debug_log("partial_failed", f"[TTR API] A partial answer failed: {e}")
-
-        delivering = threading.Thread(target=_deliver, daemon=True)
-        delivering.start()
-    for t in threads:
-        t.join(timeout=6.0)
-    if delivering is not None:
-        done.set()
-        delivering.join(timeout=2.0)
-        with gate:
-            closed[0] = True
+        delivered = _names_now(num_slots, current_window_ids)
+    while waiting:
+        ready, _ = wait(waiting, timeout=max(0, deadline - time.monotonic()),
+                        return_when=FIRST_COMPLETED)
+        if not ready:
+            break
+        before = len(found)
+        for reply in ready:
+            port = waiting.pop(reply)
+            try:
+                _record(port, reply.result())
+            except (AttributeError, TypeError, ValueError, OverflowError):
+                # Malformed counters on one port must not cost the other
+                # games their names now that one thread collects them.
+                _debug_log(f"bad_reply_{port}", f"[TTR API] Invalid reply on port {port}")
+        if on_partial is not None and len(found) > before:
+            try:
+                res = _slots_from_found(found, num_slots, current_window_ids, final=False)
+                if res[0] != delivered:
+                    delivered = list(res[0])
+                    on_partial(res)
+            except Exception as e:  # noqa: BLE001
+                _debug_log("partial_failed", f"[TTR API] A partial answer failed: {e}")
 
     if do_full_scan:
         _mark_full_scan_done(current_window_ids)
-        # Prune ports that didn't respond (toon closed/logged out)
-        with _approved_ports_lock:
-            _approved_ports.intersection_update(found.keys())
         # Clean stale log cache entries
         with _last_logged_lock:
             for p in list(_last_logged):
                 if p not in found:
                     _last_logged.pop(p, None)
 
-    with found_lock:
-        so_far = dict(found)
-    return _slots_from_found(so_far, num_slots, current_window_ids, final=True)
+    return _slots_from_found(found, num_slots, current_window_ids, final=True)
 
 
 def _names_now(num_slots: int, current_window_ids) -> list:
