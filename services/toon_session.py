@@ -47,6 +47,8 @@ from services.keep_alive import (
     record_consent_given_before_it_was_recorded,
 )
 from utils import cc_api
+from utils.toon_capture_bridge import WindowRender, capture_window, window_portrait
+from utils.toon_render_store import LivePortrait
 from utils.settings_keys import (
     CLICK_SYNC_ENABLED,
     INSTANT_ACTION_ENABLED,
@@ -145,6 +147,8 @@ class ToonState:
     # chat line follows the player's. Kept as the toon's own choice; a toon on
     # passthru takes no chat whatever it says.
     chat: bool = True
+    # A late account link changes this even with identical name and DNA.
+    portrait: LivePortrait | None = None
 
     @property
     def identity(self) -> str | None:
@@ -360,7 +364,7 @@ class ToonSession(QObject):
         self._account_for_pid = None
         self._toon_capture_sink = None
         self._last_captured: dict[str, tuple] = {}
-        self._render_seen: dict[str, tuple] = {}
+        self._render_seen: dict[str, WindowRender] = {}
         self._poll_timer = QTimer(self)
         self._poll_timer.setInterval(self.POLL_INTERVAL_MS)
         self._poll_timer.timeout.connect(self._fetch_toon_data)
@@ -862,6 +866,7 @@ class ToonSession(QObject):
             instant_action_note=self._instant_action_note(toon),
             passthru=toon.passthru,
             chat=toon.chat,
+            portrait=window_portrait(self._render_seen, toon.window_id, toon.name, toon.dna),
         )
 
     def _instant_action_note(self, toon: _Toon) -> str:
@@ -1079,6 +1084,10 @@ class ToonSession(QObject):
         ids = all_ids[:MAX_TOONS]
         structure_changed = ids != self._order
         if structure_changed:
+            if set(self._order) - set(ids):
+                # A queued answer for a closed window must never be
+                # captured into a new process that inherited its id.
+                self._refresh_gen += 1
             for wid in self._order:
                 if wid not in ids:
                     del self._toons[wid]
@@ -1099,6 +1108,9 @@ class ToonSession(QObject):
             toon = self._toons[wid]
             game = self._game_of(wid)
             if game != toon.game:
+                self._refresh_gen += 1
+                self._last_captured.pop(wid, None)
+                self._render_seen.pop(wid, None)
                 toon.game = game
                 toon.clear_game_data()
                 toon.named_as = None
@@ -1583,7 +1595,6 @@ class ToonSession(QObject):
     def _capture(self, toon: _Toon, *, laff=None, max_laff=None,
                  species=None, accent=None) -> None:
         """Hand a resolved toon to the render cache and the launcher."""
-        from utils.toon_capture_bridge import capture_window
         capture_window(toon.window_id, toon.game, toon.name, toon.dna or "",
                        sink=self._toon_capture_sink, account_for_pid=self._account_for_pid,
                        captured=self._last_captured, rendered=self._render_seen,

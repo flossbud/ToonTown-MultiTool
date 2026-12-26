@@ -6,6 +6,10 @@ exit cleanup and capture logic are unit-testable without constructing the tab.
 """
 from __future__ import annotations
 
+from typing import NamedTuple
+
+from utils.toon_render_store import AccountToon, ExtraToon, LivePortrait, UNRESOLVED
+
 
 class ToonCaptureBridge:
     def __init__(self, recent_toons_store):
@@ -44,6 +48,38 @@ def toon_changed(last_seen: dict, wid_key: str, toon_name: str, dna: str,
     return last_seen.get(wid_key, ())[:3] != (toon_name, dna, laff)
 
 
+class WindowRender(NamedTuple):
+    name: str
+    dna: str
+    owner: tuple[str, str] | None
+    portrait: LivePortrait
+
+
+def _manual_portrait(rendered, previous, game, name, dna, renders):
+    if previous and not previous.owner and previous.name == name and previous.portrait.game == game:
+        last = previous.portrait
+        current = renders.store.current_dna(game, last.identity)
+        fallback = current if current in (last.dna, last.fallback) else None
+        return LivePortrait(game, last.identity, dna, fallback)
+    # Use the original folder first. Only concurrent namesakes need another
+    # slot. Never derive a folder from a PID, window id or screen position.
+    taken = {r.portrait.identity for r in rendered.values()
+             if not r.owner and r.portrait.game == game and r.name == name}
+    identity = name
+    number = 2
+    while identity in taken:
+        identity = ExtraToon(name, number)
+        number += 1
+    return LivePortrait(game, identity, dna)
+
+
+def window_portrait(rendered: dict, wid: str, name, dna) -> LivePortrait | None:
+    row = rendered.get(wid)
+    if row and row.name == name and row.dna == dna:
+        return row.portrait
+    return UNRESOLVED if name and dna else None
+
+
 def capture_window(wid: str, game: str | None, name: str, dna: str, *,
                    sink, account_for_pid, captured: dict, rendered: dict,
                    laff=None, max_laff=None, species=None, accent=None) -> None:
@@ -71,18 +107,21 @@ def capture_window(wid: str, game: str | None, name: str, dna: str, *,
     if owner and owner[0] != game:
         # A reused PID is not evidence for linking different games.
         owner = pid = None
-    render_key = (name, dna, owner)
-    if dna and previous != render_key and game in ("ttr", "cc"):
+    rediscover = not previous or previous[:3] != (name, dna, owner) or previous.portrait.game != game
+    if dna and rediscover and game in ("ttr", "cc"):
+        rendered.pop(wid, None)
         try:
             from utils.toon_renders import ToonRenders
             renders = ToonRenders.instance()
             if owner:
+                portrait = LivePortrait(game, AccountToon(name, owner[1]), dna)
                 renders.discovered(game, name, dna, account_id=owner[1])
             else:
-                renders.discovered(game, name, dna)
-            rendered[wid] = render_key
+                portrait = _manual_portrait(rendered, previous, game, name, dna, renders)
+                renders.discovered(game, portrait.identity, dna)
+            rendered[wid] = WindowRender(name, dna, owner, portrait)
         except Exception as exc:  # noqa: BLE001
             print(f"[ToonRenders] discovery hook failed: {exc}")
-    if sink and pid is not None and (changed or (owner and previous != render_key)):
+    if sink and pid is not None and (changed or (owner and rediscover)):
         sink(pid, name, dna, laff=laff, max_laff=max_laff, species=species, accent=accent)
         captured[wid] = (name, dna, laff, pid)

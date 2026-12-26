@@ -16,7 +16,6 @@ from utils.toon_customization_resolve import (resolve_portrait_transform,
                                               resolve_pose)
 
 DEFAULT_POSE = "portrait"
-_MISSING = object()
 
 
 class PortraitProvider(QObject):
@@ -29,7 +28,9 @@ class PortraitProvider(QObject):
         super().__init__(parent)
         self._renders = renders
         self._customizations = customizations
-        self._cache: dict[tuple[str, str], object] = {}
+        # One answer per live window. Keys include the selection, so
+        # linking a window never needs a download to trigger a re-read.
+        self._cache: dict[str, tuple[tuple, QPixmap | None]] = {}
         self._wired = False
         self._connections = []
         self._closed = False
@@ -60,12 +61,17 @@ class PortraitProvider(QObject):
     def _invalidate(self, game: str, name: str) -> None:
         if self._closed:
             return
-        self._cache.pop((game, name), None)
+        self.forget(game, name)
         self.changed.emit(game, name)
 
     def forget(self, game: str, name: str) -> None:
         """The toon's look changed (pose, outfit): look it up again."""
-        self._cache.pop((game, name), None)
+        for wid, (key, _) in list(self._cache.items()):
+            if key[:2] == (game, name):
+                self.closed(wid)
+
+    def closed(self, window_id: str) -> None:
+        self._cache.pop(window_id, None)
 
     def _look(self, game: str, name: str) -> dict:
         if self._customizations is None:
@@ -92,15 +98,17 @@ class PortraitProvider(QObject):
         """The portrait for a ToonState, or None for the silhouette."""
         if self._closed or not toon.name or toon.game != "ttr" or not toon.dna:
             return None
-        key = (toon.game, toon.name)
-        hit = self._cache.get(key, _MISSING)
-        if hit is not _MISSING:
-            return hit
+        wid = getattr(toon, "window_id", "")
+        portrait = getattr(toon, "portrait", None)
+        key = (toon.game, toon.name, toon.dna, portrait)
+        hit = self._cache.get(wid)
+        if hit and hit[0] == key:
+            return hit[1]
         try:
-            got = self._store().pixmap_for(toon.game, toon.name,
+            got = self._store().pixmap_for(toon.game, portrait or toon.name,
                                            self.pose_for(toon.game, toon.name))
         except Exception:
             got = None
         pixmap = got[0] if got else None
-        self._cache[key] = pixmap
+        self._cache[wid] = (key, pixmap)
         return pixmap

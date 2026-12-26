@@ -59,17 +59,44 @@ class AccountToon:
 
 # An unlinked game has no account. Its name alone can never equal an
 # AccountToon, even if a player names a toon after an account key.
-RenderName = Union[str, AccountToon]
+@dataclass(frozen=True)
+class ExtraToon:
+    """Another manual window with the same name. Only a local ordinal goes
+    on disk. Reuse the folder when the window closes, never the binding."""
+    name: str
+    number: int
+
+    def __post_init__(self):
+        if type(self.number) is not int or self.number < 2:
+            raise ValueError("Invalid manual portrait number")
+
+
+RenderName = Union[str, AccountToon, ExtraToon]
+
+
+@dataclass(frozen=True)
+class LivePortrait:
+    """One window's selection. An account has a persistent outfit history.
+    A manual window can vouch only for outfits seen during its own life."""
+    game: str
+    identity: Optional[RenderName]
+    dna: str
+    fallback: Optional[str] = None
+
+
+# A live lookup failed. A consumer must show the silhouette rather than
+# doing a legacy name-only lookup, even with just one known account.
+UNRESOLVED = LivePortrait("", None, "")
 
 
 def toon_name(identity: RenderName) -> str:
-    return identity.name if isinstance(identity, AccountToon) else identity
+    return identity if isinstance(identity, str) else identity.name
 
 
 def _outfit(name: RenderName, dna: str) -> str:
     # Keep both path components bounded on Windows. The manifest keeps the
     # original DNA, and legacy paths are read with their original spelling.
-    if isinstance(name, AccountToon) and len(dna) > 34:
+    if not isinstance(name, str) and len(dna) > 34:
         return "d-" + hashlib.sha256(dna.encode("ascii")).hexdigest()[:32]
     return dna
 
@@ -100,6 +127,10 @@ class ToonRenderStore:
             # Legacy slugs cannot contain "_". Bound the human-readable
             # part to leave room for the profile, DNA and .png.part on Windows.
             slug = f"{slug[:12]}_{name.key}"
+        elif isinstance(name, ExtraToon):
+            # _slugify collapses runs of hyphens, so this cannot collide
+            # with a name, a slug collision suffix or an account folder.
+            slug = f"{slug[:12]}--{name.number}"
         n = 1
         while True:
             d = os.path.join(base, slug if n == 1 else f"{slug}-{n}")
@@ -406,7 +437,8 @@ class ToonRenderStore:
         return None
 
     def render_options(
-        self, game: str, name: RenderName, pose: str,
+        self, game: str, name: RenderName, pose: str, *,
+        live: Optional[LivePortrait] = None,
     ) -> Iterator[tuple[Optional[str], str, Optional[str]]]:
         """Yield (file, slot, pose) in display order. A refusal ends with an
         explicit silhouette (no file or pose) so callers never reach across
@@ -415,9 +447,16 @@ class ToonRenderStore:
         # With no complete set, a partially copied outfit supplies both
         # exact poses and same-outfit substitutes during the first sweep.
         tiers = ("current", "previous") if m.get("current") or m.get("previous") else ("candidate",)
+        allowed = None
+        if live is not None and not isinstance(name, AccountToon):
+            allowed = (live.dna, live.fallback)
+            if m.get("current") not in allowed:
+                # The complete outfit belongs to a previous occupant of
+                # this folder. Show the new window's partial set instead.
+                tiers = ("candidate",)
         for tier in tiers:
             dna = m.get(tier)
-            if not dna:
+            if not dna or (allowed is not None and dna not in allowed):
                 continue
             path = os.path.join(d, _outfit(name, dna), f"{pose}.png")
             if self._valid_png(path):

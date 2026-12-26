@@ -17,7 +17,9 @@ from PySide6.QtGui import QImage, QPixmap
 
 from utils.toon_poses import POSE_LABELS
 from utils.render_prefetcher import RenderPrefetcher
-from utils.toon_render_store import AccountToon, RenderName, ToonRenderStore, toon_name
+from utils.toon_render_store import (
+    AccountToon, ExtraToon, LivePortrait, RenderName, ToonRenderStore, toon_name,
+)
 from utils.ttr_dna import is_render_dna
 
 PREVIOUS_LOOK_TOOLTIP = "Showing previous look — new render pending."
@@ -85,6 +87,7 @@ class ToonRenders(QObject):
         # repeat costs nothing beyond a dict lookup instead of a manifest read.
         self._seen: dict[tuple[str, RenderName], str] = {}
         self._owners: dict[tuple[str, str], set[AccountToon]] = {}
+        self._namesakes: set[tuple[str, str]] = set()
 
     # ── singleton ─────────────────────────────────────────────────────────
 
@@ -108,12 +111,16 @@ class ToonRenders(QObject):
         self._owners.setdefault((game, name), set()).add(owner)
         return owner
 
-    def _reader(self, game: str, name: str, account_id: str) -> Optional[RenderName]:
+    def _reader(self, game: str, name: str | LivePortrait, account_id: str) -> Optional[RenderName]:
         """Only settings and a confirmed launch establish an account's identity.
         Until all surfaces carry an id, a name-only reader can share a unique
         account's art. Never select between two owners by iteration order."""
+        if isinstance(name, LivePortrait):
+            return name.identity if name.game == game and is_render_dna(name.dna) else None
         if account_id:
             return AccountToon(name, account_id)
+        if (game, name) in self._namesakes:
+            return None
         owners = self._owners.get((game, name))
         if not owners:
             return name
@@ -121,7 +128,7 @@ class ToonRenders(QObject):
             return next(iter(owners))
         return None
 
-    def pixmap_for(self, game: str, name: str, pose: str, *,
+    def pixmap_for(self, game: str, name: str | LivePortrait, pose: str, *,
                    account_id: str = "") -> Optional[tuple[QPixmap, str]]:
         """For displays that need only the picture and cache tier."""
         hit = self.portrait_for(game, name, pose, account_id=account_id)
@@ -129,14 +136,15 @@ class ToonRenders(QObject):
             return hit.pixmap, hit.tier
         return None
 
-    def portrait_for(self, game: str, name: str, pose: str, *,
+    def portrait_for(self, game: str, name: str | LivePortrait, pose: str, *,
                      account_id: str = "") -> Optional[Portrait]:
         """A repairable miss returns None. A refusal is a result even if the
         only safe display is the silhouette. Never request a refused pose."""
         identity = self._reader(game, name, account_id)
         if identity is None:
             return None
-        for path, tier, shown in self.store.render_options(game, identity, pose):
+        live = name if isinstance(name, LivePortrait) else None
+        for path, tier, shown in self.store.render_options(game, identity, pose, live=live):
             if path is None or shown is None:
                 return Portrait(None, None, None, True)
             pm = self._decode(path)
@@ -174,7 +182,7 @@ class ToonRenders(QObject):
             self._lru.move_to_end(path)
         return pm
 
-    def awaiting_render(self, game: str, name: str, *, account_id: str = "") -> bool:
+    def awaiting_render(self, game: str, name: str | LivePortrait, *, account_id: str = "") -> bool:
         """True while the toon's newest outfit is known but nothing of it has
         landed: a consumer with no picture can say so instead of staying mute."""
         identity = self._reader(game, name, account_id)
@@ -188,10 +196,14 @@ class ToonRenders(QObject):
         if identity is not None:
             self.prefetcher.want(game, identity, pose)
 
-    def discovered(self, game: str, name: str, dna: str, *, account_id: str = "") -> None:
+    def discovered(self, game: str, name: str | ExtraToon, dna: str, *, account_id: str = "") -> None:
         if not name or not is_render_dna(dna):
             return
-        identity = self._register(game, name, account_id) if account_id else name
+        if isinstance(name, ExtraToon):
+            self._namesakes.add((game, name.name))
+            identity = name
+        else:
+            identity = self._register(game, name, account_id) if account_id else name
         key = (game, identity)
         if self._seen.get(key) == dna:
             return

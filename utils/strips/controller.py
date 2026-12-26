@@ -717,6 +717,8 @@ class StripController(QObject):
                 self._follower.remove(wid)
                 self._wired.discard(wid)
                 self._home_open.discard(wid)
+                if self._portraits is not None:
+                    self._portraits.closed(wid)
                 if self._web is not None:
                     self._web.strip_removed(wid)      # its game window closed
         for toon in toons:

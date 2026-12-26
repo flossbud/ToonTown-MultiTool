@@ -32,6 +32,7 @@ from utils.ttr_api import (CounterReveal, get_toon_names_by_slot, invalidate_por
                            clear_stale_names, refresh_stale_requests)
 from utils import cc_api
 from utils.game_registry import GameRegistry
+from utils.toon_capture_bridge import WindowRender, capture_window, window_portrait
 from utils import logical_actions
 from utils.toon_customizations_manager import ToonCustomizationsManager
 from utils.settings_keys import CLICK_SYNC_ENABLED, KEEP_ALIVE_ENABLED
@@ -43,6 +44,7 @@ from utils.card_dim import dim_color, dim_pixmap, lerp_color
 
 if TYPE_CHECKING:
     from utils.toon_renders import Portrait
+    from utils.toon_render_store import LivePortrait
 
 
 # ── Custom Widgets ─────────────────────────────────────────────────────────
@@ -121,6 +123,7 @@ class ToonPortraitWidget(QWidget):
         self._loading = False
         self._suppress_fallback_glyph = False
         self._dna     = None
+        self._live_portrait: LivePortrait | None = None
         self._pose: str = "portrait"
         self._cc_mode = False
         self._cc_skin: QColor | None = None
@@ -220,22 +223,24 @@ class ToonPortraitWidget(QWidget):
             # already None) so callers can use set_dna(None) to reset
             # a stale pixmap left behind from a prior read.
             self._dna = None
+            self._live_portrait = None
             self._refresh_from_cache()   # no DNA -> clears pixmap, tier, tooltip
             return
         if dna == self._dna:
             return
         self._dna = dna
+        self._live_portrait = None
         self._key_changed()
 
-    def set_toon(self, name: str | None, dna: str | None) -> None:
-        """Atomic (name, dna) update: assign both halves of the cache key,
-        then ONE pose re-resolve + read. The tab uses this wherever it has
-        both, so a badge never reads the cache with a half-updated key (the
-        old name under the new DNA, or the new name under the old DNA).
+    def set_toon(self, name: str | None, dna: str | None,
+                 portrait: LivePortrait | None = None) -> None:
+        """Set name, DNA and the live window's selection in one read.
+        A new link can change the selected folder without a DNA change.
         `dna` None/empty clears the portrait, as `set_dna(None)` does."""
         dna = dna or None
-        if name == self._toon_name and dna == self._dna:
+        if name == self._toon_name and dna == self._dna and portrait == self._live_portrait:
             return
+        self._live_portrait = portrait
         self._toon_name = name
         self._dna = dna
         self._key_changed()
@@ -266,7 +271,7 @@ class ToonPortraitWidget(QWidget):
         if not (self._dna and self._game in ("cc", "ttr") and self._toon_name):
             return None
         try:
-            return self._renders.portrait_for(self._game, self._toon_name, self._pose)
+            return self._renders.portrait_for(self._game, self._live_portrait or self._toon_name, self._pose)
         except Exception as exc:                 # noqa: BLE001
             print(f"[ToonRenders] portrait read failed: {exc}")
             return None
@@ -285,7 +290,7 @@ class ToonPortraitWidget(QWidget):
         if hit:
             tip = hit.hint
         elif self._toon_name and self._game in ("cc", "ttr") \
-                and self._renders.awaiting_render(self._game, self._toon_name):
+                and self._renders.awaiting_render(self._game, self._live_portrait or self._toon_name):
             tip = AWAITING_RENDER_TOOLTIP.format(name=self._toon_name)
         else:
             tip = ""
@@ -398,6 +403,7 @@ class ToonPortraitWidget(QWidget):
         if self._toon_name == name:
             return
         self._toon_name = name
+        self._live_portrait = None
         self._dim_cache = None
         self.update()
         if self._dna:
@@ -1429,8 +1435,9 @@ class MultitoonTab(QWidget):
     _toon_beans_ready  = Signal(list)
     _toon_bank_ready   = Signal(list)
     _toon_tokens_ready = Signal(list)
-    _toon_data_merge_ready = Signal(list, list, list, list, list, list, list, list, list)
-    _cc_toon_info_ready = Signal(list, list)  # (window_ids, list[CCToonInfo | None])
+    # Carry the scan generation through the Qt queue for both games.
+    _toon_data_merge_ready = Signal(list, list, list, list, list, list, list, list, list, int)
+    _cc_toon_info_ready = Signal(list, list, int)
     keep_alive_updated = Signal()
     dot_state_changed = Signal(int, str)
     features_settings_requested = Signal()
@@ -1502,6 +1509,7 @@ class MultitoonTab(QWidget):
         self._toon_fetch_inflight_keys = set()
         self._counter_reveal = CounterReveal()
         self._last_window_ids = []
+        self._last_window_games = {}
         self.customizations = ToonCustomizationsManager()
 
         self._keep_alive_running = False
@@ -1560,7 +1568,7 @@ class MultitoonTab(QWidget):
         self._toon_capture_sink = None   # set by the coordinator: callable(pid, toon_name, dna)
         # Remember the host PID for a cheap check of a late account link.
         self._last_captured_toon: dict[str, tuple] = {}  # name, DNA, laff, PID
-        self._render_seen: dict[str, tuple] = {}         # name, DNA, owner
+        self._render_seen: dict[str, WindowRender] = {}
 
         self.refresh_timer = QTimer(self)
         self.refresh_timer.setInterval(5000)
@@ -2516,7 +2524,7 @@ class MultitoonTab(QWidget):
                 if ttr_wids and ttr_enabled:
                     def apply_ttr(answer):
                         if gen == self._refresh_gen:
-                            self._toon_data_merge_ready.emit(list(ttr_wids), *map(list, answer))
+                            self._toon_data_merge_ready.emit(list(ttr_wids), *map(list, answer), gen)
 
                     apply_ttr(get_toon_names_by_slot(
                         len(ttr_wids), ttr_wids, on_partial=apply_ttr, live=live))
@@ -2524,7 +2532,7 @@ class MultitoonTab(QWidget):
                 if cc_wids and cc_enabled:
                     def _cc_data_callback(infos):
                         if gen == self._refresh_gen:
-                            self._cc_toon_info_ready.emit(list(cc_wids), list(infos))
+                            self._cc_toon_info_ready.emit(list(cc_wids), list(infos), gen)
                     cc_api.get_toon_data_threaded(len(cc_wids), cc_wids, _cc_data_callback)
             finally:
                 self._toon_fetch_inflight_keys.discard(request_key)
@@ -2628,7 +2636,12 @@ class MultitoonTab(QWidget):
                 self.slot_badges[i].set_toon_name(None)
                 self.slot_badges[i].set_cc_auto_species(None)
                 self.slot_badges[i].set_cc_mode(None, None, None, None)
+        self._refresh_gen += 1
         self._last_window_ids = []
+        self._last_window_games = {}
+        self._cc_toon_infos = [None] * 4
+        self._last_captured_toon.clear()
+        self._render_seen.clear()
         self._refresh_toon_name_labels()
         self._refresh_toon_stats_labels()
         
@@ -3271,9 +3284,21 @@ class MultitoonTab(QWidget):
             compact.apply_cell_permutation(slot_cells)
 
     def update_toon_controls(self, window_ids):
-        ids_changed = window_ids != self._last_window_ids
-
-        if ids_changed:
+        # Some native window ids are reused. A confirmed change of game
+        # ends the old window's lifetime even if its id did not disappear.
+        games = getattr(self.window_manager, "window_games", {})
+        current = {wid: games.get(wid) or self._last_window_games.get(wid)
+                   for wid in window_ids[:4]}
+        replaced = {wid for wid, game in current.items()
+                    if self._last_window_games.get(wid) not in (None, game)}
+        self._last_window_games = current
+        if replaced or window_ids != self._last_window_ids:
+            retired = (set(self._last_window_ids[:4]) - current.keys()) | replaced
+            if retired:
+                self._refresh_gen += 1
+                for wid in retired:
+                    self._render_seen.pop(str(wid), None)
+                    self._last_captured_toon.pop(str(wid), None)
             if self._last_window_ids:
                 old_enabled = list(self.enabled_toons)
                 old_chat    = list(self.chat_enabled)
@@ -3281,6 +3306,7 @@ class MultitoonTab(QWidget):
                 old_rf      = list(self.rapid_fire_enabled)
                 old_sels    = [s.currentIndex() for s in self.set_selectors]
                 
+                old_cc = list(self._cc_toon_infos)
                 old_names   = list(self.toon_names)
                 old_styles  = list(self.toon_styles)
                 old_colors  = list(self.toon_colors)
@@ -3292,7 +3318,7 @@ class MultitoonTab(QWidget):
 
                 for new_idx, wid in enumerate(window_ids):
                     if new_idx >= 4: break
-                    if wid in self._last_window_ids:
+                    if wid in self._last_window_ids[:4] and wid not in replaced:
                         old_idx = self._last_window_ids.index(wid)
                         self.enabled_toons[new_idx]      = old_enabled[old_idx]
                         self.chat_enabled[new_idx]        = old_chat[old_idx]
@@ -3301,6 +3327,7 @@ class MultitoonTab(QWidget):
                         self.keep_alive_buttons[new_idx].is_rapid_fire = old_rf[old_idx]
                         self.set_selectors[new_idx].setCurrentIndex(old_sels[old_idx])
                         
+                        self._cc_toon_infos[new_idx] = old_cc[old_idx]
                         self.toon_names[new_idx] = old_names[old_idx]
                         self.toon_styles[new_idx] = old_styles[old_idx]
                         self.toon_colors[new_idx] = old_colors[old_idx]
@@ -3311,7 +3338,17 @@ class MultitoonTab(QWidget):
                         self.toon_tokens[new_idx] = old_tokens[old_idx]
                         
                         if new_idx < len(self.slot_badges):
-                            self.slot_badges[new_idx].set_toon(old_names[old_idx], old_styles[old_idx])
+                            self._bind_portrait(new_idx, wid)
+                    else:
+                        # An occupied seat was handed to a different game.
+                        # Clear its picture before the next game API poll.
+                        self._cc_toon_infos[new_idx] = None
+                        self.toon_names[new_idx] = self.toon_styles[new_idx] = None
+                        self.toon_laffs[new_idx] = self.toon_max_laffs[new_idx] = None
+                        self.toon_colors[new_idx] = self.toon_beans[new_idx] = None
+                        self.toon_bank[new_idx] = self.toon_tokens[new_idx] = None
+                        if new_idx < len(self.slot_badges):
+                            self._bind_portrait(new_idx, wid)
 
                 for i in range(4):
                     self.toon_buttons[i].setChecked(self.enabled_toons[i])
@@ -3332,6 +3369,7 @@ class MultitoonTab(QWidget):
                 self.chat_buttons[i].setChecked(True)
                 
                 # Clear all cached data for this slot
+                self._cc_toon_infos[i] = None
                 self.toon_names[i] = None
                 self.toon_styles[i] = None
                 if i < len(self.slot_badges):
@@ -3377,15 +3415,34 @@ class MultitoonTab(QWidget):
 
     def _capture_account_toon(self, wid, toon_name: str, dna: str, *,
                               laff=None, max_laff=None, species=None, accent=None) -> None:
-        from utils.toon_capture_bridge import capture_window
         capture_window(str(wid), None, toon_name, dna or "",
                        sink=self._toon_capture_sink, account_for_pid=self._account_for_pid,
                        captured=self._last_captured_toon, rendered=self._render_seen,
                        laff=laff, max_laff=max_laff, species=species, accent=accent)
 
-    @Slot(list, list, list, list, list, list, list)
+    def _bind_portrait(self, index, wid):
+        badge = self.slot_badges[index]
+        info = self._cc_toon_infos[index]
+        if info and info.name and info.dna_colors:
+            badge.set_toon(info.name, None)
+            badge.set_cc_auto_species(info.species_name)
+            _arms, gloves, _legs, head, accent = info.dna_colors
+            badge.set_cc_mode(head, accent, gloves, info.species_emoji or "❓")
+            return
+        if badge._cc_mode:
+            badge.set_cc_auto_species(None)
+            badge.set_cc_mode(None, None, None, None)
+        name, dna = self.toon_names[index], self.toon_styles[index]
+        portrait = window_portrait(self._render_seen, str(wid), name, dna)
+        badge.set_toon(name if info is None else None, dna, portrait)
+
+    @Slot(list, list, list, list, list, list, list, list, list, int)
     def _apply_merged_toon_data(self, target_wids, names, styles, colors, laffs, max_laffs,
-                                beans, bank=None, tokens=None):
+                                beans, bank=None, tokens=None, gen=None):
+        # A closed window's id can be reused after the worker emits but
+        # before the GUI receives its answer, including partial replies.
+        if gen is not None and gen != self._refresh_gen:
+            return
         bank = bank if bank is not None else [None] * len(names)
         tokens = tokens if tokens is not None else [None] * len(names)
         wids = list(self.window_manager.ttr_window_ids) if hasattr(self, 'window_manager') and self.window_manager else []
@@ -3394,6 +3451,7 @@ class MultitoonTab(QWidget):
                 global_idx = wids.index(wid)
                 if global_idx < 4:
                     if source_idx < len(names):
+                        self._cc_toon_infos[global_idx] = None
                         self.toon_names[global_idx] = names[source_idx]
                         from utils.ttr_dna import parse_dna
                         _sp, _ = parse_dna(styles[source_idx] if source_idx < len(styles) else "")
@@ -3416,10 +3474,7 @@ class MultitoonTab(QWidget):
                         if global_idx < len(self.slot_badges):
                             # One atomic (name, dna) update: the badge must never
                             # read the cache under a half-updated key.
-                            self.slot_badges[global_idx].set_toon(
-                                names[source_idx] if source_idx < len(names) else None,
-                                styles[source_idx] if styles and source_idx < len(styles) else None,
-                            )
+                            self._bind_portrait(global_idx, wid)
                         # CC -> TTR transition: a previous CC paint may have hidden the chat
                         # button. TTR slot supports chat; visibility is then masked by the
                         # global Chat Handling mode (non per_toon modes hide regardless).
@@ -3430,10 +3485,12 @@ class MultitoonTab(QWidget):
         # paint/style cascade triggered by the name change finishes first.
         QTimer.singleShot(0, self._refresh_chrome_after_name_change)
 
-    @Slot(list, list)
-    def _apply_cc_toon_info(self, target_wids, infos):
+    @Slot(list, list, int)
+    def _apply_cc_toon_info(self, target_wids, infos, gen=None):
         """Fan out CCToonInfo per slot into name, portrait, chip row,
         compact subtitle."""
+        if gen is not None and gen != self._refresh_gen:
+            return
         wids = list(self.window_manager.ttr_window_ids) if hasattr(self, 'window_manager') and self.window_manager else []
         for source_idx, wid in enumerate(target_wids):
             if wid not in wids:
@@ -3443,6 +3500,7 @@ class MultitoonTab(QWidget):
                 continue
             info = infos[source_idx] if source_idx < len(infos) else None
             self._cc_toon_infos[global_idx] = info
+            self.toon_styles[global_idx] = None
 
             if info is None or info.name is None:
                 # Empty state: clear name, hide laff/bean (CC slots have no
@@ -3454,9 +3512,7 @@ class MultitoonTab(QWidget):
                 self._hide_stat_labels(global_idx)
                 self._set_chat_button_visible(global_idx, False)
                 if global_idx < len(self.slot_badges):
-                    self.slot_badges[global_idx].set_toon_name(None)
-                    self.slot_badges[global_idx].set_cc_auto_species(None)
-                    self.slot_badges[global_idx].set_cc_mode(None, None, None, None)
+                    self._bind_portrait(global_idx, wid)
                 self.set_compact_cc_subtitle(global_idx, None, None)
                 continue
 
@@ -3473,24 +3529,8 @@ class MultitoonTab(QWidget):
             self._hide_stat_labels(global_idx)
             self._set_chat_button_visible(global_idx, False)
 
-            # Apply portrait (CC paint mode in both layouts since the
-            # widget is shared between them). If colors missing, fall
-            # back to plain mode so a previously-set CC paint doesn't
-            # linger.
             if global_idx < len(self.slot_badges):
-                badge = self.slot_badges[global_idx]
-                if info.dna_colors:
-                    badge.set_toon_name(info.name)
-                    badge.set_cc_auto_species(info.species_name)
-                    _arms, gloves, _legs, head, accent = info.dna_colors
-                    badge.set_cc_mode(
-                        skin_rgb=head, accent_rgb=accent, gloves_rgb=gloves,
-                        emoji=info.species_emoji or "❓",
-                    )
-                else:
-                    badge.set_toon_name(None)
-                    badge.set_cc_auto_species(None)
-                    badge.set_cc_mode(None, None, None, None)
+                self._bind_portrait(global_idx, wid)
 
             # Compact subtitle (shared widget; full mode reuses
             # _compact_cc_subtitles[i] now that full is a structural
