@@ -182,6 +182,8 @@ class _WinFolder:
 
     def attributes(self, handle) -> int:
         import win32file
+        # The native call constructs timestamps. Make its C import visible to PyInstaller.
+        import win32timezone  # noqa: F401
         return int(win32file.GetFileInformationByHandle(handle)[0])
 
     def owner(self, handle) -> str:

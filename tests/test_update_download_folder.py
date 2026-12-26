@@ -390,3 +390,12 @@ def test_a_plain_folder_is_made_private_and_used(temp):
     (temp.folder / "x.part").write_bytes(b"1")
     update_flow.discard_downloads()
     assert os.listdir(path) == []
+
+
+def test_download_attributes_bundles_the_pywin32_time_dependency():
+    # GetFileInformationByHandle returns timestamps even when we only use
+    # the flags. Its native import must be visible to PyInstaller here.
+    import dis
+    imports = [op.argval for op in dis.get_instructions(update_download._WinFolder.attributes)
+               if op.opname == "IMPORT_NAME"]
+    assert "win32timezone" in imports
