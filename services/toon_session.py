@@ -61,6 +61,7 @@ from utils.ttr_api import (
     clear_stale_names,
     get_toon_names_by_slot,
     invalidate_port_to_wid_cache,
+    refresh_stale_requests,
 )
 
 GAME_TTR = "ttr"
@@ -762,6 +763,7 @@ class ToonSession(QObject):
             self._log("[Service] Refresh coalesced (within cooldown).")
             return
         self._log("[Service] Manual refresh triggered.")
+        refresh_stale_requests()
         invalidate_port_to_wid_cache()
         clear_stale_names([])
         self._refresh_carry = {

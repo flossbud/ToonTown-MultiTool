@@ -28,7 +28,8 @@ from utils.theme_manager import (
 )
 from utils.shared_widgets import PulsingDot, ElidingLabel
 from utils.symbols import S
-from utils.ttr_api import get_toon_names_by_slot, invalidate_port_to_wid_cache, clear_stale_names
+from utils.ttr_api import (get_toon_names_by_slot, invalidate_port_to_wid_cache,
+                           clear_stale_names, refresh_stale_requests)
 from utils import cc_api
 from utils.game_registry import GameRegistry
 from utils import logical_actions
@@ -2667,12 +2668,12 @@ class MultitoonTab(QWidget):
                 cc_wids = [wid for wid in wids if registry.get_game_for_window(wid) == "cc"]
 
                 if ttr_wids and ttr_enabled:
-                    (names, styles, colors, laffs, max_laffs,
-                     beans, bank, tokens) = get_toon_names_by_slot(len(ttr_wids), ttr_wids)
-                    if gen == self._refresh_gen:
-                        self._toon_data_merge_ready.emit(
-                            list(ttr_wids), list(names), list(styles), list(colors),
-                            list(laffs), list(max_laffs), list(beans), list(bank), list(tokens))
+                    def apply_ttr(answer):
+                        if gen == self._refresh_gen:
+                            self._toon_data_merge_ready.emit(list(ttr_wids), *map(list, answer))
+
+                    apply_ttr(get_toon_names_by_slot(
+                        len(ttr_wids), ttr_wids, on_partial=apply_ttr))
 
                 if cc_wids and cc_enabled:
                     def _cc_data_callback(infos):
@@ -2764,6 +2765,7 @@ class MultitoonTab(QWidget):
             self.log("[Service] Refresh coalesced (within cooldown).")
             return
         self.log("[Service] Manual refresh triggered.")
+        refresh_stale_requests()
         invalidate_port_to_wid_cache()
         clear_stale_names([])
         self.toon_names = [None] * 4

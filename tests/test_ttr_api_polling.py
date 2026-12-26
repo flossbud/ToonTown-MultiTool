@@ -56,8 +56,7 @@ def wire(monkeypatch):
     monkeypatch.setattr(api.http.client, "HTTPConnection", Connection)
     monkeypatch.setattr(api, "TTR_API_PORT_END", 1548)
     monkeypatch.setattr(api, "_approved_ports", set())
-    monkeypatch.setattr(api, "_last_full_scan_time", 0)
-    monkeypatch.setattr(api, "_last_full_scan_wids", frozenset())
+    api.invalidate_port_to_wid_cache()
     monkeypatch.setattr(api, "_build_port_to_window_id", lambda w, p: {1547: "a", 1548: "b"})
     api.clear_stale_names([])
     yield requests, replies, refused
@@ -174,12 +173,16 @@ def test_approval_between_scans_resumes_polling_without_replaying_old_reply(wire
     assert [p for p, _ in requests].count(1547) == 2
 
 
-def test_a_peer_disconnect_frees_the_port_for_a_later_poll(wire):
+def test_a_peer_disconnect_frees_the_port_for_a_later_poll(wire, monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(api, "time", SimpleNamespace(monotonic=lambda: 0))
     requests, replies, _ = wire
     assert names() == ["Alpha", "Bravo"]
     replies[1547] = http.client.RemoteDisconnected()
     assert names() == [None, "Bravo"]
     replies[1547] = b'{"toon":{"name":"New"}}'
+    assert names() == [None, "Bravo"]   # no immediate retry
+    monkeypatch.setattr(api.time, "monotonic", lambda: 5)
     assert names() == ["New", "Bravo"]
     assert [host for p, host in requests if p == 1547] == ["[::1]"] * 3
 

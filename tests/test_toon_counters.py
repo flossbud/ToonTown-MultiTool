@@ -54,8 +54,6 @@ def test_get_toon_names_by_slot_returns_jar_bank_and_tokens(monkeypatch):
     }
     monkeypatch.setattr(api, "_fetch_toon",
                         lambda port, timeout=5.0: payload if port == 1547 else None)
-    monkeypatch.setattr(api, "_should_full_scan", lambda wids: True)
-    monkeypatch.setattr(api, "_mark_full_scan_done", lambda wids: None)
     monkeypatch.setattr(api, "TTR_API_PORT_END", 1548)
     api._approved_ports.clear()
 
@@ -79,8 +77,6 @@ def test_get_toon_names_by_slot_tokens_absent_is_none(monkeypatch):
     }
     monkeypatch.setattr(api, "_fetch_toon",
                         lambda port, timeout=5.0: payload if port == 1547 else None)
-    monkeypatch.setattr(api, "_should_full_scan", lambda wids: True)
-    monkeypatch.setattr(api, "_mark_full_scan_done", lambda wids: None)
     monkeypatch.setattr(api, "TTR_API_PORT_END", 1548)
     api._approved_ports.clear()
 

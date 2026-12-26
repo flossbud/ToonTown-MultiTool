@@ -840,11 +840,9 @@ class RestartCases:
         name, let through while forward is still held, restores WASD: the
         held arrow comes up in it then, not at the release.
 
-        When the name comes is the scan's business: a request still open at
-        UNJAM gets it at once, but one that timed out first (5 s) leaves the
-        port to the next full scan, up to 30 s later (ttr_api's
-        _FULL_SCAN_COOLDOWN). Forward stays held until the name, for as long
-        as that can take."""
+        The same request stays open until UNJAM. If the reply comes
+        between polls the next poll asks again. Forward stays held until
+        the name arrives."""
         b.send("JAM")
         self.focus(a)
         app = self.start(cfg, "3-late-name")

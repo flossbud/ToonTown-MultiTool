@@ -404,7 +404,7 @@ def wrap_name_trace() -> None:
     # ttr_api's own name only: http.client itself is untouched for everyone else.
     import types
     api.http = types.SimpleNamespace(client=types.SimpleNamespace(
-        HTTPConnection=TracedConnection))
+        HTTPConnection=TracedConnection, HTTPException=http.client.HTTPException))
 
 
 def main() -> int:

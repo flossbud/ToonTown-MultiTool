@@ -158,7 +158,7 @@ def test_duplicate_toon_data_fetch_is_deduped(monkeypatch, tab):
     calls = []
     release = threading.Event()
 
-    def fake_get_toon_names_by_slot(num_slots, current_window_ids=None):
+    def fake_get_toon_names_by_slot(num_slots, current_window_ids=None, on_partial=None):
         calls.append((num_slots, list(current_window_ids or [])))
         assert release.wait(timeout=2.0)
         return (

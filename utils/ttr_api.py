@@ -1,15 +1,9 @@
 """
 TTR Local (Companion App) API client.
 
-Architecture:
-  - port -> window_id  : built once per session, only recomputed if windows open/close
-  - window_id -> name  : refreshed every fetch cycle (handles logout/re-login)
-  - slot i -> window_ids[i] -> name : slot order comes from input_service (already left-to-right)
-
-Fix #7: Smart port scanning
-  - Poll known-good ports every 5s and wait on any pending replies
-  - Scan the range on window changes, while still looking for the first
-    game, and every 30 seconds
+The game window set determines when discovery starts. Resolved games keep
+their ports. An unresolved window or failed game backs off independently
+of healthy games. The GUI owns the ticks. No retry timer outlives a session.
 
 Docs: https://www.toontownrewritten.com/api/localapi
 """
@@ -21,6 +15,7 @@ import http.client
 import json
 import re
 import secrets
+import socket
 import subprocess
 import threading
 import time
@@ -92,6 +87,10 @@ def _fetch_toon(port: int, timeout: float = 5.0) -> dict | None:
             # holding for approval. Wait for a reply or a peer close. Only
             # this port's daemon waits (at most six, no joins at shutdown).
             conn.sock.settimeout(None)
+            with _approved_ports_lock:
+                request = _pending.get(port)
+                if request is not None:
+                    request.socket = conn.sock
             resp = conn.getresponse()
             if resp.status != 200:
                 return None
@@ -115,7 +114,10 @@ _port_to_wid_fingerprint = None
 # Empty when the probe failed. Read by the partial fallback, which must
 # never pair a port and a window whose processes are both known.
 _port_to_wid_pids: tuple = ({}, {})
-_port_to_wid_lock = threading.Lock()
+_port_to_wid_lock = threading.RLock()
+# None means we cannot tell which ports are open. An empty set is a real
+# socket table with no listeners in the game's range.
+_listener_ports: set[int] | None = None
 
 
 def _get_window_pids_xres(window_ids: list) -> dict:
@@ -191,22 +193,17 @@ def _get_window_pids_nspid(window_ids: list, host_pids: set) -> dict:
 
 
 def _build_port_to_window_id(current_window_ids: list, active_ports: set | None = None) -> dict:
-    """
-    Build and cache a stable mapping of API port -> window ID.
-    Only recomputes if current_window_ids has changed since last call.
-    """
-    global _port_to_wid, _port_to_wid_fingerprint, _port_to_wid_pids
-
-    windows_fp = frozenset(current_window_ids) if current_window_ids else frozenset()
-    active_ports_fp = frozenset(active_ports) if active_ports else frozenset()
-    with _approved_ports_lock:
-        approved_ports_fp = frozenset(_approved_ports)
-    fingerprint = (windows_fp, active_ports_fp, approved_ports_fp)
-
+    """Join listeners to game processes. Discovery requests a fresh read
+    with an explicit port set; web panels can reuse the last snapshot."""
+    global _port_to_wid, _port_to_wid_fingerprint, _port_to_wid_pids, _listener_ports
+    fingerprint = frozenset(current_window_ids or ())
     with _port_to_wid_lock:
-        if fingerprint == _port_to_wid_fingerprint and _port_to_wid:
+        if active_ports is None and fingerprint == _port_to_wid_fingerprint:
             return dict(_port_to_wid)
-
+        _listener_ports = None
+        _port_to_wid = {}
+        _port_to_wid_fingerprint = None
+        listening = set()
         port_to_host_pid = {}
         # Single macOS window snapshot, shared by both the port fork and the
         # window fork below so they describe the same instant (set in the darwin
@@ -220,17 +217,22 @@ def _build_port_to_window_id(current_window_ids: list, active_ports: set | None 
                 # + CREATE_NO_WINDOW in the unsigned PyInstaller build.
                 import psutil
                 for conn in psutil.net_connections(kind="inet"):
-                    if conn.status != psutil.CONN_LISTEN or conn.laddr is None or conn.pid is None:
+                    if conn.status != psutil.CONN_LISTEN or conn.laddr is None:
                         continue
                     port = conn.laddr.port
                     if TTR_API_PORT_START <= port <= TTR_API_PORT_END:
-                        port_to_host_pid[port] = conn.pid
+                        listening.add(port)
+                        if conn.pid:
+                            port_to_host_pid[port] = conn.pid
             elif sys.platform == "darwin":
                 # Enumerate the game windows ONCE; the window->pid fork below
                 # reuses this same snapshot so a process exiting mid-pass cannot
                 # leave a dangling port->window join.
                 from utils import macos_ttr_ports, macos_discovery
                 _darwin_game_recs = macos_discovery._enumerate_game_windows()
+                # Per-process inspection can be denied silently on macOS.
+                # An incomplete join there still needs loopback discovery.
+                listening = None
                 host_pids = {r.pid for r in _darwin_game_recs}
                 port_to_host_pid = macos_ttr_ports.port_to_host_pid(
                     host_pids, TTR_API_PORT_START, TTR_API_PORT_END)
@@ -238,6 +240,9 @@ def _build_port_to_window_id(current_window_ids: list, active_ports: set | None 
                 from utils.host_spawn import host_check_output
                 out = host_check_output(["ss", "-tlnp"], stderr=subprocess.DEVNULL, timeout=5).decode()
                 for line in out.splitlines():
+                    endpoint = re.search(r":(\d+)\s+", line)
+                    if endpoint and TTR_API_PORT_START <= int(endpoint[1]) <= TTR_API_PORT_END:
+                        listening.add(int(endpoint[1]))
                     m = re.search(r":(\d+)\s+.*TTREngine.*pid=(\d+)", line)
                     if m:
                         port = int(m.group(1))
@@ -324,6 +329,7 @@ def _build_port_to_window_id(current_window_ids: list, active_ports: set | None 
             f"[TTR API] Final Port->Window mapping: {dict(sorted(result.items()))}"
         )
 
+        _listener_ports = listening
         _port_to_wid = result
         _port_to_wid_fingerprint = fingerprint
         _port_to_wid_pids = (dict(port_to_host_pid), dict(wid_to_host_pid))
@@ -331,12 +337,17 @@ def _build_port_to_window_id(current_window_ids: list, active_ports: set | None 
 
 
 def invalidate_port_to_wid_cache():
-    """Force port->window_id to be rebuilt on next fetch."""
+    """Manual Refresh or a window change starts a new discovery cycle."""
+    global _poll, _listener_ports
     global _port_to_wid, _port_to_wid_fingerprint, _port_to_wid_pids
     with _port_to_wid_lock:
         _port_to_wid = {}
         _port_to_wid_fingerprint = None
         _port_to_wid_pids = ({}, {})
+        _listener_ports = None
+        with _approved_ports_lock:
+            _poll = _Poll()
+            _approved_ports.clear()
     with _last_debug_logged_lock:
         _last_debug_logged.clear()
 
@@ -374,19 +385,151 @@ def clear_stale_names(current_window_ids: list):
 # ── Smart port scanning state (fix #7) ────────────────────────────────────────
 _approved_ports: set = set()
 _approved_ports_lock = threading.Lock()
-_pending: dict[int, Future] = {}  # same lock; only live requests, never cached toon data
-_last_full_scan_time: float = 0.0
-_last_full_scan_wids: frozenset = frozenset()
-_full_scan_state_lock = threading.Lock()
-_FULL_SCAN_COOLDOWN = 30.0
 
 
-def _request(port: int, full_scan: bool) -> Future:
-    """Share one live GET per port across polls, including window changes."""
+class _Request(Future):
+    def __init__(self, owner):
+        super().__init__()
+        self.owner = owner
+        self.started = time.monotonic()
+        self.socket = None
+        self.retired = False
+
+
+_pending: dict[int, _Request] = {}  # the worker alone removes its live GET
+
+
+def refresh_stale_requests():
+    """Only the player's explicit Refresh can interrupt a very old reply.
+    shutdown wakes getresponse/read, including on a socket with a file
+    wrapper. No join on the GUI and no second GET until the first exits."""
     with _approved_ports_lock:
+        now = time.monotonic()
+        stale = []
+        for request in _pending.values():
+            if not request.retired and request.socket is not None and now - request.started > 30:
+                request.retired = True
+                stale.append(request.socket)
+    for sock in stale:
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass  # the game just closed it
+
+
+def _delay(attempt):
+    return (5, 10, 20, 30)[min(attempt - 1, 3)]
+
+
+class _Poll:
+    """One window set. The listener snapshot is separate from the public
+    web-panel map, which may be refreshed for a different set of strips.
+    Times measure the polling tick at which the request began."""
+    def __init__(self, windows=()):
+        self.windows = frozenset(windows)
+        self.pairs = {}
+        self.pids = {}
+        self.fallback = {}
+        self.responsive = set()  # includes menu replies before the first name
+        self.allow_order = False
+        self.failures = {}  # port -> (consecutive misses, next attempt)
+        self.searches = 0
+        self.next_search = 0.0
+
+    def searching(self, now):
+        unresolved = self.windows - set(self.pairs.values()) - set(self.fallback.values())
+        return ((bool(unresolved) and now >= self.next_search)
+                or any(now >= due for _, due in self.failures.values()))
+
+    def discover(self, wids, now):
+        # Read once before the GETs. A partial reply never starts an OS
+        # scan and a late answer uses the same join as the other replies.
+        pairs = _build_port_to_window_id(wids, set())
+        port_pid, wid_pid = _port_to_wid_pids
+        with _approved_ports_lock:
+            self.allow_order = not port_pid or not wid_pid
+            if not self.allow_order:
+                self.fallback.clear()
+                self.responsive.clear()
+            for port, old_pid in self.pids.items():
+                if old_pid != port_pid.get(port):
+                    self.failures.pop(port, None)
+                    self.fallback.pop(port, None)
+                    self.responsive.discard(port)
+                    _approved_ports.discard(port)
+            self.pids = port_pid
+            self.pairs = {p: w for p, w in pairs.items() if w in self.windows}
+            self.fallback = {p: w for p, w in self.fallback.items()
+                             if p not in pairs and w not in pairs.values()}
+            if self.allow_order:
+                for port, (_, due) in list(self.failures.items()):
+                    if now >= due:
+                        self.fallback.pop(port, None)
+            if now < self.next_search:
+                return set()
+            self.searches += 1
+            self.next_search = now + _delay(self.searches)
+            remaining = self.windows - set(self.pairs.values()) - set(self.fallback.values())
+            if not remaining:
+                return set()
+            candidates = (_listener_ports if _listener_ports is not None else
+                          set(range(TTR_API_PORT_START, TTR_API_PORT_END + 1)))
+            # A listening process outside the listed windows gets no GET.
+            return candidates - (set(port_pid) if wid_pid else set())
+
+    def completed(self, port, data, started):
+        if isinstance(data, dict):  # including the toon selection screen
+            if self.allow_order:
+                self.responsive.add(port)
+            self.failures.pop(port, None)
+        elif port in self.pairs or port in self.fallback or port in self.responsive:
+            n = self.failures.get(port, (0, 0))[0] + 1
+            # A long-held approval can fail after many poll intervals.
+            # In that case start a fresh delay rather than retry at once.
+            finished = time.monotonic()
+            base = started if finished - started < 1 else finished
+            self.failures[port] = n, base + _delay(n)
+
+
+_poll = _Poll()
+
+
+def _should_full_scan(current_window_ids):
+    with _approved_ports_lock:
+        return (not current_window_ids or _poll.windows != frozenset(current_window_ids)
+                or _poll.searching(time.monotonic()))
+
+
+def _plan(wids):
+    global _poll
+    # Serialize only discovery, never HTTP or a wait for approval.
+    with _port_to_wid_lock:
+        now = time.monotonic()
+        if not wids:  # single unscoped call, no window join to maintain
+            return _Poll(), {}, range(TTR_API_PORT_START, TTR_API_PORT_END + 1), now
+        with _approved_ports_lock:
+            if _poll.windows != frozenset(wids):
+                _poll = _Poll(wids)
+                _approved_ports.clear()
+        state = _poll
+        extra = state.discover(wids, now) if _should_full_scan(wids) else set()
+        with _approved_ports_lock:
+            ports = extra | state.pairs.keys() | state.fallback.keys() | state.responsive
+            ports.update(p for p in _pending if p not in state.pids)
+            due = {p for p in ports if state.failures.get(p, (0, 0))[1] <= now}
+            return state, dict(state.pairs), due, now
+
+
+def _request(port: int, state: _Poll, started: float) -> Future | None:
+    """Share one live GET per port, but never pass an old owner's reply
+    to a new game on that port."""
+    with _approved_ports_lock:
+        owner = state.pids.get(port)
         if port in _pending:
+            if _pending[port].owner != owner:
+                return None
             return _pending[port]
-        result = _pending[port] = Future()
+        result = _pending[port] = _Request(owner)
         timeout = 0.5 if port in _approved_ports else 5.0
 
     def run():
@@ -398,10 +541,14 @@ def _request(port: int, full_scan: bool) -> Future:
             # port in the next normal poll. Only this worker retires it.
             toon = data.get("toon") if isinstance(data, dict) else None
             with _approved_ports_lock:
-                if isinstance(toon, dict) and "name" in toon:
-                    _approved_ports.add(port)
-                elif full_scan:
-                    _approved_ports.discard(port)
+                if result.retired:
+                    data = None
+                elif state is _poll and state.pids.get(port) == owner:
+                    state.completed(port, data, started)
+                    if isinstance(toon, dict) and "name" in toon:
+                        _approved_ports.add(port)
+                    else:
+                        _approved_ports.discard(port)
                 del _pending[port]
             result.set_result(data)
 
@@ -413,33 +560,6 @@ def _request(port: int, full_scan: bool) -> Future:
         result.set_result(None)
         raise
     return result
-
-
-def _should_full_scan(current_window_ids: list) -> bool:
-    global _last_full_scan_time, _last_full_scan_wids
-    now = time.monotonic()
-    current_fp = frozenset(current_window_ids) if current_window_ids else frozenset()
-    with _approved_ports_lock:
-        # A game waiting for approval already has a request. With one
-        # outstanding for each window, leave the other ports alone.
-        still_searching = not _approved_ports and len(_pending) < max(1, len(current_fp))
-    with _full_scan_state_lock:
-        last_scan_time = _last_full_scan_time
-        last_scan_wids = _last_full_scan_wids
-    if still_searching:
-        return True
-    if current_fp != last_scan_wids:
-        return True
-    if now - last_scan_time >= _FULL_SCAN_COOLDOWN:
-        return True
-    return False
-
-
-def _mark_full_scan_done(current_window_ids: list):
-    global _last_full_scan_time, _last_full_scan_wids
-    with _full_scan_state_lock:
-        _last_full_scan_time = time.monotonic()
-        _last_full_scan_wids = frozenset(current_window_ids) if current_window_ids else frozenset()
 
 
 def _parse_tokens(raw) -> int | None:
@@ -475,7 +595,7 @@ def get_toon_names_by_slot(num_slots: int, current_window_ids: list = None,
     field (outside Cartoonival), never 0 - the card keys the cell off presence.
 
     on_partial(result), when given, is called on the scanning thread
-    when a port's answer changes a name, with the same tuple as it stands
+    when a port changes a name or counters, with the same tuple as it stands
     then: a name is delivered when its own port answers, not once the closed
     ports have been refused (about 2 s per address on Windows, where a
     connect to a closed loopback port is refused only after its retries). A
@@ -511,23 +631,16 @@ def get_toon_names_by_slot(num_slots: int, current_window_ids: list = None,
             found[port] = (name, style, headColor, current_laff, max_laff,
                            jar_beans, bank_beans, tokens)
 
-    do_full_scan = _should_full_scan(current_window_ids)
-    with _approved_ports_lock:
-        ports_to_scan = (
-            list(range(TTR_API_PORT_START, TTR_API_PORT_END + 1))
-            if do_full_scan else list(_approved_ports | _pending.keys())
-        )
-
-    if not ports_to_scan:
-        return _empty_slots(num_slots)
-
-    # A single deadline for the scan, however many games are waiting.
-    # Pending requests continue on their daemon threads. A later scan can
-    # listen for the same reply and map it against its own window order.
+    state, pairs, ports, started = _plan(current_window_ids or [])
     deadline = time.monotonic() + _SCAN_WAIT
-    waiting = {_request(port, do_full_scan): port for port in ports_to_scan}
+    waiting = {}
+    for port in ports:
+        future = _request(port, state, started)
+        if future is not None:
+            waiting[future] = port
     if on_partial is not None:
-        delivered = _names_now(num_slots, current_window_ids)
+        with _wid_to_name_lock:
+            delivered = _snapshot(num_slots, current_window_ids)
     while waiting:
         ready, _ = wait(waiting, timeout=max(0, deadline - time.monotonic()),
                         return_when=FIRST_COMPLETED)
@@ -544,185 +657,69 @@ def get_toon_names_by_slot(num_slots: int, current_window_ids: list = None,
                 _debug_log(f"bad_reply_{port}", f"[TTR API] Invalid reply on port {port}")
         if on_partial is not None and len(found) > before:
             try:
-                res = _slots_from_found(found, num_slots, current_window_ids, final=False)
-                if res[0] != delivered:
-                    delivered = list(res[0])
+                res = _slots_from_found(found, num_slots, current_window_ids, final=False, port_to_wid=pairs)
+                if res != delivered:
+                    delivered = res
                     on_partial(res)
             except Exception as e:  # noqa: BLE001
                 _debug_log("partial_failed", f"[TTR API] A partial answer failed: {e}")
 
-    if do_full_scan:
-        _mark_full_scan_done(current_window_ids)
-        # Clean stale log cache entries
-        with _last_logged_lock:
-            for p in list(_last_logged):
-                if p not in found:
-                    _last_logged.pop(p, None)
-
-    return _slots_from_found(found, num_slots, current_window_ids, final=True)
-
-
-def _names_now(num_slots: int, current_window_ids) -> list:
-    """The names the slots have now, before a scan (as its answer lists them)."""
-    names = [None] * num_slots
-    with _wid_to_name_lock:
-        for i, wid in enumerate((current_window_ids or [])[:num_slots]):
-            names[i] = _wid_to_name.get(wid)
-    return names
+    if current_window_ids:
+        with _approved_ports_lock:
+            if state.allow_order:
+                # Without a PID join, retain each successful slot assignment
+                # so a failed port cannot move another toon into its place.
+                free = [w for w in current_window_ids
+                        if w not in pairs.values() and w not in state.fallback.values()]
+                for port in sorted(found):
+                    if port not in pairs and port not in state.fallback and free:
+                        state.fallback[port] = free.pop(0)
+                pairs.update(state.fallback)
+    return _slots_from_found(found, num_slots, current_window_ids, final=True, port_to_wid=pairs)
 
 
-def _joined_ports(current_window_ids: list, ports: set) -> dict:
-    """The port -> window join for a partial answer: the cached one when it
-    was made for these windows and pairs every port that answered, so a port
-    answering costs no probe; else a fresh one (it lists every port that
-    listens, so the ports answering after it find it cached)."""
-    windows_fp = frozenset(current_window_ids) if current_window_ids else frozenset()
-    with _port_to_wid_lock:
-        fp = _port_to_wid_fingerprint
-        if fp is not None and fp[0] == windows_fp and ports <= set(_port_to_wid):
-            return {p: _port_to_wid[p] for p in ports}
-    return _build_port_to_window_id(current_window_ids, ports)
+def _columns():
+    return (_wid_to_name, _wid_to_style, _wid_to_color, _wid_to_laff, _wid_to_max_laff,
+            _wid_to_beans, _wid_to_bank, _wid_to_tokens)
 
 
-def _slots_from_found(found: dict, num_slots: int, current_window_ids, final: bool):
-    """The slot tuple from the ports that answered. final=False (a partial
-    answer, while other ports may still answer): only the pairs the process
-    join makes, never the in-order guess for the rest, and no name is
-    dropped for a window whose port has not answered yet."""
-    if not found:
-        return _empty_slots(num_slots)
+def _snapshot(num_slots, wids):
+    result = _empty_slots(num_slots)
+    for i, wid in enumerate((wids or [])[:num_slots]):
+        for slots, column in zip(result, _columns()):
+            slots[i] = column.get(wid)
+    return result
 
-    found_names  = {p: v[0] for p, v in found.items()}
-    found_styles = {p: v[1] for p, v in found.items()}
-    found_colors = {p: v[2] for p, v in found.items()}
-    found_laff   = {p: v[3] for p, v in found.items()}
-    found_max_laff = {p: v[4] for p, v in found.items()}
-    found_beans  = {p: v[5] for p, v in found.items()}
-    found_bank   = {p: v[6] for p, v in found.items()}
-    found_tokens = {p: v[7] for p, v in found.items()}
 
-    if final:
-        port_to_wid = _build_port_to_window_id(current_window_ids or [], set(found_names.keys()))
-    else:
-        port_to_wid = _joined_ports(current_window_ids or [], set(found_names.keys()))
-
-    expected_mappings = min(len(found_names), len(current_window_ids or []))
-    if final and current_window_ids and found_names and len(port_to_wid) < expected_mappings:
-        # The in-order guess only when the probe saw no process on one side
-        # (it failed, or a sandbox cannot see the game's sockets): then it
-        # is the only guess there is. Once it sees processes on both sides,
-        # the join is the whole answer, also when it paired nothing. A port
-        # or window it left over is a game whose window is not in this
-        # scan's list (started, closed or past the session's windows while
-        # the scan ran: a closed game's port can have answered after its
-        # process is gone) or a window whose game's API does not answer;
-        # pairing them in order lends one game's toon to another's window.
-        # Both lists are host PIDs on every platform (psutil and the
-        # window's thread on Windows, ss on the host and XRes or NSpid on
-        # Linux, one snapshot on macOS).
-        with _port_to_wid_lock:
-            port_pid, wid_pid = _port_to_wid_pids
-        if not port_pid or not wid_pid:
-            mapped_wids = set(port_to_wid.values())
-            remaining_wids = [wid for wid in current_window_ids if wid not in mapped_wids]
-            for port in sorted(found_names.keys()):
-                if port not in port_to_wid and remaining_wids:
-                    port_to_wid[port] = remaining_wids.pop(0)
-
-        _debug_log(
-            "port_to_wid_fallback",
-            f"[TTR API] Applied partial fallback mapping: {dict(sorted(port_to_wid.items()))}"
-        )
+def _slots_from_found(found, num_slots, current_window_ids, final, port_to_wid):
+    """Partials use only known pairs and keep the other windows' values.
+    The final answer clears windows whose ports did not return a toon."""
+    if current_window_ids is None:
+        result = _empty_slots(num_slots)
+        for i, port in enumerate(sorted(found)[:num_slots]):
+            for slots, value in zip(result, found[port]):
+                slots[i] = value
+        return result
 
     with _wid_to_name_lock:
-        active_wids_with_data = set()
-        for port, name in found_names.items():
+        fresh = set()
+        for port, values in found.items():
             wid = port_to_wid.get(port)
-            if wid:
-                active_wids_with_data.add(wid)
-                _wid_to_name[wid] = name
-                _wid_to_timestamp[wid] = time.monotonic()
-                style = found_styles.get(port)
-                if style:
-                    _wid_to_style[wid] = style
-                color = found_colors.get(port)
-                if color:
-                    _wid_to_color[wid] = color
-                laff = found_laff.get(port)
-                if laff is not None:
-                    _wid_to_laff[wid] = laff
-                max_laff = found_max_laff.get(port)
-                if max_laff is not None:
-                    _wid_to_max_laff[wid] = max_laff
-                beans = found_beans.get(port)
-                if beans is not None:
-                    _wid_to_beans[wid] = beans
-                bank = found_bank.get(port)
-                if bank is not None:
-                    _wid_to_bank[wid] = bank
-                # Tokens are presence-keyed: drop the entry when the event
-                # field disappears so the card hides the cell.
-                tokens = found_tokens.get(port)
-                if tokens is not None:
-                    _wid_to_tokens[wid] = tokens
-                else:
-                    _wid_to_tokens.pop(wid, None)
-
-        # Clear out any windows that are open but no longer returned API data (e.g. logged out back to menu)
-        for wid in (current_window_ids or []) if final else []:
-            if wid not in active_wids_with_data:
-                _wid_to_name.pop(wid, None)
-                _wid_to_style.pop(wid, None)
-                _wid_to_color.pop(wid, None)
-                _wid_to_laff.pop(wid, None)
-                _wid_to_max_laff.pop(wid, None)
-                _wid_to_beans.pop(wid, None)
-                _wid_to_bank.pop(wid, None)
-                _wid_to_tokens.pop(wid, None)
+            if wid is None:
+                continue
+            fresh.add(wid)
+            _wid_to_timestamp[wid] = time.monotonic()
+            for column, value in zip(_columns(), values):
+                if column is _wid_to_tokens and value is None:
+                    column.pop(wid, None)  # event has ended
+                elif column is _wid_to_name or (value is not None and value != ""):
+                    column[wid] = value
+        if final:
+            for wid in set(current_window_ids) - fresh:
+                for column in _columns():
+                    column.pop(wid, None)
                 _wid_to_timestamp.pop(wid, None)
-
-        name_snapshot  = dict(_wid_to_name)
-        style_snapshot = dict(_wid_to_style)
-        color_snapshot = dict(_wid_to_color)
-        laff_snapshot  = dict(_wid_to_laff)
-        max_laff_snapshot = dict(_wid_to_max_laff)
-        beans_snapshot = dict(_wid_to_beans)
-        bank_snapshot  = dict(_wid_to_bank)
-        tokens_snapshot = dict(_wid_to_tokens)
-
-    names  = [None] * num_slots
-    styles = [None] * num_slots
-    colors = [None] * num_slots
-    laffs  = [None] * num_slots
-    max_laffs = [None] * num_slots
-    beans  = [None] * num_slots
-    bank   = [None] * num_slots
-    tokens = [None] * num_slots
-
-    if current_window_ids is not None:
-        for i, wid in enumerate(current_window_ids):
-            if i < num_slots:
-                names[i]  = name_snapshot.get(wid)
-                styles[i] = style_snapshot.get(wid)
-                colors[i] = color_snapshot.get(wid)
-                laffs[i]  = laff_snapshot.get(wid)
-                max_laffs[i] = max_laff_snapshot.get(wid)
-                beans[i]  = beans_snapshot.get(wid)
-                bank[i]   = bank_snapshot.get(wid)
-                tokens[i] = tokens_snapshot.get(wid)
-    else:
-        for i, (port, name) in enumerate(sorted(found_names.items())):
-            if i < num_slots:
-                names[i]  = name
-                styles[i] = found_styles.get(port)
-                colors[i] = found_colors.get(port)
-                laffs[i]  = found_laff.get(port)
-                max_laffs[i] = found_max_laff.get(port)
-                beans[i]  = found_beans.get(port)
-                bank[i]   = found_bank.get(port)
-                tokens[i] = found_tokens.get(port)
-
-    return names, styles, colors, laffs, max_laffs, beans, bank, tokens
+        return _snapshot(num_slots, current_window_ids)
 
 
 def get_toon_names_threaded(num_slots: int, callback, current_window_ids: list = None) -> None:

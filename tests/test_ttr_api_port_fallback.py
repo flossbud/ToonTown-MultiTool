@@ -33,8 +33,7 @@ def scan(monkeypatch):
         return None
 
     monkeypatch.setattr(api, "_fetch_toon", fetch)
-    monkeypatch.setattr(api, "_should_full_scan", lambda wids: True)
-    monkeypatch.setattr(api, "_mark_full_scan_done", lambda wids: None)
+    api.invalidate_port_to_wid_cache()
     monkeypatch.setattr(api, "TTR_API_PORT_END", 1549)
     api._approved_ports.clear()
     for cache in (api._wid_to_name, api._wid_to_style, api._wid_to_color, api._wid_to_laff,
