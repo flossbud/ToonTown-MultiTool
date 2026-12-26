@@ -399,3 +399,28 @@ def test_download_attributes_bundles_the_pywin32_time_dependency():
     imports = [op.argval for op in dis.get_instructions(update_download._WinFolder.attributes)
                if op.opname == "IMPORT_NAME"]
     assert "win32timezone" in imports
+
+
+@pytest.mark.parametrize("reason", ["admin", pytest.param("open", marks=pytest.mark.skipif(
+    sys.platform == "win32", reason="POSIX modes"))])
+def test_worker_queues_the_set_aside_message_without_printing(temp, monkeypatch, capsys, reason):
+    import queue
+    from utils import worker_output
+
+    if reason == "admin":
+        _admin_made(temp, monkeypatch)
+        template = update_download.SET_ASIDE_LINE
+    else:
+        temp.folder.mkdir()
+        temp.folder.chmod(0o777)
+        template = update_download.SET_ASIDE_OPEN_LINE
+    messages = queue.Queue()
+    token = worker_output.outbox.set(messages)
+    try:
+        assert update_download.download_dir() == str(temp.folder)
+    finally:
+        worker_output.outbox.reset(token)
+    expected = template.format(path=temp.folder, aside=temp.temp / f"{OLD}-1")
+    assert not capsys.readouterr().out
+    assert messages.get_nowait() == ("log", expected)
+    assert messages.empty()
