@@ -108,6 +108,26 @@ def test_removed_or_nothing_there_ends_on_removed_too(make, qapp, tmp_path, chos
     machine = ElevatedMachine(tmp_path, start=lambda argv, cwd: Helper(code))
     engine, events = _uninstall(make, qapp, machine, chosen, monkeypatch)
     assert last(events, "finished") and not engine.user_data_left()
+    assert engine.user_data_absent() == (code == E.REMOVED_NOTHING_THERE)
+    with open(engine._log_file(), encoding="utf-8") as log:
+        output = log.read()
+    assert ("no user data found" in output) == (code == E.REMOVED_NOTHING_THERE)
+    assert ("user data removed at" in output) == (code == E.REMOVED_OK)
+
+
+@pytest.mark.parametrize("folder", ["", "my-settings"])
+def test_no_settings_found_is_not_reported_as_deletion(qapp, folder):
+    from tests.test_rollcall_windows import _button, _uninstaller
+    window, engine = _uninstaller(qapp)
+    engine.config_dir_display = lambda: folder
+    engine.user_data_absent = lambda: True
+    window.set_wipe(True)
+    _button(window, "Uninstall").click()
+    engine.finished.emit()
+    texts = window.stage.copy.texts()
+    assert ("No settings were found in my-settings." if folder else
+            "There were no settings to remove.") in texts
+    assert not any("settings were removed" in text for text in texts)
 
 
 def test_some_left_is_the_clean_up_failure(make, qapp, tmp_path, chosen, monkeypatch):

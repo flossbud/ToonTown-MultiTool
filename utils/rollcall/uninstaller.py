@@ -127,6 +127,9 @@ class UninstallerWindow(RollcallWindow):
             body = (Body.with_code("Your accounts and settings were not removed. They are in ",
                                    folder, "; you can delete that folder yourself.")
                     if folder else Body("Your accounts and settings were not removed."))
+        elif self._wipe and self.engine.user_data_absent():
+            body = (Body.with_code("No settings were found in ", folder, ".")
+                    if folder else Body("There were no settings to remove."))
         elif self._wipe:
             body = (Body.with_code("Accounts, keysets and settings were removed from ", folder, ".")
                     if folder else Body("Accounts, keysets and settings were removed too."))

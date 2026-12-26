@@ -127,6 +127,10 @@ class Engine(QObject):
         removed at the player's level)."""
         return False
 
+    def user_data_absent(self) -> bool:
+        """The settings helper found no settings folder to remove."""
+        return False
+
     def previous_version(self) -> str:
         """Update mode: the tag the app is being updated from ("" if unknown)."""
         return ""

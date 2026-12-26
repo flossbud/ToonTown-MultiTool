@@ -504,6 +504,7 @@ class InnoEngine(Engine):
         self._elevated = bool(machine.elevated())
         self._helper = None
         self._user_data_left = False
+        self._user_data_absent = False
         # Until the helper replies, do not guess even the default folder.
         self._helper_display = "" if self._elevated and self._mode == "uninstall" else None
         self._run_id = ""
@@ -615,6 +616,9 @@ class InnoEngine(Engine):
 
     def user_data_left(self) -> bool:
         return self._user_data_left
+
+    def user_data_absent(self) -> bool:
+        return self._user_data_absent
 
     def default_options(self) -> InstallOptions:
         record = self._install_record()
@@ -1397,6 +1401,8 @@ class InnoEngine(Engine):
 
     def uninstall(self, remove_user_data: bool) -> None:
         self._wipe = bool(remove_user_data)
+        self._user_data_left = False
+        self._user_data_absent = False
         self._cancel_asked = False
         self._started = time.monotonic()
         self._emit(0, INDETERMINATE)
@@ -1574,7 +1580,9 @@ class InnoEngine(Engine):
             self._helper_display = _helper_location(
                 getattr(helper, "profile_fields", {}), self._flavor.config_dir_name)
         if code in (REMOVED_OK, REMOVED_NOTHING_THERE):
-            self.log(f"user data removed at the player's level (exit {code})")
+            self._user_data_absent = code == REMOVED_NOTHING_THERE
+            result = "no user data found" if self._user_data_absent else "user data removed"
+            self.log(f"{result} at the player's level (exit {code})")
             self._remove_done()
         elif code == REMOVED_SOME_LEFT:
             self.log("user data: some of it could not be removed at the player's level")
