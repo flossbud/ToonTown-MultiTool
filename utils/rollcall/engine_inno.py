@@ -77,6 +77,28 @@ class InstallRecord:
 FileHold = P.FileHold      # utils/rollcall/protocol.py: the app holds Setup the same way
 
 
+def _config_override(env, name):
+    if env.get("TTMT_CONFIG_DIR"):
+        return env["TTMT_CONFIG_DIR"]
+    if env.get("XDG_CONFIG_HOME"):
+        return os.path.join(env["XDG_CONFIG_HOME"], name)
+    return ""
+
+
+def _helper_location(fields, name):
+    # Strings only. No stat, resolution, logging or deletion at this level.
+    from utils.widget_text import plain_line
+    path = _config_override(fields, name)
+    if not path:
+        home = fields.get("USERPROFILE") or fields.get("HOMEPATH")
+        if not home:
+            return ""
+        if not fields.get("USERPROFILE"):
+            home = os.path.join(fields.get("HOMEDRIVE", ""), home)
+        path = os.path.join(home, ".config", name)
+    return plain_line(path)
+
+
 class Machine:
     """The calls the engine makes. Pure-Python parts live here; the Windows
     ones in winplat.WindowsMachine."""
@@ -109,13 +131,8 @@ class Machine:
 
     def config_dir(self, config_dir_name: str) -> str:
         """Where the app keeps its settings: utils/build_flavor.config_dir."""
-        override = os.environ.get("TTMT_CONFIG_DIR")
-        if override:
-            return override
-        home = os.environ.get("XDG_CONFIG_HOME")
-        if home:
-            return os.path.join(home, config_dir_name)
-        return os.path.join(os.path.expanduser("~"), ".config", config_dir_name)
+        return _config_override(os.environ, config_dir_name) or os.path.join(
+            os.path.expanduser("~"), ".config", config_dir_name)
 
     def elevated(self) -> bool:
         """This process runs as administrator (or its level cannot be read)."""
@@ -487,6 +504,8 @@ class InnoEngine(Engine):
         self._elevated = bool(machine.elevated())
         self._helper = None
         self._user_data_left = False
+        # Until the helper replies, do not guess even the default folder.
+        self._helper_display = "" if self._elevated and self._mode == "uninstall" else None
         self._run_id = ""
         if self._elevated:
             # Nothing elevated writes where the player's programs chose: the
@@ -617,6 +636,8 @@ class InnoEngine(Engine):
             check_updates=bool(check), keep_alive=keep_alive)
 
     def config_dir_display(self) -> str:
+        if self._helper_display is not None:
+            return self._helper_display
         if not self._elevated and (os.environ.get("TTMT_CONFIG_DIR")
                                    or os.environ.get("XDG_CONFIG_HOME")):
             return self._config_dir()
@@ -729,8 +750,9 @@ class InnoEngine(Engine):
         self._set_phase("")
         self._release_setup()
         self._last_failure = failure
+        detail = "" if self._helper_display is not None else failure.detail
         self.log(f"failed at step {failure.step}: {failure.headline} {failure.body}"
-                 f" [{failure.detail}] intact={failure.previous_intact} log={failure.log_path}")
+                 f" [{detail}] intact={failure.previous_intact} log={failure.log_path}")
         self.failed.emit(failure)
 
     def _finish(self) -> None:
@@ -1518,8 +1540,8 @@ class InnoEngine(Engine):
         named by the player's environment, which any program of theirs can
         set. It starts this program again at the player's level (the
         game-start door), which works the folder out there and removes it.
-        If that door refuses, the folder is left and the done screen says
-        where it is."""
+        If the door refuses, we do not know which folder it would use."""
+        self._helper_display = ""
         argv = self._m.helper_argv() + [
             "--mode", "remove-settings", "--config-dir-name", self._flavor.config_dir_name]
         try:
@@ -1546,6 +1568,9 @@ class InnoEngine(Engine):
             self._leave_user_data(f"the removal did not end in {int(SETTINGS_HELPER_WAIT_S)} s")
             return
         self._helper = None
+        if code in (REMOVED_OK, REMOVED_NOTHING_THERE, REMOVED_SOME_LEFT):
+            self._helper_display = _helper_location(
+                getattr(helper, "profile_fields", {}), self._flavor.config_dir_name)
         if code in (REMOVED_OK, REMOVED_NOTHING_THERE):
             self.log(f"user data removed at the player's level (exit {code})")
             self._remove_done()
@@ -1558,7 +1583,7 @@ class InnoEngine(Engine):
             self._leave_user_data(f"the removal ended with {code}")
 
     def _leave_user_data(self, why: str) -> None:
-        self.log(f"user data not removed: {why}; it stays in {self.config_dir_display()}")
+        self.log(f"user data not removed: {why}")
         self._user_data_left = True
         self._remove_done()
 

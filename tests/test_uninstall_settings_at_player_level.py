@@ -7,8 +7,8 @@ program of theirs can set: it could have any folder deleted as
 administrator. Now an elevated window starts this program again at the
 player's level (utils/game_start, the desktop shell's token), which works
 the folder out there and removes it; if that door refuses, the folder is
-left and the done screen says where it is. An elevated window reads neither
-variable for anything it does or shows.
+left. The elevated window can display the helper's profile fields, but
+never acts on them or inherits an override from its own environment.
 """
 from __future__ import annotations
 
@@ -29,6 +29,7 @@ class Helper:
         self.code = code
         self.pid = 3131
         self.killed = False
+        self.profile_fields = {"USERPROFILE": "player"}
 
     def poll(self):
         return self.code
@@ -114,7 +115,7 @@ def test_some_left_is_the_clean_up_failure(make, qapp, tmp_path, chosen, monkeyp
     engine, events = _uninstall(make, qapp, machine, chosen, monkeypatch)
     failure = last(events, "failed")[1]
     assert failure.headline == "Couldn\u2019t clean up."
-    assert failure.detail == "%USERPROFILE%\\.config\\toontown_multitool"
+    assert failure.detail == os.path.join("player", ".config", "toontown_multitool")
 
 
 @pytest.mark.parametrize("start, why", [
@@ -131,8 +132,9 @@ def test_a_removal_that_cannot_happen_at_the_players_level_leaves_the_folder(
     assert last(events, "finished") and engine.user_data_left()
     assert (chosen / "important.txt").exists()
     log = open(engine._log_file(), encoding="utf-8").read()
-    assert f"user data not removed: {why}; it stays in %USERPROFILE%\\.config\\toontown_multitool" \
-        in log
+    assert f"user data not removed: {why}" in log
+    assert not engine.config_dir_display()
+    assert "it stays in" not in log
 
 
 def test_a_removal_that_does_not_end_is_stopped_and_the_folder_left(
@@ -153,7 +155,7 @@ def test_an_elevated_window_reads_neither_variable(make, qapp, tmp_path, chosen,
     monkeypatch.setenv("XDG_CONFIG_HOME", str(chosen))
     engine, machine, _ = make(mode="uninstall", machine=ElevatedMachine(tmp_path))
     monkeypatch.setenv("TTMT_CONFIG_DIR", str(chosen))
-    assert engine.config_dir_display() == "%USERPROFILE%\\.config\\toontown_multitool"
+    assert not engine.config_dir_display()  # No helper has confirmed a location.
     assert engine._config_dir() == os.path.join(str(tmp_path / "profile"), ".config",
                                                 "toontown_multitool")
 
@@ -243,3 +245,48 @@ def test_the_done_screen_says_where_the_settings_are_when_they_were_left(qapp):
                "%USERPROFILE%\\.config\\toontown_multitool; you can delete that folder "
                "yourself." in t for t in texts), texts
     assert "Accounts, keysets and settings were removed too." not in texts
+
+
+@pytest.mark.parametrize("code", [E.REMOVED_OK, E.REMOVED_NOTHING_THERE, E.REMOVED_SOME_LEFT])
+@pytest.mark.parametrize("key", ["TTMT_CONFIG_DIR", "XDG_CONFIG_HOME"])
+def test_only_the_helpers_profile_supplies_the_display_name(
+        make, qapp, tmp_path, chosen, monkeypatch, code, key):
+    helper = Helper(code)
+    marker = "other-folder<img src='x'>\n\u202e"
+    helper.profile_fields = {key: marker, "USERPROFILE": "player"}
+    machine = ElevatedMachine(tmp_path, start=lambda argv, cwd: helper)
+    engine, events = _uninstall(make, qapp, machine, chosen, monkeypatch)
+    expected = marker[:-2]
+    if key == "XDG_CONFIG_HOME":
+        expected = os.path.join(expected, "toontown_multitool")
+    assert engine.config_dir_display() == expected
+    if code == E.REMOVED_SOME_LEFT:
+        assert last(events, "failed")[1].detail == expected
+    assert not any("other-folder" in path for path in machine.tree_removed)
+    assert "other-folder" not in open(engine._log_file(), encoding="utf-8").read()
+
+
+def test_display_text_is_bounded_and_layout_is_literal(qapp):
+    from utils.widget_text import plain_line
+    from tests.test_rollcall_windows import _button, _uninstaller
+    marker = "<img src='x'>" + "a" * 900
+    window, engine = _uninstaller(qapp)
+    engine.config_dir_display = lambda: plain_line(marker)
+    window.set_wipe(True)
+    _button(window, "Uninstall").click()
+    engine.finished.emit()
+    line, = [t for t in window.stage.copy.texts() if "<img" in t]
+    assert "<img src='x'>" in line and len(line) < 300
+
+
+@pytest.mark.parametrize("wipe", [True, False])
+def test_no_folder_claim_if_no_helper_ran(qapp, wipe):
+    from tests.test_rollcall_windows import _button, _uninstaller
+    window, engine = _uninstaller(qapp)
+    engine.config_dir_display = lambda: ""
+    engine.user_data_left = lambda: wipe
+    window.set_wipe(wipe)
+    _button(window, "Uninstall").click()
+    engine.finished.emit()
+    action = "not removed" if wipe else "kept"
+    assert f"Your accounts and settings were {action}." in window.stage.copy.texts()

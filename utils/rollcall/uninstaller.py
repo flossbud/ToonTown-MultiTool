@@ -121,15 +121,18 @@ class UninstallerWindow(RollcallWindow):
         self.stage.set_fractions([1.0] * 4)
         self.stage.set_crew(4, 0)
         self.set_saturation(0.2)
+        # Body and ErrorLine paint plain strings with QTextLayout.
+        folder = self.engine.config_dir_display()
         if self._wipe and self.engine.user_data_left():
-            body = Body.with_code("Your accounts and settings were not removed. They are in ",
-                                  self.engine.config_dir_display(),
-                                  "; you can delete that folder yourself.")
+            body = (Body.with_code("Your accounts and settings were not removed. They are in ",
+                                   folder, "; you can delete that folder yourself.")
+                    if folder else Body("Your accounts and settings were not removed."))
         elif self._wipe:
-            body = Body("Accounts, keysets and settings were removed too.")
+            body = (Body.with_code("Accounts, keysets and settings were removed from ", folder, ".")
+                    if folder else Body("Accounts, keysets and settings were removed too."))
         else:
-            body = Body.with_code("Your accounts and settings are still in ",
-                                  self.engine.config_dir_display(), ".")
+            body = (Body.with_code("Your accounts and settings are still in ", folder, ".")
+                    if folder else Body("Your accounts and settings were kept."))
         self._set("done", [
             Micro("Removed"),
             Headline("The stage is clear.", md=True),

@@ -457,7 +457,8 @@ def test_the_tick_box_removes_user_data_and_says_so(qapp):
     _button(window, "Uninstall").click()
     assert engine.removed_user_data is True
     engine.finished.emit()
-    assert "Accounts, keysets and settings were removed too." in window.stage.copy.texts()
+    assert ("Accounts, keysets and settings were removed from "
+            "%USERPROFILE%\\.config\\toontown_multitool.") in window.stage.copy.texts()
 
 
 def test_uninstall_with_the_app_running_closes_it_first(qapp):

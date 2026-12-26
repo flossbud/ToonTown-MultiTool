@@ -288,7 +288,8 @@ class WindowsMachine(Machine):
         # player's level; GameStartRefused when it cannot (the caller leaves
         # the settings where they are).
         from utils.game_start import start_game
-        return start_game(list(argv), cwd=cwd or None)
+        return start_game(list(argv), cwd=cwd or None, shell_profile_keys=(
+            "TTMT_CONFIG_DIR", "XDG_CONFIG_HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH"))
 
     def delete_empty_app_key(self, app_name: str, all_users: bool) -> None:
         import winreg

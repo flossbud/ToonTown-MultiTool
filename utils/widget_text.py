@@ -51,3 +51,12 @@ def plain_label(text: str = "", parent=None):
     if text:
         label.setText(text)
     return label
+
+
+def plain_line(text: str) -> str:
+    """Bound outside text for a literal, one-line painter (QTextLayout).
+    Strip controls, including bidi controls. Keep both ends of long paths.
+    As with plain_label, never send the result to an AutoText widget.
+    """
+    words = "".join(ch for ch in text if ch.isprintable())
+    return words if len(words) <= 200 else words[:99] + "…" + words[-100:]

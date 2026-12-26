@@ -409,3 +409,63 @@ def test_a_link_the_shell_cannot_take_is_refused_and_logged_without_its_path(cap
     assert "[Launch] not opened: https://example.com/… (MultiTool runs as administrator" in out
     assert "not opened: update.log" in out
     assert "secret" not in out and "AppData" not in out
+
+
+def test_settings_helper_gets_only_the_shell_profile_and_reports_only_requested_fields(monkeypatch):
+    monkeypatch.setenv("PARENT_ONLY", "never pass me")
+    api = FakeApi()
+    profile = {"TTMT_CONFIG_DIR": "custom", "USERPROFILE": "player", "PATH": "from-profile"}
+    api.profile_environment = lambda token: profile if token == "TOKEN" else pytest.fail()
+    proc = G.start_game(["rollcall.exe"], shell_profile_keys=("TTMT_CONFIG_DIR", "XDG_CONFIG_HOME"),
+                        _api=api)
+    creation, = (c for c in api.calls if c[0] == "create_with_token")
+    assert creation[-1] == profile and "PARENT_ONLY" not in creation[-1]
+    assert proc.profile_fields == {"TTMT_CONFIG_DIR": "custom"}
+
+
+@pytest.mark.parametrize("shell", [
+    G.TokenFacts(False, MEDIUM, "different-user", 1),
+    G.TokenFacts(True, HIGH, ME, 1),
+])
+def test_settings_helper_never_builds_a_profile_for_another_user_or_high_token(shell):
+    api = FakeApi(shell=shell)
+    api.profile_environment = lambda token: pytest.fail("no profile read")
+    with pytest.raises(G.GameStartRefused):
+        G.start_game(["rollcall.exe"], shell_profile_keys=("TTMT_CONFIG_DIR",), _api=api)
+    assert "create_with_token" not in names(api)
+
+
+def test_windows_builds_the_profile_without_inheritance_and_frees_the_block(monkeypatch):
+    import ctypes
+    from ctypes import wintypes
+    from types import SimpleNamespace
+
+    api = object.__new__(G._Win32Api)
+    api._c, api._w = ctypes, wintypes
+    freed = []
+    rows = ["Path=player", "ttmt_config_dir=New 🎉🎉", "=C:=C:\\games", ""]
+    memory = {}
+    cursor = 1024
+    for row in rows:
+        memory[cursor] = row
+        cursor += len(row.encode("utf-16-le")) + 2
+
+    def create(dest, token, inherit):
+        assert token == 27 and inherit is False
+        dest._obj.value = 1024
+        return True
+
+    def destroy(block):
+        freed.append(block.value)
+        return True
+
+    dll = SimpleNamespace(CreateEnvironmentBlock=create, DestroyEnvironmentBlock=destroy)
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *a, **kw: dll, raising=False)
+    monkeypatch.setattr(ctypes, "wstring_at", memory.__getitem__)
+    assert api.profile_environment(27) == {"PATH": "player", "TTMT_CONFIG_DIR": "New 🎉🎉",
+                                           "=C:": "C:\\games"}
+    assert freed == [1024]
+    memory[1024] = "malformed"
+    with pytest.raises(ValueError):
+        api.profile_environment(27)
+    assert freed == [1024, 1024]

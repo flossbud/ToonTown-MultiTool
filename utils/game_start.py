@@ -176,11 +176,13 @@ def _mac_game(argv, cwd, env, stdout, stderr):
 
 
 def start_game(argv, *, cwd=None, env=None, stdout=None, stderr=None,
-               forward_xauthority=True, _api=None):
+               forward_xauthority=True, shell_profile_keys=(), _api=None):
     """Start ``argv`` (a game, or a game's own launcher) and return a
     Popen-like object (pid, poll, wait, kill, returncode).
 
-    Windows and macOS can raise GameStartRefused. Elsewhere: host_popen."""
+    Windows and macOS can raise GameStartRefused. Elsewhere: host_popen.
+    Roll Call alone requests shell_profile_keys. Its helper gets the full
+    same-user profile block and only the requested fields are kept for UI."""
     argv = [str(a) for a in argv]
     if sys.platform == "darwin" and _api is None:
         return _mac_game(argv, cwd, env, stdout, stderr)
@@ -194,7 +196,7 @@ def start_game(argv, *, cwd=None, env=None, stdout=None, stderr=None,
     except Exception as e:                                   # noqa: BLE001
         _refuse(UNREADABLE_SELF, e, elevated=False)
     if is_elevated(own):
-        proc, il = _start_as_shell_user(api, own, argv, cwd, env, stdout, stderr)
+        proc, il = _start_as_shell_user(api, own, argv, cwd, env, stdout, stderr, shell_profile_keys)
         how = "shell"
     else:
         proc = api.popen_own(argv, cwd=cwd, env=env, stdout=stdout, stderr=stderr)
@@ -204,14 +206,18 @@ def start_game(argv, *, cwd=None, env=None, stdout=None, stderr=None,
     return proc
 
 
-def _start_as_shell_user(api, own, argv, cwd, env, stdout, stderr):
+def _start_as_shell_user(api, own, argv, cwd, env, stdout, stderr, profile_keys=()):
     """The elevated way: the desktop shell's token, started suspended,
     checked, then resumed. Returns (process, its integrity)."""
     _shell_pid, token, shell = _desktop_shell(api)
     try:
         if not _same_desktop_user(own, shell):
             _refuse(OTHER_USER)
+        if profile_keys and is_elevated(shell):
+            _refuse(DESKTOP_ELEVATED)
         try:
+            if profile_keys:
+                env = api.profile_environment(token)
             started = api.create_with_token(token, argv, cwd, env, stdout, stderr)
         except PermissionError as e:
             _refuse(NO_PRIVILEGE, e)
@@ -255,7 +261,10 @@ def _start_as_shell_user(api, own, argv, cwd, env, stdout, stderr):
                   f"suspended (pid {pid})", flush=True)
         _refuse(START_FAILED, e)
     api.close(hthread)
-    return ShellStartedProcess(api, hprocess, pid, argv), child_il
+    proc = ShellStartedProcess(api, hprocess, pid, argv)
+    if profile_keys:
+        proc.profile_fields = {key: env[key] for key in profile_keys if key in env}
+    return proc, child_il
 
 
 class ShellStartedProcess:
@@ -521,6 +530,31 @@ class _Win32Api:
         finally:
             self.k32.CloseHandle(tok)
 
+    def profile_environment(self, token):
+        """Snapshot what Windows supplies for this shell token without
+        inheriting any variables from the administrator process."""
+        c, w = self._c, self._w
+        userenv = c.WinDLL("userenv", use_last_error=True)
+        userenv.CreateEnvironmentBlock.argtypes = [c.POINTER(c.c_void_p), w.HANDLE, w.BOOL]
+        userenv.CreateEnvironmentBlock.restype = w.BOOL
+        userenv.DestroyEnvironmentBlock.argtypes = [c.c_void_p]
+        userenv.DestroyEnvironmentBlock.restype = w.BOOL
+        block = c.c_void_p()
+        if not userenv.CreateEnvironmentBlock(c.byref(block), token, False):
+            raise self._err("CreateEnvironmentBlock")
+        try:
+            env = {}
+            cursor = block.value
+            while (entry := c.wstring_at(cursor)):
+                # Skip a leading '=' when finding the name/value separator
+                # of a per-drive working directory. Count UTF-16 code units.
+                split = entry.index("=", 1)
+                env[entry[:split].upper()] = entry[split + 1:]
+                cursor += len(entry.encode("utf-16-le", "surrogatepass")) + 2
+            return env
+        finally:
+            userenv.DestroyEnvironmentBlock(block)
+
     def _enable_privileges(self, names):
         """Enable privileges this token holds (an elevated administrator
         holds SeImpersonatePrivilege); a missing one is left to the start
@@ -584,7 +618,7 @@ class _Win32Api:
         pi = PI()
         cmdline = c.create_unicode_buffer(subprocess.list2cmdline(argv))
         block = _env_block(env)
-        env_buf = c.create_unicode_buffer(block, len(block) + 1) if block is not None else None
+        env_buf = c.create_unicode_buffer(block) if block is not None else None
         # The game is a console program (TTREngine64.exe is subsystem 3).
         # DETACHED_PROCESS, the Popen way, is refused here (error 87), and
         # without a flag the Secondary Logon service gives it a console
