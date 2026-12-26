@@ -290,3 +290,21 @@ def test_no_folder_claim_if_no_helper_ran(qapp, wipe):
     engine.finished.emit()
     action = "not removed" if wipe else "kept"
     assert f"Your accounts and settings were {action}." in window.stage.copy.texts()
+
+
+def test_elevated_uninstaller_start_error_reaches_the_protected_log(
+        make, qapp, tmp_path, monkeypatch):
+    machine = ElevatedMachine(tmp_path)
+    reason = "[WinError 5] Access is denied"
+
+    def denied(exe, args, cwd=""):
+        raise OSError(reason)
+
+    monkeypatch.setattr(machine, "start", denied)
+    engine, _, events = make(mode="uninstall", machine=machine,
+                             uninstaller=RECORD.uninstaller, app_dir=RECORD.directory)
+    engine.uninstall(True)
+    tick(engine, qapp)
+    assert last(events, "failed")[1].detail == reason
+    with open(engine._log_file(), encoding="utf-8") as log:
+        assert reason in log.read()

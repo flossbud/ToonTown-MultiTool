@@ -745,12 +745,12 @@ class InnoEngine(Engine):
         self._phase = phase
         self._phase_started = time.monotonic()
 
-    def _fail(self, failure: Failure) -> None:
+    def _fail(self, failure: Failure, *, private_detail: bool = False) -> None:
         self._timer.stop()
         self._set_phase("")
         self._release_setup()
         self._last_failure = failure
-        detail = "" if self._helper_display is not None else failure.detail
+        detail = "" if private_detail else failure.detail
         self.log(f"failed at step {failure.step}: {failure.headline} {failure.body}"
                  f" [{detail}] intact={failure.previous_intact} log={failure.log_path}")
         self.failed.emit(failure)
@@ -1529,11 +1529,13 @@ class InnoEngine(Engine):
         self._finish()
 
     def _user_data_not_all_removed(self, detail: str) -> None:
+        # The helper’s folder is for display only. Other uninstall errors
+        # keep their diagnostics in the protected log.
         self._fail(Failure(
             step=3, headline="Couldn’t clean up.",
             body=f"{self._flavor.short_name} is removed, but some of your settings "
                  "couldn't be deleted.",
-            detail=detail, log_path=self._details_log()))
+            detail=detail, log_path=self._details_log()), private_detail=self._elevated)
 
     def _hand_over_user_data(self) -> None:
         """An elevated window deletes no user data itself: the folder is
