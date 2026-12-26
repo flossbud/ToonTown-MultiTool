@@ -279,3 +279,50 @@ def test_a_port_reused_by_a_new_process_cannot_inherit_a_held_answer(rig, monkey
     held.result(timeout=1)
     assert rig.poll(10, "b") == ["20"]
     assert attempts == [10, 20]
+
+
+@pytest.mark.parametrize("live, expected", [(True, 24), (False, 12)])
+def test_one_minute_of_two_games_shown_or_hidden(rig, live, expected):
+    rig.ports = {1547: 10, 1549: 20}
+    assert rig.poll(0, "ab", live=live) == ["10", "20"]
+    rig.connects.clear()
+    for t in range(5, 61, 5):
+        assert rig.poll(t, "ab", live=live) == ["10", "20"]
+    assert len(rig.connects) == expected
+    assert {p for _, p in rig.connects} == {1547, 1549}
+    assert rig.reads == [0]
+
+
+def test_hidden_cadence_preserves_data_and_reveal_never_skips_a_healthy_port(rig, monkeypatch):
+    rig.ports = {1547: 10, 1549: 20}
+    rig.menu.add(1549)
+    fetch = api._fetch_toon
+
+    def serve(port, timeout):
+        data = fetch(port, timeout)
+        data["laff"] = {"current": int(rig.now)}
+        return data
+
+    monkeypatch.setattr(api, "_fetch_toon", serve)
+
+    def poll(t, live=False):
+        rig.now = t
+        return api.get_toon_names_by_slot(2, ["a", "b"], live=live)
+
+    assert poll(0)[3] == [0, None]
+    rig.menu.clear()
+    assert poll(5)[3] == [0, 5]   # keep A and discover B
+    assert poll(6, True)[3] == [6, 6]
+    assert poll(10)[3] == [6, 6]
+    rig.menu.add(1547)
+    assert poll(15)[3] == [None, 15]
+    assert poll(20)[3] == [None, 15]
+
+
+def test_hidden_cadence_never_delays_retry_or_approval(rig):
+    rig.ports = {1547: 10, 1549: 20}
+    rig.failures.add(1547)
+    for t in range(0, 40, 5):
+        assert rig.poll(t, "ab", live=False) == [None, "20"]
+    assert [t for t, p in rig.connects if p == 1547] == [0, 5, 15, 35]
+    assert [t for t, p in rig.connects if p == 1549] == [0, 10, 20, 30]

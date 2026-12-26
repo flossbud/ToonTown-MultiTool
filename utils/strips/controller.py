@@ -314,6 +314,8 @@ class StripController(QObject):
         self._connect(self._popovers.opened, self._popover_opened)
         self._connect(self._popovers.closed, self._popover_closed)
         self._connect(self._popovers.lock_toggled, self._toggle_lock)
+        if hasattr(session, "counters_shown"):
+            self._connect(self._popovers.counters_changed, session.counters_shown)
         self._connect(self._popovers.menu_chosen, self._on_menu)
         self._connect(self._keymaps_changed, self._refresh_editors)
         self._wired: set[str] = set()

@@ -158,7 +158,7 @@ def test_duplicate_toon_data_fetch_is_deduped(monkeypatch, tab):
     calls = []
     release = threading.Event()
 
-    def fake_get_toon_names_by_slot(num_slots, current_window_ids=None, on_partial=None):
+    def fake_get_toon_names_by_slot(num_slots, current_window_ids=None, on_partial=None, *, live=True):
         calls.append((num_slots, list(current_window_ids or [])))
         assert release.wait(timeout=2.0)
         return (
@@ -253,3 +253,16 @@ def test_toggle_keep_alive_sends_the_keep_alive_state(qapp, tab):
     tab.toggle_keep_alive(0)
     qapp.processEvents()
     assert seen[-1] == (0, "disabled"), seen
+
+
+def test_revealing_running_classic_page_asks_for_an_immediate_refresh(tab, monkeypatch):
+    calls = []
+    tab.service_running = True
+    monkeypatch.setattr(tab, "schedule_toon_data_fetch", calls.append)
+    tab.show()
+    assert calls == [0]
+    tab.hide()
+    tab.service_running = False
+    tab.show()
+    assert calls == [0]
+    tab.hide()

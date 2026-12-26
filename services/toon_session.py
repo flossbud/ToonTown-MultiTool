@@ -389,6 +389,7 @@ class ToonSession(QObject):
         # Toon polling.
         self._refresh_gen = 0
         self._fetch_inflight: set = set()
+        self._visible_counters: set[str] = set()
         self._account_for_pid = None
         self._toon_capture_sink = None
         self._last_captured: dict[str, tuple] = {}
@@ -1205,6 +1206,7 @@ class ToonSession(QObject):
                 else:
                     toon.slot = slot
             self._order = ids
+            self._visible_counters.intersection_update(ids)
             invalidate_port_to_wid_cache()
             clear_stale_names(all_ids)
         for wid in ids:
@@ -1589,6 +1591,17 @@ class ToonSession(QObject):
 
     # ── Toon polling ───────────────────────────────────────────────────────
 
+    @Slot(str, bool)
+    def counters_shown(self, wid: str, shown: bool) -> None:
+        """The first open TTR counter panel refreshes without waiting a tick."""
+        if not shown:
+            self._visible_counters.discard(wid)
+        elif wid in self._toons and self._toons[wid].game == GAME_TTR:
+            first = not self._visible_counters
+            self._visible_counters.add(wid)
+            if first:
+                self._schedule_fetch(0)
+
     def _schedule_fetch(self, delay_ms: int | None = None) -> None:
         if not self._activated or self._shut_down or not self._order:
             return
@@ -1602,7 +1615,8 @@ class ToonSession(QObject):
         cc_on = bool(settings and settings.get("enable_cc_companion_app", True))
         if not wids or not (ttr_on or cc_on):
             return
-        request_key = (tuple(wids), ttr_on, cc_on)
+        live = bool(self._visible_counters)
+        request_key = (tuple(wids), ttr_on, cc_on, live)
         if request_key in self._fetch_inflight:
             return
         self._fetch_inflight.add(request_key)
@@ -1620,7 +1634,7 @@ class ToonSession(QObject):
                     # answer follows.
                     ttr_answer = (gen, list(ttr_wids),
                                   get_toon_names_by_slot(
-                                      len(ttr_wids), ttr_wids,
+                                      len(ttr_wids), ttr_wids, live=live,
                                       on_partial=lambda res: self._ttr_data_ready.emit(
                                           (gen, list(ttr_wids), res, False))),
                                   True)

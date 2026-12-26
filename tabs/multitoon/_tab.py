@@ -2653,7 +2653,11 @@ class MultitoonTab(QWidget):
         if not wids or not (ttr_enabled or cc_enabled):
             return
 
-        request_key = (tuple(wids), ttr_enabled, cc_enabled)
+        # Read Qt visibility here, before handing the fetch to its worker.
+        live = (self.isVisible() and not self.window().isMinimized()
+                and any(label.isVisible() for i in range(len(self.laff_labels))
+                        for label in self._stat_labels(i)))
+        request_key = (tuple(wids), ttr_enabled, cc_enabled, live)
         if request_key in self._toon_fetch_inflight_keys:
             return
 
@@ -2673,7 +2677,7 @@ class MultitoonTab(QWidget):
                             self._toon_data_merge_ready.emit(list(ttr_wids), *map(list, answer))
 
                     apply_ttr(get_toon_names_by_slot(
-                        len(ttr_wids), ttr_wids, on_partial=apply_ttr))
+                        len(ttr_wids), ttr_wids, on_partial=apply_ttr, live=live))
 
                 if cc_wids and cc_enabled:
                     def _cc_data_callback(infos):
@@ -4140,6 +4144,8 @@ class MultitoonTab(QWidget):
         visibility with the master setting if they disagree. This is the
         deferred-animation trigger point."""
         super().showEvent(event)
+        if self.service_running:
+            self.schedule_toon_data_fetch(0)
         self._maybe_animate_keep_alive_visibility()
         self._update_glow_timer()  # resume repaint timers when back on-page
 

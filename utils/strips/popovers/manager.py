@@ -102,6 +102,8 @@ class StripPopovers(QObject):
         if entry.linger is not None:
             entry.linger.stop()
         if entry.counters_surface is not None:
+            if not entry.counters_surface._concealed:
+                self.counters_changed.emit(str(wid), False)
             entry.counters_surface.dismiss()
         self._sync_watch()
 

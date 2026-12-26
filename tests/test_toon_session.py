@@ -703,7 +703,7 @@ def test_a_name_lands_when_its_port_answers_before_the_scan_ends(make, monkeypat
     import services.toon_session as mod
     release = threading.Event()
 
-    def fake_fetch(count, wids, on_partial=None):
+    def fake_fetch(count, wids, on_partial=None, *, live=True):
         on_partial((["Flossbud", None], ["", None], ["#4a8fe7", None],
                     [1, None], [2, None], [3, None], [4, None], [None, None]))
         release.wait(5)
@@ -975,3 +975,16 @@ def test_nothing_is_announced_after_shutdown(make):
     rig.settings.set("keep_alive_enabled", True)
     rig.session.start()
     assert rig.spy.events == []
+
+
+def test_first_visible_counter_requests_one_immediate_refresh(make, monkeypatch):
+    rig = make(windows=["a", "b"])
+    calls = []
+    monkeypatch.setattr(rig.session, "_schedule_fetch", calls.append)
+    rig.session.counters_shown("a", True)
+    rig.session.counters_shown("b", True)
+    rig.session.counters_shown("a", False)
+    assert calls == [0]
+    rig.session.counters_shown("b", False)
+    rig.session.counters_shown("b", True)
+    assert calls == [0, 0]

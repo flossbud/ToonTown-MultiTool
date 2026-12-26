@@ -999,3 +999,16 @@ def test_build_model_is_pure():
     assert (m.name, m.game, m.keep_alive, m.click_sync, m.active) == (
         "Moe", "cc", False, None, 2)
     assert build_model(toon, **{**kwargs, "running": False}).dimmed
+
+
+def test_companion_cadence_follows_real_counter_visibility_and_detach(rig):
+    session = FakeToonSession.demo(window_ids=WIDS)
+    changes = []
+    session.counters_shown = lambda wid, visible: changes.append((wid, visible))
+    _, controller, _ = rig(session=session)
+    assert ("101", True) in changes
+    controller.popovers.set_identity_hover("102", True)
+    settle()
+    assert ("102", True) in changes
+    controller.popovers.detach_strip("102")
+    assert changes[-1] == ("102", False)

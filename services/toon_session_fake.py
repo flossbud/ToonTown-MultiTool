@@ -207,6 +207,9 @@ class FakeToonSession(QObject):
     def set_passthru(self, window_id: str, on: bool) -> None:
         self._set_field(window_id, "passthru", bool(on))
 
+    def counters_shown(self, wid: str, shown: bool) -> None:
+        """The demo has fixed counters and no requests to reschedule."""
+
     def set_counters_locked(self, window_id: str, on: bool) -> None:
         self._set_field(window_id, "counters_locked", bool(on))
 

@@ -432,6 +432,7 @@ class _Poll:
         self.fallback = {}
         self.responsive = set()  # includes menu replies before the first name
         self.allow_order = False
+        self.skip_once = set()  # healthy ports delivered on the previous tick
         self.failures = {}  # port -> (consecutive misses, next attempt)
         self.searches = 0
         self.next_search = 0.0
@@ -453,6 +454,7 @@ class _Poll:
                 self.responsive.clear()
             for port, old_pid in self.pids.items():
                 if old_pid != port_pid.get(port):
+                    self.skip_once.discard(port)
                     self.failures.pop(port, None)
                     self.fallback.pop(port, None)
                     self.responsive.discard(port)
@@ -500,13 +502,13 @@ def _should_full_scan(current_window_ids):
                 or _poll.searching(time.monotonic()))
 
 
-def _plan(wids):
+def _plan(wids, live):
     global _poll
     # Serialize only discovery, never HTTP or a wait for approval.
     with _port_to_wid_lock:
         now = time.monotonic()
         if not wids:  # single unscoped call, no window join to maintain
-            return _Poll(), {}, range(TTR_API_PORT_START, TTR_API_PORT_END + 1), now
+            return _Poll(), {}, range(TTR_API_PORT_START, TTR_API_PORT_END + 1), now, set()
         with _approved_ports_lock:
             if _poll.windows != frozenset(wids):
                 _poll = _Poll(wids)
@@ -517,7 +519,12 @@ def _plan(wids):
             ports = extra | state.pairs.keys() | state.fallback.keys() | state.responsive
             ports.update(p for p in _pending if p not in state.pids)
             due = {p for p in ports if state.failures.get(p, (0, 0))[1] <= now}
-            return state, dict(state.pairs), due, now
+            # Skip only previously delivered answers. In particular, the
+            # first reply after a long approval cannot be skipped here.
+            skipped = set() if live else (state.skip_once & due) - _pending.keys()
+            state.skip_once.clear()
+            kept = {w for p, w in {**state.pairs, **state.fallback}.items() if p in skipped}
+            return state, dict(state.pairs), due - skipped, now, kept
 
 
 def _request(port: int, state: _Poll, started: float) -> Future | None:
@@ -586,7 +593,7 @@ def _empty_slots(num_slots: int):
 # ── Public API ────────────────────────────────────────────────────────────────
 
 def get_toon_names_by_slot(num_slots: int, current_window_ids: list = None,
-                           on_partial=None):
+                           on_partial=None, *, live=True):
     """
     Fetch toon names, styles, head colors, laff, max laff, beans on hand, bank
     beans and Cartoonival tokens ordered by slot.
@@ -631,7 +638,7 @@ def get_toon_names_by_slot(num_slots: int, current_window_ids: list = None,
             found[port] = (name, style, headColor, current_laff, max_laff,
                            jar_beans, bank_beans, tokens)
 
-    state, pairs, ports, started = _plan(current_window_ids or [])
+    state, pairs, ports, started, kept = _plan(current_window_ids or [], live)
     deadline = time.monotonic() + _SCAN_WAIT
     waiting = {}
     for port in ports:
@@ -675,7 +682,9 @@ def get_toon_names_by_slot(num_slots: int, current_window_ids: list = None,
                     if port not in pairs and port not in state.fallback and free:
                         state.fallback[port] = free.pop(0)
                 pairs.update(state.fallback)
-    return _slots_from_found(found, num_slots, current_window_ids, final=True, port_to_wid=pairs)
+            state.skip_once.update(p for p in found if p in pairs and found[p][0])
+    return _slots_from_found(found, num_slots, current_window_ids, final=True,
+                             port_to_wid=pairs, kept=kept)
 
 
 def _columns():
@@ -691,7 +700,7 @@ def _snapshot(num_slots, wids):
     return result
 
 
-def _slots_from_found(found, num_slots, current_window_ids, final, port_to_wid):
+def _slots_from_found(found, num_slots, current_window_ids, final, port_to_wid, kept=frozenset()):
     """Partials use only known pairs and keep the other windows' values.
     The final answer clears windows whose ports did not return a toon."""
     if current_window_ids is None:
@@ -715,7 +724,7 @@ def _slots_from_found(found, num_slots, current_window_ids, final, port_to_wid):
                 elif column is _wid_to_name or (value is not None and value != ""):
                     column[wid] = value
         if final:
-            for wid in set(current_window_ids) - fresh:
+            for wid in set(current_window_ids) - fresh - kept:
                 for column in _columns():
                     column.pop(wid, None)
                 _wid_to_timestamp.pop(wid, None)
