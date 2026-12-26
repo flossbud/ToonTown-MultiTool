@@ -58,6 +58,7 @@ from utils.settings_keys import (
     CHAT_HANDLING_PER_TOON,
 )
 from utils.ttr_api import (
+    CounterReveal,
     clear_stale_names,
     get_toon_names_by_slot,
     invalidate_port_to_wid_cache,
@@ -390,6 +391,7 @@ class ToonSession(QObject):
         self._refresh_gen = 0
         self._fetch_inflight: set = set()
         self._visible_counters: set[str] = set()
+        self._counter_reveal = CounterReveal()
         self._account_for_pid = None
         self._toon_capture_sink = None
         self._last_captured: dict[str, tuple] = {}
@@ -1593,13 +1595,13 @@ class ToonSession(QObject):
 
     @Slot(str, bool)
     def counters_shown(self, wid: str, shown: bool) -> None:
-        """The first open TTR counter panel refreshes without waiting a tick."""
+        """Opening a TTR counter panel brings a stale reading up to date."""
         if not shown:
             self._visible_counters.discard(wid)
         elif wid in self._toons and self._toons[wid].game == GAME_TTR:
             first = not self._visible_counters
             self._visible_counters.add(wid)
-            if first:
+            if first and self._counter_reveal.due([wid]):
                 self._schedule_fetch(0)
 
     def _schedule_fetch(self, delay_ms: int | None = None) -> None:

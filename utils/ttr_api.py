@@ -369,6 +369,26 @@ _wid_to_timestamp: dict = {}
 _wid_to_name_lock = threading.Lock()
 
 
+class CounterReveal:
+    """One per UI. A reveal may bring a poll forward, never multiply it.
+    Use the last real reply (a skipped hidden tick did not update it).
+    Limit requests too, while a game is silent or still answering.
+    """
+    def __init__(self):
+        self._asked = float("-inf")
+
+    def due(self, windows):
+        now = time.monotonic()
+        if now - self._asked <= 5:
+            return False
+        with _wid_to_name_lock:
+            if windows and all(now - _wid_to_timestamp.get(wid, float("-inf")) <= 5
+                               for wid in windows):
+                return False
+        self._asked = now
+        return True
+
+
 def clear_stale_names(current_window_ids: list):
     """Remove cached names for windows that no longer exist."""
     valid = set(current_window_ids) if current_window_ids else set()

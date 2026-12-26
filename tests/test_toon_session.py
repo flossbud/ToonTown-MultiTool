@@ -987,4 +987,27 @@ def test_first_visible_counter_requests_one_immediate_refresh(make, monkeypatch)
     assert calls == [0]
     rig.session.counters_shown("b", False)
     rig.session.counters_shown("b", True)
-    assert calls == [0, 0]
+    assert calls == [0]
+
+
+def test_hover_burst_requests_only_stale_counters(make, monkeypatch):
+    from utils import ttr_api
+    rig = make(windows=["a"])
+    clock = SimpleNamespace(now=100)
+    monkeypatch.setattr(ttr_api, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    monkeypatch.setattr(ttr_api, "_wid_to_timestamp", {"a": 97})
+    calls = []
+    monkeypatch.setattr(rig.session, "_schedule_fetch", lambda delay: calls.append(clock.now))
+    for i in range(10):
+        clock.now = 100 + i / 5
+        rig.session.counters_shown("a", True)
+        rig.session.counters_shown("a", False)
+    assert not calls  # the actual reply is under a tick old
+    for i in range(10):
+        clock.now = 103 + i / 5
+        rig.session.counters_shown("a", True)
+        rig.session.counters_shown("a", False)
+    assert calls == [103]  # coalesce even before the new reply
+    clock.now = 109
+    rig.session.counters_shown("a", True)
+    assert calls == [103, 109]

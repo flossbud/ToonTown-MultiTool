@@ -266,3 +266,50 @@ def test_revealing_running_classic_page_asks_for_an_immediate_refresh(tab, monke
     tab.show()
     assert calls == [0]
     tab.hide()
+
+
+def test_floating_cluster_with_visible_counter_polls_live_while_the_tab_is_hidden(
+        qapp, tab, monkeypatch):
+    from PySide6.QtWidgets import QWidget, QVBoxLayout
+    from tabs.multitoon import _tab as mod
+
+    calls = []
+    monkeypatch.setattr(mod.GameRegistry.instance(), "get_game_for_window", lambda wid: "ttr")
+
+    def fetch(*args, live, **kwargs):
+        calls.append(live)
+        return tuple([None] for _ in range(8))
+
+    monkeypatch.setattr(mod, "get_toon_names_by_slot", fetch)
+    tab.window_manager.ttr_window_ids = ["a"]
+    tab._last_window_ids = ["a"]
+    tab.service_running = True
+    tab.toon_names[0] = "A"
+    tab.toon_laffs[0], tab.toon_max_laffs[0] = 10, 20
+    tab._refresh_toon_stats_labels()
+    token = tab._compact.capture_cluster_host()
+    floating = QWidget()
+    QVBoxLayout(floating).addWidget(token.widget)
+    token.widget.show()
+    floating.show()
+    qapp.processEvents()
+
+    def ask():
+        tab._fetch_names_if_enabled(1)
+        deadline = time.monotonic() + 2
+        while tab._toon_fetch_inflight_keys and time.monotonic() < deadline:
+            time.sleep(.005)
+        assert not tab._toon_fetch_inflight_keys
+
+    try:
+        assert not tab.isVisible() and tab.laff_labels[0].isVisible()
+        ask()
+        floating.showMinimized()
+        ask()
+        floating.showNormal()
+        tab._hide_stat_labels(0)
+        ask()
+        assert calls == [True, False, False]
+    finally:
+        floating.hide()
+        tab._compact.restore_cluster_host(token)

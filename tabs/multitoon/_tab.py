@@ -28,7 +28,7 @@ from utils.theme_manager import (
 )
 from utils.shared_widgets import PulsingDot, ElidingLabel
 from utils.symbols import S
-from utils.ttr_api import (get_toon_names_by_slot, invalidate_port_to_wid_cache,
+from utils.ttr_api import (CounterReveal, get_toon_names_by_slot, invalidate_port_to_wid_cache,
                            clear_stale_names, refresh_stale_requests)
 from utils import cc_api
 from utils.game_registry import GameRegistry
@@ -1501,6 +1501,7 @@ class MultitoonTab(QWidget):
         self.toon_tokens      = [None] * 4
         self._refresh_gen     = 0
         self._toon_fetch_inflight_keys = set()
+        self._counter_reveal = CounterReveal()
         self._active_profile  = -1  # no profile active initially
         self._last_window_ids = []
         self.customizations = ToonCustomizationsManager()
@@ -2654,9 +2655,9 @@ class MultitoonTab(QWidget):
             return
 
         # Read Qt visibility here, before handing the fetch to its worker.
-        live = (self.isVisible() and not self.window().isMinimized()
-                and any(label.isVisible() for i in range(len(self.laff_labels))
-                        for label in self._stat_labels(i)))
+        # Float UI borrows the cards while the main window is hidden.
+        live = any(label.isVisible() and not label.window().isMinimized()
+                   for i in range(len(self.laff_labels)) for label in self._stat_labels(i))
         request_key = (tuple(wids), ttr_enabled, cc_enabled, live)
         if request_key in self._toon_fetch_inflight_keys:
             return
@@ -4144,7 +4145,7 @@ class MultitoonTab(QWidget):
         visibility with the master setting if they disagree. This is the
         deferred-animation trigger point."""
         super().showEvent(event)
-        if self.service_running:
+        if self.service_running and self._counter_reveal.due(self.window_manager.ttr_window_ids):
             self.schedule_toon_data_fetch(0)
         self._maybe_animate_keep_alive_visibility()
         self._update_glow_timer()  # resume repaint timers when back on-page
