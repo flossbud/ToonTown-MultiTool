@@ -121,9 +121,8 @@ def _ttr_port_map() -> dict[str, int]:
     built from the system's listening sockets and the games' process ids,
     not from the games' answers, so it holds whether or not a game answers.
 
-    Read without ttr_api's lock, which is held for a whole process and socket
-    scan and would stall the GUI: ttr_api only ever replaces that dict (it
-    builds a new one and assigns it), never changes one in place."""
+    Read the published snapshot without waiting for an OS scan. The worker
+    replaces the whole dict, never changes one in place."""
     from utils import ttr_api
     current = ttr_api._port_to_wid
     return {str(wid): int(port) for port, wid in current.items()}

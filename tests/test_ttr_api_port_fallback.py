@@ -41,7 +41,12 @@ def scan(monkeypatch):
                   api._wid_to_tokens, api._wid_to_timestamp):
         cache.clear()
 
+    from types import SimpleNamespace
+    clock = SimpleNamespace(now=0)
+    monkeypatch.setattr(api, "time", SimpleNamespace(monotonic=lambda: clock.now))
+
     def run(windows, pairs, port_pids, window_pids):
+        clock.now += 5
         def join(current_window_ids, active_ports=None):
             api._port_to_wid_pids = (dict(port_pids), dict(window_pids))
             return dict(pairs)
@@ -82,11 +87,13 @@ def test_a_port_with_no_known_process_goes_to_no_left_over_window(scan):
 def test_ports_the_probe_could_not_see_go_in_order(scan):
     """No port's process known (a sandbox that cannot see the game's
     sockets): the order is the only guess, as before."""
+    assert scan(["w1", "w2"], {}, {}, {"w1": 20, "w2": 21}) == [None, None]
     names = scan(["w1", "w2"], {}, {}, {"w1": 20, "w2": 21})
     assert names == ["Alpha", "Bravo"]
 
 
 def test_windows_the_probe_could_not_see_go_in_order(scan):
+    assert scan(["w1", "w2"], {}, {1547: 10, 1548: 11, 1549: 12}, {}) == [None, None]
     names = scan(["w1", "w2"], {}, {1547: 10, 1548: 11, 1549: 12}, {})
     assert names == ["Alpha", "Bravo"]
 
@@ -121,6 +128,7 @@ def test_games_closed_during_the_scan_lend_nothing(scan):
 
 
 def test_a_failed_probe_keeps_the_order_fallback(scan):
+    assert scan(["w1", "w2"], {}, {}, {}) == [None, None]
     names = scan(["w1", "w2"], {}, {}, {})
     assert names == ["Alpha", "Bravo"]
 

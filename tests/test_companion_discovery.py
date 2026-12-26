@@ -50,16 +50,16 @@ def rig(monkeypatch):
 
 
 @pytest.mark.parametrize("missing", [False, True])
-def test_two_named_windows_stop_searching_after_discovery(rig, missing):
+def test_only_two_process_pairs_stop_searching_after_discovery(rig, missing):
     rig.missing = missing
     rig.ports = {1547: 10, 1549: 20}
-    assert rig.poll(0, "ab") == ["10", "20"]
+    assert rig.poll(0, "ab") == ([None, None] if missing else ["10", "20"])
     rig.connects.clear()
     for t in range(5, 61, 5):
         assert rig.poll(t, "ab") == ["10", "20"]
     assert len(rig.connects) == 24
     assert {p for _, p in rig.connects} == {1547, 1549}
-    assert rig.reads == [0]
+    assert rig.reads == ([0, 5, 15, 35] if missing else [0])
 
 
 @pytest.mark.parametrize("missing", [False, True])
@@ -80,7 +80,7 @@ def test_companion_off_for_five_minutes_then_quit_has_no_retry_thread(rig, missi
     rig.ports = {1547: 10}
     before = set(threading.enumerate())
     for t in range(0, 300, 5):
-        assert rig.poll(t, "ab") == ["10", None]
+        assert rig.poll(t, "ab") == ([None, None] if missing and not t else ["10", None])
     assert rig.reads == [0, 5, 15, *range(35, 300, 30)]
     assert sum(p == 1547 for _, p in rig.connects) == 60
     assert sum(p != 1547 for _, p in rig.connects) == (60 if missing else 0)
@@ -326,3 +326,103 @@ def test_hidden_cadence_never_delays_retry_or_approval(rig):
         assert rig.poll(t, "ab", live=False) == [None, "20"]
     assert [t for t, p in rig.connects if p == 1547] == [0, 5, 15, 35]
     assert [t for t, p in rig.connects if p == 1549] == [0, 10, 20, 30]
+
+
+@pytest.mark.parametrize("loss", ["once", "permanent", "first", "window"])
+def test_failed_process_reads_never_give_a_window_another_toons_controls(
+        loss, rig, monkeypatch, tmp_path, qapp):
+    from tests.toon_session_harness import Rig
+
+    monkeypatch.setenv("TTMT_CONFIG_DIR", str(tmp_path / "settings"))
+    session = Rig(tmp_path, windows=["a", "b"])
+    session.prefs.update("ttr::20", keyset_id="t1", passthru=True)
+    rig.ports = {1547: 20}  # A has Companion off, B has a remembered keyset
+    if loss == "first":
+        rig.ports[1549] = 10  # both on, but windows and ports in reverse order
+    real = api._get_window_pids_xres
+    monkeypatch.setattr(api, "_get_window_pids_nspid", lambda *args: {})
+    monkeypatch.setattr(api, "_get_window_pids_xres",
+                        lambda w: {} if loss == "window" and rig.now == 5 else real(w))
+    service = session.session
+
+    def deliver(result, final):
+        service._apply_ttr_data((service._refresh_gen, ["a", "b"], result, final))
+        a, b = service.toon("a"), service.toon("b")
+        assert a.name in (None, "10") and (a.keyset_id, a.passthru) == ("t0", False)
+        assert b.name in (None, "20")
+        if b.name:
+            assert (b.keyset_id, b.passthru) == ("t1", True)
+
+    try:
+        for t in range(0, 301, 5):
+            rig.now = t
+            rig.missing = (loss == "once" and t == 5 or loss == "permanent" and t > 0
+                           or loss == "first" and t == 0)
+            service._refresh_gen += 1
+            partials = []
+            result = api.get_toon_names_by_slot(2, ["a", "b"], on_partial=partials.append)
+            for partial in partials:
+                deliver(partial, False)
+            deliver(result, True)
+            if loss == "first":
+                assert result[0] == ([None, None] if not t else ["10", "20"])
+            else:
+                assert result[0] == [None, "20"]
+    finally:
+        session.close()
+
+
+@pytest.mark.parametrize("another", [True, False])
+def test_a_disappeared_unidentified_port_does_not_force_a_read_every_tick(rig, another):
+    rig.missing = True
+    rig.ports = {1547: 10}
+    assert rig.poll(0) == ["10"]
+    rig.failures.add(1547)
+    assert rig.poll(5) == [None]
+    rig.missing = False
+    rig.ports = {1549: 20} if another else {}
+    for t in range(10, 311, 5):
+        assert rig.poll(t) == [None]
+    assert 1547 not in api._poll.failures
+    assert len(rig.reads) <= 14
+
+
+def test_a_change_of_windows_does_not_wait_for_or_reuse_a_slow_os_read(rig, monkeypatch):
+    from utils import host_spawn
+    entered, resume, cleared = threading.Event(), threading.Event(), threading.Event()
+    scan = host_spawn.host_check_output
+    rig.ports = {1547: 10}
+
+    def slow(*args, **kwargs):
+        entered.set()
+        resume.wait(4)
+        return scan(*args, **kwargs)
+
+    def change():
+        api.invalidate_port_to_wid_cache()
+        cleared.set()
+
+    monkeypatch.setattr(host_spawn, "host_check_output", slow)
+    worker = threading.Thread(target=rig.poll, args=(0,))
+    worker.start()
+    assert entered.wait(2)
+    gui = threading.Thread(target=change)
+    gui.start()
+    try:
+        assert cleared.wait(1), "the GUI waited for the socket table"
+    finally:
+        resume.set()
+        worker.join(3)
+        gui.join(3)
+    assert not api._port_to_wid and not api._poll.windows and not rig.connects
+
+
+def test_a_returning_process_view_corrects_guesses_even_on_a_hidden_skip_tick(rig):
+    rig.missing = True
+    rig.ports = {1547: 20, 1549: 10}
+    assert rig.poll(0, "ab") == [None, None]
+    assert rig.poll(5, "ab") == ["20", "10"]  # no process view twice
+    assert rig.poll(10, "ab") == ["20", "10"]
+    rig.missing = False
+    assert rig.poll(15, "ab", live=False) == ["10", "20"]
+    assert rig.reads == [0, 5, 15]

@@ -140,9 +140,11 @@ def test_a_partial_keeps_the_name_of_a_window_whose_port_has_not_answered(ports)
 
 
 def test_a_partial_never_guesses_a_pair_in_order(ports, monkeypatch):
-    """The join paired nothing (two namespaces): the whole answer pairs in
-    order, as before, but a partial says nothing (its guess could pair a
-    window with the wrong port while the others have not answered)."""
+    """A partial cannot guess, even at the second failed process read
+    when the complete answer can finally fall back to list order."""
+    from types import SimpleNamespace
+    clock = SimpleNamespace(now=0)
+    monkeypatch.setattr(api, "time", SimpleNamespace(monotonic=lambda: clock.now))
     gates, joins = ports
     monkeypatch.setattr(api, "_build_port_to_window_id",
                         lambda wids, active_ports=None: {})
@@ -154,7 +156,10 @@ def test_a_partial_never_guesses_a_pair_in_order(ports, monkeypatch):
     gates[1548].set()
     gates[1549].set()
     t.join(5)
-    assert result[0][0][0] == ["Alpha", "Bravo"]
+    assert result[0][0][0] == [None, None] and not partials
+    clock.now = 5
+    _scan(["w1", "w2"], partials, result).join(5)
+    assert result[1][0][0] == ["Alpha", "Bravo"]
     assert partials == []
 
 

@@ -114,7 +114,9 @@ _port_to_wid_fingerprint = None
 # Empty when the probe failed. Read by the partial fallback, which must
 # never pair a port and a window whose processes are both known.
 _port_to_wid_pids: tuple = ({}, {})
-_port_to_wid_lock = threading.RLock()
+# Only discovery workers serialize their reads. GUI invalidation takes only
+# the short state lock, which is never held across an OS call.
+_scan_workers = threading.RLock()
 # None means we cannot tell which ports are open. An empty set is a real
 # socket table with no listeners in the game's range.
 _listener_ports: set[int] | None = None
@@ -197,12 +199,11 @@ def _build_port_to_window_id(current_window_ids: list, active_ports: set | None 
     with an explicit port set; web panels can reuse the last snapshot."""
     global _port_to_wid, _port_to_wid_fingerprint, _port_to_wid_pids, _listener_ports
     fingerprint = frozenset(current_window_ids or ())
-    with _port_to_wid_lock:
-        if active_ports is None and fingerprint == _port_to_wid_fingerprint:
-            return dict(_port_to_wid)
-        _listener_ports = None
-        _port_to_wid = {}
-        _port_to_wid_fingerprint = None
+    with _scan_workers:
+        with _approved_ports_lock:
+            generation = _poll
+            if active_ports is None and fingerprint == _port_to_wid_fingerprint:
+                return dict(_port_to_wid)
         listening = set()
         port_to_host_pid = {}
         # Single macOS window snapshot, shared by both the port fork and the
@@ -249,12 +250,13 @@ def _build_port_to_window_id(current_window_ids: list, active_ports: set | None 
                         pid  = int(m.group(2))
                         if TTR_API_PORT_START <= port <= TTR_API_PORT_END:
                             port_to_host_pid[port] = pid
-        except subprocess.TimeoutExpired:
-            _debug_log("port_pid_timeout", "[TTR API] Port->PID probe timed out; skipping this cycle.")
-            _port_to_wid_pids = ({}, {})
-            return {}
-        except Exception:
-            _port_to_wid_pids = ({}, {})
+        except Exception as error:
+            if isinstance(error, subprocess.TimeoutExpired):
+                _debug_log("port_pid_timeout", "[TTR API] Port->PID probe timed out; skipping this cycle.")
+            with _approved_ports_lock:
+                if generation is _poll:
+                    _listener_ports = None
+                    _port_to_wid_pids = ({}, {})
             return {}
 
         _debug_log(
@@ -329,25 +331,27 @@ def _build_port_to_window_id(current_window_ids: list, active_ports: set | None 
             f"[TTR API] Final Port->Window mapping: {dict(sorted(result.items()))}"
         )
 
-        _listener_ports = listening
-        _port_to_wid = result
-        _port_to_wid_fingerprint = fingerprint
-        _port_to_wid_pids = (dict(port_to_host_pid), dict(wid_to_host_pid))
-        return dict(result)
+        with _approved_ports_lock:
+            if generation is not _poll:
+                return {}   # A window changed during this read.
+            _listener_ports = listening
+            _port_to_wid = result
+            _port_to_wid_fingerprint = fingerprint
+            _port_to_wid_pids = (port_to_host_pid, wid_to_host_pid)
+            return dict(result)
 
 
 def invalidate_port_to_wid_cache():
     """Manual Refresh or a window change starts a new discovery cycle."""
     global _poll, _listener_ports
     global _port_to_wid, _port_to_wid_fingerprint, _port_to_wid_pids
-    with _port_to_wid_lock:
+    with _approved_ports_lock:
         _port_to_wid = {}
         _port_to_wid_fingerprint = None
         _port_to_wid_pids = ({}, {})
         _listener_ports = None
-        with _approved_ports_lock:
-            _poll = _Poll()
-            _approved_ports.clear()
+        _poll = _Poll()
+        _approved_ports.clear()
     with _last_debug_logged_lock:
         _last_debug_logged.clear()
 
@@ -438,7 +442,8 @@ class _Poll:
         self.next_search = 0.0
 
     def searching(self, now):
-        unresolved = self.windows - set(self.pairs.values()) - set(self.fallback.values())
+        # A list-order guess can save connects, never a process recheck.
+        unresolved = self.windows - set(self.pairs.values())
         return ((bool(unresolved) and now >= self.next_search)
                 or any(now >= due for _, due in self.failures.values()))
 
@@ -446,9 +451,31 @@ class _Poll:
         # Read once before the GETs. A partial reply never starts an OS
         # scan and a late answer uses the same join as the other replies.
         pairs = _build_port_to_window_id(wids, set())
-        port_pid, wid_pid = _port_to_wid_pids
         with _approved_ports_lock:
-            self.allow_order = not port_pid or not wid_pid
+            if self is not _poll:
+                return set()
+            port_pid, wid_pid = _port_to_wid_pids
+            # A missing half of the process view is not evidence that a
+            # known toon moved. Keep confirmed pairs unless this read gives
+            # positive evidence of a changed owner or a closed listener.
+            incomplete = not port_pid or not wid_pid
+            if self.pids and not self.allow_order and incomplete:
+                port_pid = {p: pid for p, pid in self.pids.items()
+                            if (_listener_ports is None or p in _listener_ports)
+                            and port_pid.get(p, pid) == pid}
+                pairs = {p: w for p, w in self.pairs.items() if p in port_pid
+                         and wid_pid.get(w, port_pid[p]) == port_pid[p]}
+                self.allow_order = False
+            else:
+                self.allow_order = incomplete
+            # A hidden skip can carry old counters only for the very
+            # same window, never across a correction of an order guess.
+            for port, wid in pairs.items():
+                if self.pairs.get(port, self.fallback.get(port)) != wid:
+                    self.skip_once.discard(port)
+            if _listener_ports is not None:
+                self.responsive.intersection_update(_listener_ports)
+                self.fallback = {p: w for p, w in self.fallback.items() if p in _listener_ports}
             if not self.allow_order:
                 self.fallback.clear()
                 self.responsive.clear()
@@ -458,6 +485,12 @@ class _Poll:
                     self.failures.pop(port, None)
                     self.fallback.pop(port, None)
                     self.responsive.discard(port)
+                    _approved_ports.discard(port)
+            # A retry for an order-only port must also end if the next
+            # successful process view excludes that port.
+            for port in list(self.failures):
+                if port not in pairs and port not in self.responsive and port not in self.fallback:
+                    del self.failures[port]
                     _approved_ports.discard(port)
             self.pids = port_pid
             self.pairs = {p: w for p, w in pairs.items() if w in self.windows}
@@ -505,7 +538,7 @@ def _should_full_scan(current_window_ids):
 def _plan(wids, live):
     global _poll
     # Serialize only discovery, never HTTP or a wait for approval.
-    with _port_to_wid_lock:
+    with _scan_workers:
         now = time.monotonic()
         if not wids:  # single unscoped call, no window join to maintain
             return _Poll(), {}, range(TTR_API_PORT_START, TTR_API_PORT_END + 1), now, set()
@@ -513,9 +546,11 @@ def _plan(wids, live):
             if _poll.windows != frozenset(wids):
                 _poll = _Poll(wids)
                 _approved_ports.clear()
-        state = _poll
+            state = _poll
         extra = state.discover(wids, now) if _should_full_scan(wids) else set()
         with _approved_ports_lock:
+            if state is not _poll:
+                return state, {}, set(), now, set(wids)
             ports = extra | state.pairs.keys() | state.fallback.keys() | state.responsive
             ports.update(p for p in _pending if p not in state.pids)
             due = {p for p in ports if state.failures.get(p, (0, 0))[1] <= now}
@@ -681,7 +716,11 @@ def get_toon_names_by_slot(num_slots: int, current_window_ids: list = None,
                 for port in sorted(found):
                     if port not in pairs and port not in state.fallback and free:
                         state.fallback[port] = free.pop(0)
-                pairs.update(state.fallback)
+                # Do not publish a guess (and restore another toon's
+                # controls) on a single missed read. Keep the ports warm
+                # until the second discovery, five seconds later.
+                if len(state.windows - set(pairs.values())) <= 1 or state.searches >= 2:
+                    pairs.update(state.fallback)
             state.skip_once.update(p for p in found if p in pairs and found[p][0])
     return _slots_from_found(found, num_slots, current_window_ids, final=True,
                              port_to_wid=pairs, kept=kept)
