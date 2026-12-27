@@ -2703,7 +2703,9 @@ class MultitoonTab(QWidget):
     def _start_service_internal(self):
         self.input_service.start()
         self.log("[Service] Multitoon service started.", level="ok")
-        wids = self.window_manager.ttr_window_ids
+        # A list sent just before Stop can be shown here while the window
+        # manager's own is empty: those windows are not new to the next update.
+        wids = self.window_manager.ttr_window_ids or self._last_window_ids
         for i in range(4):
             if i < len(wids):
                 self.enabled_toons[i] = True
@@ -3344,7 +3346,12 @@ class MultitoonTab(QWidget):
                             self._bind_portrait(new_idx, wid)
                     else:
                         # An occupied seat was handed to a different game.
-                        # Clear its picture before the next game API poll.
+                        # Clear its picture before the next game API poll, and
+                        # start it with nothing the last toon was opted into.
+                        self.chat_enabled[new_idx] = True
+                        self.keep_alive_enabled[new_idx] = False
+                        self.rapid_fire_enabled[new_idx] = False
+                        self.keep_alive_buttons[new_idx].is_rapid_fire = False
                         self._cc_toon_infos[new_idx] = None
                         self.toon_names[new_idx] = self.toon_styles[new_idx] = None
                         self.toon_laffs[new_idx] = self.toon_max_laffs[new_idx] = None
