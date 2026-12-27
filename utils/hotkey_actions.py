@@ -45,7 +45,7 @@ ACTIONS = (
     *(HotkeyAction(f"launch.slot_{n}", f"Account {n}", "Launch accounts")
       for n in range(1, 5)),
 
-    HotkeyAction("service.toggle", "Start / stop all toons", "All toons"),
+    HotkeyAction("service.toggle", "Start or stop all toons", "All toons"),
     HotkeyAction("clicksync.toggle_all", "Toggle Click Sync for all TTR toons", "All toons"),
     HotkeyAction("keepalive.toggle_all", "Toggle Keep-Alive for all", "All toons"),
     HotkeyAction("app.refresh", "Refresh game windows", "All toons",

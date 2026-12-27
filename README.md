@@ -70,6 +70,7 @@ Past releases v1.0 through v2.3.0-a1 have been retagged to v0.1.0-alpha.1 throug
 ### ⌨️ Global hotkeys
 - Trigger MultiTool actions while a game holds focus, without switching windows.
 - Open **Settings > Hotkeys**. Click **Set shortcut** or an existing shortcut, then press the keys together. Use an F-key by itself or hold a modifier like Ctrl with one or two keys. Release to save, press Esc to cancel, or click **Clear**. **Assigned only** shows what you have set.
+- In **All toons**, assign **Start or stop all toons** to pause movement controls for everyone. Press it again to resume.
 - Use **Keysets** to switch the focused toon by number or cycle through its visible sets. The numbers match that game's strip.
 - **Toggle Click Sync** adds or removes the focused TTR toon from the group. The all-toons shortcut switches the group off if anyone is in it, or adds all eligible toons if the group is empty. Turn Click Sync on in Features first.
 - You can also set shortcuts for Keep-Alive, Instant Action, passthru, chat, showing the strips and launching saved accounts.

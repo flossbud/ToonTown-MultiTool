@@ -20,7 +20,7 @@ def qapp():
     return QApplication.instance() or QApplication([])
 
 
-def _make_window(monkeypatch, tmp_path):
+def _make_window(monkeypatch, tmp_path, *, provider_started=False):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("TTMT_CONFIG_DIR", str(tmp_path))
     from utils.install_method import InstallMethod
@@ -30,7 +30,7 @@ def _make_window(monkeypatch, tmp_path):
     # Keep the test off the live X server: a started provider would install
     # real passive grabs for the default bindings (F5).
     monkeypatch.setattr("services.global_hotkeys.X11GlobalHotkeys.start",
-                        lambda self: False)
+                        lambda self: provider_started)
     from main import MultiToonTool
     return MultiToonTool()
 
@@ -68,3 +68,23 @@ def test_hotkey_action_ignored_while_chord_capture_records(qapp, monkeypatch, tm
         assert called == [1]
     finally:
         w.close()
+
+
+def test_classic_grabber_shares_shortcut_presses_with_provider(qapp, monkeypatch, tmp_path):
+    import sys
+    if not sys.platform.startswith("linux"):
+        pytest.skip("classic X11 wiring")
+    pytest.importorskip("Xlib")
+    from utils.x11_movement_grabber import MovementKeyGrabber
+
+    w = _make_window(monkeypatch, tmp_path, provider_started=True)
+    try:
+        service = w.multitoon_tab.input_service
+        with monkeypatch.context() as m:
+            grabber = MovementKeyGrabber()
+            m.setattr(service, "_key_grabber", grabber)
+            service.grabber_created_callback()
+            assert grabber._hotkey_holds is w.global_hotkeys.holds
+    finally:
+        w.close()
+        w.global_hotkeys._close_wake_pipe()

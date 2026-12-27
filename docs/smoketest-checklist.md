@@ -126,6 +126,8 @@ All platforms
 - [ ] In Hotkeys, choose Keysets. Record a shortcut for Next keyset and
   one for a numbered set. Focus a game and try both. Only that toon changes.
   Next skips hidden sets. Release Ctrl first and try the same shortcut again.
+- [ ] In All toons, assign Start or stop all toons. Hold the shortcut for two
+  seconds. The state changes once. Release it and press again to switch back.
 - [ ] Assign Toggle Click Sync to the focused toon. With Click Sync enabled
   in Features, press the shortcut twice in a TTR window. The strip button
   stays visible while that toon joins and leaves the group.

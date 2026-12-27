@@ -31,6 +31,7 @@ def test_registry_ids_and_defaults():
         "ctrl+alt+r" if sys.platform == "darwin" else "F5")
     assert action_by_id("overlay.toggle_cards").default_chord is None
     assert action_by_id("overlay.scale_up").repeat_ok is True
+    assert action_by_id("service.toggle").label == "Start or stop all toons"
     assert action_by_id("service.toggle").repeat_ok is False
 
 

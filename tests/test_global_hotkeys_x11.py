@@ -615,3 +615,47 @@ def test_no_physical_poll_until_the_keyboard_or_binding_was_released():
     provider._check_detached_keys()
     provider._check_detached_keys()
     assert reads == [75]
+
+
+def test_launchpad_grabber_shares_shortcut_presses_with_provider():
+    from utils.hotkey_wiring import HotkeyWiring
+    from utils.x11_movement_grabber import MovementKeyGrabber
+
+    grabber = MovementKeyGrabber()
+    provider = X11GlobalHotkeys()
+    wiring = SimpleNamespace(
+        _input_service=SimpleNamespace(_key_grabber=grabber),
+        global_hotkeys=provider, _grabber_wired=False, _grabber_lookup={"lookup": None},
+        _settings=None, _repeat_ok_ids=frozenset(), _grabber_wire_error_logged=False,
+    )
+    try:
+        HotkeyWiring._wire_grabber(wiring)
+        assert grabber._hotkey_holds is provider.holds
+    finally:
+        provider._close_wake_pipe()
+
+
+def test_provider_loop_rearms_detached_shortcut_without_a_release_event(monkeypatch):
+    from services import global_hotkeys
+
+    provider = X11GlobalHotkeys()
+    provider._beat = SimpleNamespace(epoch=None)
+    code = 75
+    assert provider.holds.first_press(code)
+    provider.holds.detach()
+    display = _fake_display()
+    root = SimpleNamespace(change_attributes=lambda **kw: None)
+    display.screen = lambda: SimpleNamespace(root=root)
+    display.fileno = lambda: 12
+    display.pending_events = lambda: 0
+    display.close = lambda: None
+    monkeypatch.setattr(global_hotkeys, "open_display", lambda: display)
+
+    def wait(*args):
+        provider._running = False
+        return [], [], []
+
+    monkeypatch.setattr(global_hotkeys, "select", SimpleNamespace(select=wait))
+    provider._running = True
+    provider._run()
+    assert provider.holds.first_press(code)
