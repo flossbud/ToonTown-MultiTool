@@ -413,6 +413,10 @@ def test_a_change_of_windows_does_not_wait_for_or_reuse_a_slow_os_read(rig, monk
     entered, resume, cleared = threading.Event(), threading.Event(), threading.Event()
     scan = host_spawn.host_check_output
     rig.ports = {1547: 10}
+    assert rig.poll(0) == ["10"]
+    rig.connects.clear()
+    api.invalidate_port_to_wid_cache()
+    results = []
 
     def slow(*args, **kwargs):
         entered.set()
@@ -424,7 +428,7 @@ def test_a_change_of_windows_does_not_wait_for_or_reuse_a_slow_os_read(rig, monk
         cleared.set()
 
     monkeypatch.setattr(host_spawn, "host_check_output", slow)
-    worker = threading.Thread(target=rig.poll, args=(0,))
+    worker = threading.Thread(target=lambda: results.append(rig.poll(5)))
     worker.start()
     assert entered.wait(2)
     gui = threading.Thread(target=change)
@@ -435,6 +439,8 @@ def test_a_change_of_windows_does_not_wait_for_or_reuse_a_slow_os_read(rig, monk
         resume.set()
         worker.join(3)
         gui.join(3)
+    # Retiring a scan must not publish a blank name over the last good answer.
+    assert results == [["10"]]
     assert not api._port_to_wid and not api._poll.windows and not rig.connects
 
 
