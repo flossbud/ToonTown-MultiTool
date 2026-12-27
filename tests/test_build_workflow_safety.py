@@ -80,15 +80,27 @@ tar() { basename "${!#}" >> unpacked; }
     assert (log.read_text().splitlines() if log.exists() else []) == extracted
 
 
-def _inno_step():
-    return next(s for s in _steps(WORKFLOWS / "build-windows.yml")
-                if s.get("name") == "Install Inno Setup")
+INNO = WORKFLOWS.parents[1] / "scripts" / "install_inno.ps1"
+
+
+def test_every_job_that_compiles_the_installer_uses_the_checked_compiler():
+    # The version resource of the genuine 6.7.1 reads 0.0.0.0 (CI run
+    # 52152077106), so no workflow may judge the compiler by it.
+    users = 0
+    for path in WORKFLOWS.glob("*.yml"):
+        assert "ProductVersion" not in path.read_text(encoding="utf-8"), path.name
+        for job in yaml.safe_load(path.read_text(encoding="utf-8")).get("jobs", {}).values():
+            runs = "\n".join(s.get("run", "") for s in job.get("steps", []))
+            assert "choco install innosetup" not in runs, path.name
+            if "installer.iss" in runs:
+                users += 1
+                assert runs.index("./scripts/install_inno.ps1") < runs.index("installer.iss"), path.name
+    assert users == 2
 
 
 def test_inno_checks_the_installed_package_and_the_actual_compiler_inputs():
-    step = _inno_step()
-    assert step["env"]["INNO_VERSION"] == "6.7.1"
-    command = step["run"]
+    command = INNO.read_text(encoding="utf-8")
+    assert "$env:INNO_VERSION = '6.7.1'" in command
     assert "choco list innosetup --exact --limit-output" in command
     assert "ProductVersion" not in command
     assert "Get-FileHash -LiteralPath" in command and "-Algorithm SHA256" in command
@@ -107,8 +119,7 @@ def test_inno_checks_the_installed_package_and_the_actual_compiler_inputs():
 def test_inno_gate_rejects_a_different_package_or_one_changed_file(tmp_path):
     # Only choco and its installed files are stand-ins. Run the actual
     # PowerShell comparison with known bytes instead of installing anything.
-    step = _inno_step()
-    code = step["run"]
+    code = INNO.read_text(encoding="utf-8")
     files = tmp_path / "Inno Setup 6"
     files.mkdir()
     for name, expected in re.findall(r"'([\w.]+)'\s*=\s*'([0-9a-f]{64})'", code):
@@ -126,7 +137,7 @@ function choco {
     for version, changed in (("6.7.1", False), ("6.7.10", False), ("6.7.1", True)):
         if changed:
             (files / "ISPP.dll").write_bytes(b"other")
-        env = dict(os.environ, STUB_VERSION=version, **step["env"])
+        env = dict(os.environ, STUB_VERSION=version)
         env["ProgramFiles(x86)"] = str(tmp_path)
         result = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-File", str(driver)],
                                 capture_output=True, text=True, env=env, timeout=30)
