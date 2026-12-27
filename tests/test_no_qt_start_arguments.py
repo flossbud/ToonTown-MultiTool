@@ -10,22 +10,57 @@ PROGRAM_NAME = ast.dump(ast.parse("sys.argv[:1]", mode="eval").body)
 
 
 def _unsafe_lines(source):
+    """Keep constructors in sight. A later call through an alias, subclass
+    or getattr cannot be checked just by looking at that call's arguments.
+    PyInstaller's freeze_support would also interpret command-line input
+    before our own option handling.
+    """
     tree = ast.parse(source)
+    parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
     names = APPLICATIONS.copy()
+    bad = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
-            names.update(n.asname for n in node.names if n.name in APPLICATIONS and n.asname)
-
-    def constructor(expr):
-        return ((isinstance(expr, ast.Name) and expr.id in names)
-                or (isinstance(expr, ast.Attribute) and expr.attr in APPLICATIONS))
+            for alias in node.names:
+                if alias.name in APPLICATIONS and alias.asname:
+                    names.add(alias.asname)
+                if alias.name == "freeze_support":
+                    bad.add(node.lineno)
 
     for node in ast.walk(tree):
-        if isinstance(node, ast.Assign) and constructor(node.value):
-            names.update(t.id for t in node.targets if isinstance(t, ast.Name))
-    return [node.lineno for node in ast.walk(tree)
-            if isinstance(node, ast.Call) and constructor(node.func)
-            and (node.keywords or len(node.args) != 1 or ast.dump(node.args[0]) != PROGRAM_NAME)]
+        if isinstance(node, ast.Name):
+            name = node.id
+        elif isinstance(node, ast.Attribute):
+            name = node.attr
+            # Protect the slice as well as the call that consumes it.
+            if name == "argv" and isinstance(node.value, ast.Name) and node.value.id == "sys":
+                target = parents[node]
+                if isinstance(node.ctx, (ast.Store, ast.Del)) or (
+                        isinstance(target, ast.Subscript) and isinstance(target.ctx, (ast.Store, ast.Del))):
+                    bad.add(node.lineno)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            name = node.value
+        else:
+            continue
+        if name == "freeze_support":
+            bad.add(node.lineno)
+        if name not in (names if isinstance(node, ast.Name) else APPLICATIONS):
+            continue
+        parent = parents[node]
+        if isinstance(parent, ast.Attribute) and not parent.attr.startswith("__"):
+            continue
+        if isinstance(parent, ast.Call):
+            if (parent.func is node and not parent.keywords and len(parent.args) == 1
+                    and ast.dump(parent.args[0]) == PROGRAM_NAME):
+                continue
+            if (isinstance(parent.func, ast.Name) and parent.func.id in ("isinstance", "issubclass")
+                    and len(parent.args) == 2 and parent.args[1] is node):
+                continue
+        if (isinstance(parent, ast.arg) or getattr(parent, "returns", None) is node
+                or isinstance(parent, ast.AnnAssign) and parent.annotation is node):
+            continue
+        bad.add(node.lineno)
+    return sorted(bad)
 
 
 def test_only_the_program_name_goes_to_qt_in_every_entry_point():
@@ -46,6 +81,30 @@ def test_only_the_program_name_goes_to_qt_in_every_entry_point():
 def test_guard_catches_direct_qualified_and_aliased_constructors(source):
     assert _unsafe_lines(source)
     assert not _unsafe_lines("QApplication(sys.argv[:1])")
+
+
+@pytest.mark.parametrize("source", [
+    pytest.param('class App(QApplication):\n    pass\nApp(sys.argv)', id='subclass'),
+    pytest.param('class App(QApplication):\n    def __init__(s):\n        super().__init__(sys.argv)\nApp()', id='subclass-super'),
+    pytest.param('A: type = QApplication\nA(sys.argv)', id='annotated-alias'),
+    pytest.param('(A := QApplication)(sys.argv)', id='walrus'),
+    pytest.param('(QApplication or X)(sys.argv)', id='or-expression'),
+    pytest.param("getattr(QtWidgets,'QApplication')(sys.argv)", id='getattr'),
+    pytest.param('QApplication()', id='no-args'),
+    pytest.param('QApplication(*x)', id='star'),
+    pytest.param('self.cls = QApplication\nself.cls(sys.argv)', id='attribute-alias'),
+    pytest.param('B = A\nA = QApplication\nB(sys.argv)', id='alias-of-alias'),
+    pytest.param("sys.argv[:1] = ['a','-platform','x']\nQApplication(sys.argv[:1])", id='argv-rebuilt-first'),
+    pytest.param('QApplication.__init__(app, sys.argv)', id='private-init'),
+    pytest.param('import PySide6.QtWidgets as W\nW.QApplication(sys.argv)', id='module-alias'),
+    pytest.param('from PySide6.QtWidgets import QApplication as Q\nQ(sys.argv)', id='import-as'),
+    pytest.param('import multiprocessing as mp\nmp.freeze_support()', id='qualified-freeze'),
+    pytest.param('from multiprocessing import freeze_support\nfreeze_support()', id='direct-freeze'),
+    pytest.param('from multiprocessing import freeze_support as run\nrun()', id='aliased-freeze'),
+    pytest.param("getattr(mp, 'freeze_support')()", id='reflective-freeze'),
+])
+def test_guard_refuses_indirect_start_arguments_and_freeze_support(source):
+    assert _unsafe_lines(source)
 
 
 def test_roll_call_preserves_the_setup_update_handoff_outside_qt(monkeypatch, qapp):
