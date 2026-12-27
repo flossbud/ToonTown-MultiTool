@@ -78,3 +78,58 @@ tar() { basename "${!#}" >> unpacked; }
     assert (result.returncode == 0) == (damaged == "neither")
     log = tmp_path / "unpacked"
     assert (log.read_text().splitlines() if log.exists() else []) == extracted
+
+
+def _inno_step():
+    return next(s for s in _steps(WORKFLOWS / "build-windows.yml")
+                if s.get("name") == "Install Inno Setup")
+
+
+def test_inno_checks_the_installed_package_and_the_actual_compiler_inputs():
+    step = _inno_step()
+    assert step["env"]["INNO_VERSION"] == "6.7.1"
+    command = step["run"]
+    assert "choco list innosetup --exact --limit-output" in command
+    assert "ProductVersion" not in command
+    assert "Get-FileHash -LiteralPath" in command and "-Algorithm SHA256" in command
+    pinned = re.findall(r"'([\w.]+)'\s*=\s*'([0-9a-f]{64})'", command)
+    binaries = {"ISCmplr.dll", "ISPP.dll", "islzma.dll", "Setup.e32", "SetupLdr.e32"}
+    assert {name for name, _ in pinned} == (
+        binaries | {name + ".issig" for name in binaries}
+        | {"ISCC.exe", "Default.isl", "ISPPBuiltins.iss"})
+    assert len(pinned) == 13
+    # Version resources in both files are 0.0.0.0 in the official 6.7.1.
+    assert dict(pinned)["ISCC.exe"] == "eb6f4410c8db367a5f74127e8025ad2ccacc0afabbe783959d237df3050f97fb"
+    assert dict(pinned)["ISCmplr.dll"] == "1a6ff68241e7f3b18543bb875283788913abbdd7b9d7403ac094598d044def7a"
+
+
+@pytest.mark.skipif(not shutil.which("pwsh"), reason="needs PowerShell 7")
+def test_inno_gate_rejects_a_different_package_or_one_changed_file(tmp_path):
+    # Only choco and its installed files are stand-ins. Run the actual
+    # PowerShell comparison with known bytes instead of installing anything.
+    step = _inno_step()
+    code = step["run"]
+    files = tmp_path / "Inno Setup 6"
+    files.mkdir()
+    for name, expected in re.findall(r"'([\w.]+)'\s*=\s*'([0-9a-f]{64})'", code):
+        body = name.encode()
+        (files / name).write_bytes(body)
+        code = code.replace(expected, hashlib.sha256(body).hexdigest())
+    driver = tmp_path / "gate.ps1"
+    driver.write_text(r"""
+$ErrorActionPreference = 'Stop'
+function choco {
+    if ($args[0] -eq 'list') { "InnoSetup|$env:STUB_VERSION" }
+    $global:LASTEXITCODE = 0
+}
+""" + code)
+    for version, changed in (("6.7.1", False), ("6.7.10", False), ("6.7.1", True)):
+        if changed:
+            (files / "ISPP.dll").write_bytes(b"other")
+        env = dict(os.environ, STUB_VERSION=version, **step["env"])
+        env["ProgramFiles(x86)"] = str(tmp_path)
+        result = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-File", str(driver)],
+                                capture_output=True, text=True, env=env, timeout=30)
+        assert (result.returncode == 0) == (version == "6.7.1" and not changed), result
+        if version == "6.7.1":
+            assert "ISCC.exe" in result.stdout and "SetupLdr.e32" in result.stdout
