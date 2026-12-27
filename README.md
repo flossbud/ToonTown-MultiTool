@@ -70,9 +70,10 @@ Past releases v1.0 through v2.3.0-a1 have been retagged to v0.1.0-alpha.1 throug
 ### ⌨️ Global hotkeys
 - Trigger MultiTool actions while a game holds focus, without switching windows.
 - Open **Settings > Hotkeys**. Click **Set shortcut** or an existing shortcut, then press the keys together. Use an F-key by itself or hold a modifier like Ctrl with one or two keys. Release to save, press Esc to cancel, or click **Clear**. **Assigned only** shows what you have set.
-- Use **Keysets** to switch the focused toon by number or cycle through its visible sets. The numbers match that game's strip. Ctrl+1 through Ctrl+5 are free to assign.
+- Use **Keysets** to switch the focused toon by number or cycle through its visible sets. The numbers match that game's strip.
 - **Toggle Click Sync** adds or removes the focused TTR toon from the group. The all-toons shortcut switches the group off if anyone is in it, or adds all eligible toons if the group is empty. Turn Click Sync on in Features first.
-- You can also set shortcuts for Keep-Alive, chat, showing the strips and launching saved accounts.
+- You can also set shortcuts for Keep-Alive, Instant Action, passthru, chat, showing the strips and launching saved accounts.
+- On Linux, MultiTool takes assigned shortcuts in every X11 or XWayland program while it runs. Pick keys you don't need elsewhere. A modifier such as Ctrl still reaches the game and may make your toon jump.
 
 ### 🖱️ Click Sync
 - Mouse input forwarding: clicks, drags, and hover movement mirror from the window you're playing into your other selected windows, landing at the corresponding spot in each.

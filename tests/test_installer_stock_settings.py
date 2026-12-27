@@ -26,3 +26,9 @@ def test_a_refused_profile_warns_the_player_without_displaying_the_untrusted_pat
     assert "were not removed" in msg
     assert r"%USERPROFILE%\.config\{#ConfigDirName}" in msg
     assert " + Profile" not in msg
+
+
+def test_stock_uninstall_describes_current_saved_data():
+    assert "accounts, and profiles" not in ISS
+    assert "settings/accounts/profiles" not in ISS
+    assert "settings, accounts, and keysets" in ISS

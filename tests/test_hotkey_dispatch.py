@@ -321,3 +321,25 @@ def test_classic_hotkeys_use_the_visible_slot_controls(qapp, tmp_path, monkeypat
     d["clicksync.toggle_all"]()
     assert service.members() == {0, 2}
     assert not settings.sets
+
+
+def test_focused_shortcuts_wait_until_the_toon_and_window_slot_agree(qapp, tmp_path, monkeypatch):
+    from tests.toon_session_harness import Rig
+    monkeypatch.setenv("TTMT_CONFIG_DIR", str(tmp_path))
+    rig = Rig(tmp_path, windows=["a", "b"])
+    try:
+        dispatch = _session_hotkeys(rig)
+        rig.wm.active = "a"
+        # The poll already changed the list. Its queued signal has yet to
+        # deliver that change to the session.
+        rig.wm.ttr_window_ids = ["b", "a"]
+        before = [(t.window_id, t.keyset_id, t.passthru) for t in rig.session.toons()]
+        for action in ("keyset.next", "keyset.select_2", "passthru.toggle"):
+            dispatch[action]()
+            assert [(t.window_id, t.keyset_id, t.passthru) for t in rig.session.toons()] == before
+        rig.wm.set_windows(["b", "a"])
+        dispatch["passthru.toggle"]()
+        assert rig.session.toon("a").passthru
+        assert not rig.session.toon("b").passthru
+    finally:
+        rig.close()

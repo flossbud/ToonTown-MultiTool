@@ -1741,8 +1741,8 @@ begin
   end;
   Msg :=
     '{#MyAppName} will be removed from your computer.' + #13#10 + #13#10 +
-    'Do you also want to remove your saved settings, accounts, and profiles?' + #13#10 + #13#10 +
-    '  Yes   — Remove the app AND wipe settings/accounts/profiles.' + #13#10 +
+    'Do you also want to remove your saved settings, accounts, and keysets?' + #13#10 + #13#10 +
+    '  Yes   — Remove the app AND wipe settings/accounts/keysets.' + #13#10 +
     '  No    — Remove the app, keep settings for a future reinstall (recommended).' + #13#10 +
     '  Cancel — Don''t uninstall anything.' + #13#10 + #13#10 +
     'Note: saved passwords are stored in Windows Credential Locker and are not ' +
@@ -1788,7 +1788,7 @@ begin
   begin
     Log('[RollCall] invalid player profile, settings left in place');
     if not UninstallSilent then
-      MsgBox('Your settings, accounts, and profiles were not removed.' + #13#10 +
+      MsgBox('Your settings, accounts, and keysets were not removed.' + #13#10 +
         'The uninstaller could not verify your Windows profile folder.' + #13#10 +
         'The usual location is %USERPROFILE%\.config\{#ConfigDirName}.',
         mbError, MB_OK);
