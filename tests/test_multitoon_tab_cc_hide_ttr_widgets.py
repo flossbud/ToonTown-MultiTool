@@ -28,6 +28,7 @@ class _FakeWindowManager(QObject):
 
     def __init__(self):
         super().__init__()
+        self.window_games = {}
         self.ttr_window_ids = []
 
     def get_window_ids(self):
@@ -53,6 +54,7 @@ def _make_tab(monkeypatch, tmp_path):
     from tabs.multitoon._tab import MultitoonTab
     from utils.settings_manager import SettingsManager
 
+    monkeypatch.setattr(MultitoonTab, "schedule_toon_data_fetch", lambda self, delay: None)
     return MultitoonTab(
         settings_manager=SettingsManager(),
         window_manager=_FakeWindowManager(),
@@ -64,6 +66,7 @@ def test_cc_populated_state_hides_chat_laff_and_bean(qt_app, monkeypatch, tmp_pa
     # Pretend slot 0 corresponds to a known CC window id.
     wid = 12345
     tab.window_manager.ttr_window_ids = [wid]
+    tab.update_toon_controls([wid])
 
     # Precondition: chat/laff/bean labels start in the "shown" state.
     # Use isHidden() instead of isVisible() because the tab's parent
@@ -101,6 +104,7 @@ def test_cc_empty_state_hides_chat(qt_app, monkeypatch, tmp_path):
     tab = _make_tab(monkeypatch, tmp_path)
     wid = 12345
     tab.window_manager.ttr_window_ids = [wid]
+    tab.update_toon_controls([wid])
     tab.chat_buttons[0].show()
     assert not tab.chat_buttons[0].isHidden()
 
@@ -121,6 +125,7 @@ def test_cc_to_ttr_transition_restores_chat(qt_app, monkeypatch, tmp_path):
     tab.settings_manager.set(CHAT_HANDLING_MODE, CHAT_HANDLING_PER_TOON)
     wid = 12345
     tab.window_manager.ttr_window_ids = [wid]
+    tab.update_toon_controls([wid])
 
     # Paint CC on slot 0 to hide the chat button.
     cc_info = CCToonInfo(

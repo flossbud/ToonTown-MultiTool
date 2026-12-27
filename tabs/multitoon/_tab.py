@@ -3445,7 +3445,9 @@ class MultitoonTab(QWidget):
             return
         bank = bank if bank is not None else [None] * len(names)
         tokens = tokens if tokens is not None else [None] * len(names)
-        wids = list(self.window_manager.ttr_window_ids) if hasattr(self, 'window_manager') and self.window_manager else []
+        # The watcher can already have a new order. Only update_toon_controls
+        # moves the displayed cards and their data into that order.
+        wids = list(self._last_window_ids)
         for source_idx, wid in enumerate(target_wids):
             if wid in wids:
                 global_idx = wids.index(wid)
@@ -3491,7 +3493,8 @@ class MultitoonTab(QWidget):
         compact subtitle."""
         if gen is not None and gen != self._refresh_gen:
             return
-        wids = list(self.window_manager.ttr_window_ids) if hasattr(self, 'window_manager') and self.window_manager else []
+        # Use the displayed order, as for a TTR reply.
+        wids = list(self._last_window_ids)
         for source_idx, wid in enumerate(target_wids):
             if wid not in wids:
                 continue

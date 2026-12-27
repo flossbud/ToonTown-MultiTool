@@ -324,3 +324,46 @@ def test_game_change_at_same_window_id_invalidates_previous_capture(live):
     assert s.picture("11") is None
     s.finish()
     assert s.picture("11") == COLOURS[B]
+
+
+@pytest.mark.parametrize("live", ["classic"], indirect=True)
+def test_reply_before_the_layout_moves_keeps_laff_with_the_window(live):
+    s = live
+    t = s.host
+    s.bridge.record_launch(11, "ttr", "one")
+    s.bridge.record_launch(22, "ttr", "two")
+    s.windows("11", "22")
+    s.show("11", A)
+    s.show("22", B)
+    s.finish()
+
+    # The poll thread has changed its list. The GUI has not yet handled
+    # that signal, but another answer is already waiting on its queue.
+    t.window_manager.ttr_window_ids = ["22", "11"]
+    t._apply_merged_toon_data(["11", "22"], [NAME, NAME], [A, B], [None, None],
+                              [15, 61], [20, 89], [30, 42])
+    assert t.toon_laffs[:2] == [15, 61]
+    t.update_toon_controls(["22", "11"])
+    assert t.toon_laffs[:2] == [61, 15]
+    assert t.toon_max_laffs[:2] == [89, 20]
+    assert t.toon_beans[:2] == [42, 30]
+    assert (s.picture("22"), s.picture("11")) == (COLOURS[B], COLOURS[A])
+
+
+@pytest.mark.parametrize("live", ["classic"], indirect=True)
+def test_clash_reply_before_the_layout_moves_keeps_the_other_card_clear(live):
+    s = live
+    t = s.host
+    s.games["22"] = "cc"
+    s.windows("11", "22")
+    s.show("11", A)
+    s.finish()
+    t.window_manager.ttr_window_ids = ["22", "11"]
+    info = CCToonInfo(name="Clasher", species_name="Dog", dna_colors=((0.2, 0.4, 0.6),) * 5)
+    t._apply_cc_toon_info(["22"], [info])
+    assert t.toon_names[:2] == [NAME, "Clasher"]
+    assert not t.slot_badges[0]._cc_mode and t.slot_badges[1]._cc_mode
+    t.update_toon_controls(["22", "11"])
+    assert t.toon_names[:2] == ["Clasher", NAME]
+    assert t.slot_badges[0]._cc_mode and not t.slot_badges[1]._cc_mode
+    assert s.picture("11") == COLOURS[A]
