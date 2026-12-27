@@ -3291,6 +3291,9 @@ class MultitoonTab(QWidget):
                    for wid in window_ids[:4]}
         replaced = {wid for wid, game in current.items()
                     if self._last_window_games.get(wid) not in (None, game)}
+        # Only a new occupant defaults on. Repeated notifications and
+        # reorders must preserve the switch that moved with each window.
+        arrivals = (current.keys() - self._last_window_ids[:4]) | replaced
         self._last_window_games = current
         if replaced or window_ids != self._last_window_ids:
             retired = (set(self._last_window_ids[:4]) - current.keys()) | replaced
@@ -3388,7 +3391,7 @@ class MultitoonTab(QWidget):
                     self.rapid_fire_enabled[i] = False
                 if self.keep_alive_enabled[i]:
                     self.toggle_keep_alive(i)
-            elif self.service_running and not self.enabled_toons[i]:
+            elif self.service_running and window_ids[i] in arrivals:
                 self.enabled_toons[i] = True
                 self.toon_buttons[i].setChecked(True)
             self.apply_visual_state(i)
