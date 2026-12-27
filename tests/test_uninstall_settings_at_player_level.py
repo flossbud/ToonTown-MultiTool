@@ -180,11 +180,12 @@ def test_an_elevated_window_reads_neither_variable(make, qapp, tmp_path, chosen,
                                                 "toontown_multitool")
 
 
+@pytest.mark.parametrize("present", [True, False])
 def test_a_window_at_the_players_level_removes_the_folder_itself(make, qapp, tmp_path,
-                                                                 monkeypatch):
-    """A per-user uninstall: the window is the player; nothing changes."""
+                                                                 present):
     config = tmp_path / "config"
-    config.mkdir()
+    if present:
+        config.mkdir()
     engine, machine, events = make(mode="uninstall", record=RECORD,
                                    uninstaller=RECORD.uninstaller, app_dir=RECORD.directory)
     machine.start_as_player = lambda *a, **k: pytest.fail("no helper at the player's level")
@@ -195,6 +196,7 @@ def test_a_window_at_the_players_level_removes_the_folder_itself(make, qapp, tmp
     proc.code = 0
     tick(engine, qapp, 6)
     assert last(events, "finished") and not config.exists()
+    assert engine.user_data_absent() is (not present)
 
 
 # ── the helper ────────────────────────────────────────────────────────────

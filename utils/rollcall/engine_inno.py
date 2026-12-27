@@ -1524,7 +1524,8 @@ class InnoEngine(Engine):
         if self._wipe:
             config = self._config_dir()
             self.log(f"removing the user data in {config}")
-            if os.path.isdir(config) and not self._m.remove_tree(config):
+            self._user_data_absent = not os.path.isdir(config)
+            if not self._user_data_absent and not self._m.remove_tree(config):
                 self._user_data_not_all_removed(config)
                 return
         self._remove_done()
