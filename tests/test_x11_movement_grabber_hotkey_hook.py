@@ -21,7 +21,7 @@ class _Ev:
 
 
 def _grabber():
-    g = MovementKeyGrabber.__new__(MovementKeyGrabber)
+    g = MovementKeyGrabber()
     g._on_key = MagicMock()
     g._on_passthrough = MagicMock()
     g._keycode_to_name = {
@@ -33,7 +33,6 @@ def _grabber():
     g._hotkey_lookup = None
     g._hotkey_dispatch_cb = None
     g._hotkey_repeat_ok_ids = frozenset()
-    g._hotkey_keys_down = set()
     return g
 
 

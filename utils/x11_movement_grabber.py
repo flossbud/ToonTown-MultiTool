@@ -31,6 +31,7 @@ import time
 from typing import Callable, Optional
 
 from utils.x11_display import open_display
+from utils.x11_hotkey_holds import ShortcutHolds
 from utils.x11_heartbeat import gui_heartbeat
 from utils import input_trace
 from utils.input_trace import trace as _itrace
@@ -131,7 +132,7 @@ class MovementKeyGrabber:
             Callable[[int, int, Callable[[int], bool]], Optional[str]]] = None
         self._hotkey_dispatch_cb: Optional[Callable[[str], None]] = None
         self._hotkey_repeat_ok_ids: frozenset = frozenset()
-        self._hotkey_keys_down: set[int] = set()  # keycodes with a hotkey press held
+        self._hotkey_holds = ShortcutHolds()
         # route_all wanted but its XGrabKeyboard refused (another client holds
         # the keyboard): when the refusal began, and when the run loop tries
         # again. None while nothing is wanted or the grab is held.
@@ -206,7 +207,7 @@ class MovementKeyGrabber:
         return make_event_lookup(self._display, settings)
 
     def set_hotkey_lookup(self, lookup, dispatch_cb,
-                          repeat_ok_ids: frozenset = frozenset()) -> None:
+                          repeat_ok_ids: frozenset = frozenset(), *, holds=None) -> None:
         """lookup(keycode:int, state:int, is_down) -> action_id|None, where
         is_down(keycode)->bool reports the server's physical key state (the
         grabber passes its own _key_physically_down); a two-key chord's
@@ -220,7 +221,8 @@ class MovementKeyGrabber:
         instant can never be consumed without dispatch."""
         self._hotkey_dispatch_cb = dispatch_cb
         self._hotkey_repeat_ok_ids = frozenset(repeat_ok_ids)
-        self._hotkey_keys_down = set()
+        if holds is not None:
+            self._hotkey_holds = holds
         self._hotkey_lookup = lookup
 
     def prepare(
@@ -334,7 +336,7 @@ class MovementKeyGrabber:
             self._route_all = False
             self._grab_ok = False
             self._keyboard_grabbed = False
-            self._hotkey_keys_down = set()
+            self._hotkey_holds.detach()
             self._grab_refused_since = None
             self._wanted_canonical = None
         # Discard any pending actions so a subsequent prepare() starts with a
@@ -476,7 +478,7 @@ class MovementKeyGrabber:
         self._current_canonical = None
         self._route_all = False
         self._grab_ok = False
-        self._hotkey_keys_down = set()   # held-hotkey state is stale once ungrabbed
+        self._hotkey_holds.detach()
         # Nothing is wanted any more: a refused grab is not tried again.
         self._grab_refused_since = None
         self._wanted_canonical = None
@@ -817,11 +819,9 @@ class MovementKeyGrabber:
         re-dispatches only for repeat_ok actions; keycode-only tracking on
         release (no lookup: a modifier-first release would miss the table)
         with the query_keymap physical guard filtering auto-repeat releases."""
-        if (event.type == X.KeyRelease
-                and event.detail in self._hotkey_keys_down
-                and not self._key_physically_down(int(event.detail))):
-            self._hotkey_keys_down.discard(int(event.detail))
-            # fall through: releases keep today's suppress-only behavior
+        if event.type == X.KeyRelease:
+            self._hotkey_holds.release(int(event.detail), self._key_physically_down)
+            return
         if self._hotkey_lookup is not None and event.type == X.KeyPress:
             try:
                 action_id = self._hotkey_lookup(int(event.detail),
@@ -831,9 +831,8 @@ class MovementKeyGrabber:
                 action_id = None
             if action_id is not None:
                 detail = int(event.detail)
-                repeat = detail in self._hotkey_keys_down
-                self._hotkey_keys_down.add(detail)
-                if not repeat or action_id in self._hotkey_repeat_ok_ids:
+                if (action_id in self._hotkey_repeat_ok_ids
+                        or self._hotkey_holds.first_press(detail)):
                     cb = self._hotkey_dispatch_cb
                     if cb is not None:
                         cb(action_id)

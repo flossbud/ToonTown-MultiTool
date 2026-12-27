@@ -36,6 +36,7 @@ import threading
 from PySide6.QtCore import QObject, Signal
 
 from utils.x11_display import open_display
+from utils.x11_hotkey_holds import ShortcutHolds
 from utils.x11_heartbeat import gui_heartbeat
 from utils.hotkey_chords import parse_chord, x_modmask
 
@@ -165,7 +166,7 @@ class X11GlobalHotkeys(GlobalHotkeyProvider):
         self._table = {}          # (keycode, user_mask) -> [(action_id, partner_kc|None), ...]
         self._grabbed = {}        # same keys -> [action_id, ...], marks server-side grabs
         self._grab_sync = set()   # keys grabbed keyboard_mode=GrabModeSync (pair members)
-        self._down = set()        # (keycode, user_mask) logically held
+        self.holds = ShortcutHolds()
         self._failures = {}       # action_id -> reason (for the settings UI)
         self._cmd = queue.Queue()
         self._wake_r, self._wake_w = os.pipe()
@@ -265,6 +266,7 @@ class X11GlobalHotkeys(GlobalHotkeyProvider):
                 while self._display.pending_events():
                     self._check_heartbeat()
                     self._handle_event(self._display.next_event())
+                self._check_detached_keys()
                 r, _w, _x = select.select([fd, self._wake_r], [], [], .05)
                 if self._wake_r in r:
                     os.read(self._wake_r, 64)
@@ -302,7 +304,7 @@ class X11GlobalHotkeys(GlobalHotkeyProvider):
             self._display.flush()
             print("[Input] GUI heartbeat lost for 2 s, X11 hotkeys released", flush=True)
             self._table = {}
-            self._down.clear()
+            self.holds.detach()
         if epoch is not None and self._bindings is not None:
             self._rebind()
         return False
@@ -323,8 +325,8 @@ class X11GlobalHotkeys(GlobalHotkeyProvider):
         print(line)
 
     def _release_grab(self, key) -> None:
-        """Ungrab every lock-combo variant of *key* and drop all local state
-        for it. Safe on keys that were never grabbed."""
+        """Ungrab every lock-combo variant of *key* and retire the binding.
+        A held key can be released outside both grabs."""
         keycode, mask = key
         for lock in _LOCK_COMBOS:
             try:
@@ -333,7 +335,7 @@ class X11GlobalHotkeys(GlobalHotkeyProvider):
                 pass
         self._grabbed.pop(key, None)
         self._grab_sync.discard(key)
-        self._down.discard(key)
+        self.holds.detach(keycode)
 
     def _apply_compiled(self, compiled: dict) -> None:
         """Diff grabs: ungrab removed chords, grab added ones. Per-chord
@@ -472,10 +474,7 @@ class X11GlobalHotkeys(GlobalHotkeyProvider):
                 # differ from the press or have no binding at all. Retire
                 # only this physical key, and keep it through auto-repeat.
                 # Releases arrive unfrozen and never need AllowEvents.
-                code = int(event.detail)
-                held = {key for key in self._down if key[0] == code}
-                if held and not self._key_physically_down(code):
-                    self._down.difference_update(held)
+                self.holds.release(int(event.detail), self._key_physically_down)
                 return
             key = (int(event.detail), int(event.state) & _USER_MOD_MASK)
             entry = self._table.get(key)
@@ -507,16 +506,17 @@ class X11GlobalHotkeys(GlobalHotkeyProvider):
                 # pair->single rebind race, where this press was frozen).
                 self._allow_events(X.AsyncKeyboard)
                 matched = [entry[0][0]]
-            # Auto-repeat gating, keyed by the pressed (keycode, mask): fire
-            # once per physical hold unless EVERY matched action opted in.
-            if any(a not in self._repeat_ok for a in matched):
-                if key in self._down:
-                    return                        # auto-repeat press: fire once
-                self._down.add(key)
+            # Thaw first, including repeats after a route_all handover.
+            if (any(a not in self._repeat_ok for a in matched)
+                    and not self.holds.first_press(key[0])):
+                return
             for action_id in matched:
                 self.action_triggered.emit(action_id)
         except Exception as e:                    # noqa: BLE001
             print(f"[GlobalHotkeys] event handler error: {type(e).__name__}")
+
+    def _check_detached_keys(self):
+        self.holds.check_detached(self._key_physically_down)
 
     def _key_physically_down(self, keycode: int) -> bool:
         """query_keymap physical-state check (x11_movement_grabber's proven

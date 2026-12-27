@@ -15,7 +15,7 @@ class _Ev:
 
 
 def _grabber():
-    g = MovementKeyGrabber.__new__(MovementKeyGrabber)
+    g = MovementKeyGrabber()
     g._on_passthrough = MagicMock()
     g._keycode_to_name = {
         25: ("grabbed", "w"),          # movement keysym
@@ -24,7 +24,6 @@ def _grabber():
     g._current_canonical = "wasd"
     g._hotkey_lookup = None            # no hotkey hook wired in these tests
     g._hotkey_dispatch_cb = None
-    g._hotkey_keys_down = set()
     return g
 
 

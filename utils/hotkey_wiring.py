@@ -273,7 +273,7 @@ class HotkeyWiring(QObject):
                 lookup,
                 # Signal emission is thread-safe: this hops to the GUI thread.
                 lambda action_id: provider.action_triggered.emit(action_id),
-                repeat_ok_ids=self._repeat_ok_ids)
+                repeat_ok_ids=self._repeat_ok_ids, holds=provider.holds)
             self._grabber_wired = True
         except Exception as e:  # noqa: BLE001
             if not self._grabber_wire_error_logged:

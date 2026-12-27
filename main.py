@@ -705,7 +705,7 @@ class MultiToonTool(QMainWindow):
                 grabber.set_hotkey_lookup(
                     lookup,
                     lambda action_id: provider.action_triggered.emit(action_id),
-                    repeat_ok_ids=repeat_ok_ids)
+                    repeat_ok_ids=repeat_ok_ids, holds=provider.holds)
                 self._grabber_hotkeys_wired = True
             except Exception as e:                    # noqa: BLE001
                 if not self._grabber_wire_error_logged:

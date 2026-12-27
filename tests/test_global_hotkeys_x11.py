@@ -6,6 +6,7 @@ import pytest
 pytest.importorskip("Xlib")
 
 from utils.hotkey_chords import parse_chord
+from utils.x11_hotkey_holds import ShortcutHolds
 from services.global_hotkeys import (
     X11GlobalHotkeys, _compile_bindings, _LOCK_COMBOS,
 )
@@ -181,7 +182,7 @@ def _bare_provider():
     prov._grab_sync = set()
     prov._table = {}
     prov._failures = {}
-    prov._down = set()
+    prov.holds = ShortcutHolds()
     return prov
 
 
@@ -406,7 +407,7 @@ def test_partner_up_replays_and_never_fires():
     prov._handle_event(_Ev(43, X.KeyPress, X.ControlMask))
     assert prov._display.allow_calls == [X.ReplayKeyboard]
     assert fired == []
-    assert prov._down == set()
+    assert not prov.holds._down
 
 
 def test_partner_check_raising_still_thaws_via_finally():
@@ -432,15 +433,15 @@ def test_pair_release_no_allow_events_and_down_cleared():
     from Xlib import X
     prov = _handler_provider(_pair_table(), keymap_down=(10, 43))
     prov._handle_event(_Ev(43, X.KeyPress, X.ControlMask))
-    assert (43, X.ControlMask) in prov._down
+    assert 43 in prov.holds._down
     prov._display.allow_calls.clear()
     # auto-repeat release (key still physically down): keeps _down
     prov._handle_event(_Ev(43, X.KeyRelease, X.ControlMask))
-    assert (43, X.ControlMask) in prov._down
+    assert 43 in prov.holds._down
     # real release
     prov._display.set_key_up(43)
     prov._handle_event(_Ev(43, X.KeyRelease, X.ControlMask))
-    assert (43, X.ControlMask) not in prov._down
+    assert 43 not in prov.holds._down
     assert prov._display.allow_calls == []      # releases never AllowEvents
 
 
@@ -455,7 +456,7 @@ def test_next_press_fires_in_either_release_order(modifier_first, pair):
     prov._handle_event(_Ev(43, X.KeyPress, X.ControlMask))
     if modifier_first:
         prov._handle_event(_Ev(37, X.KeyRelease, X.ControlMask))
-        assert (43, X.ControlMask) in prov._down
+        assert 43 in prov.holds._down
     prov._display.set_key_up(43)
     prov._handle_event(_Ev(43, X.KeyRelease, 0 if modifier_first else X.ControlMask))
     prov._display.set_key_down(43)
@@ -543,3 +544,74 @@ def test_unique_member_grab_failure_keeps_shared_survivors():
     assert prov._table[(28, s)] == [("launch.slot_1", 10)]
     assert prov._grabbed[(10, s)] == ["launch.slot_1"]
     assert (20, s) not in prov._grabbed
+
+
+@pytest.mark.parametrize("action", ["passthru.toggle", "service.toggle"])
+@pytest.mark.parametrize("duration_ms", [300, 700, 2000])
+def test_held_toggle_and_next_press_across_keyboard_handover(action, duration_ms):
+    """A short hold can end in the game. A long hold repeats at the passive grab."""
+    from Xlib import X
+    from utils.x11_movement_grabber import MovementKeyGrabber
+
+    code = 75
+    provider = _handler_provider({(code, 0): [(action, None)]}, keymap_down=(code,))
+    fired = []
+    provider.action_triggered.connect(fired.append)
+    grabber = MovementKeyGrabber()
+    grabber.set_hotkey_lookup(lambda *_: action, fired.append, holds=provider.holds)
+    grabber._display = _fake_display()
+    grabber._keyboard_grabbed = True
+    grabber._handle_event_route_all(_Ev(code, X.KeyPress))
+    grabber._uninstall_grabs_inline()
+    provider._check_detached_keys()
+    for _ in range(660, duration_ms, 33):
+        provider._handle_event(_Ev(code, X.KeyPress))
+        provider._handle_event(_Ev(code, X.KeyRelease))  # still physically held
+    assert fired == [action]
+    provider._display.set_key_up(code)
+    if duration_ms >= 660:
+        provider._handle_event(_Ev(code, X.KeyRelease))
+    provider._check_detached_keys()
+    provider._display.set_key_down(code)
+    provider._handle_event(_Ev(code, X.KeyPress))
+    # Starting again may give the grabber the rest of the same press.
+    grabber._handle_event_route_all(_Ev(code, X.KeyPress))
+    assert fired == [action, action]
+    grabber._handle_event_route_all(_Ev(code, X.KeyRelease))
+    grabber._handle_event_route_all(_Ev(code, X.KeyPress))
+    assert fired == [action] * 3
+
+
+def test_a_late_physical_read_cannot_clear_a_new_press():
+    from Xlib import X
+    provider = _handler_provider({(75, 0): [("service.toggle", None)]})
+    fired = []
+    provider.action_triggered.connect(fired.append)
+    provider._handle_event(_Ev(75, X.KeyPress))
+    provider.holds.detach()
+
+    def check(code):
+        provider.holds.release(code, lambda _: False)
+        provider._handle_event(_Ev(code, X.KeyPress))
+        return False
+
+    provider._key_physically_down = check
+    provider._check_detached_keys()
+    provider._handle_event(_Ev(75, X.KeyPress))
+    assert fired == ["service.toggle"] * 2
+
+
+def test_no_physical_poll_until_the_keyboard_or_binding_was_released():
+    from Xlib import X
+    provider = _handler_provider({(75, 0): [("service.toggle", None)]})
+    reads = []
+    provider._key_physically_down = lambda code: reads.append(code) or False
+    provider._handle_event(_Ev(75, X.KeyPress))
+    provider._check_detached_keys()
+    provider._release_grab((77, 0))
+    provider._check_detached_keys()
+    assert not reads
+    provider._release_grab((75, 0))
+    provider._check_detached_keys()
+    provider._check_detached_keys()
+    assert reads == [75]
