@@ -26,8 +26,11 @@ PySide6>=6.8,<6.9; python_version < "3.13" and sys_platform != "darwin" and sys_
 # existing major-version policy.
 PySide6>=6.10,<7; python_version >= "3.13" and sys_platform != "darwin" and sys_platform != "win32"
 # CI selects a hash-locked wheel first. Allow either engine for Mac source tests.
-PySide6>=6.9.3,<7; sys_platform == "darwin" and platform_release >= "23.4"
-PySide6==6.9.3; sys_platform == "darwin" and platform_release < "23.4"
+# From source, pip picks by the wheels' own macOS tags: 6.9.3 on 12, 6.11 on
+# 13, 6.12 on 14 and later. Never compare platform_release here: pip 24.1 to
+# 25.3 reads it as a version and stops on Linux kernel names such as
+# 6.17.0-1010-azure, whatever the rest of the line says.
+PySide6>=6.9.3,<7; sys_platform == "darwin"
 PySide6==6.12.1; sys_platform == "win32" and python_version >= "3.10"
 PySide6==6.8.3; sys_platform == "win32" and python_version < "3.10"
 pynput>=1.7.6

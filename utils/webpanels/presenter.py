@@ -351,12 +351,17 @@ class WebPanelsPresenter(QObject):
 
     def _wire_host(self, host, key: str) -> None:
         panels = self._panels
-        if self._notice_pending:
-            host.live_page_visible.connect(self._first_visible_page)
+        self.watch_first_page(host)
         host.connect_clicked.connect(lambda k=key: panels.connect_site(site_of(k)))
         host.not_now_clicked.connect(lambda k=key: panels.close_window(k))
         host.retry_clicked.connect(lambda k=key: panels.retry(k))
         host.browser_clicked.connect(lambda k=key: panels.open_in_browser(k))
+
+    def watch_first_page(self, host) -> None:
+        """Every place that shows a site page calls this, the first-launch
+        sign-in steps (utils/extras/flow.py) included."""
+        if self._notice_pending:
+            host.live_page_visible.connect(self._first_visible_page)
 
     def _first_visible_page(self):
         # Preload and Connect cards have no visible page. Claim the first

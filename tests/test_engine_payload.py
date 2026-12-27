@@ -37,9 +37,10 @@ def test_old_or_unknown_kernel_stops_before_qt(monkeypatch, kernel):
 def test_only_a_check_can_use_the_other_compatible_payload(monkeypatch, check):
     monkeypatch.setattr(payload.os, "uname", lambda: SimpleNamespace(release="24.6"), raising=False)
     assert payload.choose([check, "--engine-payload=legacy"]) == "legacy"
+    assert payload.choose([check, "--engine-payload=legacy", "--extra"]) == "current"
     with pytest.raises(ValueError):
         payload.choose([check, "--engine-payload=missing"])
-    monkeypatch.setattr(payload.os, "uname", lambda: SimpleNamespace(release="23.3.0"))
+    monkeypatch.setattr(payload.os, "uname", lambda: SimpleNamespace(release="23.3.0"), raising=False)
     with pytest.raises(payload.UnsupportedSystem):
         payload.choose([check, "--engine-payload=current"])
 
@@ -74,8 +75,9 @@ def test_missing_browser_stops_even_with_the_other_payload_intact(monkeypatch, t
             continue
         folder.mkdir(parents=True)
         if name == "current" and broken == "empty":
+            (folder / "payload.files").write_text("{}")
             continue
-        (folder / "payload.files").write_text("first\nlast\n")
+        (folder / "payload.files").write_text('{"first":0,"last":0}')
         (folder / "first").touch()
         if name != "current" or broken != "partial":
             (folder / "last").touch()
@@ -115,9 +117,10 @@ def test_only_a_packaged_legacy_mac_sees_the_notice(monkeypatch, platform, engin
     assert not payload.legacy_notice_needed()
 
 
-def test_frozen_stamp_is_present_even_with_panels_off(monkeypatch, capsys):
+def test_frozen_mac_stamp_is_present_even_with_panels_off(monkeypatch, capsys):
     from utils.webpanels.panels import create_web_panels
 
+    monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(payload, 'description', lambda: 'payload=legacy Qt=6.9.3')
     create_web_panels(None, environ={"TTMT_WEB_PANELS": "0"})
     assert '[WebPanels] engine=none (switched off) payload=legacy Qt=6.9.3' in capsys.readouterr().out
@@ -151,3 +154,92 @@ def test_packaged_checks_use_the_real_versions_and_renderer():
         code = main.split(f"def {name}(", 1)[1].split("\ndef ", 1)[0]
         assert 'engine_payload.description()' in code
     assert 'engine_payload.check_renderer(page.renderProcessPid())' in code
+
+
+@pytest.mark.parametrize("off", [True, False])
+def test_windows_can_start_without_loading_a_missing_browser(monkeypatch, capsys, off):
+    from utils.webpanels import engine_qt, panels
+
+    # An unsuccessful import leaves no entry in sys.modules. A disabled
+    # browser should never even get that first import attempt.
+    modules = {}
+    windows = SimpleNamespace(platform="win32", frozen=True, modules=modules)
+    monkeypatch.setattr(payload, "sys", windows)
+    monkeypatch.setattr(panels, "sys", windows, raising=False)
+    attempts = []
+
+    def unavailable(*args, **kwargs):
+        attempts.append(1)
+        raise ImportError("unavailable")
+
+    monkeypatch.setattr(engine_qt, "create_engine", unavailable)
+    monkeypatch.setattr(payload, "verify", unavailable)
+    app = panels.create_web_panels(None, environ={"TTMT_WEB_PANELS": "0"} if off else {})
+    assert app.engine == "none" and len(attempts) == (0 if off else 1)
+    assert "engine=none" in capsys.readouterr().out
+    modules["PySide6.QtWebEngineCore"] = object()
+    assert "payload=unknown (ImportError)" in panels._payload_stamp()
+    with pytest.raises(ImportError):  # Packaged verification is still strict.
+        payload.description()
+
+
+@pytest.mark.parametrize("check", ["--self-check", "--self-check-web"])
+def test_failed_packaged_check_reports_reason_without_modal_alert(monkeypatch, tmp_path, check, capsys):
+    monkeypatch.setattr(payload.os, "uname", lambda: SimpleNamespace(release="24.0"), raising=False)
+    alerts = []
+    monkeypatch.setattr(payload, "_alert", alerts.append)
+    with pytest.raises(SystemExit) as stopped:
+        payload.activate([check], tmp_path)
+    assert stopped.value.code == 1 and not alerts
+    assert "FileNotFoundError" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("breakage", ["mixed", "prefix", "binding"])
+def test_verification_refuses_a_mixed_payload(monkeypatch, tmp_path, breakage):
+    # Test the imported module files and the loaded framework separately.
+    root = tmp_path / "current"
+    other = tmp_path / "legacy"
+    core = SimpleNamespace(__file__=root / "core", QLibraryInfo=SimpleNamespace(
+        path=lambda _: other if breakage == "prefix" else root,
+        LibraryPath=SimpleNamespace(PrefixPath=1)))
+    binding = SimpleNamespace(__file__=root / "init", __version__="6.12.1",
+                              QtCore=core, QtWebEngineCore=core, QtWebEngineWidgets=core)
+    shim = SimpleNamespace(__file__=(other if breakage == "mixed" else root) / "shim",
+                           __version__="6.9.3" if breakage == "binding" else "6.12.1")
+    monkeypatch.setitem(sys.modules, "PySide6", binding)
+    monkeypatch.setitem(sys.modules, "shiboken6", shim)
+    with pytest.raises(RuntimeError, match=breakage):
+        payload.verify("current", root)
+
+
+def test_cut_short_library_is_caught_before_import(monkeypatch, tmp_path):
+    from pathlib import Path
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "packaging/macos"))
+    import engine_files
+
+    source = tmp_path / "wheels"
+    app = tmp_path / "Contents"
+    for name in ("PySide6/__init__.py", "shiboken6/__init__.py", "PySide6/support/deprecated.py",
+                 "PySide6/Qt/translations/en.pak", "PySide6/QtCore.abi3.so", payload._HELPER):
+        path = source / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"complete")
+    for name in ("current", "legacy"):
+        engine_files.copy_payload(source, app, name, ("PySide6/QtCore.abi3.so", payload._HELPER))
+    library = app / "Frameworks/Engines/current/PySide6/QtCore.abi3.so"
+    library.write_bytes(b"complete with signature")
+    engine_files.signed_sizes(app)
+    alerts, imports = [], []
+    monkeypatch.setattr(payload.os, "uname", lambda: SimpleNamespace(release="24.0"), raising=False)
+    monkeypatch.setattr(payload, "_alert", alerts.append)
+    monkeypatch.setattr(payload, "verify", lambda name, folder: imports.append(name))
+    monkeypatch.setattr(sys, "path", sys.path[:])
+    monkeypatch.setattr(payload, "_selected", None)
+    monkeypatch.setattr(payload, "_observed", "")
+    payload.activate([], app / "Frameworks")
+    assert imports == ["current"]
+    imports.clear()
+    library.write_bytes(library.read_bytes()[:-1])
+    with pytest.raises(SystemExit) as stopped:
+        payload.activate([], app / "Frameworks")
+    assert stopped.value.code == 1 and alerts == [payload._INCOMPLETE] and imports == []

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import json
 import os
 import shutil
 import sys
@@ -83,8 +84,23 @@ def copy_payload(source, contents, name, selected):
     (code / HELPER).chmod(0o755)
     paths = sorted(p.relative_to(code).as_posix() for p in code.rglob("*")
                    if p.is_file() or p.is_symlink() and not p.is_dir())
-    (data / "payload.files").write_text("\n".join(paths) + "\n", encoding="utf-8")
     (code / "payload.files").symlink_to(os.path.relpath(data / "payload.files", code))
+
+    write_sizes(code, paths)
+
+
+def write_sizes(code, paths):
+    sizes = {path: (code / path).stat().st_size for path in paths}
+    (code / "payload.files").write_text(json.dumps(sizes), encoding="utf-8")
+
+
+def signed_sizes(contents):
+    # codesign changes the lengths of Mach-O files. Refresh exactly the
+    # original inventory after signing nested code, before sealing Resources.
+    for name in VERSIONS:
+        code = contents / "Frameworks/Engines" / name
+        paths = json.loads((code / "payload.files").read_text(encoding="utf-8"))
+        write_sizes(code, paths)
 
 
 def verify_archive(contents):
@@ -119,5 +135,8 @@ def assemble(contents, intake, sdks):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--signed-sizes"]:
+        signed_sizes(Path(sys.argv[2]))
+        sys.exit(0)
     app, wheels, sdk_dir = map(Path, sys.argv[1:])
     assemble(app / "Contents", wheels, {v: SDK(sdk_dir / f"MacOSX{v}.sdk") for v in FLOORS.values()})

@@ -49,6 +49,11 @@ find "$APP" -type d -name 'QtWebEngineProcess.app' -print0 \
 find "$APP" -type d -name '*.framework' -print0 \
   | while IFS= read -r -d '' fw; do sign_one "$fw"; done
 
+# Nested signatures can change the sizes checked before the first Qt import.
+if [[ -d "$APP/Contents/Frameworks/Engines" ]]; then
+  "${PY_ARM:-python3}" "$SCRIPT_DIR/engine_files.py" --signed-sizes "$APP/Contents"
+fi
+
 # 4) The app bundle last.
 codesign --force --options runtime "$TS" --sign "$ID" --entitlements "$ENT_FILE" "$APP"
 

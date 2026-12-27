@@ -52,6 +52,7 @@ site in any state: TTMT_WEB_PANELS_FAKE=toonhq=error,ttrtracker=popped_out.
 from __future__ import annotations
 
 import os
+import sys
 from typing import Callable, NamedTuple
 
 from PySide6.QtCore import QObject, QTimer, QUrl, Signal
@@ -1124,8 +1125,16 @@ class FakeWebPanels(WebPanels):
 
 
 def _payload_stamp() -> str:
+    """The browser parts for the start-up line. A line in the log never loads
+    the browser (site pages may be off) and never stops the app (its files
+    may be what failed). The packaged self-checks are the strict ones."""
     from utils import engine_payload
-    components = engine_payload.description()
+    if sys.platform == "win32" and "PySide6.QtWebEngineCore" not in sys.modules:
+        return ""
+    try:
+        components = engine_payload.description()
+    except Exception as exc:  # noqa: BLE001
+        return f" payload=unknown ({type(exc).__name__})"
     return f" {components}" if components else ""
 
 

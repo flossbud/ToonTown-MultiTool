@@ -151,3 +151,79 @@ def test_signed_app_verification_rejects_the_stock_qt_hook(monkeypatch):
     archive.toc["pyi_rth_pyside6"] = ()
     with pytest.raises(ValueError, match="hooks"):
         engine_files.verify_archive(Path("app"))
+
+
+def test_pip_never_parses_a_linux_kernel_release_as_a_python_version():
+    # pip 24.1 through 25.3 evaluate every part of these expressions, even
+    # the Mac-only branch on machines with a kernel such as 7.0.14-36-pve.
+    reqs = [line.split("#", 1)[0].strip() for line in (ROOT / "requirements.txt").read_text().splitlines()]
+    assert not any("platform_release" in line for line in reqs)
+    assert 'PySide6>=6.9.3,<7; sys_platform == "darwin"' in reqs
+
+
+def test_a_missing_intel_slice_stops_the_gate(macho, tmp_path, monkeypatch):
+    import payload_census as gate
+
+    (tmp_path / "plugin").touch()
+    monkeypatch.setattr(gate, "read", lambda _: {"arm64": object()})
+    with pytest.raises(ValueError, match="missing architecture"):
+        gate.images(tmp_path)
+
+
+def test_census_checks_both_exception_lists_and_the_import_count(macho, monkeypatch):
+    from types import SimpleNamespace
+    import payload_census as gate
+
+    path = "PySide6/QtCore.abi3.so"
+    row = dict(gate.EXCEPTIONS[path], required_x86_64="0", required_arm64="0")
+    monkeypatch.setattr(gate, "EXCEPTIONS", {path: row})
+    monkeypatch.setattr(gate, "WEAK", set())
+    obj = SimpleNamespace(libraries=(), imports=(), minimum=(26, 0, 0), objc=False)
+    images = {path: {arch: obj for arch in ("x86_64", "arm64")}}
+    args = images, "current", {"14.4": object()}
+    gate.system_check(*args)
+    row["required_x86_64"] = "1"
+    with pytest.raises(ValueError, match="changed Apple imports"):
+        gate.system_check(*args)
+    row["required_x86_64"] = "0"
+    obj.minimum = (14, 4, 0)
+    with pytest.raises(ValueError, match="high stamps"):
+        gate.system_check(*args)
+    obj.minimum = (26, 0, 0)
+    gate.WEAK.add(("6.12.1", path, "arm64", "/usr/lib/libX", "weak"))
+    with pytest.raises(ValueError, match="weak symbols"):
+        gate.system_check(*args)
+
+
+def test_assembly_rejects_a_binding_in_the_shared_archive_or_tree(macho, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import engine_files as engines
+
+    modules = {"PySide6.QtCore": ()}
+    archive = SimpleNamespace(toc={"rthook_engine": ()},
+                              open_embedded_archive=lambda _: SimpleNamespace(toc=modules))
+    monkeypatch.setitem(sys.modules, "PyInstaller.archive.readers",
+                        SimpleNamespace(CArchiveReader=lambda _: archive))
+    monkeypatch.setattr(engines, "images", lambda _: {"Frameworks/shiboken6/lib.dylib": {}})
+    with pytest.raises(ValueError, match="shared archive"):
+        engines.assemble(tmp_path, tmp_path, {})
+    modules.clear()
+    with pytest.raises(ValueError, match="Qt leaked"):
+        engines.assemble(tmp_path, tmp_path, {})
+
+
+def test_assembly_rejects_an_unexpected_final_image(macho, tmp_path, monkeypatch):
+    import engine_files as engines
+
+    for name in ("verify_archive", "check_links", "system_check", "copy_payload"):
+        monkeypatch.setattr(engines, name, lambda *args, **kw: None)
+    monkeypatch.setattr(engines, "select", lambda files: files)
+    monkeypatch.setattr(engines, "images", lambda root: {"extra": {}} if "Engines" in root.parts else {})
+    with pytest.raises(ValueError, match="unexpected files"):
+        engines.assemble(tmp_path, tmp_path, {})
+
+
+def test_final_sizes_are_recorded_between_framework_and_app_signing():
+    sign = (MAC / "sign.sh").read_text()
+    assert (sign.index('sign_one "$fw"') < sign.index('--signed-sizes')
+            < sign.index('--entitlements "$ENT_FILE" "$APP"'))

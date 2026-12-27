@@ -6,9 +6,11 @@ detect packaging mistakes, including a partially copied application.
 """
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 
 _VERSIONS = {
@@ -92,13 +94,22 @@ def _alert(message):
     alert.runModal()
 
 
+def _complete(path, size):
+    # An existing but truncated image can crash the loader before Python
+    # gets a chance to handle ImportError. Check lengths before any import.
+    info = path.stat()
+    return stat.S_ISREG(info.st_mode) and info.st_size == size
+
+
 def activate(args, base):
     global _selected, _observed
+    checking = args[:1] in (["--self-check"], ["--self-check-web"])
+    reason = ""
     try:
         name = choose(args)
         folder = Path(base) / "Engines" / name
-        files = (folder / "payload.files").read_text(encoding="utf-8").splitlines()
-        if not files or any(not (folder / path).is_file() for path in files):
+        files = json.loads((folder / "payload.files").read_text(encoding="utf-8"))
+        if not files or any(not _complete(folder / path, size) for path, size in files.items()):
             raise RuntimeError("incomplete engine")
         sys.path.insert(0, str(folder))
         _observed = verify(name, folder)
@@ -106,12 +117,17 @@ def activate(args, base):
         return
     except UnsupportedSystem:
         message = _MINIMUM
-    except Exception:
+    except Exception as exc:
         message = _INCOMPLETE
+        reason = f"{type(exc).__name__}: {exc}"
     if sys.stderr is not None:
         print(message, file=sys.stderr, flush=True)
+        if checking and reason:
+            print(f"[Startup] engine: {reason}", file=sys.stderr, flush=True)
     try:
-        _alert(message)
+        # A build machine has nobody to press OK: the job would only hang.
+        if not checking:
+            _alert(message)
     finally:
         raise SystemExit(1)
 

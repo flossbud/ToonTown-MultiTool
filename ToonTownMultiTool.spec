@@ -103,7 +103,8 @@ _WEB_UNUSED = _re.compile(
         | qml[/\\]
         | plugins[/\\]qmltooling[/\\]
         | qtwebengine_locales[/\\](?!en-US\.pak$)[^/\\]+$
-        | qtwebengine_devtools_resources\.pak$
+        | qtwebengine_devtools_resources(?:\.debug)?\.pak$
+        | [^/\\]*\.debug\.(?:pak|bin)$
         )""",
     _re.VERBOSE,
 )

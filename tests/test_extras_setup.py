@@ -75,7 +75,7 @@ class _Host:
 
 
 def _steps(made, sites=("toonhq", "ttrtracker"), force="1", pins=None, games=(),
-           ports=None, settings=None):
+           ports=None, settings=None, presenter=False):
     """A new player switches `sites` on and presses Continue, with `games`
     (strip rows) open on `ports` (window id -> Companion port)."""
     from utils.webpanels.panels import FakeWebPanels
@@ -87,6 +87,9 @@ def _steps(made, sites=("toonhq", "ttrtracker"), force="1", pins=None, games=(),
         panels.strips_changed()
         panels.start()
     flow = ExtrasFlow(_Settings(), panels, _Arranger(), environ={ENV: force})
+    if presenter:
+        from utils.webpanels.presenter import WebPanelsPresenter
+        flow.presenter = WebPanelsPresenter(panels, settings)
     made.append((flow, panels))
     flow.start()
     flow.screen.resize(880, 776)
@@ -415,3 +418,17 @@ def test_the_page_takes_the_rest_of_the_box(qapp):
     assert host.bottom() <= box.bottom()
     p = step.host.mapTo(step, QPoint(host.width() // 2, host.height() // 2))
     assert step.grab().toImage().pixelColor(p) == QColor("#ff0000")
+
+
+def test_first_launch_sign_in_shows_the_legacy_notice(qapp, made, monkeypatch):
+    from utils import engine_payload, settings_keys as sk
+    monkeypatch.setattr(engine_payload, "legacy_notice_needed", lambda: True)
+    settings = _Settings()
+    flow, _ = _steps(made, settings=settings, presenter=True)
+    try:
+        assert _wait(qapp, lambda: flow.step.host.view() == S.V_LIVE)
+        label = flow.step.host.findChild(QWidget, "legacyBrowserText")
+        assert label and label.isVisible()
+        assert settings.get(sk.LEGACY_BROWSER_NOTICE_SHOWN)
+    finally:
+        flow.presenter.shutdown()

@@ -1276,3 +1276,22 @@ def test_current_browser_never_records_a_notice(world, monkeypatch):
     assert host.page() is host.current()
     assert host.findChild(QWidget, "legacyBrowserText") is None
     assert not w.settings.get(sk.LEGACY_BROWSER_NOTICE_SHOWN)
+
+
+@pytest.mark.parametrize("load", [S.LOADING, S.ERROR])
+def test_legacy_notice_survives_navigation_until_ok(world, monkeypatch, load):
+    from utils import engine_payload
+    monkeypatch.setattr(engine_payload, "legacy_notice_needed", lambda: True)
+    w = world(settings=Settings())
+    host = open_docked(w).card.host
+    notice = host.findChild(QWidget, "legacyBrowserText")
+    assert notice.isVisible()
+    for state in (load, S.READY):
+        w.web._update(HQ1, load=state)
+        settle()
+        assert notice.isVisible()
+    host.findChild(QWidget, "legacyBrowserOK").click()
+    for state in (load, S.READY):
+        w.web._update(HQ1, load=state)
+        settle()
+        assert not notice.isVisible()

@@ -220,6 +220,8 @@ class ExtrasFlow(QObject):
         step.browser_clicked.connect(self._open_in_browser)
         step.retry_requested.connect(self._retry)
         step.back_requested.connect(self._go_back)
+        if self.presenter is not None:
+            self.presenter.watch_first_page(step.host)
         before = self.screen.currentWidget()
         self.screen.addWidget(step)
         self.screen.setCurrentWidget(step)

@@ -666,11 +666,13 @@ class PageHost(QWidget):
         self._page_visibility()
 
     def _page_visibility(self):
+        # The notice stays through the page's own Loading and Can't load
+        # cards (every link shows one) and goes with OK or with the page.
         page = self.page()
-        if page is None or self.current() is not page:
+        if page is None:
             if self._notice is not None:
                 self._notice.hide()
-        elif self.isVisible():
+        elif self.current() is page and self.isVisible():
             self.live_page_visible.emit()
 
     def show_legacy_notice(self):
