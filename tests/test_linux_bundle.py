@@ -1,0 +1,134 @@
+"""Test policies against file contents. CI inspects both finished packages."""
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOWS = ROOT / ".github/workflows"
+
+
+def test_linux_builder_uses_the_pinned_interpreter_and_the_flatpak_wheels():
+    yaml = pytest.importorskip("yaml")
+    jobs = yaml.safe_load((WORKFLOWS / "build-linux.yml").read_text())["jobs"]
+    job = jobs["build-appimage"]
+    assert re.fullmatch(r"quay.io/pypa/manylinux_2_34_x86_64@sha256:[0-9a-f]{64}", job["container"]["image"])
+    commands = "\n".join(step.get("run", "") for step in job["steps"])
+    assert "x86_64-unknown-linux-gnu-install_only.tar.gz" in commands
+    assert re.search(r"[0-9a-f]{64}  python.tar.gz", commands)
+    assert commands.index("sha256sum -c") < commands.index("tar -x") < commands.index("python3.12 -m venv")
+    assert "--require-hashes --only-binary=:all: -r packaging/qt-linux.txt" in commands
+    assert "pip check" in commands
+    assert "check_linux_bundle.py --runtime" in commands
+    assert commands.index("check_linux_bundle.py") < commands.index("--appimage-extract-and-run")
+    assert "cmp dist/ToonTownMultiTool squashfs-root/" in commands
+    deb = "\n".join(s.get("run", "") for s in jobs["build-deb"]["steps"])
+    assert "cmp dist/ToonTownMultiTool" in deb
+    control = (ROOT / "scripts/build-deb.sh").read_text()
+    assert "linux-libraries.txt" in control
+    assert "exclude_system_libraries" in (ROOT / "ToonTownMultiTool.spec").read_text()
+
+
+def test_older_python_remains_a_source_lane_only():
+    yaml = pytest.importorskip("yaml")
+    jobs = yaml.safe_load((WORKFLOWS / "test-linux.yml").read_text())["jobs"]
+    assert "debian:11" in jobs["test-linux-source"]["strategy"]["matrix"]["image"]
+    for name in ("test-appimage", "test-deb"):
+        matrix = jobs[name]["strategy"]["matrix"]["image"]
+        assert {"debian:12", "ubuntu:22.04", "ubuntu:24.04"} <= set(matrix)
+        assert not {"debian:11", "ubuntu:20.04"} & set(matrix)
+        runs = "\n".join(s.get("run", "") for s in jobs[name]["steps"])
+        assert "--self-check\n" in runs and "--self-check-web" in runs
+        if name == "test-appimage":
+            assert "almalinux:9" in matrix and "linux-libraries.txt" in runs
+        else:
+            assert "xvfb ./ToonTownMultiTool-*.deb" in runs and "$QT_LIBS" not in runs
+
+
+SAMPLE = """  Class:                             ELF64
+  Machine:                           Advanced Micro Devices X86-64
+  0x0000000000000001 (NEEDED)             Shared library: [libxcb.so.1]
+  0x0000000000000001 (NEEDED)             Shared library: [libQt6Core.so.6]
+Version needs section '.gnu.version_r' contains 3 entries:
+  0x0010: Name: GLIBC_2.34  Flags: none  Version: 2
+  0x0020: Name: GLIBCXX_3.4.29  Flags: none  Version: 3
+  0x0030: Name: CXXABI_1.3.13  Flags: none  Version: 4
+  GNU  Properties: x86 ISA needed: x86-64-baseline, x86-64-v2
+  qt-project!   description data: 01 06 0c 02 bf 02"""
+
+
+@pytest.mark.parametrize("old,new", [
+    ("GLIBC_2.34", "GLIBC_2.35"), ("GLIBC_2.34", "GLIBC_PRIVATE"),
+    ("GLIBC_2.34", "GLIBC_ABI_DT_RELR"), ("GLIBCXX_3.4.29", "GLIBCXX_3.4.30"),
+    ("CXXABI_1.3.13", "CXXABI_1.3.14"), ("x86-64-v2", "x86-64-v3"),
+    ("0c 02", "0c 04"), ("X86-64", "AArch64"), ("ELF64", "ELF32"),
+])
+def test_abi_or_cpu_over_the_floor_fails(old, new):
+    from scripts.check_linux_bundle import inspect_elf
+
+    with pytest.raises(ValueError, match="example.so"):
+        inspect_elf("example.so", SAMPLE.replace(old, new))
+
+
+def test_bundle_verifies_every_elf_including_data_and_only_declares_external_libraries():
+    from scripts.check_linux_bundle import audit
+
+    layers = {"libpython3.12.so.1.0", "libQt6Core.so.6", "libQt6WebEngineCore.so.6",
+              "libqxcb.so", "QtWebEngineProcess"}
+    images = {f"dir/{name}": SAMPLE for name in layers}
+    images["bootloader"] = SAMPLE
+    assert audit(images.items()) == {"libxcb1"}
+    tls = {"dir/libqopensslbackend.so": SAMPLE}
+    assert audit({**images, **tls}.items()) == {"libxcb1", "libssl3"}
+    with pytest.raises(ValueError, match="GLIBC"):
+        audit([(n, t.replace("GLIBC_2.34", "GLIBC_2.28")) for n, t in images.items()])
+    for name in layers:
+        with pytest.raises(ValueError, match=re.escape(name)):
+            audit([(n, t) for n, t in images.items() if not n.endswith("/" + name)])
+    with pytest.raises(ValueError, match="Bundled host"):
+        audit({**images, "libxcb.so.1": SAMPLE}.items())
+    images["data/extra"] = SAMPLE.replace("GLIBC_2.34", "GLIBC_2.36")
+    with pytest.raises(ValueError, match="data/extra"):
+        audit(images.items())
+    images["data/extra"] = SAMPLE.replace("libxcb.so.1", "libmissing.so")
+    with pytest.raises(ValueError, match="libmissing"):
+        audit(images.items())
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux") or not shutil.which("readelf"),
+                    reason="readelf on Linux only")
+def test_archive_reader_includes_elf_without_a_binary_suffix_or_type():
+    from scripts.check_linux_bundle import reports
+
+    class FakeArchive:
+        toc = {"data/elf": None, "ignore.txt": None}
+
+        def extract(self, name):
+            return Path(sys.executable).read_bytes() if name.endswith("elf") else b"hello"
+
+    entries = dict(reports(Path(sys.executable), FakeArchive()))
+    assert set(entries) == {"bootloader", "data/elf"}
+    assert all("Machine:" in value for value in entries.values())
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux packager")
+def test_deb_control_declares_only_the_audited_dependencies(tmp_path):
+    # Only inspect the control text. The package build belongs to CI.
+    stub = tmp_path / "dpkg-deb"
+    stub.write_text('#!/bin/bash\ncat "${@: -2:1}/DEBIAN/control"\n')
+    stub.chmod(0o755)
+    binary = tmp_path / "ToonTownMultiTool"
+    binary.write_bytes(b"placeholder")
+    args = ["bash", "scripts/build-deb.sh", str(binary), "dev", str(tmp_path)]
+    env = dict(os.environ, PATH=str(tmp_path) + os.pathsep + os.environ["PATH"])
+    result = subprocess.run(args, cwd=ROOT, env=env, capture_output=True)
+    assert result.returncode != 0
+    (tmp_path / "linux-libraries.txt").write_text("libasound2 libstdc++6 libx11-6 libxcb1\n")
+    result = subprocess.run(args, cwd=ROOT, env=env, check=True, capture_output=True, text=True)
+    depends, = [line for line in result.stdout.splitlines() if line.startswith("Depends: ")]
+    assert depends == "Depends: libc6 (>= 2.34), libasound2t64 | libasound2, libstdc++6, libx11-6, libxcb1"

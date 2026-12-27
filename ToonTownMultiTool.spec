@@ -146,6 +146,18 @@ def _without_unused_web_engine_files(toc, label):
 a.binaries = _without_unused_web_engine_files(a.binaries, "binaries")
 a.datas = _without_unused_web_engine_files(a.datas, "datas")
 
+if sys.platform == "linux":
+    # AlmaLinux 9 libraries can require a newer CPU than the bootloader.
+    # Use the host stack, including its NSS plugins and graphics drivers.
+    # Qt, ICU and libpython come from the venv and standalone Python.
+    a.exclude_system_libraries()
+    # PyInstaller's exclusion also has exceptions, and misses /opt/rh.
+    python_roots = (Path(sys.prefix).resolve(), Path(sys.base_prefix).resolve())
+    for dest, src, kind in a.binaries:
+        if kind != "SYMLINK" and not any(Path(src).resolve().is_relative_to(root) for root in python_roots):
+            raise ValueError(f"Unexpected native library outside Python installations: {dest}")
+
+
 pyz = PYZ(a.pure)
 
 if sys.platform == "win32":

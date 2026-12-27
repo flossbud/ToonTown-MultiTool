@@ -17,57 +17,32 @@ on:
 
 jobs:
   build-appimage:
-    # Build inside debian:11 (glibc 2.31) so the AppImage runs on every
-    # currently-supported Debian/Ubuntu/Mint release. The full Qt runtime
-    # lib set is installed so PyInstaller bundles libEGL.so.1 & friends —
-    # the CI matrix proved an ubuntu-built AppImage is not self-contained.
-    # Also uploads the raw linux-binary artifact for build-deb to consume.
+    # Both wrappers carry this one-file payload. Keep host libraries out
+    # of it and verify the ABI on the actual archive before wrapping it.
     runs-on: ubuntu-latest
     container:
-      image: debian:11-slim
+      image: quay.io/pypa/manylinux_2_34_x86_64@sha256:648de44f9eb166d6289cc411c16a8a23d7d138ddafac71c1e265cd6ac6459156
     steps:
-      - name: Install build toolchain and Qt runtime libraries
+      - name: Install build tools and host libraries for the Qt hooks
         run: |
-          export DEBIAN_FRONTEND=noninteractive
-          # Debian 11 (bullseye) left LTS on 2026-08-31: its Release files on
-          # deb.debian.org expired and the bullseye-security pool is being
-          # purged from the live mirrors, but it is not on archive.debian.org
-          # yet. main/updates come from archive.debian.org (final 11.11
-          # snapshot); bullseye-security comes from a snapshot.debian.org
-          # freeze taken on EOL day, which is permanent. Both need the
-          # Valid-Until check off.
-          if grep -q '^VERSION_CODENAME=bullseye' /etc/os-release; then
-            printf '%s\n' \
-              'deb http://archive.debian.org/debian bullseye main' \
-              'deb http://archive.debian.org/debian bullseye-updates main' \
-              'deb http://snapshot.debian.org/archive/debian-security/20260831T000000Z bullseye-security main' \
-              > /etc/apt/sources.list
-            echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/99bullseye-eol
-          fi
-          # Retry transient mirror failures (deb.debian.org occasionally resets
-          # the connection mid-fetch). Without this a single dropped packet
-          # fails the job, which forces a rerun and splits the run's artifacts
-          # across attempts in the UI.
-          apt-get -o Acquire::Retries=5 update
-          apt-get -o Acquire::Retries=5 install -y \
-            python3 python3-pip python3-venv python3-dev \
-            git wget file binutils xz-utils ca-certificates \
-            libglib2.0-0 libgl1 libegl1 libopengl0 libdbus-1-3 \
-            libfontconfig1 libfreetype6 \
-            libx11-6 libx11-xcb1 libxext6 libxrender1 libxi6 libsm6 libice6 \
-            libxcb1 libxcb-cursor0 libxcb-glx0 libxcb-icccm4 libxcb-image0 \
-            libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-render0 \
-            libxcb-shape0 libxcb-shm0 libxcb-sync1 libxcb-util1 libxcb-xfixes0 \
-            libxcb-xinerama0 libxcb-xkb1 libxkbcommon0 libxkbcommon-x11-0
-          # What Qt WebEngine (the web panels' browser engine) links on top of
-          # that. PyInstaller can only bundle a library that is installed
-          # here, and its WebEngine hook has to import the module to collect
-          # it. libdrm2 and libgbm1 are the two the binary leaves to the host
-          # (ToonTownMultiTool.spec).
-          apt-get -o Acquire::Retries=5 install -y \
-            libnss3 libnspr4 libasound2 libxcomposite1 libxdamage1 libxfixes3 \
-            libxrandr2 libxtst6 libxkbfile1 libxshmfence1 libgbm1 libdrm2 \
-            libgssapi-krb5-2 libexpat1 libatomic1
+          test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.34"
+          dnf install -y git wget file binutils xz ca-certificates kernel-headers \
+            glib2 libglvnd-glx libglvnd-egl mesa-libEGL mesa-libGL dbus-libs \
+            fontconfig freetype dejavu-sans-fonts libX11 libX11-xcb libXext libxcb \
+            xcb-util xcb-util-cursor xcb-util-image xcb-util-keysyms xcb-util-renderutil \
+            xcb-util-wm libxkbcommon libxkbcommon-x11 nss nspr alsa-lib cups-libs \
+            libXcomposite libXdamage libXfixes libXrandr libXtst libxkbfile \
+            mesa-libgbm libdrm krb5-libs expat libbrotli libzstd gtk3 libxcrypt-compat
+
+      # manylinux's own Python has no shared libpython for PyInstaller.
+      - name: Fetch the x86-64 standalone CPython with shared libpython
+        working-directory: /tmp
+        run: |
+          wget -q -O python.tar.gz 'https://github.com/astral-sh/python-build-standalone/releases/download/20260610/cpython-3.12.13%2B20260610-x86_64-unknown-linux-gnu-install_only.tar.gz'
+          echo 'c218f50baeb2c06a30c2f03db5986b2bad6ab7c8a52faad2d5a59bda0677b93a  python.tar.gz' | sha256sum -c -
+          tar -xzf python.tar.gz
+          test -f python/lib/libpython3.12.so.1.0
+          /tmp/python/bin/python3.12 -m venv /tmp/build-venv
 
       - uses: actions/checkout@v6
         with:
@@ -94,24 +69,34 @@ jobs:
 
       - name: Build PyInstaller binary in a venv
         run: |
-          python3 -m venv /tmp/build-venv
-          /tmp/build-venv/bin/pip install --upgrade pip
-          /tmp/build-venv/bin/pip install -r requirements.txt
-          /tmp/build-venv/bin/pyinstaller --noconfirm ToonTownMultiTool.spec
+          . /tmp/build-venv/bin/activate
+          # The source requirements still support older distributions.
+          sed '/^PySide6/d' requirements.txt > /tmp/other-deps.txt
+          python -m pip install --require-hashes --only-binary=:all: -r packaging/qt-linux.txt
+          python -m pip install -r /tmp/other-deps.txt
+          python -m pip check
+          python -c 'from PySide6.QtCore import qVersion; assert qVersion() == "6.12.1", qVersion()'
+          pyinstaller --noconfirm ToonTownMultiTool.spec
+          python scripts/check_linux_bundle.py dist/ToonTownMultiTool
 
       - name: Web engine check on the raw binary
         # Fails the build when the binary has no usable browser engine. This
         # container runs as root, where Chromium only starts with its sandbox
         # off. No window: the offscreen platform.
+        shell: bash
         run: |
+          set -o pipefail
           QTWEBENGINE_DISABLE_SANDBOX=1 QT_QPA_PLATFORM=offscreen \
-            dist/ToonTownMultiTool --self-check-web
+            dist/ToonTownMultiTool --self-check-web | tee web-check.log
+          grep -F 'web engine: qtwebengine 6.12.1 chromium 140.' web-check.log
 
       - name: Upload raw Linux binary
         uses: actions/upload-artifact@v7
         with:
           name: linux-binary
-          path: dist/ToonTownMultiTool
+          path: |
+            dist/ToonTownMultiTool
+            dist/linux-libraries.txt
 
       - name: Prepare AppDir
         run: |
@@ -136,11 +121,17 @@ jobs:
         run: |
           ARCH=x86_64 ./appimagetool-x86_64.AppImage --appimage-extract-and-run AppDir \
             "ToonTownMultiTool-$VERSION_LABEL.AppImage"
+          /tmp/build-venv/bin/python scripts/check_linux_bundle.py --runtime "ToonTownMultiTool-$VERSION_LABEL.AppImage"
+          "./ToonTownMultiTool-$VERSION_LABEL.AppImage" --appimage-extract
+          cmp dist/ToonTownMultiTool squashfs-root/usr/bin/ToonTownMultiTool
+          cp dist/linux-libraries.txt .
 
       - uses: actions/upload-artifact@v7
         with:
           name: linux-appimage
-          path: ToonTownMultiTool-*.AppImage
+          path: |
+            ToonTownMultiTool-*.AppImage
+            linux-libraries.txt
 
   build-flatpak:
     if: ${{ inputs.include_flatpak }}
@@ -219,6 +210,9 @@ jobs:
         run: |
           chmod +x dist/ToonTownMultiTool
           bash scripts/build-deb.sh dist/ToonTownMultiTool "$VERSION_LABEL"
+          dpkg-deb --info ToonTownMultiTool-*.deb
+          dpkg-deb -x ToonTownMultiTool-*.deb /tmp/unpacked
+          cmp dist/ToonTownMultiTool /tmp/unpacked/opt/toontown-multitool/ToonTownMultiTool
 
       - uses: actions/upload-artifact@v7
         with:

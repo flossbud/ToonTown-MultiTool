@@ -1,6 +1,6 @@
 """Every app module must import on Python 3.9.
 
-The AppImage, the .deb and the Debian 11 source run are on Python 3.9, where
+The Debian 11 source run is on Python 3.9, where
 an annotation is evaluated when its function or class is defined. There
 ``int | None`` is a TypeError, so one such signature in a module without
 ``from __future__ import annotations`` stops the whole app at import, and
@@ -111,6 +111,6 @@ def test_there_are_app_modules_to_check():
 def test_module_imports_on_python_39(module):
     found = problems((ROOT / module).read_text(encoding="utf-8"))
     assert not found, (
-        f"{module} cannot be imported on Python 3.9 (the AppImage and .deb): "
+        f"{module} cannot be imported on Python 3.9 (Debian 11 source): "
         + "; ".join(found[:4])
         + ". Add 'from __future__ import annotations' at its top.")

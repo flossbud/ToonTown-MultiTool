@@ -2,9 +2,8 @@
 # Build a .deb that wraps the PyInstaller Linux binary.
 #
 # The Python dependencies (PySide6, pynput, keyring, ...) are bundled inside
-# the PyInstaller binary. The system Qt/GL/xcb runtime libraries are NOT
-# bundled, so they are declared in the control file's Depends: field -- apt
-# resolves them on `apt-get install ./ToonTownMultiTool-*.deb`.
+# the PyInstaller binary. The host package list next to it comes
+# from scripts/check_linux_bundle.py inspecting this binary.
 #
 # Usage: scripts/build-deb.sh <binary-path> <version-label> [output-dir]
 # Must be run from the repository root.
@@ -41,6 +40,15 @@ for sz in 48 64 128 256 512; do
         "$STAGE/usr/share/icons/hicolor/${sz}x${sz}/apps/io.github.flossbud.ToonTownMultiTool.png"
 done
 
+read -r -a host_packages < "$(dirname "$BINARY")/linux-libraries.txt"
+depends='libc6 (>= 2.34)'
+for package in "${host_packages[@]}"; do
+    [[ "$package" =~ ^[a-z0-9][a-z0-9.+-]+$ ]] || exit 1
+    # Ubuntu 24.04 renamed ALSA and has more than one provider of the old name.
+    if [ "$package" = libasound2 ]; then package='libasound2t64 | libasound2'; fi
+    depends+=", $package"
+done
+
 mkdir -p "$STAGE/DEBIAN"
 cat > "$STAGE/DEBIAN/control" <<EOF
 Package: toontown-multitool
@@ -49,15 +57,14 @@ Architecture: amd64
 Maintainer: flossbud <flossbud27@gmail.com>
 Section: games
 Priority: optional
-Depends: libglib2.0-0, libgl1, libegl1, libdrm2, libgbm1, libdbus-1-3, libfontconfig1, libfreetype6, libx11-6, libx11-xcb1, libxext6, libxrender1, libxi6, libsm6, libice6, libxcb1, libxcb-cursor0, libxcb-glx0, libxcb-icccm4, libxcb-image0, libxcb-keysyms1, libxcb-randr0, libxcb-render-util0, libxcb-render0, libxcb-shape0, libxcb-shm0, libxcb-sync1, libxcb-util1, libxcb-xfixes0, libxcb-xinerama0, libxcb-xkb1, libxkbcommon0, libxkbcommon-x11-0
+Depends: $depends
 Description: Multitoon controller for Toontown Rewritten and Corporate Clash
  Multiboxing input control: launch and drive multiple Toontown clients,
  forward keystrokes, and keep background toons active. Python and Qt are
- bundled in the binary; this package depends only on the system GL/xcb stack.
+ bundled in the binary. The desktop libraries come from your system.
 EOF
 
 OUTPUT="$OUTDIR/ToonTownMultiTool-${VERSION}.deb"
-# -Zxz: Debian 11's dpkg 1.20 cannot read the zstd members modern
-# dpkg-deb produces by default. xz is understood by every supported dpkg.
+# xz is understood by every supported dpkg.
 dpkg-deb --build --root-owner-group -Zxz "$STAGE" "$OUTPUT"
 echo "built: $OUTPUT"

@@ -133,7 +133,7 @@ Pass `-Yes` to skip prompts.
 
 ### Linux
 
-Pick whichever fits your distro.
+The AppImage, .deb and Flatpak need a processor with x86-64-v2 support (first available with Intel Nehalem in 2008 and AMD Bulldozer in 2011). The AppImage and .deb also need glibc 2.34 or later (Ubuntu 22.04, Debian 12, Mint 21 or newer).
 
 #### Arch Linux (AUR)
 
@@ -199,14 +199,11 @@ For unsupported distros (openSUSE, Gentoo, NixOS), or if you already have Python
 - Arch Linux rolling (Python 3.14)
 - Fedora 45 (Python 3.15)
 
-**AppImage tested on every push:**
-- Fedora latest
+**AppImage and .deb test targets**
+- Debian 12 and Ubuntu 22.04 and 24.04 LTS
+- AppImage also runs through CI on AlmaLinux 9, Arch Linux rolling and Fedora latest.
 
-**Also supported (inherits parent base):**
-- LMDE 5 (= Debian 11)
-- LMDE 6 (= Debian 12)
-- Linux Mint 21.x (= Ubuntu 22.04)
-- Linux Mint 22.x (= Ubuntu 24.04)
+LMDE 6, Mint 21.x and Mint 22.x use the corresponding Debian or Ubuntu base. On Debian 11 and LMDE 5, use a source install.
 
 #### Wayland
 
