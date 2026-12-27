@@ -27,7 +27,7 @@ from PySide6.QtCore import (QAbstractAnimation, QEvent, QKeyCombination, QRect, 
                             QSize, Qt, QTimer, QUrl, QVariantAnimation, Signal)
 from PySide6.QtGui import (QBrush, QColor, QFontMetrics, QIcon, QKeySequence, QPainter,
                            QPainterPath, QPen, QPixmap, QRegion, QShortcut)
-from PySide6.QtWidgets import (QAbstractButton, QHBoxLayout, QLabel,
+from PySide6.QtWidgets import (QAbstractButton, QHBoxLayout, QLabel, QPushButton,
                                QSizePolicy, QStackedLayout, QVBoxLayout, QWidget)
 
 from utils.widget_text import plain_label, set_tooltip
@@ -545,6 +545,7 @@ class PageHost(QWidget):
     not_now_clicked = Signal()
     retry_clicked = Signal()
     browser_clicked = Signal()
+    live_page_visible = Signal()
     back_requested = Signal()       # the mouse's Back button over the page area
 
     def __init__(self, site, neon: bool = True, parent=None) -> None:
@@ -552,7 +553,12 @@ class PageHost(QWidget):
         self.site = site
         self._neon = bool(neon)
         self._watched = None            # the top-level whose native window we watch
-        self._stack = QStackedLayout(self)
+        self._notice = None
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        self._stack = QStackedLayout()
+        layout.addLayout(self._stack, 1)
         self._stack.setContentsMargins(0, 0, 0, 0)
         self._cards: dict[str, CardView] = {}
         self._page: QWidget | None = None
@@ -629,6 +635,7 @@ class PageHost(QWidget):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
+        self._page_visibility()
         top = self.window()
         if top is not self._watched and top is not self:
             self._watched = top
@@ -656,6 +663,39 @@ class PageHost(QWidget):
             target = self._cards.get(self._view, self._blank)
         if self._stack.currentWidget() is not target:
             self._stack.setCurrentWidget(target)
+        self._page_visibility()
+
+    def _page_visibility(self):
+        page = self.page()
+        if page is None or self.current() is not page:
+            if self._notice is not None:
+                self._notice.hide()
+        elif self.isVisible():
+            self.live_page_visible.emit()
+
+    def show_legacy_notice(self):
+        message = (
+            "This Mac uses an older built-in browser that no longer gets security fixes. "
+            "The current one needs macOS 14.4 or later. ToonHQ, TTR Tracker and Big Brain Town "
+            "still work here. Sign in to any other site in your normal browser."
+        )
+        bar = QWidget(self)
+        bar.setObjectName("legacyBrowserNotice")
+        bar.setStyleSheet("#legacyBrowserNotice { background: #1c2c46; }")
+        row = QHBoxLayout(bar)
+        label = _label(message, 14, 500, "#ffffff", bar)
+        label.setObjectName("legacyBrowserText")
+        label.setWordWrap(True)
+        row.addWidget(label, 1)
+        ok = QPushButton("OK", bar)
+        ok.setObjectName("legacyBrowserOK")
+        ok.setAccessibleDescription(message)
+        ok.setFocusPolicy(Qt.StrongFocus)
+        ok.clicked.connect(bar.hide)
+        row.addWidget(ok)
+        self._notice = bar
+        self.layout().insertWidget(0, bar)
+        bar.show()
 
 
 def _alive(obj) -> bool:

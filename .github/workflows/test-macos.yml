@@ -9,7 +9,13 @@ on:
 jobs:
   test-macos:
     runs-on: macos-15
-    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        payload: [legacy, current]
+    env:
+      PAYLOAD: ${{ matrix.payload }}
+    timeout-minutes: 25
     steps:
       # Checkout first: actions/checkout cleans the workspace, so it must run
       # before the artifact download or it would wipe the downloaded DMG.
@@ -22,6 +28,7 @@ jobs:
 
       - name: Install dependencies
         run: |
+          pip install --only-binary=:all: --require-hashes -r "packaging/qt-$PAYLOAD.txt"
           pip install -r requirements.txt
           pip install pytest
 
@@ -68,6 +75,11 @@ jobs:
             tests/test_pinch_zoom_machine.py tests/test_pinch_zoom_coordinator.py \
             tests/test_cluster_scale_gesture.py tests/test_macos_pinch_translator.py
 
+      - name: Engine selection and bundle policy
+        run: |
+          python -m pytest -q tests/test_engine_payload.py tests/test_engine_package.py
+          python -c 'import os; from utils.engine_payload import verify; print(verify(os.environ["PAYLOAD"]))'
+
       - name: Input privacy and foreground routing
         env:
           TTMT_NO_VENV_REEXEC: "1"
@@ -101,36 +113,43 @@ jobs:
           # hdiutil detach running and stages diagnostics even on a non-zero exit;
           # the two steps below preserve faulthandler.log + macOS crash reports for
           # any future load-time failure.
-          DMG=$(ls dmg-in/ToonTownMultiTool-*.dmg | head -1)
-          hdiutil attach "$DMG" -mountpoint /tmp/ttmt_dmg -nobrowse
-          APP=$(ls -d /tmp/ttmt_dmg/*.app | head -1)
-          codesign --verify --deep --strict --verbose=2 "$APP"
+          set -euo pipefail
+          sudo softwareupdate --install-rosetta --agree-to-license
+          images=(dmg-in/ToonTownMultiTool-*.dmg)
+          [[ ${#images[@]} == 1 && -f "${images[0]}" ]]
+          hdiutil attach "${images[0]}" -mountpoint /tmp/ttmt_dmg -nobrowse
           DIAG="$RUNNER_TEMP/selfcheck-diag"; mkdir -p "$DIAG"
           export XDG_CACHE_HOME="$RUNNER_TEMP/cache"; mkdir -p "$XDG_CACHE_HOME"
-          set +e
-          TTMT_NO_VENV_REEXEC=1 "$APP/Contents/MacOS/ToonTownMultiTool" --self-check > "$DIAG/startup.txt"
-          code=$?
-          cat "$DIAG/startup.txt"
-          if ! grep -Fq '[Startup] environment scrub complete' "$DIAG/startup.txt"; then
-            echo "::error::Missing packaged startup environment stamp"
-            code=1
-          fi
-          # The web panels' browser engine: its helper app has to start in the
-          # merged, signed bundle and render a page. No window is shown.
-          if [ $code -eq 0 ]; then
-            TTMT_NO_VENV_REEXEC=1 "$APP/Contents/MacOS/ToonTownMultiTool" --self-check-web
+          cleanup() {
             code=$?
-            echo "self-check-web exit=$code"
-          fi
-          if [ "$code" -eq 0 ]; then
-            bash packaging/macos/check_loader.sh "$APP"
-            code=$?
-          fi
-          set -e
-          echo "self-check exit=$code" | tee "$DIAG/exit_codes.txt"
-          cp -f "$XDG_CACHE_HOME/toontown-multitool/faulthandler.log" "$DIAG/faulthandler.log" 2>/dev/null || true
-          hdiutil detach /tmp/ttmt_dmg || true
-          exit $code
+            echo "self-check exit=$code" | tee "$DIAG/exit_codes.txt"
+            cp -f "$XDG_CACHE_HOME/toontown-multitool/faulthandler.log" "$DIAG/faulthandler.log" 2>/dev/null || true
+            hdiutil detach /tmp/ttmt_dmg || true
+            exit $code
+          }
+          trap cleanup EXIT
+          apps=(/tmp/ttmt_dmg/*.app)
+          [[ ${#apps[@]} == 1 && -d "${apps[0]}" ]]
+          APP="${apps[0]}"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          for cpu in arm64 x86_64; do
+            for check in --self-check --self-check-web; do
+              args=("$check")
+              if [[ "$PAYLOAD" = legacy ]]; then
+                args+=("--engine-payload=legacy")
+              fi
+              output="$DIAG/$cpu$check.txt"
+              arch "-$cpu" "$APP/Contents/MacOS/ToonTownMultiTool" "${args[@]}" | tee "$output"
+              grep -Fq '[Startup] environment scrub complete' "$output"
+              grep -Fq "[WebPanels] engine=qtwebengine payload=$PAYLOAD " "$output"
+              grep -Fq "${check#--} OK" "$output"
+              if [[ "$check" = --self-check-web ]]; then
+                grep -Fq '[WebPanels] renderer=' "$output"
+                grep -Fq '[WebPanels] panel teardown OK' "$output"
+              fi
+            done
+          done
+          bash packaging/macos/check_loader.sh "$APP"
 
       - name: Collect self-check crash diagnostics
         if: always()
@@ -152,6 +171,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: macos-selfcheck-diag
+          name: macos-selfcheck-diag-${{ matrix.payload }}
           path: ${{ runner.temp }}/selfcheck-diag
           if-no-files-found: warn

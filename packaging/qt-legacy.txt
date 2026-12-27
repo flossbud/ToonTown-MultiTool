@@ -1,0 +1,5 @@
+# CPython 3.12, macOS universal2
+PySide6==6.9.3 --hash=sha256:6fd9fbbc14e2a5707df611bfacbf3f71283c637b8a29b28708801eeb28bfcb69
+PySide6_Essentials==6.9.3 --hash=sha256:ad3664ff0ced9f92ed7872e512c86328894d29f262e6c3400400232a36dda357
+PySide6_Addons==6.9.3 --hash=sha256:189c9a9a2fdaffa95e91731f5c0afdc47ba231f5f683d3f8977b22c233749ba4
+shiboken6==6.9.3 --hash=sha256:e9b240828790b8e21a50e66449a5aa8b99f9b8a538c80c1a325fa04f8364985e

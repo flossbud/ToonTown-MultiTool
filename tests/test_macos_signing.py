@@ -23,12 +23,17 @@ def test_packaged_self_check_runs_on_the_verified_signed_app():
     assert workflow.index("name: macos-dmg") < workflow.index(name)
     step = workflow.split("- name: " + name, 1)[1].split("- name:", 1)[0]
     commands = [line.strip() for line in step.splitlines() if not line.strip().startswith("#")]
-    run = 'TTMT_NO_VENV_REEXEC=1 "$APP/Contents/MacOS/ToonTownMultiTool" --self-check'
-    assert (commands.index('APP=$(ls -d /tmp/ttmt_dmg/*.app | head -1)')
+    run = 'arch "-$cpu" "$APP/Contents/MacOS/ToonTownMultiTool" "${args[@]}" | tee "$output"'
+    assert (commands.index('APP="${apps[0]}"')
             < commands.index('codesign --verify --deep --strict --verbose=2 "$APP"')
-            < commands.index(run + ' > "$DIAG/startup.txt"') < commands.index(run + "-web"))
-    probe = commands.index('bash packaging/macos/check_loader.sh "$APP"')
-    assert commands.index(run + "-web") < probe < commands.index("exit $code")
+            < commands.index('for cpu in arm64 x86_64; do')
+            < commands.index('for check in --self-check --self-check-web; do')
+            < commands.index('args=("$check")')
+            < commands.index(run)
+            < commands.index('bash packaging/macos/check_loader.sh "$APP"'))
+    assert "set -euo pipefail" in commands
+    assert "trap cleanup EXIT" in commands
+    assert 'grep -Fq "[WebPanels] engine=qtwebengine payload=$PAYLOAD " "$output"' in commands
 
 
 def test_loader_diagnosis_distinguishes_the_signed_control_from_the_app():

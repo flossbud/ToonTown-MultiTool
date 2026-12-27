@@ -83,6 +83,7 @@ jobs:
           TTMT_BETA: ${{ inputs.beta && '1' || '' }}
         run: |
           arch -x86_64 "$PY_X86" -m pip install --quiet --upgrade pip
+          arch -x86_64 "$PY_X86" -m pip install --only-binary=:all: --require-hashes -r packaging/qt-current.txt
           arch -x86_64 "$PY_X86" -m pip install --quiet -r requirements.txt
           arch -x86_64 "$PY_X86" -m PyInstaller --noconfirm --distpath dist_x86 --workpath build_x86 ToonTownMultiTool.spec
 
@@ -93,13 +94,34 @@ jobs:
           TTMT_BETA: ${{ inputs.beta && '1' || '' }}
         run: |
           "$PY_ARM" -m pip install --quiet --upgrade pip
+          "$PY_ARM" -m pip install --only-binary=:all: --require-hashes -r packaging/qt-current.txt
           "$PY_ARM" -m pip install --quiet -r requirements.txt
           "$PY_ARM" -m PyInstaller --noconfirm --distpath dist_arm --workpath build_arm ToonTownMultiTool.spec
+
+      - name: Verify both universal engine wheel sets and the floor SDKs
+        run: |
+          set -euo pipefail
+          for name in legacy current; do
+            "$PY_ARM" -m pip install --target "intake/$name" --no-compile --only-binary=:all: --require-hashes -r "packaging/qt-$name.txt"
+          done
+          "$PY_ARM" -m pip install --only-binary=:all: PyYAML
+          mkdir sdks
+          cd sdks
+          for floor in 12.1 14.4; do
+            archive="MacOSX$floor.sdk.tar.xz"
+            curl -fsSL --retry 3 -o "$archive" "https://github.com/joseluisq/macosx-sdks/releases/download/$floor/$archive"
+          done
+          shasum -a 256 -c ../packaging/macos/floor-sdks.sha256
+          for floor in 12.1 14.4; do
+            tar -xf "MacOSX$floor.sdk.tar.xz"
+          done
 
       - name: Merge to universal2 (mutate bundle BEFORE signing)
         run: |
           APP_NAME="$(basename "$(ls -d dist_arm/*.app)")"
+          "$PY_ARM" packaging/macos/payload_macho.py "dist_arm/$APP_NAME" "dist_x86/$APP_NAME"
           bash packaging/macos/lipo_merge.sh "dist_arm/$APP_NAME" "dist_x86/$APP_NAME" "dist/$APP_NAME"
+          "$PY_ARM" packaging/macos/engine_files.py "dist/$APP_NAME" intake sdks
           # Every bundle mutation MUST happen here, BEFORE signing. The beta
           # sentinel sits next to the executable so build_flavor finds it next
           # to sys.executable in the packaged app at runtime.

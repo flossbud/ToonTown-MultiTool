@@ -155,6 +155,8 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
+          python -m pip install --only-binary=:all: --require-hashes -r packaging/qt-windows.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m pip install -r requirements.txt
 
       - name: Arrange check (real mouse drag included)
@@ -196,6 +198,8 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
+          python -m pip install --only-binary=:all: --require-hashes -r packaging/qt-windows.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m pip install -r requirements.txt
 
       - name: Input release check
@@ -237,6 +241,8 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
+          python -m pip install --only-binary=:all: --require-hashes -r packaging/qt-windows.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m pip install -r requirements.txt
           python -m pip install panda3d
 

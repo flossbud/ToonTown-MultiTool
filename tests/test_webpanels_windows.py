@@ -1216,3 +1216,63 @@ def test_no_engine_no_presenter_and_the_stamp_once(qapp, capsys, monkeypatch):
     for p in (first, second):
         p.shutdown()
     web.shutdown()
+
+
+_LEGACY_MESSAGE = (
+    "This Mac uses an older built-in browser that no longer gets security fixes. "
+    "The current one needs macOS 14.4 or later. ToonHQ, TTR Tracker and Big Brain Town "
+    "still work here. Sign in to any other site in your normal browser."
+)
+
+
+@pytest.mark.parametrize("first", ["docked", "settings"])
+def test_legacy_browser_notice_on_first_visible_page_only(world, monkeypatch, first):
+    from PySide6.QtWidgets import QLabel, QPushButton
+    from utils import engine_payload
+    monkeypatch.setattr(engine_payload, "legacy_notice_needed", lambda: True)
+    settings = Settings()
+    w = world(settings=settings)
+    w.web.start()
+    settle()
+    assert not settings.get(sk.LEGACY_BROWSER_NOTICE_SHOWN)
+    if first == "settings":
+        w.web.disconnect_site("toonhq")
+        w.web.pop_out(HQ1)
+        settle()
+        assert not settings.get(sk.LEGACY_BROWSER_NOTICE_SHOWN)
+        w.web.connect_site("toonhq")
+        w.web.pop_out(HQ1)
+        settle()
+        assert not settings.get(sk.LEGACY_BROWSER_NOTICE_SHOWN)
+        w.web._fire(HQ1)
+        settle()
+        host = w.pres.popped(HQ1).host
+    else:
+        host = open_docked(w).card.host
+    assert host.page() is host.current()
+    label = host.findChild(QLabel, "legacyBrowserText")
+    button = host.findChild(QPushButton, "legacyBrowserOK")
+    assert label.isVisible() and label.textFormat() == Qt.PlainText
+    assert label.text() == _LEGACY_MESSAGE and button.text() == "OK"
+    assert button.accessibleDescription() == _LEGACY_MESSAGE
+    assert button.focusPolicy() & Qt.TabFocus
+    assert settings.get(sk.LEGACY_BROWSER_NOTICE_SHOWN) is True
+    w.web.pop_out("ttrtracker@0")
+    settle()
+    assert w.pres.popped("ttrtracker@0").host.findChild(QLabel, "legacyBrowserText") is None
+    button.setFocus()
+    QTest.keyClick(button, Qt.Key_Space)
+    settle()
+    assert not label.isVisible() and host.page() is host.current()
+    again = world(settings=settings)
+    assert open_docked(again).card.host.findChild(QLabel, "legacyBrowserText") is None
+
+
+def test_current_browser_never_records_a_notice(world, monkeypatch):
+    from utils import engine_payload
+    monkeypatch.setattr(engine_payload, "legacy_notice_needed", lambda: False)
+    w = world()
+    host = open_docked(w).card.host
+    assert host.page() is host.current()
+    assert host.findChild(QWidget, "legacyBrowserText") is None
+    assert not w.settings.get(sk.LEGACY_BROWSER_NOTICE_SHOWN)

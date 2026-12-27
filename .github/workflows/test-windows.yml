@@ -29,7 +29,10 @@ jobs:
       # packaging run?) -- this order isolates a code bug from a build bug.
       - name: Launch-test from source
         run: |
+          pip install --only-binary=:all: --require-hashes -r packaging/qt-windows.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           pip install -r requirements.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python main.py --self-check
 
       # Float UI smoke: prove the Win32 overlay backend selects and the full
@@ -124,6 +127,11 @@ jobs:
           if (-not $done) { $web.Kill(); throw "EXE --self-check-web hung" }
           Write-Host "--- web engine exit code: $($web.ExitCode) ---"
           if ($web.ExitCode -ne 0) { throw "EXE --self-check-web failed ($($web.ExitCode))" }
+          foreach ($file in 'exe-out.txt', 'web-out.txt') {
+            if (-not (Select-String -Path $file -SimpleMatch '[WebPanels] engine=qtwebengine payload=current Qt=6.12.1 ' -Quiet)) {
+              throw "Missing bundled engine proof in $file"
+            }
+          }
 
   test-windows-installer:
     runs-on: windows-latest

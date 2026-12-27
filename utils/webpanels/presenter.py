@@ -36,6 +36,7 @@ from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QTimer, Si
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QWidget
 
+from utils import engine_payload, settings_keys as sk
 from utils.widgets.native_window_filter import filter_native_window
 from utils.strips.attach import pick_attach_strategy
 from utils.strips.popovers.placement import (CENTER, inward_side, place_beside,
@@ -129,6 +130,7 @@ class WebPanelsPresenter(QObject):
         super().__init__(parent)
         self._panels = panels
         self._settings = settings
+        self._notice_pending = engine_payload.legacy_notice_needed()
         self._closed = False
         self._park = QWidget()                  # pages no window shows; never shown
         self._park.setObjectName("web_panels_park")
@@ -349,10 +351,22 @@ class WebPanelsPresenter(QObject):
 
     def _wire_host(self, host, key: str) -> None:
         panels = self._panels
+        if self._notice_pending:
+            host.live_page_visible.connect(self._first_visible_page)
         host.connect_clicked.connect(lambda k=key: panels.connect_site(site_of(k)))
         host.not_now_clicked.connect(lambda k=key: panels.close_window(k))
         host.retry_clicked.connect(lambda k=key: panels.retry(k))
         host.browser_clicked.connect(lambda k=key: panels.open_in_browser(k))
+
+    def _first_visible_page(self):
+        # Preload and Connect cards have no visible page. Claim the first
+        # one before changing layout, which can cause another show event.
+        if not self._notice_pending or self._settings is None:
+            return
+        self._notice_pending = False
+        if not self._settings.get(sk.LEGACY_BROWSER_NOTICE_SHOWN, False):
+            self.sender().show_legacy_notice()
+            self._settings.set(sk.LEGACY_BROWSER_NOTICE_SHOWN, True)
 
     def _close_docked(self, strip: str, give_back: bool) -> None:
         d = self._docked.pop(strip, None)

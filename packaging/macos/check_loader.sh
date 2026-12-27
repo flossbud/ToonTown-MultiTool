@@ -62,7 +62,9 @@ PY
 echo "Main app and --ghost-renderer use the same executable"
 script_dir=$(cd "$(dirname "$0")" && pwd)
 main_seen=0
-helper_seen=0
+legacy_seen=0
+current_seen=0
+helper="PySide6/Qt/lib/QtWebEngineCore.framework/Versions/A/Helpers/QtWebEngineProcess.app/Contents/MacOS/QtWebEngineProcess"
 # Scan by file type, including executables inside frameworks. A new
 # executable needs an explicit entitlement policy before it can ship.
 find "$APP" -type f -print0 >"$probe/files"
@@ -70,14 +72,28 @@ while IFS= read -r -d '' binary; do
     kind=$(LC_ALL=C file -b "$binary")
     case "$kind" in
         *Mach-O*executable*) ;;
+        *Mach-O*)
+            for cpu in arm64 x86_64; do
+                if ! codesign -d --entitlements - --xml -a "$cpu" "$binary" >"$probe/library" 2>"$probe/info"; then
+                    echo "::error::Cannot read library signature on $binary"
+                    bad_signature=1
+                elif [ -s "$probe/library" ]; then
+                    echo "::error::Library carries entitlements on $binary"
+                    bad_signature=1
+                fi
+            done
+            continue ;;
         *) continue ;;
     esac
     case "$binary" in
         "$APP/Contents/MacOS/ToonTownMultiTool")
             main_seen=1
             policy="$script_dir/entitlements.plist" ;;
-        */QtWebEngineProcess.app/Contents/MacOS/QtWebEngineProcess)
-            helper_seen=1
+        "$APP/Contents/Frameworks/Engines/legacy/$helper")
+            legacy_seen=1
+            policy="$script_dir/webengine-entitlements.plist" ;;
+        "$APP/Contents/Frameworks/Engines/current/$helper")
+            current_seen=1
             policy="$script_dir/webengine-entitlements.plist" ;;
         *)
             echo "::error::No entitlement policy for $binary"
@@ -96,7 +112,7 @@ while IFS= read -r -d '' binary; do
         check_signature "$binary" "$arch" "$policy"
     done
 done <"$probe/files"
-if [ "$main_seen" != 1 ] || [ "$helper_seen" != 1 ]; then
+if [ "$main_seen" != 1 ] || [ "$legacy_seen" != 1 ] || [ "$current_seen" != 1 ]; then
     echo "::error::Missing main executable or QtWebEngineProcess"
     bad_signature=1
 fi

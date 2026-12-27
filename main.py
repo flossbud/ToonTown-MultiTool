@@ -2172,6 +2172,9 @@ def _run_self_check() -> int:
     CI runs this under xvfb with the real xcb platform."""
     try:
         os.environ["TTMT_SELF_CHECK"] = "1"   # gate startup network/keychain work
+        from utils import engine_payload
+        if components := engine_payload.description():
+            print(f"[WebPanels] engine=qtwebengine {components}", flush=True)
         _import_all_modules()
         if sys.platform == "win32" and getattr(sys, "frozen", False):
             from utils.win32_install_protection import check_packaged_reader
@@ -2261,6 +2264,9 @@ def _run_self_check_web() -> int:
     server = engine = None
     try:
         os.environ["TTMT_SELF_CHECK"] = "1"
+        from utils import engine_payload
+        if components := engine_payload.description():
+            print(f"[WebPanels] engine=qtwebengine {components}", flush=True)
         os.environ["TTMT_CONFIG_DIR"] = tmp
         app = QApplication(sys.argv[:1])
         gui_gc.install(app)
@@ -2319,6 +2325,8 @@ def _run_self_check_web() -> int:
             sys.stderr.write(f"self-check-web FAIL: the page's script answered {answer!r}\n")
             return 1
 
+        engine_payload.check_renderer(page.renderProcessPid())
+        engine_payload.check_panel_teardown()
         if os.environ.get("TTMT_WEB_PANELS_LIVE_TEST") == "1":
             for sid in SITE_IDS:
                 engine._load(sid)

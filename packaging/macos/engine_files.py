@@ -1,0 +1,123 @@
+"""Keep only the Mac modules and plugins we use and their native dependencies."""
+from __future__ import annotations
+
+from pathlib import Path
+import os
+import shutil
+import sys
+
+from payload_census import (FLOORS, SDK, SYSTEM, VERSIONS, _provider, check_links,
+                            images, system_check)
+
+# Include the binding dependencies of WebEngineWidgets, not just direct imports.
+MODULES = ("Core Gui Widgets Network Svg PrintSupport WebEngineCore WebEngineWidgets "
+           "WebChannel Positioning Qml Quick QuickWidgets OpenGL DBus").split()
+PLUGINS = ("platforms", "styles", "imageformats", "iconengines", "platforminputcontexts",
+           "networkinformation", "tls")
+HELPER = ("PySide6/Qt/lib/QtWebEngineCore.framework/Versions/A/Helpers/"
+          "QtWebEngineProcess.app/Contents/MacOS/QtWebEngineProcess")
+
+
+def select(files):
+    pending = ["shiboken6/Shiboken.abi3.so", HELPER] + [
+        f"PySide6/Qt{module}.abi3.so" for module in MODULES]
+    prefixes = tuple(f"PySide6/Qt/plugins/{group}/" for group in PLUGINS)
+    pending.extend(path for path in files if path.startswith(prefixes))
+    selected = {}
+    while pending:
+        path = pending.pop()
+        if path in selected:
+            continue
+        selected[path] = files[path]
+        for obj in files[path].values():
+            for lib in obj.libraries:
+                if not lib.startswith(SYSTEM):
+                    pending.append(_provider(path, lib, obj, files))
+    return selected
+
+
+def copy_payload(source, contents, name, selected):
+    # PyInstaller splits data from code in Contents. Keep that convention
+    # for Python modules and Qt translations. Frameworks own their Resources.
+    code = contents / "Frameworks" / "Engines" / name
+    data = contents / "Resources" / "Engines" / name
+    code.mkdir(parents=True)
+    data.mkdir(parents=True)
+    for package in ("PySide6", "shiboken6"):
+        (data / package).mkdir()
+        for py in (source / package).glob("*.py"):
+            shutil.copy2(py, data / package / py.name)
+        if not (data / package / "__init__.py").is_file():
+            raise ValueError(f"missing {package} in {name}")
+    # In particular support.deprecated implements Qt's enum operators.
+    for py in (source / "PySide6/support").rglob("*.py"):
+        target = data / py.relative_to(source)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(py, target)
+    if not (data / "PySide6/support/deprecated.py").is_file():
+        raise ValueError("missing PySide enum support")
+    shutil.copytree(source / "PySide6/Qt/translations", data / "PySide6/Qt/translations")
+    for path in sorted(data.rglob("*")):
+        if path.is_file():
+            link = code / path.relative_to(data)
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(os.path.relpath(path, link.parent))
+    frameworks = set()
+    for path in selected:
+        if ".framework/" in path:
+            frameworks.add(path.split(".framework/")[0] + ".framework")
+            continue
+        target = code / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source / path, target)
+    for framework in sorted(frameworks):
+        # The wheels flatten framework symlinks. Restore Versions/Current
+        # and top-level links rather than shipping two browser helpers.
+        root = code / framework
+        version = root / "Versions/A"
+        shutil.copytree(source / framework / "Versions/A", version,
+                        ignore=shutil.ignore_patterns("_CodeSignature"))
+        (root / "Versions/Current").symlink_to("A")
+        for entry in version.iterdir():
+            (root / entry.name).symlink_to("Versions/Current/" + entry.name)
+    (code / HELPER).chmod(0o755)
+    paths = sorted(p.relative_to(code).as_posix() for p in code.rglob("*")
+                   if p.is_file() or p.is_symlink() and not p.is_dir())
+    (data / "payload.files").write_text("\n".join(paths) + "\n", encoding="utf-8")
+    (code / "payload.files").symlink_to(os.path.relpath(data / "payload.files", code))
+
+
+def verify_archive(contents):
+    from PyInstaller.archive.readers import CArchiveReader
+    archive = CArchiveReader(str(contents / "MacOS/ToonTownMultiTool"))
+    if "rthook_engine" not in archive.toc or any("pyi_rth_pyside" in key.lower() for key in archive.toc):
+        raise ValueError("unexpected runtime hooks in the launcher")
+    modules = archive.open_embedded_archive("PYZ.pyz").toc
+    if any(key.split(".")[0] in ("PySide6", "shiboken6") for key in modules):
+        raise ValueError("the shared archive contains a Qt binding")
+
+
+def assemble(contents, intake, sdks):
+    verify_archive(contents)
+    shared = images(contents)
+    if any("PySide6" in path or "shiboken6" in path for path in shared):
+        raise ValueError("Qt leaked into the shared tree")
+    system_check(shared, "shared", sdks)
+    check_links(shared, shared, sdks, "shared")
+    for name in VERSIONS:
+        source = intake / name
+        stock = images(source)
+        system_check(stock, name, sdks, stock=True)
+        selected = select(stock)
+        check_links(selected, shared, sdks, name)
+        copy_payload(source, contents, name, selected)
+        final = images(contents / "Frameworks/Engines" / name)
+        if final.keys() != selected.keys():
+            raise ValueError(f"unexpected files in {name}: {final.keys() ^ selected.keys()}")
+        system_check(final, name, sdks)
+        check_links(final, shared, sdks, name)
+
+
+if __name__ == "__main__":
+    app, wheels, sdk_dir = map(Path, sys.argv[1:])
+    assemble(app / "Contents", wheels, {v: SDK(sdk_dir / f"MacOSX{v}.sdk") for v in FLOORS.values()})

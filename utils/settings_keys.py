@@ -215,6 +215,7 @@ KEYSET_EDITOR_LAYOUT_DEFAULT = KEYSET_EDITOR_LAYOUT_LIST
 #  window's first page size), "windows": {slot: [x, y, w, h]}};
 #  see utils/webpanels/state.py.
 WEB_PANELS_SITES = "web_panels_sites"
+LEGACY_BROWSER_NOTICE_SHOWN = "legacy_browser_notice_shown"
 # Load every connected site in the background once a game starts.
 WEB_PANELS_PRELOAD = "web_panels_preload"
 WEB_PANELS_PRELOAD_DEFAULT = True

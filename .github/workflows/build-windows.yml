@@ -47,7 +47,10 @@ jobs:
           python-version: '3.12'
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: |
+          pip install --only-binary=:all: --require-hashes -r packaging/qt-windows.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          pip install -r requirements.txt
 
       - name: Build EXE
         run: pyinstaller --noconfirm ToonTownMultiTool.spec

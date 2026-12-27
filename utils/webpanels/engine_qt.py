@@ -28,8 +28,10 @@ from dataclasses import dataclass
 from functools import partial
 import os
 from pathlib import Path
+import re
 import shutil
 import sys
+import tempfile
 import time
 from weakref import WeakValueDictionary
 
@@ -111,6 +113,43 @@ class _ByInstance(dict):
 
     def pop(self, key, default=None):
         return super().pop(self._k(key), default)
+
+
+def _profile_folder(home: Path, version: str) -> Path:
+    """Do not let an older Chromium open a profile after an OS rollback.
+
+    Existing unmarked installs upgrade in place. A downgrade uses its own
+    version-specific storage and cache under the same Disconnect boundary.
+    """
+    def parts(text):
+        if not re.fullmatch(r"[0-9]{1,9}(?:\.[0-9]{1,9}){3}", text):
+            raise ValueError("unknown browser version")
+        return tuple(map(int, text.split(".")))
+
+    current = parts(version)
+    home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    marker = home / "chromium.version"
+    try:
+        with marker.open(encoding="ascii") as f:
+            previous = parts(f.read(48))
+    except FileNotFoundError:
+        previous = ()
+    except ValueError:
+        previous = None
+    if previous is None or previous > current:
+        separate = home / ("compat-" + version)
+        separate.mkdir(mode=0o700, exist_ok=True)
+        return separate
+    if previous != current:
+        # Mark before Chromium is allowed to open the old session. If we
+        # cannot record the upgrade, leave the profile unopened.
+        with tempfile.NamedTemporaryFile(dir=home, delete=False) as tmp:
+            tmp.write(version.encode("ascii"))
+        try:
+            os.replace(tmp.name, marker)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+    return home
 
 
 class QtWebPanels(WebPanels):
@@ -212,6 +251,10 @@ class QtWebPanels(WebPanels):
         folder = _FOLDERS.open(*key)
         app = QCoreApplication.instance()
         cls = self._core.QWebEngineProfile
+        version = self._core.qWebEngineChromiumVersion()
+        if not isinstance(version, str):
+            version = bytes(version).decode("ascii")
+        folder = _profile_folder(folder, version)
         # Qt 6.8 configures a named profile before attaching its first page.
         # Newer Qt can apply the same settings before opening Chromium storage.
         builder_type = getattr(self._core, "QWebEngineProfileBuilder", None)

@@ -35,7 +35,8 @@ while IFS= read -r -d '' f; do
       lipo -create "$f" "$slice" -output "$f.fat" && mv "$f.fat" "$f"
       [ "$slice" != "$x86f" ] && rm -f "$slice"
     else
-      echo "WARN: no x86_64 counterpart for $rel (left arm64-only)" >&2
+      echo "No x86_64 counterpart for $rel" >&2
+      exit 1
     fi
   fi
 done < <(find "$OUT" -type f -print0)

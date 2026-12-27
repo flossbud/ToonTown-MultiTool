@@ -405,6 +405,46 @@ def ask(page):
     return js(page, "window.__ttmt")
 
 
+@pytest.mark.parametrize("mark", ["999.0.0.1", "140.bad", "", "130", "140.0.0.1\nmore"])
+def test_older_browser_uses_a_fresh_profile_until_disconnect(real_engine, tmp_path, mark):
+    home = tmp_path / "web-panels" / TOONHQ
+    (home / "storage").mkdir(parents=True)
+    marker = home / "chromium.version"
+    marker.write_text(mark)
+    kept = home / "storage" / "kept"
+    kept.write_text("newer login")
+    ctl = real_engine()
+    target = Path(ctl.profile(TOONHQ).persistentStoragePath())
+    home, = (p for p in home.parent.iterdir() if p.is_dir() and p.name.startswith(TOONHQ))
+    kept = home / "storage" / "kept"
+    marker = home / "chromium.version"
+    assert target.parent.parent == home and target != home / "storage"
+    assert target.parent == Path(ctl.profile(TOONHQ).cachePath()).parent
+    assert marker.read_text() == mark and kept.read_text() == "newer login"
+    ctl.shutdown()
+    ctl = real_engine()
+    assert Path(ctl.profile(TOONHQ).persistentStoragePath()) == target
+    ctl._clear_session(TOONHQ)
+    assert not kept.exists() and not marker.exists() and not target.exists()
+
+
+def test_profile_upgrade_keeps_the_session_and_marks_before_use(tmp_path):
+    from utils.webpanels.engine_qt import _profile_folder
+    home = tmp_path / "site"
+    (home / "storage").mkdir(parents=True)
+    kept = home / "storage" / "kept"
+    kept.write_text("session")
+    marker = home / "chromium.version"
+    assert _profile_folder(home, "130.0.0.1") == home
+    assert marker.read_text() == "130.0.0.1"
+    assert _profile_folder(home, "140.0.0.2") == home
+    assert marker.read_text() == "140.0.0.2" and kept.read_text() == "session"
+    old = _profile_folder(home, "140.0.0.1")
+    assert old != home and not (old / "storage" / "kept").exists()
+    assert _profile_folder(home, "140.0.0.2") == home
+    assert marker.read_text() == "140.0.0.2"
+
+
 def test_only_the_trackers_own_pages_are_told_they_may_reach_the_game(real_engine, local_site, monkeypatch):
     from utils.webpanels import local_access
     if local_access.real_permission() is not None:

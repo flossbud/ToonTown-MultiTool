@@ -1123,6 +1123,12 @@ class FakeWebPanels(WebPanels):
         self.ports_told.append((key, self.game_port(key)))
 
 
+def _payload_stamp() -> str:
+    from utils import engine_payload
+    components = engine_payload.description()
+    return f" {components}" if components else ""
+
+
 def create_web_panels(settings=None, parent: QObject | None = None,
                       environ=None) -> WebPanels:
     """The app's controller, and its startup stamp "[WebPanels] engine=...".
@@ -1140,7 +1146,7 @@ def create_web_panels(settings=None, parent: QObject | None = None,
         panels: WebPanels = FakeWebPanels(settings, pins=pins, parent=parent)
         pinned = ",".join(f"{k}={v}" for k, v in pins.items())
         print(f"[WebPanels] engine={panels.engine}" + (f" pins={pinned}" if pinned else "")
-              + f" {sites_stamp()}")
+              + f"{_payload_stamp()} {sites_stamp()}")
         return panels
     try:
         from utils.webpanels.engine_qt import create_engine
@@ -1151,7 +1157,7 @@ def create_web_panels(settings=None, parent: QObject | None = None,
     if panels is None:
         return _no_engine(settings, parent)
     print(f"[WebPanels] engine={getattr(panels, 'engine_stamp', panels.engine)}"
-          f" {sites_stamp()}")
+          f"{_payload_stamp()} {sites_stamp()}")
     return panels
 
 
@@ -1167,5 +1173,6 @@ def _switched_off(value) -> bool:
 
 def _no_engine(settings, parent, why: str = "") -> WebPanels:
     panels = WebPanels(settings, parent=parent)
-    print(f"[WebPanels] engine={panels.engine}" + (f" ({why})" if why else ""))
+    print(f"[WebPanels] engine={panels.engine}" + (f" ({why})" if why else "")
+          + _payload_stamp())
     return panels

@@ -11,6 +11,7 @@ datas = [
 
 runtime_hooks = ["packaging/rthook_startup_environment.py"]
 if sys.platform == "darwin":
+    runtime_hooks.append('packaging/macos/rthook_engine.py')
     # Package the two source strings as constants in executable code.
     # System Python must never load either module from loose bundle data.
     root = Path(SPECPATH)
@@ -25,7 +26,9 @@ a = Analysis(
     pathex=[],
     binaries=[],
     datas=datas,
-    hiddenimports=[
+    # No stock PySide runtime hook on Mac. Shiboken needs xxsubtype on
+    # CPython 3.12 even when no Python-level import is visible to Analysis.
+    hiddenimports=(['xxsubtype', 'inspect'] if sys.platform == 'darwin' else []) + [
         'pynput.keyboard._xorg',
         'pynput.mouse._xorg',
         'pynput._util.xorg',
@@ -56,7 +59,8 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=runtime_hooks,
-    excludes=[],
+    # Neither bindings nor the stock PySide runtime hook belong in shared code.
+    excludes=['PySide6', 'shiboken6'] if sys.platform == 'darwin' else [],
     noarchive=False,
     optimize=0,
 )
@@ -188,7 +192,7 @@ elif sys.platform == "darwin":
     _app_name = "ToonTown MultiTool Beta" if _beta else "ToonTown MultiTool"
     _ver = os.environ.get("TTMT_VERSION", "0.0.0")
     _build = os.environ.get("TTMT_BUILD_NUMBER", "0")
-    _minver = os.environ.get("TTMT_LSMINVER", "12.0")
+    _minver = os.environ.get("TTMT_LSMINVER", "12.1")
     _icns = os.path.join("assets", "ToonTownMultiTool.icns")
     if not os.path.exists(_icns):
         _icns = None   # fall back to the generic icon if the .icns is missing
