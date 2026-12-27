@@ -84,6 +84,7 @@ BREAKER_KINDS = frozenset({"timeout", "server", "other"})
 # Only these responses say the requested pose/outfit is unavailable.
 # Access blocks, rate limits and unknown statuses can clear on a later try.
 REFUSED_STATUSES = frozenset({400, 404, 410, 422})
+MAX_RETRY_AFTER_S = 24 * 60 * 60
 
 
 class DownloadError(Exception):
@@ -99,17 +100,17 @@ class DownloadError(Exception):
 
 
 def _retry_after(value: Optional[str]) -> float:
-    """RFC 9110 section 10.2.3. Convert an HTTP date to a delay just once."""
+    """RFC 9110 section 10.2.3. Limit clock skew or bad headers to one day."""
     if not value:
         return 0
     value = value.strip()
     if value.isascii() and value.isdecimal():
-        return float(value)
+        return min(MAX_RETRY_AFTER_S, float(value))
     try:
         when = parsedate_to_datetime(value)
         if when.tzinfo is None:  # the obsolete asctime form is UTC
             when = when.replace(tzinfo=timezone.utc)
-        return max(0, when.timestamp() - time.time())
+        return min(MAX_RETRY_AFTER_S, max(0, when.timestamp() - time.time()))
     except (TypeError, ValueError, OverflowError, OSError):
         return 0
 

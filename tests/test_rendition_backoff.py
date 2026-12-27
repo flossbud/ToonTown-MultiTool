@@ -1,10 +1,11 @@
 """Rendition timing from the HTTP answer to a real Accounts repaint, offline."""
+from pathlib import Path
 from types import SimpleNamespace
 from urllib.error import HTTPError
 
 import pytest
 
-from tests._render_fixtures import PNG, RetryClock
+from tests._render_fixtures import PNG, RetryClock, complete_set
 from utils.render_prefetcher import RenderPrefetcher
 from utils.rendition_poses import DownloadError, download_pose
 from utils.toon_renders import ToonRenders, ToonRenderStore
@@ -104,17 +105,25 @@ def test_a_second_throttle_cannot_shorten_the_deadline(queue):
     assert q.pf.probe_interval_ms == 120000
 
 
-def test_http_date_and_large_delays_survive_the_timer_limit(queue, monkeypatch):
+def test_http_dates_and_invalid_waits(monkeypatch):
     import time
     monkeypatch.setattr(time, "time", lambda: 1445412360)
     assert _busy(503, "Wed, 21 Oct 2015 07:28:00 GMT").retry_after_s == 120
     for text in ("garbage", "-5", "1.5", "Wed, 21 Oct 2015 07:23:00 GMT"):
         assert not _busy(503, text).retry_after_s
+
+
+@pytest.mark.parametrize("header", [
+    "3000000", "9" * 400, "Fri, 31 Dec 9999 23:59:59 GMT",
+], ids=["seconds", "overflow", "date"])
+def test_an_excessive_retry_after_pauses_for_one_day(queue, header):
     queue.renders.discovered("ttr", "A", A)
-    queue.complete(0, _busy(429, "3000000"))
-    queue.wait(2500000)
+    error = _busy(429, header)
+    assert error.retry_after_s == 86400
+    queue.complete(0, error)
+    queue.wait(86399)
     assert len(queue.calls) == 1 and queue.pf._probe.isActive()
-    queue.wait(500000)
+    queue.wait(1)
     assert len(queue.calls) == 2
 
 
@@ -130,3 +139,22 @@ def test_final_refusal_still_honours_wait_for_other_poses(queue, status):
     assert [row[2] for row in q.calls] == [A, B]
     q.complete(1)
     assert not q.pf.pending_count and not q.pf.breaker_open
+
+
+@pytest.mark.parametrize("status", [400, 404, 410, 422])
+def test_refused_repair_cannot_start_a_repaint_loop_on_a_full_disk(queue, monkeypatch, status):
+    q = queue
+    store = q.pf._store
+    complete_set(store, "ttr", "A", A)
+    Path(store.path_for("ttr", "A", A, "portrait")).unlink()
+    monkeypatch.setattr(store, "_write_manifest", lambda *args: None)
+    q.pf.set_promoted.connect(lambda game, name: q.renders.pixmap_for(game, name, "portrait"))
+
+    q.renders.pixmap_for("ttr", "A", "portrait")
+    assert len(q.calls) == 1
+    q.complete(0, _busy(status))
+    assert len(q.calls) == 1
+    q.wait(29)
+    assert len(q.calls) == 1
+    q.wait(1)
+    assert len(q.calls) == 2

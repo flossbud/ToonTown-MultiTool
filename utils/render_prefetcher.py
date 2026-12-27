@@ -334,6 +334,9 @@ class RenderPrefetcher(QObject):
                     return
                 err = DownloadError("server", None, "body was not a valid PNG")
 
+        # A full disk can lose a final refusal. Start the per-URL wait
+        # before notifying cards, whose repaint may request it again.
+        self._retry_at[key[2:]] = monotonic() + self._backoff[0]
         if err.kind not in BREAKER_KINDS and err.status in REFUSED_STATUSES:
             # Final for this pose. Honour a server delay before releasing
             # siblings or notifying cards that may immediately request one.
@@ -355,8 +358,6 @@ class RenderPrefetcher(QObject):
 
         # Failed poses stay behind untried ones even below the global
         # threshold. Old, unconfirmed refusals still get one try per run.
-        now = monotonic()
-        self._retry_at[key[2:]] = now + self._backoff[0]
         if not stale and not recheck:
             self._enqueue_silently(key)
         self._consecutive += 1
