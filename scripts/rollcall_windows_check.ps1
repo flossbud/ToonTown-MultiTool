@@ -341,7 +341,8 @@ function Test-OldFolders($before, [string] $dir) {
         [IO.Directory]::SetLastWriteTimeUtc($path, $aged)
     }
     # Set the junction's own time, without traversing it.
-    & $python -I -B -c 'import os,sys,time; t=time.time()-259200; p=sys.argv[1]; os.utime(p,(t,t),follow_symlinks=False); assert os.lstat(p).st_mtime < t+2' $link
+    $ageJunction = Join-Path $repo 'scripts\age_rollcall_junction.py'
+    & $python -I -B $ageJunction $link $target ($aged.ToFileTimeUtc())
     Check ($LASTEXITCODE -eq 0) 'aged the junction itself'
 
     $trace = Join-Path $Out 'all-users-sweep.log'
