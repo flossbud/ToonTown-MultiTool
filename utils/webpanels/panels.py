@@ -872,6 +872,10 @@ class WebPanels(QObject):
 
     # -- engine hooks: nothing without an engine ------------------------------
 
+    def close_profiles(self) -> None:
+        """The app is quitting and every page is gone: save the sites'
+        stored sessions."""
+
     def _load(self, key: str) -> None:
         """Start loading the instance's page in the background (never taking
         focus). Report through _update(key, load=...)."""

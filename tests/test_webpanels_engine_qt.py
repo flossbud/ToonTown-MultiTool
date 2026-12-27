@@ -847,3 +847,30 @@ def test_real_site_loads_without_showing_a_window(real_engine, sid):
     view = ctl.page_widget(sid)
     assert view.title() and view.url().host() == engine.site(sid).host
     assert not view.isVisible() and not view.hasFocus()
+
+
+def test_sign_out_closes_profiles_immediately_after_pages_before_tray(real_engine):
+    # Windows may terminate the process once aboutToQuit returns, without
+    # returning from app.exec(). Let the profile flush during the other steps.
+    from utils.launchpad_window import LaunchpadWindow
+
+    panels = real_engine()
+    profile = panels.profile(TOONHQ)
+    assert engine.isValid(profile)
+    events = []
+    window = SimpleNamespace(
+        _shutdown_complete=False, _release_references=lambda: None,
+        web_panels=panels,
+        tray=SimpleNamespace(shutdown=lambda: events.append(
+            (panels.available(), engine.isValid(profile)))),
+    )
+    LaunchpadWindow.shutdown(window)
+    assert events == [(False, False)]
+
+
+def test_one_controller_at_a_time_per_storage_root(real_engine):
+    first = real_engine()
+    with pytest.raises(RuntimeError, match="already have a controller"):
+        real_engine()
+    first.shutdown()
+    assert real_engine().available()

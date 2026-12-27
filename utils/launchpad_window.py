@@ -1457,6 +1457,9 @@ class LaunchpadWindow(QMainWindow):
             ("extras", "extras", "shutdown"),             # a setup step's page goes back
             ("web_presenter", "web_presenter", "shutdown"),
             ("web_panels", "web_panels", "shutdown"),
+            # Here, not only after app.exec(): when Windows signs the player
+            # out, it ends the process as soon as aboutToQuit is through.
+            ("site_profiles", "web_panels", "close_profiles"),
             ("tray", "tray", "shutdown"),
             ("hotkeys", "hotkeys", "stop"),
             ("launch_tab", "launch_tab", "shutdown"),

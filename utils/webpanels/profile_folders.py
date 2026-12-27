@@ -73,11 +73,24 @@ class ProfileFolders:
         self._pending.add((root, sid))
         for folder in self._entries(root, sid):
             if folder not in self._retired:
-                # Persist the decision before the first destructive operation.
+                # Try to persist the decision first. On a full disk erasing
+                # the data may itself free the space for the empty blocker.
                 marker = _marker(folder)
-                if _kind(marker) is None:
-                    marker.touch(mode=0o600, exist_ok=False)
-                _erase(folder, block=folder.name != sid)
+                marked = _kind(marker) is not None
+                if not marked:
+                    try:
+                        marker.touch(mode=0o600, exist_ok=False)
+                        marked = True
+                    except OSError:
+                        pass
+                try:
+                    _erase(folder, block=folder.name != sid)
+                except OSError:
+                    # Partial erasure may have freed enough space to mark
+                    # the remainder. Keep the in-process refusal either way.
+                    if not marked:
+                        marker.touch(mode=0o600, exist_ok=False)
+                    raise
                 self._retired.add(folder)
         self._pending.discard((root, sid))
 
@@ -97,6 +110,18 @@ class ProfileFolders:
                 cleared = True
             elif _kind(folder) == "folder":
                 active.append(folder)
+            elif folder.name != sid and _kind(folder) == "file" and not folder.lstat().st_size:
+                # A blocker without its marker. Only a previous process
+                # can own it because this run's retired paths were skipped.
+                folder.unlink()
+                cleared = True
+        legacy = root / sid
+        if legacy in active and len(active) > 1:
+            # A build with the fixed name ran again after migration. No
+            # profile in this process writes at the old path.
+            _erase(legacy, block=False)
+            active.remove(legacy)
+            cleared = True
         return active, cleared
 
     def open(self, root: Path, sid: str):

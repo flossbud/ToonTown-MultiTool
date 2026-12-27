@@ -443,6 +443,9 @@ class QtWebPanels(WebPanels):
             self._release(key, hung_up=True)
         _CONTROLLERS.pop(self._root, None)
 
+    def close_profiles(self):
+        close_profiles()
+
 
 def refused_here(environ=None):
     """Why the engine must not be started in this process, or None.
