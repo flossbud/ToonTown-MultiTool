@@ -11,9 +11,8 @@ found`. Source/AppImage builds bundled PyYAML, so only the Flatpak broke.
 
 This test cross-checks the two lists so a missing bundled dependency fails CI
 instead of silently degrading a launch path. It is one-directional: the
-manifest may carry extras the bare requirements file omits (e.g. `evdev`, an
-input backend only needed inside the KDE runtime), but it must not be MISSING
-any Linux runtime requirement.
+manifest may carry extras. It must include every Linux runtime requirement.
+pynput pulls in evdev on Linux through its own wheel metadata.
 """
 
 import os

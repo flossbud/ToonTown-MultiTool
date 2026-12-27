@@ -54,10 +54,15 @@ def check(pid, qt, prefix, proc, info, uid):
             or "Seccomp_filters" not in outer or "Seccomp_filters" not in inner
             or int(inner["Seccomp_filters"]) <= int(outer["Seccomp_filters"])):
         raise RuntimeError("No evidence of an additional renderer filter")
-    for namespace in ("ns/pid", "ns/net"):
-        if (parent / namespace).readlink() == (renderer / namespace).readlink():
-            raise RuntimeError(f"Renderer shares {namespace} with the browser")
-    return f"runtime={runtime} helper={helper} filters={outer['Seccomp_filters']}->{inner['Seccomp_filters']}"
+    # Flatpak forbids new user namespaces to every app (setup_seccomp in its
+    # flatpak-run.c), so Chromium cannot give a page its own PID and network
+    # namespace here: it logs "No usable sandbox!" and goes on with the filter
+    # above alone. Report which it was. Never claim the second wall.
+    own = [name for name in ("pid", "net") if
+           (parent / "ns" / name).readlink() != (renderer / "ns" / name).readlink()]
+    return (f"runtime={runtime} helper={helper} "
+            f"filters={outer['Seccomp_filters']}->{inner['Seccomp_filters']} "
+            f"own-namespaces={','.join(own) or 'none'}")
 
 
 def verify(pid):

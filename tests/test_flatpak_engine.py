@@ -22,6 +22,7 @@ def test_flatpak_chain_of_custody():
     builder, = [s for s in steps if "flatpak-builder@" in s.get("uses", "")]
     assert re.fullmatch(r"flatpak/flatpak-github-actions/flatpak-builder@[0-9a-f]{40}", builder["uses"])
     assert builder["with"]["upload-artifact"] is False
+    assert builder["with"]["cache"] is False
     assert builder["with"]["repository-name"] == "flathub"
     gate, = [s for s in steps if "check_flatpak_runtime.py" in s.get("run", "")]
     assert builder["with"]["build-dir"] + "/files/manifest.json" in gate["run"]
@@ -145,19 +146,26 @@ def test_live_renderer_gate(live, tmp_path, monkeypatch):
     ("42/maps", ""), ("42/status", "Seccomp:\t2\nNoNewPrivs:\t1\nSeccomp_filters:\t1\n"),
     ("42/status", "Seccomp:\t2\nNoNewPrivs:\t0\nSeccomp_filters:\t2\n"),
     ("42/status", "Seccomp:\t2\nNoNewPrivs:\t1\n"),
-    ("42/cmdline", "helper\x00--no-sandbox\x00"), ("42/ns/net", None), ("42/ns/pid", None),
+    ("42/cmdline", "helper\x00--no-sandbox\x00"),
 ])
 def test_reject_mixed_or_inconclusive_evidence(live, tmp_path, path, replace):
     target = tmp_path / path
-    if replace is None:
-        target.unlink()
-        target.symlink_to((tmp_path / "self/ns" / target.name).readlink())
-    elif path == "self/maps":
+    if path == "self/maps":
         target.write_text(target.read_text() + replace)
     else:
         target.write_text(replace)
     with pytest.raises(RuntimeError):
         live()
+
+
+def test_flatpak_forbids_the_namespaces_and_the_line_says_so(live, tmp_path):
+    # What a real Flatpak gives: the filter, and the app's own namespaces.
+    assert "own-namespaces=pid,net" in live()
+    for ns in ("pid", "net"):
+        target = tmp_path / "42/ns" / ns
+        target.unlink()
+        target.symlink_to((tmp_path / "self/ns" / ns).readlink())
+    assert "filters=1->2 own-namespaces=none" in live()
 
 
 def test_version_mismatch_stops_before_reporting_a_success(monkeypatch):

@@ -49,7 +49,7 @@ modules:
       - >-
         pip3 install --prefix=/app --ignore-installed
         --only-binary=:all: --require-hashes -r qt-linux.txt
-      - pip3 install --prefix=/app pynput evdev requests "keyring>=24" certifi
+      - pip3 install --prefix=/app pynput requests "keyring>=24" certifi
         cryptography secretstorage jeepney python-xlib "psutil>=5.9" "PyYAML>=6.0"
 
   - name: toontown-multitool

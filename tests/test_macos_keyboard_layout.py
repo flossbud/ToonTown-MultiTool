@@ -39,7 +39,7 @@ def _install_with_tracked_real_ctx(monkeypatch):
     then install the shim. Returns (calls, sentinel)."""
     # pynput is a macOS-only requirement and its darwin backend needs PyObjC,
     # so these tests run where that backend imports (the macOS CI job).
-    pytest.importorskip("pynput._util.darwin",
+    pytest.importorskip("pynput._util.darwin", exc_type=ImportError,
                         reason="pynput's macOS backend is only installed on macOS")
     monkeypatch.setattr(sys, "platform", "darwin")
     import pynput._util.darwin as pyd

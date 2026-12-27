@@ -176,7 +176,8 @@ jobs:
           repository-name: flathub
           upload-artifact: false
           build-dir: flatpak_app
-          cache-key: flatpak-builder-${{ hashFiles('flatpak/*.yml', 'packaging/qt-linux.txt') }}
+          # Rebuild python-deps against the SDK recorded for this job.
+          cache: false
 
       - name: Check the actual KDE SDK and runtime before upload
         run: python3 scripts/check_flatpak_runtime.py --build flatpak_app/files/manifest.json
