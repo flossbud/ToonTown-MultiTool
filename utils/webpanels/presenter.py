@@ -233,7 +233,7 @@ class WebPanelsPresenter(QObject):
         """Every window that shows the instance: the view, the page, the address."""
         view = self._panels.page_view(key)
         page = self._page(key)
-        address = address_line(self._panels.page_url(key))
+        address = self._panels.page_notice(key) or address_line(self._panels.page_url(key))
         back = self._panels.can_go_back(key)
         hosts = []
         for d in self._docked.values():
@@ -281,7 +281,7 @@ class WebPanelsPresenter(QObject):
         """The page moved: its address, and where Back would take it."""
         if self._closed:
             return
-        address = address_line(self._panels.page_url(key))
+        address = self._panels.page_notice(key) or address_line(self._panels.page_url(key))
         back = self._panels.can_go_back(key)
         for d in self._docked.values():
             if d.key == key:

@@ -72,11 +72,12 @@ def address_line(url) -> str:
     `toonhq.org/groups`."""
     u = url if isinstance(url, QUrl) else QUrl(str(url or ""))
     if not u.isValid() or not u.host():
-        return str(url or "")
-    text = u.host() + u.path()
-    if u.hasQuery():
-        text += "?" + u.query()
-    return text.rstrip("/")
+        return str(url or "").split("?", 1)[0].split("#", 1)[0]
+    # Never put a sign-in query or fragment in a label or its tooltip.
+    path = u.path().rstrip("/")
+    if len(path) > 160:
+        path = path[:159] + "…"
+    return u.host() + path
 
 
 def _style(px: float, weight: int, colour: str, family: str = FONTS) -> str:

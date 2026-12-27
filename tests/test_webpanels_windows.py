@@ -69,7 +69,7 @@ def close(a, b, tolerance=12):
 @pytest.mark.parametrize("url, line", [
     ("https://toonhq.org/groups/", "toonhq.org/groups"),
     ("https://ttrtracker.com/", "ttrtracker.com"),
-    ("https://ttrtracker.com/tracker/?toon=2", "ttrtracker.com/tracker/?toon=2"),
+    ("https://ttrtracker.com/tracker/?toon=2#fragment", "ttrtracker.com/tracker"),
     ("", ""),
     ("not a url", "not a url"),
 ])

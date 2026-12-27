@@ -19,22 +19,23 @@ from utils.webpanels.sites import TOONHQ, TTRTRACKER
 def test_only_tracker_reads_the_game():
     assert la.needs_local_access(TTRTRACKER)
     assert not la.needs_local_access(TOONHQ)
-    assert la.hosts_for(TTRTRACKER) == ("ttrtracker.com",)
-    assert la.hosts_for(TOONHQ) == ()
+    assert la.origins_for(TTRTRACKER) == ("https://ttrtracker.com",)
+    assert la.origins_for(TOONHQ) == ()
 
 
 @pytest.mark.parametrize("host, allowed", [
-    ("ttrtracker.com", True), ("www.ttrtracker.com", True), ("TTRTracker.com.", True),
+    ("ttrtracker.com", True), ("www.ttrtracker.com", False), ("TTRTracker.com.", False),
     ("ttrtracker.com.evil.example", False), ("notttrtracker.com", False),
     ("toonhq.org", False), ("", False), (None, False),
 ])
 def test_the_answer_is_for_the_sites_own_hosts(host, allowed):
-    assert la.host_allowed(host, ("ttrtracker.com",)) is allowed
+    from PySide6.QtCore import QUrl
+    assert la.policy.for_site(TTRTRACKER).owns(QUrl("https://" + (host or ""))) is allowed
 
 
 def test_the_script_names_its_hosts_and_the_one_question():
-    source = la.script_source(("ttrtracker.com",))
-    assert '["ttrtracker.com"]' in source
+    source = la.script_source(("https://ttrtracker.com",))
+    assert '["https://ttrtracker.com"]' in source
     assert "local-network-access" in source
     for other in ("geolocation", "notifications", "camera", "microphone", "clipboard"):
         assert other not in source
@@ -107,7 +108,7 @@ def test_the_sites_page_is_told_granted_and_another_page_is_not(qapp, server, mo
     from PySide6.QtWebEngineCore import QWebEngineProfile
     if la.real_permission() is not None:
         pytest.skip("this Qt asks through permissionRequested")
-    monkeypatch.setattr(la, "hosts_for", lambda _site: ("127.0.0.1",))
+    monkeypatch.setattr(la, "origins_for", lambda _site: (f"http://127.0.0.1:{server}",))
     profile = QWebEngineProfile()                         # off the record
     assert la.install(profile, TTRTRACKER) == "page-answer"
     assert la.install(profile, TTRTRACKER) == "page-answer"      # again: still one script
@@ -133,9 +134,9 @@ def test_a_site_that_does_not_read_the_game_gets_no_script(qapp):
 
 def test_binding_is_only_for_a_site_that_reads_the_game():
     assert la.bind_game_port(object(), TOONHQ, 1547) is False
-    source = la.game_port_script(("ttrtracker.com",), 1548)
-    assert '"ttrtracker.com"' in source and "window.__ttmtGamePort = 1548;" in source
-    assert "window.__ttmtGamePort = null;" in la.game_port_script(("ttrtracker.com",), None)
+    source = la.game_port_script(("https://ttrtracker.com",), 1548)
+    assert '"https://ttrtracker.com"' in source and "window.__ttmtGamePort = 1548;" in source
+    assert "window.__ttmtGamePort = null;" in la.game_port_script(("https://ttrtracker.com",), None)
     assert la.set_game_port_source(1549) == "window.__ttmtGamePort = 1549;"
     assert la.set_game_port_source(None) == "window.__ttmtGamePort = null;"
 
@@ -152,10 +153,14 @@ def test_a_bound_page_reaches_its_own_game_and_no_other(qapp, server, monkeypatc
         sock = socket.socket(); sock.bind(("127.0.0.1", 0)); sock.listen(4); sock.settimeout(0.05)
         games.append(sock); hits[sock.getsockname()[1]] = 0
     mine, other = (g.getsockname()[1] for g in games)
-    monkeypatch.setattr(la, "hosts_for", lambda sid: ("127.0.0.1",) if sid == TTRTRACKER else ())
+    rules = la.policy.Rules(TTRTRACKER, f"http://127.0.0.1:{server}")
+    monkeypatch.setattr(la.policy, "for_site", lambda sid: rules)
+    monkeypatch.setattr(la.policy, "COMPANION_PORTS", (mine, other))
     profile = QWebEngineProfile()
-    assert la.bind_game_port(profile, TTRTRACKER, mine) is True
+    guard = la.guard_profile(profile, rules)
     page = QWebEnginePage(profile)
+    page.site_guard = guard
+    assert la.bind_game_port(page, TTRTRACKER, mine) is True
     done = []
     page.loadFinished.connect(done.append)
     page.load(QUrl(f"http://127.0.0.1:{server}/"))

@@ -58,7 +58,7 @@ from typing import Callable, NamedTuple
 from PySide6.QtCore import QObject, QTimer, QUrl, Signal
 
 from utils import settings_keys as sk
-from utils.webpanels import state as S
+from utils.webpanels import policy, state as S
 from utils.webpanels.sites import (SITES, SITE_IDS, TTRTRACKER, instance_key,
                                    is_site, site, site_of, slot_of)
 from utils.open_url import through_desktop_shell, web_link
@@ -275,6 +275,10 @@ class WebPanels(QObject):
         docked and the popped-out window (and a hidden holder in between);
         they never destroy it."""
         return None
+
+    def page_notice(self, key: str) -> str:
+        """A temporary navigation message in the address line."""
+        return ""
 
     def page_url(self, key: str) -> str:
         """The address the page is on (the address line, Open in browser)."""
@@ -598,7 +602,7 @@ class WebPanels(QObject):
         # The address line's form is decoded (%20 as a space); a link goes
         # out encoded, and only a web address goes out at all.
         url = QUrl(url).toString(QUrl.FullyEncoded)
-        if not web_link(url):
+        if not web_link(url) or not policy.external(QUrl(url)):
             print("[WebPanels] not opened in the browser: not a web address")
             return False
         handed = through_desktop_shell(url)
@@ -608,7 +612,7 @@ class WebPanels(QObject):
             from PySide6.QtGui import QDesktopServices
             return bool(QDesktopServices.openUrl(QUrl(url)))
         except Exception as exc:  # noqa: BLE001
-            print(f"[WebPanels] could not open {url}: {exc}")
+            print(f"[WebPanels] could not open the page: {type(exc).__name__}")
             return False
 
     def set_window_geometry(self, key: str, geometry) -> None:

@@ -164,7 +164,7 @@ def real_engine(tmp_path, monkeypatch, request):
 
 
 @pytest.fixture
-def local_site():
+def local_site(monkeypatch):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             body = b'<title>Local fixture</title><p>Panel document</p>'
@@ -183,7 +183,9 @@ def local_site():
     thread = threading.Thread(target=server.serve_forever)
     thread.start()
     try:
-        yield f'http://127.0.0.1:{server.server_port}'
+        url = f'http://127.0.0.1:{server.server_port}'
+        monkeypatch.setattr(engine.policy, "for_site", lambda sid: engine.policy.Rules(sid, url))
+        yield url
     finally:
         server.shutdown()
         server.server_close()
@@ -274,6 +276,7 @@ from PySide6.QtWidgets import QApplication
 from utils.webpanels import engine_qt as engine, state as S
 from utils.webpanels.sites import TOONHQ
 from test_webpanels_engine_qt import Settings, wait_for, js
+engine.policy.for_site = lambda sid: engine.policy.Rules(sid, sys.argv[1])
 
 QApplication.setAttribute(Qt.AA_ShareOpenGLContexts)
 app = QApplication(sys.argv[:1])
@@ -450,8 +453,6 @@ def test_only_the_trackers_own_pages_are_told_they_may_reach_the_game(real_engin
     if local_access.real_permission() is not None:
         pytest.skip('this Qt grants the permission itself')
     # The local fixture stands in for the tracker's host.
-    monkeypatch.setattr(local_access, 'hosts_for',
-                        lambda sid: ('127.0.0.1',) if sid == TTRTRACKER else ())
     ctl = real_engine()
     answers = {}
     for sid in (TTRTRACKER, TOONHQ):
@@ -540,8 +541,6 @@ def test_the_profiles_per_toon_go_back_to_one(real_engine, tmp_path):
 def test_a_toons_tracker_is_bound_to_that_toons_game(real_engine, local_site, monkeypatch):
     from utils.webpanels import local_access
     from utils.webpanels.sites import instance_key
-    monkeypatch.setattr(local_access, 'hosts_for',
-                        lambda sid: ('127.0.0.1',) if sid == TTRTRACKER else ())
     monkeypatch.setattr(engine, 'site', lambda _sid: SimpleNamespace(start_url=local_site + '/', host='127.0.0.1'))
     one, two, hq = instance_key(TTRTRACKER, 0), instance_key(TTRTRACKER, 1), instance_key(TOONHQ, 0)
     ports = {one: 1547, two: 1548, hq: 1547}
@@ -577,24 +576,30 @@ def test_a_toons_tracker_is_bound_to_that_toons_game(real_engine, local_site, mo
     ('::1', 1550, None, False),
     ('localhost', 1547, 1547, True),
     ('localhost', 1548, 1547, False),
-    ('127.0.0.1', 1548, '1548', True),
+    ('127.0.0.1', 1548, 1548, True),
     ('LOCALHOST.', 1551, 1547, False),
     ('game.localhost', 1549, 1547, False),
     ('127.0.0.2', 1547, None, False),           # any loopback address
     ('0.0.0.0', 1547, None, False),             # reaches this computer too
     ('::ffff:127.0.0.1', 1547, None, False),
-    ('127.0.0.1', 1553, 'any', True),           # ANY_GAME
-    ('localhost', 1546, None, True),            # not a Companion port
-    ('localhost', 1555, None, True),
-    ('localhost', -1, None, True),              # no port in the address
-    ('127.0.0.1', 43210, None, True),           # the page's own local server
+    ('127.0.0.1', 1553, 'any', False),          # no wildcard
+    ('localhost', 1546, None, False),            # not a Companion port
+    ('localhost', 1555, None, False),
+    ('localhost', -1, None, False),              # no port in the address
+    ('127.0.0.1', 43210, None, False),           # the page's own local server
     ('ttrtracker.com', 1547, None, True),       # not this computer
-    ('192.168.1.20', 1548, None, True),
-    ('', 1547, None, True),
+    ('192.168.1.20', 1548, None, False),
+    ('', 1547, None, False),
 ])
-def test_only_a_request_to_this_computers_game_ports_is_ever_refused(host, port, bound, allowed):
-    from utils.webpanels import local_access
-    assert local_access.game_request_allowed(host, port, bound) is allowed
+def test_only_the_bound_game_port_is_allowed_among_local_targets(host, port, bound, allowed):
+    url = QUrl("http://tracker.invalid/all.json")
+    url.setHost(host.strip("[]"))
+    url.setPort(port)
+    source = QUrl("https://ttrtracker.com")
+    info = SimpleNamespace(requestUrl=lambda: url, firstPartyUrl=lambda: source, initiator=lambda: source,
+                           resourceType=lambda: SimpleNamespace(name="ResourceTypeXhr"),
+                           requestMethod=lambda: b"GET")
+    assert engine.policy.for_site(TTRTRACKER).allows(info, (bound,)) is allowed
 
 
 class _Ports:
@@ -678,7 +683,7 @@ def test_a_tracker_page_reaches_only_its_bound_port_by_any_request(
     import shiboken6
     from utils.webpanels import local_access
     from utils.webpanels.sites import instance_key
-    monkeypatch.setattr(local_access, 'hosts_for', lambda sid: ('script-off.invalid',))
+    monkeypatch.setattr(local_access, 'origins_for', lambda sid: ('https://script-off.invalid',))
     monkeypatch.setattr(engine, 'site', lambda _sid: SimpleNamespace(start_url=local_site + '/', host='127.0.0.1'))
     key, hq = instance_key(TTRTRACKER, 0), instance_key(TOONHQ, 0)
     bound = {key: None}
@@ -776,8 +781,9 @@ class _Game:
 
 
 @pytest.fixture
-def game():
+def game(monkeypatch):
     stand_in = _Game()
+    monkeypatch.setattr(engine.policy, "COMPANION_PORTS", (stand_in.port,))
     yield stand_in
     stand_in.close()
 
@@ -790,8 +796,6 @@ def test_a_tracker_page_says_goodbye_to_the_game_before_it_goes(real_engine, loc
     handshake, never with a socket that simply vanishes."""
     from utils.webpanels import local_access
     from utils.webpanels.sites import instance_key
-    monkeypatch.setattr(local_access, 'hosts_for',
-                        lambda sid: ('127.0.0.1',) if sid == TTRTRACKER else ())
     monkeypatch.setattr(engine, 'site', lambda _sid: SimpleNamespace(start_url=local_site + '/', host='127.0.0.1'))
     key = instance_key(TTRTRACKER, 0)
     ports = {key: game.port}
@@ -824,8 +828,9 @@ from utils.webpanels import engine_qt as engine, local_access, state as S
 from utils.webpanels.sites import TTRTRACKER, instance_key
 
 page_url, port = sys.argv[1], int(sys.argv[2])
-app = QApplication(sys.argv)
-local_access.hosts_for = lambda sid: ('127.0.0.1',) if sid == TTRTRACKER else ()
+app = QApplication(sys.argv[:1])
+engine.policy.for_site = lambda sid: engine.policy.Rules(sid, page_url.rstrip('/'))
+engine.policy.COMPANION_PORTS = (port,)
 engine.site = lambda _sid: SimpleNamespace(start_url=page_url, host='127.0.0.1')
 class Settings(dict):
     set = dict.__setitem__
@@ -914,3 +919,118 @@ def test_one_controller_at_a_time_per_storage_root(real_engine):
         real_engine()
     first.shutdown()
     assert real_engine().available()
+
+
+def test_external_links_need_a_real_visible_click_on_that_view(real_engine, local_site, monkeypatch):
+    from PySide6.QtTest import QTest
+    from PySide6.QtCore import QPoint
+    opened = []
+    monkeypatch.setattr(engine, "through_desktop_shell", lambda text: opened.append(text) or True)
+    ctl = real_engine()
+    ctl.profile(TOONHQ)
+    view = ctl.page_widget(TOONHQ)
+    page = view.page()
+    view.resize(450, 240)
+    view.show()
+    page.load(QUrl(local_site))
+    wait_for(lambda: ctl.state(TOONHQ).load == S.READY and page.isVisible())
+    external = 'https://discord.com/login?secret=hidden#fragment'
+    js(page, f"""document.body.innerHTML='<a style="position:fixed;inset:0" href="{external}">Link</a>'; true""")
+    js(page, "document.querySelector('a').click();true")
+    QTest.qWait(250)
+    assert opened == []
+    assert page.url().host() == "127.0.0.1"
+    assert ctl.state(TOONHQ).load == S.READY
+    QTest.mouseClick(view.focusProxy(), Qt.LeftButton, pos=QPoint(24, 24))
+    wait_for(lambda: opened)
+    assert opened == [external]
+    notice = ctl.page_notice(TOONHQ)
+    assert "discord.com" in notice and "email" in notice and "hidden" not in notice
+    assert js(page, "document.querySelector('a').textContent") == "Link"
+    js(page, "location.href = 'https://example.org/';true")
+    QTest.qWait(250)
+    assert opened == [external]
+    assert ctl.state(TOONHQ).load == S.READY
+    page.pressed = time.monotonic() - 2
+    assert not page.acceptNavigationRequest(QUrl(external), page.NavigationType.NavigationTypeLinkClicked, True)
+    assert opened == [external]
+    # Chromium 140 sees the offscreen QTest Return as keydown/up without
+    # the native keypress that activates a link. Use a keyboard handler.
+    js(page, """const link = document.querySelector('a');
+                link.onkeydown = event => {
+                  if (event.key === 'Enter' && event.isTrusted) {
+                    event.preventDefault(); link.click();
+                  }
+                };
+                link.focus(); true""")
+    QTest.keyClick(view.focusProxy(), Qt.Key_Return)
+    wait_for(lambda: len(opened) == 2)
+    assert opened == [external, external]
+    view.hide()
+    page.open_window(SimpleNamespace(requestedUrl=lambda: QUrl(external), isUserInitiated=lambda: True))
+    assert opened == [external, external]
+
+
+def test_reused_profile_drops_the_last_active_game_on_unload(real_engine, local_site):
+    from utils.webpanels import local_access
+    from utils.webpanels.sites import instance_key
+    ctl = real_engine()
+    keys = [instance_key(TTRTRACKER, i) for i in range(2)]
+    ctl.game_port = dict(zip(keys, (1547, 1548))).get
+    profile = ctl.profile(keys[0])
+    assert ctl.profile(keys[1]) is profile
+    shared = profile.findChild(local_access._guard_type(), local_access.PROFILE_GUARD)
+    assert shared.ports == {1547, 1548}
+    for key, ports in zip(keys, ({1547}, {1548})):
+        guard = ctl.page_widget(key).page().findChild(local_access._guard_type(), local_access.GAME_PORT_GUARD)
+        assert guard.ports == ports
+    ctl._unload(keys[1])
+    assert shared.ports == {1547}
+    ctl.shutdown()
+    assert shared.ports == set()
+
+
+@pytest.mark.parametrize('http,websocket', [(True, True), (True, False), (False, True)])
+def test_two_tracker_pages_never_borrow_the_other_binding(
+        real_engine, local_site, game_ports, monkeypatch, http, websocket):
+    from dataclasses import replace
+    from PySide6.QtTest import QTest
+    from utils.webpanels.sites import instance_key
+    from utils.webpanels import local_access
+    rules = replace(engine.policy.for_site(TTRTRACKER), http=http, websocket=websocket)
+    monkeypatch.setattr(engine.policy, "for_site", lambda sid: rules)
+    # Count the native checks independently of the JavaScript convenience wrapper.
+    monkeypatch.setattr(local_access, "origins_for", lambda _: ())
+    ctl = real_engine()
+    both = {instance_key(TTRTRACKER, 0): 1547, instance_key(TTRTRACKER, 1): 1548}
+    ctl.game_port = both.get
+    ready = _instances(ctl)
+    pages = {}
+    for key in both:
+        ctl.profile(key)
+        pages[key] = ctl.page_widget(key).page()
+        pages[key].load(QUrl(local_site))
+        wait_for(lambda: ready.get(key, {}).get("load") == S.READY)
+    for key, page in pages.items():
+        start = len(game_ports.hits)
+        js(page, _KNOCK)
+        wait_for(lambda: js(page, 'window.__knocked') >= 16)
+        QTest.qWait(80)
+        seen = {(port, "ws" if line.startswith("GET / ") else "http")
+                for port, line in game_ports.hits[start:] if line}
+        expected = {(both[key], transport) for transport, on in
+                    (("http", http), ("ws", websocket)) if on}
+        assert seen == expected
+
+
+def test_self_check_does_not_grant_a_site_access_to_its_server(real_engine):
+    local_site = "http://127.0.0.1:45555"
+    ctl = real_engine()
+    page = ctl.self_check_page(QUrl(local_site).port())
+    assert page.site_guard.rules.owns(QUrl(local_site))
+    assert not page.site_guard.rules.owns(QUrl("https://toonhq.org/"))
+    assert not page.site_guard.rules.owns(QUrl("http://127.0.0.1:1547/"))
+    assert ctl.profile(TOONHQ).isOffTheRecord()
+    ctl._unload(TOONHQ)
+    assert not ctl.profile(TOONHQ).isOffTheRecord()
+    assert not ctl.page_widget(TOONHQ).page().site_guard.rules.owns(QUrl(local_site))

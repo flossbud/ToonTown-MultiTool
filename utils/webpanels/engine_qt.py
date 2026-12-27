@@ -35,32 +35,30 @@ import tempfile
 import time
 from weakref import WeakValueDictionary
 
-from PySide6.QtCore import QCoreApplication, QEventLoop, Qt, QTimer, QUrl, qVersion
+from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, Qt, QTimer, QUrl, qVersion
 from PySide6.QtGui import QDesktopServices
 from shiboken6 import delete, isValid
 
 from utils.build_flavor import config_dir
-from utils.webpanels import local_access, state as S
+from utils.webpanels import local_access, policy, state as S
 from utils.webpanels.panels import WebPanels
 from utils.webpanels.profile_folders import ProfileFolders
-from utils.webpanels.sites import (SITE_IDS, TTRTRACKER, instance_key, is_site, site,
+from utils.webpanels.sites import (SITE_IDS, TOONHQ, TTRTRACKER, instance_key, is_site, site,
                                    site_of, slot_of)
-from utils.open_url import through_desktop_shell
+from utils.open_url import through_desktop_shell, web_link
 
 
-def _tracker_origin(url):
-    return (url.scheme() == "https" and url.host() == site(TTRTRACKER).host
-            and url.port(443) == 443 and not url.userInfo())
+def _open_external(url):
+    # Encoded so even a browser registered with a bare %1 gets one argument.
+    encoded = url.toString(QUrl.FullyEncoded)
+    if not policy.external(url) or not web_link(encoded):
+        return False
+    handed = through_desktop_shell(encoded)
+    return bool(QDesktopServices.openUrl(url)) if handed is None else handed
 
 
 def _new_window(request):
-    url = request.requestedUrl()
-    if (request.isUserInitiated() and url.isValid() and url.host()
-            and url.scheme() in ("http", "https")):
-        # Encoded: the decoded form turns %20 into a space, which a browser
-        # registered with a bare %1 would read as more arguments.
-        if through_desktop_shell(url.toString(QUrl.FullyEncoded)) is None:
-            QDesktopServices.openUrl(url)
+    return request.isUserInitiated() and _open_external(request.requestedUrl())
 
 
 @dataclass
@@ -203,16 +201,29 @@ class QtWebPanels(WebPanels):
 
     # -- one page per instance -------------------------------------------------
 
-    def _tab(self, key):
+    def self_check_page(self, port):
+        """The packaged probe gets a disposable profile limited to its own server."""
+        if TOONHQ in self._tabs:
+            raise RuntimeError("The web check must start with a fresh controller")
+        profile = self._core.QWebEngineProfile(self)
+        local_access.guard_profile(profile, policy.Rules("", f"http://127.0.0.1:{int(port)}"))
+        return self._tab(TOONHQ, profile).page
+
+    def _tab(self, key, profile=None):
         sid = site_of(key)
         if self._closed or not is_site(sid):
             return None
         if key in self._tabs:
             return self._tabs[key]
-        profile = self._site_profile(sid)
+        if profile is None:
+            profile = self._site_profile(sid)
         view = self._view_type()
         try:
             page = self._page_type(profile, view)
+            # Asking page.profile() can tie the shared wrapper to this page's
+            # lifetime on PySide. Keep the interceptor from the original owner.
+            page.site_guard = profile.findChild(local_access._guard_type(), local_access.PROFILE_GUARD)
+            page.address_changed = partial(self._nav, key)
             page.setVisible(False)
             attr = self._core.QWebEngineSettings.WebAttribute
             for option in (attr.FocusOnNavigationEnabled, attr.AllowWindowActivationFromJavaScript,
@@ -229,7 +240,9 @@ class QtWebPanels(WebPanels):
             page.registerProtocolHandlerRequested.connect(lambda request: request.reject())
             page.desktopMediaRequested.connect(lambda request: request.cancel())
             page.selectClientCertificate.connect(lambda request: request.selectNone())
-            page.newWindowRequested.connect(_new_window)
+            page.newWindowRequested.connect(page.open_window)
+            page.loadFinished.connect(page.watch_input)
+            page.watch_input()
             page.loadingChanged.connect(partial(self._loading, key))
             page.urlChanged.connect(partial(self._url_moved, key))
             page.renderProcessTerminated.connect(partial(self._crashed, key))
@@ -269,22 +282,18 @@ class QtWebPanels(WebPanels):
         profile.downloadRequested.connect(lambda download: download.cancel())
         # A site that reads the game from its own page (utils/webpanels/
         # local_access.py). The profile shows this one site and nothing else.
+        local_access.guard_profile(profile, policy.for_site(sid))
         self.local_access[sid] = local_access.install(profile, sid)
         _PROFILES[key] = profile, self.local_access[sid]
         return profile
 
     def _game_port(self, key):
-        """The Companion port this instance's page may reach: its own toon's
-        game (None while unknown), or any when the controller knows no
-        ports."""
-        ask = getattr(self, "game_port", None)
-        if not callable(ask):
-            return local_access.ANY_GAME
+        """No window-to-port match means no access to a game."""
         try:
-            port = ask(key)
-        except Exception:  # noqa: BLE001
-            port = None
-        return int(port) if port else None
+            port = self.game_port(key)
+        except Exception:
+            return None
+        return port if port in policy.COMPANION_PORTS else None
 
     def _bind(self, key, page):
         """Each instance's page reaches only the game of its own toon."""
@@ -307,6 +316,7 @@ class QtWebPanels(WebPanels):
             tab = self._tabs.get(key)
             if (tab is not None and tab.has_document and isValid(tab.page)
                     and local_access.needs_local_access(site_of(key))):
+                local_access.guard_game_port(tab.page, None)
                 pending[key] = None                 # not answered yet
                 tab.page.runJavaScript(local_access.HANG_UP, 0,
                                        partial(self._still_open, pending, key))
@@ -340,11 +350,17 @@ class QtWebPanels(WebPanels):
         port = self._game_port(key)
         if tab is None or self._bound.get(key, "unbound") == port:
             return
-        if not local_access.bind_game_port(tab.page, site_of(key), port):
+        if not local_access.needs_local_access(site_of(key)):
             return
-        self._bound[key] = port
+        # Do not authorise the next game while the old page is hanging up.
         if tab.has_document:
             self._hang_up([key])
+            if self._tabs.get(key) is not tab:
+                return
+            port = self._game_port(key)
+        local_access.bind_game_port(tab.page, site_of(key), port)
+        self._bound[key] = port
+        if tab.has_document:
             tab.page.runJavaScript(local_access.set_game_port_source(port))
             tab.page.triggerAction(tab.page.WebAction.Reload)
 
@@ -365,10 +381,15 @@ class QtWebPanels(WebPanels):
         loopback = getattr(enum, "LoopbackNetworkAccess", None)
         allowed = loopback if loopback is not None else getattr(enum, "LocalNetworkAccess", None)
         if (site_id == TTRTRACKER and allowed is not None and kind == allowed
-                and _tracker_origin(request.origin()) and _tracker_origin(page.url())):
+                and policy.for_site(TTRTRACKER).owns(request.origin())
+                and policy.for_site(TTRTRACKER).owns(page.url())):
             request.grant()
         else:
             request.deny()
+
+    def page_notice(self, key):
+        tab = self._tabs.get(key)
+        return tab.page.notice if tab else ""
 
     def page_url(self, key):
         tab = self._tabs.get(key)
@@ -399,6 +420,10 @@ class QtWebPanels(WebPanels):
                 # the start for Back.
                 self._start_loads.discard(key)
                 self._landed_at_start(key, tab.page.url().toString())
+            self._update(key, load=S.READY)
+        elif self._tabs[key].page.refused and self._tabs[key].has_document:
+            # Qt can report a rejected navigation as a load failure. Keep the
+            # document the player was reading and never retry the blocked URL.
             self._update(key, load=S.READY)
         elif status == values.LoadStoppedStatus:
             # For example a refused download leaves the previous page usable.
@@ -449,11 +474,15 @@ class QtWebPanels(WebPanels):
         if not hung_up:
             self._hang_up([key])
         tab = self._tabs.pop(key, None)
+        if tab and key in self._bound and isValid(tab.page):
+            local_access.guard_game_port(tab.page, None)
         self._bound.pop(key, None)
         self._start_loads.discard(key)
         if tab and isValid(tab.view):
             # The page is parented to the view: both go, on the GUI thread.
             delete(tab.view)
+            if tab.profile.isOffTheRecord():
+                delete(tab.profile)
 
     def _unload(self, key):
         """Free this instance's page and view. The site's sign-in is not
@@ -565,10 +594,78 @@ def create_engine(settings=None, parent=None):
         return None
 
     class PanelPage(core.QWebEnginePage):
+        notice = ""
+        refused = False
+        pressed = None
+
+        def watch_input(self):
+            # The web contents receive input on the view's focus proxy.
+            # Reattach when a navigation replaces that widget.
+            view = self.parent()
+            target = view.focusProxy() or view
+            target.installEventFilter(self)
+
+        def eventFilter(self, watched, event):
+            kind = event.type()
+            if kind == QEvent.Hide:
+                self.pressed = None
+            elif event.spontaneous() and self.isVisible() and (
+                    (kind == QEvent.MouseButtonPress and event.button() == Qt.LeftButton)
+                    or (kind == QEvent.KeyPress and not event.isAutoRepeat()
+                        and event.key() in (Qt.Key_Return, Qt.Key_Enter))):
+                self.pressed = time.monotonic()
+            return super().eventFilter(watched, event)
+
+        def tell(self, message):
+            if not self.isVisible():
+                return
+            self.notice = message
+            self.address_changed()
+            if not hasattr(self, "notice_timer"):
+                self.notice_timer = QTimer(self)
+                self.notice_timer.setSingleShot(True)
+                self.notice_timer.timeout.connect(self.clear_notice)
+            self.notice_timer.start(5000)
+
+        def clear_notice(self):
+            self.notice = ""
+            self.address_changed()
+
+        def external_result(self, url, opened):
+            host = url.host()
+            message = f"Opened {host} in your browser" if opened else f"Couldn’t open {host}"
+            if self.site_guard.rules.sid == TOONHQ and host in ("discord.com", "discordapp.com"):
+                message += ". Use email to sign in here."
+            self.tell(message)
+
+        def open_window(self, request):
+            self.pressed = None
+            url = request.requestedUrl()
+            if not self.isVisible() or not self.site_guard.rules.sid:
+                return
+            if not request.isUserInitiated() or not policy.external(url):
+                self.tell("This page can’t open here")
+                return
+            self.external_result(url, _new_window(request))
+
         def acceptNavigationRequest(self, url, navigation_type, is_main_frame):
-            if is_main_frame and url.scheme() not in ("http", "https"):
-                return False
-            return super().acceptNavigationRequest(url, navigation_type, is_main_frame)
+            if not is_main_frame:
+                return super().acceptNavigationRequest(url, navigation_type, False)
+            pressed, self.pressed = self.pressed, None
+            rules = self.site_guard.rules
+            self.refused = not rules.owns(url)
+            if not self.refused:
+                if self.notice:
+                    self.clear_notice()
+                return super().acceptNavigationRequest(url, navigation_type, True)
+            # LinkClicked alone also covers a script assigning location.href.
+            if (self.isVisible() and rules.sid and policy.external(url)
+                    and navigation_type == self.NavigationType.NavigationTypeLinkClicked
+                    and pressed is not None and time.monotonic() - pressed <= 1):
+                self.external_result(url, _open_external(url))
+            else:
+                self.tell("This page can’t open here")
+            return False
 
         # Hidden pages cannot open a modal dialog while the player is in-game.
         def javaScriptAlert(self, origin, text):
@@ -589,7 +686,7 @@ def create_engine(settings=None, parent=None):
             return []
 
     panels = QtWebPanels(settings, parent, core, QWebEngineView, PanelPage)
-    # The tracker's pages reach only their own toon's game, by WebSocket and
-    # by plain HTTP alike (local_access.guard_game_port).
-    panels.engine_stamp += f" render={render} game-binding=ws+http"
+    binding = policy.for_site(TTRTRACKER)
+    routes = "+".join(k for k, on in (("ws", binding.websocket), ("http", binding.http)) if on)
+    panels.engine_stamp += f" render={render} game-binding={routes or 'none'} site-rules=direct"
     return panels

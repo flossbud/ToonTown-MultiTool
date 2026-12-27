@@ -1,8 +1,9 @@
 """Letting a site talk to the game on this computer, the same on every platform.
 
-TTR Tracker reads the game from its own page: it opens a WebSocket to the
-game's Companion App port on this machine (ws://localhost:1547 and up), and
-the game then asks the player itself. Before it tries, the page asks the
+TTR Tracker has used GET /all.json to read the game from its own page.
+The direct rules also allow a WebSocket on the bound Companion App port.
+Whether a socket alone suffices for the live page remains to be checked.
+The game still asks the player itself. Before it tries, the page asks the
 browser whether it may reach "apps on this device"
 (navigator.permissions.query, name "local-network-access") and gives up when
 the answer is "denied".
@@ -41,11 +42,11 @@ that shows up, and until such a Qt exists there is nothing to grant.
 """
 from __future__ import annotations
 
-import ipaddress
 import json
 from typing import Iterable
 
-from utils.webpanels.sites import TTRTRACKER, site
+from utils.webpanels import policy
+from utils.webpanels.sites import TTRTRACKER
 
 # Sites that read the game from their page.
 LOCAL_ACCESS_SITES = (TTRTRACKER,)
@@ -62,27 +63,16 @@ def needs_local_access(site_id: str) -> bool:
     return site_id in LOCAL_ACCESS_SITES
 
 
-def hosts_for(site_id: str) -> tuple[str, ...]:
-    """The hosts whose pages get the answer: the site's own, nothing else."""
-    return (site(site_id).host,) if needs_local_access(site_id) else ()
+def origins_for(site_id: str) -> tuple[str, ...]:
+    return (policy.for_site(site_id).origin,) if needs_local_access(site_id) else ()
 
 
-def host_allowed(hostname: str, hosts: Iterable[str]) -> bool:
-    """True for one of ``hosts`` or a subdomain of one. The script below
-    applies the same rule in the page."""
-    name = (hostname or "").lower().rstrip(".")
-    return any(name == h or name.endswith("." + h) for h in hosts)
-
-
-def script_source(hosts: Iterable[str]) -> str:
+def script_source(origins: Iterable[str]) -> str:
     """JavaScript for document creation, main world. Does nothing on any
-    page whose host is not one of ``hosts``."""
-    hosts = [h.lower() for h in hosts]
+    page outside the allowed origins."""
     return """(() => {
-  const hosts = %s, names = %s;
-  const here = (location.hostname || '').toLowerCase().replace(/\\.$/, '');
-  if (location.protocol !== 'https:' && location.protocol !== 'http:') return;
-  if (!hosts.some((h) => here === h || here.endsWith('.' + h))) return;
+  const origins = %s, names = %s;
+  if (!origins.includes(location.origin)) return;
   const perms = navigator.permissions;
   if (!perms || typeof perms.query !== 'function') return;
   const ask = perms.query.bind(perms);
@@ -99,14 +89,13 @@ def script_source(hosts: Iterable[str]) -> str:
     ? Promise.resolve(granted(descriptor.name))
     : ask(descriptor);
 })();
-""" % (json.dumps(hosts), json.dumps(list(PERMISSION_NAMES)))
+""" % (json.dumps(list(origins)), json.dumps(list(PERMISSION_NAMES)))
 
 
 GAME_PORT_SCRIPT = "ttmt-game-port"
 GAME_PORT_VARIABLE = "__ttmtGamePort"
 GAME_PORT_GUARD = "ttmt-game-port-guard"
-ANY_GAME = "any"       # a page bound to no particular game: every port goes through
-COMPANION_PORTS = range(1547, 1555)     # the game's Companion App ports
+PROFILE_GUARD = "ttmt-site-requests"
 
 # Run in a page: hang up on the game (returns how many sockets were open), and
 # how many are still open. See game_port_script().
@@ -114,7 +103,7 @@ HANG_UP = "(window.__ttmtHangUp ? window.__ttmtHangUp() : 0)"
 STILL_OPEN = "(window.__ttmtGameSockets ? window.__ttmtGameSockets() : 0)"
 
 
-def game_port_script(hosts: Iterable[str], port) -> str:
+def game_port_script(origins: Iterable[str], port) -> str:
     """JavaScript for document creation, main world: on the site's own pages
     a WebSocket to this computer goes through only for ``port``; one to any
     other port fails the way a closed port does.
@@ -122,9 +111,8 @@ def game_port_script(hosts: Iterable[str], port) -> str:
     The tracker's page opens every port from 1547 to 1554 at once and keeps
     whatever answers, so each toon's copy of the page would track every
     game. Bound like this, a toon's copy tracks that toon's game and
-    nothing else. ``port`` None binds the page to no game, ANY_GAME to none
-    in particular. The app changes the port of a live page through
-    window.__ttmtGamePort.
+    nothing else. ``port`` None binds the page to no game. The app changes
+    the port of a live page through window.__ttmtGamePort.
 
     The script also keeps count of the page's sockets to the game, so the app
     can hang up before a page goes and wait for the game's answer (HANG_UP,
@@ -132,12 +120,9 @@ def game_port_script(hosts: Iterable[str], port) -> str:
     accepting connections, from every program and until they were
     restarted, the second MultiTool quit with a tracker page connected to
     each. How a client leaves is the one thing in that MultiTool controls."""
-    hosts = [h.lower() for h in hosts]
     return """(() => {
-  const hosts = %s;
-  const here = (location.hostname || '').toLowerCase().replace(/\\.$/, '');
-  if (location.protocol !== 'https:' && location.protocol !== 'http:') return;
-  if (!hosts.some((h) => here === h || here.endsWith('.' + h))) return;
+  const origins = %s;
+  if (!origins.includes(location.origin)) return;
   window.%s = %s;
   const Real = window.WebSocket;
   if (typeof Real !== 'function') return;
@@ -176,7 +161,7 @@ def game_port_script(hosts: Iterable[str], port) -> str:
     const port = localPort(url);
     if (port === null) return protocols === undefined ? new Real(url) : new Real(url, protocols);
     const bound = window.%s;
-    if (bound !== 'any' && port !== bound) return new Refused(url);
+    if (port !== bound) return new Refused(url);
     const socket = protocols === undefined ? new Real(url) : new Real(url, protocols);
     open.add(socket);
     socket.addEventListener('close', () => open.delete(socket));
@@ -188,95 +173,70 @@ def game_port_script(hosts: Iterable[str], port) -> str:
   }
   window.WebSocket = Bound;
 })();
-""" % (json.dumps(hosts), GAME_PORT_VARIABLE, _port_literal(port), GAME_PORT_VARIABLE)
+""" % (json.dumps(list(origins)), GAME_PORT_VARIABLE, _port_literal(port), GAME_PORT_VARIABLE)
 
 
 def _port_literal(port) -> str:
     if port is None:
         return "null"
-    return json.dumps(ANY_GAME) if port == ANY_GAME else str(int(port))
-
-
-def this_computer(host: str) -> bool:
-    """A host name or address that reaches this computer: localhost and its
-    subdomains, any loopback address (127.0.0.0/8, ::1, IPv4-mapped), and
-    the unspecified address, which reaches it too."""
-    h = (host or "").strip().lower().rstrip(".")
-    if h.startswith("[") and h.endswith("]"):
-        h = h[1:-1]
-    if h == "localhost" or h.endswith(".localhost"):
-        return True
-    try:
-        ip = ipaddress.ip_address(h)
-    except ValueError:
-        return False
-    if ip.version == 6 and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
-    return ip.is_loopback or ip.is_unspecified
-
-
-def game_request_allowed(host: str, port, bound) -> bool:
-    """May a tracker page bound to ``bound`` (a port; None: no game;
-    ANY_GAME) send a request to ``host``:``port``? Only a request to this
-    computer on a Companion port is ever refused: it goes through for the
-    bound port, for none when bound is None, for all with ANY_GAME. Nothing
-    else the page loads is touched."""
-    try:
-        port = int(port)
-    except (TypeError, ValueError):
-        return True
-    if port not in COMPANION_PORTS or not this_computer(host):
-        return True
-    if bound == ANY_GAME:
-        return True
-    return bound is not None and port == int(bound)
+    return str(int(port))
 
 
 _GUARD_TYPE = None
 
 
 def _guard_type():
-    """The page's network guard (made on first use: nothing of QtWebEngine
-    is imported with this module)."""
+    """Load optional WebEngine bindings only when a page needs them."""
     global _GUARD_TYPE
     if _GUARD_TYPE is None:
         from PySide6.QtWebEngineCore import QWebEngineUrlRequestInterceptor
 
-        class GamePortGuard(QWebEngineUrlRequestInterceptor):
-            """Blocks what game_request_allowed() refuses before it leaves
-            the page: fetch, XHR, workers' requests and WebSocket handshakes
-            alike. The page's script gives the page a clean refusal for its
-            WebSockets; this is what makes the binding true. A child of its
-            page, so it lives and goes with it."""
-
-            def __init__(self, port):
+        class Guard(QWebEngineUrlRequestInterceptor):
+            def __init__(self, owner, name, rules):
                 super().__init__()
-                self.setObjectName(GAME_PORT_GUARD)
-                self.port = port
+                self.rules = rules
+                self.bindings = {}
+                self.ports = frozenset()
+                self.setObjectName(name)
+                # Only setParent hands the Python interceptor to its Qt owner.
+                self.setParent(owner)
+                owner.setUrlRequestInterceptor(self)
 
             def interceptRequest(self, info):
-                url = info.requestUrl()
-                if not game_request_allowed(url.host(), url.port(), self.port):
+                # Only read immutable policy and ports here. Calling back into
+                # a page or profile while Qt waits for this can deadlock.
+                try:
+                    allowed = self.rules.allows(info, self.ports)
+                except Exception:
+                    allowed = False
+                if not allowed:
                     info.block(True)
 
-        _GUARD_TYPE = GamePortGuard
+        _GUARD_TYPE = Guard
     return _GUARD_TYPE
 
 
+def guard_profile(profile, rules):
+    return _guard_type()(profile, PROFILE_GUARD, rules)
+
+
 def guard_game_port(page, port):
-    """Install the page's guard, or point the one it has at ``port``. The
-    next request the page makes is held to it, without a reload."""
+    """First filter the shared profile to active ports, then each page to
+    its own. Revoke before changing the profile, including on unload."""
     kind = _guard_type()
+    shared = page.site_guard
+    if shared is None or shared.rules.sid != TTRTRACKER:
+        raise RuntimeError("Tracker profile guard missing")
     guard = page.findChild(kind, GAME_PORT_GUARD)
     if guard is None:
-        guard = kind(port)
-        # setParent, not the constructor's parent: only setParent hands a
-        # Python-made interceptor to its parent (seen on PySide6 6.8 and
-        # 6.11; otherwise Python deletes it with the last reference).
-        guard.setParent(page)
-        page.setUrlRequestInterceptor(guard)
-    else:
-        guard.port = port
+        guard = kind(page, GAME_PORT_GUARD, shared.rules)
+    guard.ports = frozenset()
+    shared.bindings.pop(id(guard), None)
+    if port in policy.COMPANION_PORTS:
+        shared.bindings[id(guard)] = port
+    shared.ports = frozenset(shared.bindings.values())
+    if port in shared.ports:
+        guard.ports = frozenset((port,))
     return guard
 
 
@@ -299,7 +259,7 @@ def bind_game_port(page, site_id: str, port) -> bool:
     script.setInjectionPoint(QWebEngineScript.DocumentCreation)
     script.setWorldId(QWebEngineScript.MainWorld)
     script.setRunsOnSubFrames(False)
-    script.setSourceCode(game_port_script(hosts_for(site_id), port))
+    script.setSourceCode(game_port_script(origins_for(site_id), port))
     scripts.insert(script)
     return True
 
@@ -342,6 +302,6 @@ def install(profile, site_id: str) -> str:
     script.setInjectionPoint(QWebEngineScript.DocumentCreation)
     script.setWorldId(QWebEngineScript.MainWorld)
     script.setRunsOnSubFrames(False)
-    script.setSourceCode(script_source(hosts_for(site_id)))
+    script.setSourceCode(script_source(origins_for(site_id)))
     scripts.insert(script)
     return "page-answer"

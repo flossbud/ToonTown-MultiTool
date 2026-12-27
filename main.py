@@ -2306,8 +2306,7 @@ def _run_self_check_web() -> int:
         server = ThreadingHTTPServer(("127.0.0.1", 0), Page)
         threading.Thread(target=server.serve_forever, daemon=True).start()
 
-        engine.profile(TOONHQ)              # the site's page and view, not loaded
-        page = engine.page_widget(TOONHQ).page()
+        page = engine.self_check_page(server.server_port)
         page.load(QUrl(f"http://127.0.0.1:{server.server_port}/"))
         if not wait(lambda: engine.state(TOONHQ).load in (S.READY, S.ERROR), 60):
             sys.stderr.write("self-check-web FAIL: the page never finished loading\n")
@@ -2328,6 +2327,7 @@ def _run_self_check_web() -> int:
         engine_payload.check_renderer(page.renderProcessPid())
         engine_payload.check_panel_teardown()
         if os.environ.get("TTMT_WEB_PANELS_LIVE_TEST") == "1":
+            engine._unload(TOONHQ)
             for sid in SITE_IDS:
                 engine._load(sid)
             wait(lambda: all(engine.state(s).load in (S.READY, S.ERROR) for s in SITE_IDS)
