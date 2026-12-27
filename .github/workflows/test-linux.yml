@@ -198,6 +198,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      - uses: actions/checkout@v6
       - name: Download the Flatpak bundle
         uses: actions/download-artifact@v8
         with:
@@ -209,8 +210,9 @@ jobs:
           sudo apt-get install -y flatpak xvfb
           flatpak remote-add --user --if-not-exists flathub \
             https://flathub.org/repo/flathub.flatpakrepo
-          flatpak install --user -y flathub org.kde.Platform//6.7
+          flatpak install --user -y flathub org.kde.Platform/x86_64/6.12
           flatpak install --user -y --bundle ToonTownMultiTool-*.flatpak
+          python3 scripts/check_flatpak_runtime.py --user
 
       - name: Run self-check via Flatpak
         run: |
@@ -220,7 +222,10 @@ jobs:
         # Not root, and inside the Flatpak sandbox: the engine as a player
         # gets it.
         run: |
-          xvfb-run -a flatpak run io.github.flossbud.ToonTownMultiTool --self-check-web
+          set -euo pipefail
+          xvfb-run -a flatpak run io.github.flossbud.ToonTownMultiTool --self-check-web | tee web-check.log
+          grep -F '[Flatpak] renderer verified' web-check.log
+          grep -Fx 'self-check-web OK' web-check.log
 
   test-deb:
     runs-on: ubuntu-latest

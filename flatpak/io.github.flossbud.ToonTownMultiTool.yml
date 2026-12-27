@@ -1,6 +1,6 @@
 app-id: io.github.flossbud.ToonTownMultiTool
 runtime: org.kde.Platform
-runtime-version: '6.7'
+runtime-version: '6.12'
 sdk: org.kde.Sdk
 command: toontown-multitool
 
@@ -33,32 +33,8 @@ modules:
         url: https://github.com/jordansissel/xdotool/releases/download/v3.20211022.1/xdotool-3.20211022.1.tar.gz
         sha256: 96f0facfde6d78eacad35b91b0f46fecd0b35e474c03e00e30da3fdd345f9ada
 
-  # Qt WebEngine (the web panels' browser engine; it comes with the PySide6
-  # wheels below) links libgssapi_krb5.so.2, and org.kde.Platform 6.7 has no
-  # Kerberos libraries. Without this module `import PySide6.QtWebEngineCore`
-  # fails inside the sandbox and the app runs without its web panels.
-  # Looked at on an installed 6.7 build, 2026-12-06: it is the only library
-  # the engine misses, and with one supplied the engine starts and renders
-  # inside the Flatpak sandbox. `main.py --self-check-web` is the oracle.
-  - name: krb5
-    subdir: src
-    config-opts:
-      - --localstatedir=/var/lib
-      - --sbindir=${FLATPAK_DEST}/bin
-      - --disable-rpath
-      - --disable-static
-    cleanup:
-      - /bin
-      - /include
-      - /lib/pkgconfig
-      - /lib/krb5
-      - /share
-      - /var
-    sources:
-      - type: archive
-        url: https://kerberos.org/dist/krb5/1.21/krb5-1.21.3.tar.gz
-        sha256: b7a4cd5ead67fb08b980b21abd150ff7217e85ea320c9ed0c6dadd304840ad35
-
+  # The 6.12 Platform already supplies Kerberos. Check the installed
+  # WebEngine in the runtime, where SDK-only dependencies are absent.
   - name: python-deps
     buildsystem: simple
     build-options:
@@ -66,12 +42,14 @@ modules:
         - --share=network
       env:
         PIP_DISABLE_PIP_VERSION_CHECK: '1'
+    sources:
+      - type: file
+        path: ../packaging/qt-linux.txt
     build-commands:
-      # Pin evdev below 1.9: 1.9.x adopted PEP 639 SPDX license strings in
-      # pyproject.toml, which the setuptools shipped in org.kde.Sdk 6.7
-      # rejects. Drop this pin when bumping to a newer KDE runtime.
-      - pip3 install --prefix=/app --no-build-isolation
-        "PySide6>=6.8,<6.9" pynput "evdev<1.9" requests "keyring>=24" certifi
+      - >-
+        pip3 install --prefix=/app --ignore-installed
+        --only-binary=:all: --require-hashes -r qt-linux.txt
+      - pip3 install --prefix=/app pynput evdev requests "keyring>=24" certifi
         cryptography secretstorage jeepney python-xlib "psutil>=5.9" "PyYAML>=6.0"
 
   - name: toontown-multitool

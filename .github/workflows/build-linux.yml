@@ -146,7 +146,8 @@ jobs:
     if: ${{ inputs.include_flatpak }}
     runs-on: ubuntu-22.04
     container:
-      image: bilelmoussaoui/flatpak-github-actions:kde-6.7
+      # Flathub freedesktop-26.08. The action installs the manifest's KDE SDK.
+      image: ghcr.io/flathub-infra/flatpak-github-actions@sha256:218bdea6fb192f190fbbe85c6012cf527e9f5765df99c3997ee0aa3732122383
       options: --privileged
     steps:
       - uses: actions/checkout@v6
@@ -168,11 +169,17 @@ jobs:
           cat utils/_build_info.py
 
       - name: Build Flatpak bundle
-        uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+        uses: flatpak/flatpak-github-actions/flatpak-builder@79327416609af08178ad73b352877e51450790b3 # v6
         with:
           bundle: ToonTownMultiTool-${{ inputs.version_label }}.flatpak
           manifest-path: flatpak/io.github.flossbud.ToonTownMultiTool.yml
-          cache-key: flatpak-builder-${{ hashFiles('flatpak/*.yml') }}
+          repository-name: flathub
+          upload-artifact: false
+          build-dir: flatpak_app
+          cache-key: flatpak-builder-${{ hashFiles('flatpak/*.yml', 'packaging/qt-linux.txt') }}
+
+      - name: Check the actual KDE SDK and runtime before upload
+        run: python3 scripts/check_flatpak_runtime.py --build flatpak_app/files/manifest.json
 
       - uses: actions/upload-artifact@v7
         with:

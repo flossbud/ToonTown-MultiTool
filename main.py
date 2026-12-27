@@ -2309,6 +2309,9 @@ def _run_self_check_web() -> int:
         if engine.state(TOONHQ).load != S.READY:
             sys.stderr.write("self-check-web FAIL: the page failed to load\n")
             return 1
+        if sys.platform == "linux" and os.path.isfile("/.flatpak-info"):
+            from utils import flatpak_engine
+            flatpak_engine.verify(page.renderProcessPid())
         answer = []
         page.runJavaScript("document.getElementById('p').textContent + ':' + (6 * 7)",
                            0, answer.append)

@@ -82,9 +82,7 @@ def _manifest_pip_packages() -> set[str]:
     """Canonical package names from the manifest's python-deps pip3 command."""
     with open(MANIFEST, encoding="utf-8") as f:
         text = f.read()
-    # The pip3 install invocation spans several wrapped YAML lines after the
-    # `- pip3 install --prefix=/app --no-build-isolation` entry. Grab from that
-    # marker to the next module/list boundary, then tokenize.
+    # Collect each invocation, including the hash-locked requirements file.
     marker = "pip3 install"
     start = text.index(marker)
     # Stop at the start of the next top-level list item ("  - name:") after it.
@@ -92,6 +90,9 @@ def _manifest_pip_packages() -> set[str]:
     end = tail.find("\n  - name:")
     block = tail if end == -1 else tail[:end]
     names: set[str] = set()
+    if "-r qt-linux.txt" in block:
+        with open(os.path.join(ROOT, "packaging", "qt-linux.txt"), encoding="utf-8") as fh:
+            names.update(_pkg_name(s) for s in fh if s.strip() and not s.startswith("#"))
     for tok in block.split():
         # Package tokens are the quoted/bare specs; skip flags and the verb.
         cleaned = tok.strip().strip('"').strip("'")
