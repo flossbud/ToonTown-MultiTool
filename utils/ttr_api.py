@@ -475,13 +475,13 @@ class _Poll:
             if self is not _poll:
                 return set()
             port_pid, wid_pid = _port_to_wid_pids
-            # A missing half of the process view is not evidence that a
-            # known toon moved. Keep confirmed pairs unless this read gives
-            # positive evidence of a changed owner or a closed listener.
+            # An empty listener snapshot can be a missed read too. Keep
+            # checking confirmed ports until a nonempty view excludes
+            # them or a process changes. Silent ports still back off.
             incomplete = not port_pid or not wid_pid
             if self.pids and not self.allow_order and incomplete:
                 port_pid = {p: pid for p, pid in self.pids.items()
-                            if (_listener_ports is None or p in _listener_ports)
+                            if (not _listener_ports or p in _listener_ports)
                             and port_pid.get(p, pid) == pid}
                 pairs = {p: w for p, w in self.pairs.items() if p in port_pid
                          and wid_pid.get(w, port_pid[p]) == port_pid[p]}

@@ -387,6 +387,27 @@ def test_a_disappeared_unidentified_port_does_not_force_a_read_every_tick(rig, a
     assert len(rig.reads) <= 14
 
 
+@pytest.mark.parametrize("silent_too", [False, True])
+def test_one_empty_listener_read_keeps_polling_the_known_window(rig, monkeypatch, silent_too):
+    from utils import host_spawn
+    scan = host_spawn.host_check_output
+    rig.ports = {1547: 20}  # A has Companion off. Only B can answer.
+
+    def empty_once(*args, **kwargs):
+        real = scan(*args, **kwargs)
+        return b"" if rig.now == 65 else real
+
+    monkeypatch.setattr(host_spawn, "host_check_output", empty_once)
+    for t in range(0, 101, 5):
+        # A missed reply may blank this tick. Its retry is due in 5 s,
+        # independent of the 30 s wait to discover unknown ports.
+        missed = silent_too and t == 65
+        rig.failures = {1547} if missed else set()
+        assert rig.poll(t, "ab") == [None, None if missed else "20"]
+    assert rig.reads == [0, 5, 15, 35, 65] + ([70] if silent_too else []) + [95]
+    assert rig.connects == [(t, 1547) for t in range(0, 101, 5)]
+
+
 def test_a_change_of_windows_does_not_wait_for_or_reuse_a_slow_os_read(rig, monkeypatch):
     from utils import host_spawn
     entered, resume, cleared = threading.Event(), threading.Event(), threading.Event()
