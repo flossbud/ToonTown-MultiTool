@@ -404,8 +404,60 @@ def test_one_empty_listener_read_keeps_polling_the_known_window(rig, monkeypatch
         missed = silent_too and t == 65
         rig.failures = {1547} if missed else set()
         assert rig.poll(t, "ab") == [None, None if missed else "20"]
-    assert rig.reads == [0, 5, 15, 35, 65] + ([70] if silent_too else []) + [95]
+    assert rig.reads == [0, 5, 15, 35, 65, 70, 95]
     assert rig.connects == [(t, 1547) for t in range(0, 101, 5)]
+
+
+def test_recheck_an_answer_that_contradicts_the_empty_list_on_the_next_tick(rig, monkeypatch):
+    from utils import host_spawn
+    scan = host_spawn.host_check_output
+    rig.ports = {1547: 10}
+    for t in range(0, 65, 5):
+        assert rig.poll(t, "ab") == ["10", None]
+
+    def empty_once(*args, **kwargs):
+        real = scan(*args, **kwargs)
+        return b"" if rig.now == 65 else real
+
+    # B has taken over A's port during the one bad snapshot.
+    monkeypatch.setattr(host_spawn, "host_check_output", empty_once)
+    rig.ports = {1547: 20}
+    rig.poll(65, "ab")
+    assert rig.poll(70, "ab") == [None, "20"]
+    assert rig.reads == [0, 5, 15, 35, 65, 70]
+    assert rig.connects == [(t, 1547) for t in range(0, 71, 5)]
+
+
+def test_confirm_the_listener_even_when_every_window_already_has_a_pair(rig, monkeypatch):
+    from utils import host_spawn
+    scan = host_spawn.host_check_output
+    rig.ports = {1547: 10}
+    assert rig.poll(0) == ["10"]
+    rig.failures.add(1547)
+    assert rig.poll(5) == [None]
+    rig.failures.clear()
+
+    def empty_once(*args, **kwargs):
+        real = scan(*args, **kwargs)
+        return b"" if rig.now == 10 else real
+
+    monkeypatch.setattr(host_spawn, "host_check_output", empty_once)
+    for t in range(10, 61, 5):
+        assert rig.poll(t) == ["10"]
+    assert rig.reads == [0, 10, 15]
+
+
+def test_a_failed_window_read_keeps_only_ports_in_a_nonempty_listener_list(rig, monkeypatch):
+    rig.pids["c"] = 30
+    rig.ports = {1547: 10, 1548: 20}
+    assert rig.poll(0, "abc") == ["10", "20", None]
+    monkeypatch.setattr(api, "_get_window_pids_xres", lambda *_: {})
+    monkeypatch.setattr(api, "_get_window_pids_nspid", lambda *_: {})
+    rig.connects.clear()
+    del rig.ports[1547]
+    assert rig.poll(5, "abc") == [None, "20", None]
+    assert api._poll.pairs == {1548: "b"}
+    assert rig.connects == [(5, 1548)]
 
 
 def test_a_change_of_windows_does_not_wait_for_or_reuse_a_slow_os_read(rig, monkeypatch):

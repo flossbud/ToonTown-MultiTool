@@ -460,11 +460,14 @@ class _Poll:
         self.failures = {}  # port -> (consecutive misses, next attempt)
         self.searches = 0
         self.next_search = 0.0
+        self.empty_list = False
+        self.recheck_at = None
 
     def searching(self, now):
         # A list-order guess can save connects, never a process recheck.
         unresolved = self.windows - set(self.pairs.values())
-        return ((bool(unresolved) and now >= self.next_search)
+        return ((self.recheck_at is not None and now >= self.recheck_at)
+                or (bool(unresolved) and now >= self.next_search)
                 or any(now >= due for _, due in self.failures.values()))
 
     def discover(self, wids, now):
@@ -475,6 +478,8 @@ class _Poll:
             if self is not _poll:
                 return set()
             port_pid, wid_pid = _port_to_wid_pids
+            self.empty_list = _listener_ports == set()  # None means unavailable
+            self.recheck_at = None
             # An empty listener snapshot can be a missed read too. Keep
             # checking confirmed ports until a nonempty view excludes
             # them or a process changes. Silent ports still back off.
@@ -534,6 +539,11 @@ class _Poll:
 
     def completed(self, port, data, started):
         if isinstance(data, dict):  # including the toon selection screen
+            # A live answer contradicts an empty listener snapshot. The
+            # port may have changed hands. Verify the owner on the next
+            # tick without starting another round of discovery GETs.
+            if self.empty_list and port in self.pairs and self.recheck_at is None:
+                self.recheck_at = started + 5
             if self.allow_order:
                 self.responsive.add(port)
             self.failures.pop(port, None)
