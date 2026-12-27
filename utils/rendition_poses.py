@@ -27,7 +27,10 @@ from __future__ import annotations
 import os
 import ssl
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timezone
+from email.utils import parsedate_to_datetime
 from typing import Optional
 
 from PySide6.QtCore import QObject, Signal
@@ -88,10 +91,27 @@ class DownloadError(Exception):
     other. Only a refused pose or invalid DNA is classified as `client`."""
 
     def __init__(self, kind: str, status: Optional[int] = None,
-                 detail: str = "") -> None:
+                 detail: str = "", *, retry_after_s: float = 0) -> None:
         super().__init__(f"{kind}{f' {status}' if status else ''}: {detail}")
         self.kind = kind
         self.status = status
+        self.retry_after_s = retry_after_s
+
+
+def _retry_after(value: Optional[str]) -> float:
+    """RFC 9110 section 10.2.3. Convert an HTTP date to a delay just once."""
+    if not value:
+        return 0
+    value = value.strip()
+    if value.isascii() and value.isdecimal():
+        return float(value)
+    try:
+        when = parsedate_to_datetime(value)
+        if when.tzinfo is None:  # the obsolete asctime form is UTC
+            when = when.replace(tzinfo=timezone.utc)
+        return max(0, when.timestamp() - time.time())
+    except (TypeError, ValueError, OverflowError, OSError):
+        return 0
 
 
 def _default_opener(req, timeout, context):
@@ -113,7 +133,8 @@ def download_pose(dna: str, pose: str, timeout: float = 10.0, opener=None) -> by
             data = resp.read()
     except urllib.error.HTTPError as exc:
         kind = "client" if exc.code in REFUSED_STATUSES else "server"
-        raise DownloadError(kind, exc.code, str(exc)) from exc
+        delay = _retry_after(exc.headers.get("Retry-After")) if exc.headers else 0
+        raise DownloadError(kind, exc.code, str(exc), retry_after_s=delay) from exc
     except (socket.timeout, TimeoutError) as exc:
         raise DownloadError("timeout", None, str(exc)) from exc
     except (urllib.error.URLError, OSError) as exc:

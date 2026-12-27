@@ -7,7 +7,7 @@ import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 
-from tests._render_fixtures import complete_set, real_png
+from tests._render_fixtures import RetryClock, complete_set, real_png
 from utils.recent_toons import RecentToonsStore
 from utils.render_prefetcher import DownloadError, RenderPrefetcher, PRIORITY_SWEEP
 from utils.toon_capture_bridge import ToonCaptureBridge
@@ -180,7 +180,8 @@ def test_switch_in_flight_and_unlinked_window_do_not_retarget_either_card(rig, q
     assert not r.jobs.jobs
 
 
-def test_old_refusal_is_rechecked_once_per_start_behind_the_breaker(rig, qapp):
+def test_old_refusal_is_rechecked_once_per_start_behind_the_breaker(rig, qapp, monkeypatch):
+    clock = RetryClock(monkeypatch)
     r = rig(limit=1)
     old_set(r, A, ("portrait",))
     old_set(r, B, ("head",))
@@ -191,8 +192,10 @@ def test_old_refusal_is_rechecked_once_per_start_behind_the_breaker(rig, qapp):
     assert all(priority == PRIORITY_SWEEP for priority, _ in r.pf._queue.values())
     r.answers[(A, "portrait")] = 429
     r.answers[(B, "head")] = 404
-    for _ in range(4):
-        r.pf.fire_probe_now()
+    for _ in range(2):
+        if not r.pf.pending_count:
+            break
+        clock.tick(r.pf)
         r.jobs.finish(qapp)
     r.f.discovered("ttr", NAME, A)
     r.f.sweep([("ttr", NAME, A)])
@@ -325,7 +328,8 @@ def test_refresh_while_the_old_head_refusal_is_in_flight_can_still_complete(rig,
     assert r.store.current_dna("ttr", AccountToon(NAME, "one")) == A
 
 
-def test_a_lost_file_does_not_hide_a_substitute_during_the_first_sweep(rig, qapp):
+def test_a_lost_file_does_not_hide_a_substitute_during_the_first_sweep(rig, qapp, monkeypatch):
+    clock = RetryClock(monkeypatch)
     r = rig()
     old_set(r, A, ("portrait",))
     Path(r.store.path_for("ttr", NAME, A, "waving")).unlink()
@@ -334,7 +338,7 @@ def test_a_lost_file_does_not_hide_a_substitute_during_the_first_sweep(rig, qapp
     hit = r.f.portrait_for("ttr", NAME, "portrait", account_id="one")
     assert hit and hit.refused and hit.pose == "head" and colour(hit.pixmap) == COLOURS[A]
     assert r.pf.pending_count == 2 and not r.jobs.jobs
-    r.pf.fire_probe_now()
+    clock.tick(r.pf)
     r.jobs.finish(qapp)
     assert sorted(r.calls) == [(A, "portrait"), (A, "waving")]
 

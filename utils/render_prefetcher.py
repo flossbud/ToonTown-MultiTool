@@ -3,15 +3,18 @@
 
 Owns the queue, a small in-flight cap so a stalled origin cannot starve warm
 work, priority (an on-screen `want` beats a speculative sweep), and a circuit
-breaker: three consecutive temporary failures stop all downloads; a single
-probe retries on a backoff; one success closes the breaker and drains the
-queue. Store mutations and signal emissions happen on the GUI thread only —
-workers hand back bytes or an error through a queued signal.
+breaker. A temporary failure delays that resource. Three consecutive
+failures, a rate limit or an explicit server delay pause the whole queue.
+A successful scheduled probe resumes normal traffic. Store mutations and
+signal emissions happen on the GUI thread only. Workers hand back bytes
+or an error through a queued signal.
 """
 from __future__ import annotations
 
+import math
 import os
 from concurrent.futures import ThreadPoolExecutor
+from time import monotonic
 from typing import Iterable, Optional
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
@@ -66,6 +69,11 @@ class RenderPrefetcher(QObject):
         self._open = False
         self._backoff_i = 0
         self._probe_key: Optional[_Key] = None
+        # A URL depends only on DNA and pose. Relinking, invalidating,
+        # or mounting another account must not bypass a wait for that URL.
+        self._retry_at: dict[tuple[str, str], float] = {}
+        self._resume_at = 0.0
+        self._armed_for = None
         # On-screen needs for toons whose DNA is not known yet (a card mounts
         # before the hook reports the toon). Honoured at discovery.
         self._pending_wants: set[tuple[str, RenderName, str]] = set()
@@ -74,6 +82,7 @@ class RenderPrefetcher(QObject):
         self._canaries: dict[tuple[str, RenderName, str], int] = {}
         self._probe = QTimer(self)
         self._probe.setSingleShot(True)
+        self._probe.setTimerType(Qt.PreciseTimer)
         self._probe.timeout.connect(self.fire_probe_now)
         self._result.connect(self._on_result, Qt.QueuedConnection)
 
@@ -200,25 +209,37 @@ class RenderPrefetcher(QObject):
             self._queue[key] = (priority, self._seq)
         elif priority < prev[0]:
             self._queue[key] = (priority, prev[1])
-        if priority == PRIORITY_WANT and self._open and not self._in_flight:
-            # An on-screen need is the most valuable probe there is: send it
-            # now rather than after the backoff. One request, bounded by user
-            # actions, and it may well be warm at the edge.
-            self.fire_probe_now()
-            return
+        # A want can come from a paint event. It changes priority only.
         self._pump()
 
-    def _next_key(self) -> Optional[_Key]:
-        if not self._queue:
-            return None
-        return min(self._queue, key=self._queue.__getitem__)
-
     def _pump(self) -> None:
+        """The only path to submit, including timer probes and user requests."""
+        now = monotonic()
         if self._open:
-            return
-        while len(self._in_flight) < self._max:
-            key = self._next_key()
+            if self._probe_key is not None:
+                return
+            if now < self._resume_at:
+                self._arm(self._resume_at, now)
+                return
+            if self._in_flight:
+                # The timer expired before the last old request answered.
+                # Its result will also pump the queue.
+                self._arm(now + self._backoff[self._backoff_i], now)
+                return
+            if not self._queue:
+                self._close_breaker()
+                return
+        if self._retry_at:
+            self._retry_at = {url: due for url, due in self._retry_at.items() if due > now}
+        while self._queue and len(self._in_flight) < self._max:
+            ready = (k for k in self._queue if k[2:] not in self._retry_at)
+            key = min(ready, key=self._queue.__getitem__, default=None)
             if key is None:
+                self._arm(min(self._retry_at[k[2:]] for k in self._queue), now)
+                return
+            if self._open:
+                self._probe_key = key
+                self._submit(key)
                 return
             self._submit(key)
 
@@ -247,7 +268,8 @@ class RenderPrefetcher(QObject):
         key = (game, name, dna, pose)
         self._in_flight.discard(key)
         was_probe = key == self._probe_key
-        self._probe_key = None
+        if was_probe:
+            self._probe_key = None
         recheck = key in self._rechecking
         self._rechecking.discard(key)
         # The outfit changed while this was out: the store already dropped the
@@ -273,7 +295,7 @@ class RenderPrefetcher(QObject):
         if err is None:
             if stale:
                 self._consecutive = 0
-                if self._open:
+                if was_probe:
                     self._close_breaker()
                 self._pump()
                 return
@@ -296,7 +318,7 @@ class RenderPrefetcher(QObject):
             else:
                 if self._store.mark_landed(game, name, dna, pose):
                     self._consecutive = 0
-                    if self._open:
+                    if was_probe:
                         self._close_breaker()
                     self.render_landed.emit(game, toon_name(name), pose)
                     # A repaired substitute can restore a silhouette in a
@@ -313,6 +335,10 @@ class RenderPrefetcher(QObject):
                 err = DownloadError("server", None, "body was not a valid PNG")
 
         if err.kind not in BREAKER_KINDS and err.status in REFUSED_STATUSES:
+            # Final for this pose. Honour a server delay before releasing
+            # siblings or notifying cards that may immediately request one.
+            if err.retry_after_s:
+                self._open_breaker(retry_after=err.retry_after_s)
             if not stale:
                 changed = self._store.mark_failed(game, name, dna, pose)
                 deferred = self._canaries.pop((game, name, dna), None)
@@ -324,23 +350,19 @@ class RenderPrefetcher(QObject):
                 # pose from temporarily missing to unavailable during repair.
                 self._promote(game, name, changed=changed)
             self._consecutive = 0
-            if self._open:
-                self.fire_probe_now()               # answered ⇒ probe the next item now
-            else:
-                self._pump()
+            self._pump()
             return
 
-        # A breaker event (timeout / 5xx / other): keep the work, count it.
+        # Failed poses stay behind untried ones even below the global
+        # threshold. Old, unconfirmed refusals still get one try per run.
+        now = monotonic()
+        self._retry_at[key[2:]] = now + self._backoff[0]
         if not stale and not recheck:
             self._enqueue_silently(key)
         self._consecutive += 1
-        if was_probe:
-            self._backoff_i = min(self._backoff_i + 1, len(self._backoff) - 1)
-            self._schedule_probe()
-        elif not self._open and self._consecutive >= BREAKER_THRESHOLD:
-            self._open_breaker()
-        elif self._open:
-            self._ensure_probe()                    # a straggler: nothing else will re-arm
+        limited = err.status in (403, 429)
+        if limited or err.retry_after_s or was_probe or self._consecutive >= BREAKER_THRESHOLD:
+            self._open_breaker(limited=limited, retry_after=err.retry_after_s, failed_probe=was_probe)
         else:
             self._pump()
 
@@ -362,42 +384,40 @@ class RenderPrefetcher(QObject):
 
     # ── breaker ────────────────────────────────────────────────────────────
 
-    def _open_breaker(self) -> None:
-        self._open = True
-        self._backoff_i = 0
-        self.breaker_changed.emit(True)
-        self._schedule_probe()
+    def _open_breaker(self, *, limited=False, retry_after=0, failed_probe=False) -> None:
+        # A block or rate limit starts at the longer second step (60 s).
+        # A later response can extend a pause, never shorten it.
+        if failed_probe:
+            self._backoff_i += 1
+        if limited:
+            self._backoff_i = max(1, self._backoff_i)
+        self._backoff_i = min(self._backoff_i, len(self._backoff) - 1)
+        now = monotonic()
+        delay = max(self._backoff[self._backoff_i], retry_after)
+        self._resume_at = max(self._resume_at, now + delay)
+        self._arm(self._resume_at, now)
+        if not self._open:
+            self._open = True
+            self.breaker_changed.emit(True)
 
     def _close_breaker(self) -> None:
         self._open = False
         self._backoff_i = 0
         self._consecutive = 0
+        self._resume_at = 0.0
         self._probe.stop()
         self.breaker_changed.emit(False)
 
-    def _schedule_probe(self) -> None:
-        self._probe.start(self._backoff[self._backoff_i] * 1000)
-
-    def _ensure_probe(self) -> None:
-        """Open ⇒ a probe is in flight or the timer is armed. Restores that after
-        any result that is not itself the probe."""
-        if self._open and self._probe_key is None and not self._probe.isActive():
-            self._schedule_probe()
+    def _arm(self, deadline: float, now: float) -> None:
+        if self._armed_for == deadline and self._probe.isActive():
+            return
+        self._armed_for = deadline
+        # QTimer takes a signed int of milliseconds. A longer server wait
+        # wakes in pieces, rechecking the full deadline at every wake.
+        delay = min(deadline - now, 2_147_483)
+        self._probe.start(max(1, math.ceil(delay * 1000)))
 
     def fire_probe_now(self) -> None:
-        """Send exactly one queued download past the open breaker. On success
-        the breaker closes and the queue drains; on failure the backoff grows."""
+        """Wake the queue. Even an early timeout cannot shorten a delay."""
         self._probe.stop()
-        if not self._open:
-            return
-        if self._in_flight:
-            # A straggler is still out. Do not drop the probe on the floor —
-            # re-arm at the current backoff and try again.
-            self._schedule_probe()
-            return
-        key = self._next_key()
-        if key is None:
-            self._close_breaker()
-            return
-        self._probe_key = key
-        self._submit(key)
+        self._pump()

@@ -15,7 +15,7 @@ import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 
-from tests._render_fixtures import PNG
+from tests._render_fixtures import PNG, RetryClock
 from utils.rendition_poses import DownloadError
 from utils.render_prefetcher import (
     BACKOFF_S, BREAKER_THRESHOLD, PRIORITY_DISCOVERED, PRIORITY_SWEEP,
@@ -235,12 +235,14 @@ def test_a_dropped_dead_candidate_is_announced_so_the_previous_look_tooltip_clea
     assert promoted == [("ttr", "Hiro")]
 
 
-def test_breaker_opens_after_three_consecutive_failures_and_stops_downloading(rig, qapp):
+def test_breaker_opens_after_three_consecutive_failures_and_stops_downloading(rig, qapp, monkeypatch):
+    clock = RetryClock(monkeypatch)
     store, dl, pf, landed, promoted, breaker = rig
     dl.default = "timeout"
     pf.discovered("ttr", "Hiro", "74000001")
     pf.discovered("ttr", "Blue", "74000002")
     _drain(qapp, pf)
+    clock.until_open(pf, qapp)
     assert pf.breaker_open is True
     assert breaker == [True]
     assert len(dl.calls) == BREAKER_THRESHOLD            # exactly three attempts, then silence
@@ -249,19 +251,21 @@ def test_breaker_opens_after_three_consecutive_failures_and_stops_downloading(ri
     assert pf.probe_interval_ms == BACKOFF_S[0] * 1000
 
 
-def test_probe_backs_off_then_one_success_closes_and_drains(rig, qapp):
+def test_probe_backs_off_then_one_success_closes_and_drains(rig, qapp, monkeypatch):
+    clock = RetryClock(monkeypatch)
     store, dl, pf, landed, promoted, breaker = rig
     dl.default = "server"
     pf.discovered("ttr", "Hiro", "74000001")
     _drain(qapp, pf)
+    clock.until_open(pf, qapp)
     assert pf.breaker_open is True
     for i, expected in enumerate(BACKOFF_S[1:] + (BACKOFF_S[-1],)):
-        pf.fire_probe_now()                               # one probe download
+        clock.tick(pf)                               # one probe download
         _drain(qapp, pf)
         assert pf.breaker_open is True
         assert pf.probe_interval_ms == expected * 1000    # 60, 120, 300, 300 (capped)
     dl.default = PNG                                      # origin recovers
-    pf.fire_probe_now()
+    clock.tick(pf)
     _drain(qapp, pf)
     assert pf.breaker_open is False
     assert breaker == [True, False]
@@ -291,7 +295,8 @@ def test_corrupt_bytes_count_as_a_failure_not_a_landing(rig, qapp):
     assert "head" in store.missing_poses("ttr", "Hiro", "74000001")
 
 
-def test_signature_only_downloads_back_off_without_announcing_a_repair(rig, qapp):
+def test_signature_only_downloads_back_off_without_announcing_a_repair(rig, qapp, monkeypatch):
+    clock = RetryClock(monkeypatch)
     from tests._render_fixtures import complete_set
     store, dl, pf, landed, promoted, breaker = rig
     name, dna = "Hiro", "74000001"
@@ -301,34 +306,37 @@ def test_signature_only_downloads_back_off_without_announcing_a_repair(rig, qapp
     dl.default = PNG_SIGNATURE + bytes(64)
     pf.sweep([("ttr", name, dna)])
     _drain(qapp, pf)
+    clock.until_open(pf, qapp)
     assert landed == promoted == []
     assert not os.path.exists(path) and not os.path.exists(path + ".part")
     assert dl.calls == [(dna, "head")] * BREAKER_THRESHOLD
     assert pf.breaker_open and pf.probe_interval_ms == BACKOFF_S[0] * 1000
-    pf.fire_probe_now()
+    clock.tick(pf)
     _drain(qapp, pf)
     assert pf.probe_interval_ms == BACKOFF_S[1] * 1000
     assert landed == promoted == []
     dl.default = PNG
-    pf.fire_probe_now()
+    clock.tick(pf)
     _drain(qapp, pf)
     assert breaker == [True, False]
     assert landed == [("ttr", name, "head")] and promoted == [("ttr", name)]
 
 
-def test_a_404_probe_probes_the_next_item_instead_of_stranding_the_breaker(rig, qapp):
+def test_a_404_probe_probes_the_next_item_instead_of_stranding_the_breaker(rig, qapp, monkeypatch):
     """A 404 is an answer: it cannot close the breaker (only a
     success may) but it must not leave it open with no probe and no timer."""
+    clock = RetryClock(monkeypatch)
     store, dl, pf, landed, promoted, breaker = rig
     dl.default = "timeout"
     pf.discovered("ttr", "Hiro", "74000001")              # one cold pose trips the breaker
     _drain(qapp, pf)
+    clock.until_open(pf, qapp)
     assert pf.breaker_open is True
     pf.discovered("ttr", "Blue", "74000002")              # queued behind the breaker, untried,
                                                       # so it is probed before Hiro's retries
     dl.outcomes[("74000002", "head")] = "client"          # the probe (Blue's canary): refused
     dl.default = PNG                                  # everything after it succeeds
-    pf.fire_probe_now()                               # the only manual probe
+    clock.tick(pf)                               # the next scheduled probe
     _drain(qapp, pf)
     assert dl.calls[BREAKER_THRESHOLD] == ("74000002", "head")          # the 404 probe
     assert dl.calls[BREAKER_THRESHOLD + 1] == ("74000002", "portrait")  # released and probed next, unprompted
@@ -346,17 +354,18 @@ def test_a_404_probe_probes_the_next_item_instead_of_stranding_the_breaker(rig, 
     dl.default = "timeout"
     pf.discovered("ttr", "Solo", "74000003")
     _drain(qapp, pf)
+    clock.until_open(pf, qapp)
     assert pf.breaker_open is True
     assert pf.pending_count == 1
     dl.outcomes[("74000003", "portrait")] = "client"
-    pf.fire_probe_now()
+    clock.tick(pf)
     _drain(qapp, pf)
     assert pf.breaker_open is False
     assert pf.pending_count == 0
     assert breaker == [True, False, True, False]
 
 
-def test_probe_timer_re_arms_while_a_straggler_is_in_flight(qapp, tmp_path):
+def test_probe_timer_re_arms_while_a_straggler_is_in_flight(qapp, tmp_path, monkeypatch):
     """Open with a download still out: the probe timer must never be left
     stopped with no probe in flight — that state can only be woken by hand."""
     store = ToonRenderStore(str(tmp_path), poses=POSES)
@@ -367,23 +376,27 @@ def test_probe_timer_re_arms_while_a_straggler_is_in_flight(qapp, tmp_path):
             submitted.append(a)
             return Future()
 
+    clock = RetryClock(monkeypatch)
     pf = RenderPrefetcher(store, downloader=_Downloader(), executor=_Hold(), max_in_flight=2)
-    pf.discovered("ttr", "Hiro", "74000001")             # Hiro's canary (head) in flight
-    pf.discovered("ttr", "Blue", "74000002")             # Blue's canary in flight beside it
+    pf.discovered("ttr", "Hiro", "74000001")
     straggler = submitted[0]
     timeout = DownloadError("timeout")
-    for _ in range(BREAKER_THRESHOLD):                # Blue's canary fails three times -> open
-        pf._on_result("ttr", "Blue", "74000002", "head", None, timeout)
-    assert pf.breaker_open is True
-    assert ("ttr", "Hiro", "74000001", "head") in pf._in_flight        # the straggler is still out
+    # Three other outfits fail while the first download is still out.
+    for i in range(BREAKER_THRESHOLD):
+        pf.discovered("ttr", f"Blue{i}", f"7400000{i + 2}")
+        assert len(submitted) == i + 2
+        pf._on_result(*submitted[-1], None, timeout)
+    assert pf.breaker_open
+    assert pf._in_flight == {straggler}
+    clock.tick(pf)
     assert pf._probe.isActive()
-    pf.fire_probe_now()                               # timer fires with the straggler out
-    assert pf._probe.isActive()                       # re-armed, not dropped
-    pf._on_result(*straggler, None, timeout)          # the straggler fails too
-    assert pf.breaker_open is True
-    assert ("ttr", "Hiro", "74000001", "head") not in pf._in_flight
-    assert pf._probe.isActive()
-    assert not (pf.breaker_open and not pf._probe.isActive() and pf._probe_key is None)
+    assert pf._in_flight == {straggler}
+    pf._on_result(*straggler, None, timeout)
+    assert pf.breaker_open and not pf._in_flight
+    clock.tick(pf)
+    assert len(submitted) == BREAKER_THRESHOLD + 2
+    assert pf._in_flight == {submitted[-1]}
+    assert submitted[-1][1] == "Blue0"
 
 
 def test_outfit_change_mid_download_purges_and_ignores_the_old_dna(qapp, tmp_path):
@@ -492,7 +505,9 @@ def test_the_probe_timer_fires_the_probe_without_being_poked(qapp, tmp_path):
     pf.set_promoted.connect(lambda g, n: promoted.append((g, n)))
 
     pf.discovered("ttr", "Timer Toon", "74000001")
-    _drain(qapp, pf)
+    deadline = time.monotonic() + 3.0
+    while not pf.breaker_open and time.monotonic() < deadline:
+        QTest.qWait(5)
     assert pf.breaker_open is True
     calls_at_open = len(dl.calls)
 
@@ -540,10 +555,10 @@ def test_a_wanted_warm_pose_lands_even_when_cold_siblings_open_the_breaker(qapp,
     assert pf.breaker_open is True                 # the cold ones still tripped it
 
 
-def test_a_want_arriving_while_the_breaker_is_open_is_probed_at_once(qapp, tmp_path):
+def test_a_want_while_paused_gets_the_first_probe_at_the_deadline(qapp, tmp_path, monkeypatch):
     """Roboroni (all cold) opened the breaker first; Katsuro's card then
-    wanted its warm `head`. That must not wait for the backoff timer: an
-    on-screen need is the most valuable probe there is."""
+    wanted its warm head. The next scheduled probe should serve it."""
+    clock = RetryClock(monkeypatch)
     poses = ("portrait", "head")
     store = ToonRenderStore(str(tmp_path), poses=poses)
     dl = _Downloader({("74000007", "portrait"): "timeout", ("74000007", "head"): "timeout",
@@ -554,12 +569,17 @@ def test_a_want_arriving_while_the_breaker_is_open_is_probed_at_once(qapp, tmp_p
 
     pf.discovered("ttr", "Roboroni", "74000007")
     _drain(qapp, pf)
+    clock.until_open(pf, qapp)
     assert pf.breaker_open is True and landed == []
 
     pf.want("ttr", "Katsuro", "head")            # pending: DNA unknown yet
     pf.discovered("ttr", "Katsuro", "74000006")
-    _drain(qapp, pf)                              # no fire_probe_now(): the want itself must probe
-
+    _drain(qapp, pf)
+    assert not landed
+    assert len(dl.calls) == BREAKER_THRESHOLD
+    clock.tick(pf)
+    _drain(qapp, pf)
+    assert dl.calls[BREAKER_THRESHOLD] == ("74000006", "head")
     assert ("Katsuro", "head") in landed
 
 

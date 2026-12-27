@@ -11,7 +11,7 @@ from concurrent.futures import Future
 import pytest
 from PySide6.QtGui import QColor
 
-from tests._render_fixtures import complete_set, real_png
+from tests._render_fixtures import RetryClock, complete_set, real_png
 from utils.widget_text import tooltip_words
 from utils.recent_toons import RecentToonsStore
 from utils.rendition_poses import DownloadError
@@ -91,12 +91,14 @@ def _drain(qapp, pf, rounds=40):
             break
 
 
-def test_a_known_toon_keeps_its_previous_look_through_an_outage(world, qapp):
+def test_a_known_toon_keeps_its_previous_look_through_an_outage(world, qapp, monkeypatch):
+    clock = RetryClock(monkeypatch)
     facade, store, pf, origin = world
     owner = AccountToon("Hiro", "hiro")
     complete_set(store, "ttr", owner, "74000009", "#ff0000")
     facade.discovered("ttr", "Hiro", "7400000a", account_id="hiro")          # 13 downloads, all 524
     _drain(qapp, pf)
+    clock.until_open(pf, qapp)
     assert pf.breaker_open is True
     card = RosterCard()
     card.set_entry(_entry("Hiro", "7400000a"))
@@ -104,7 +106,7 @@ def test_a_known_toon_keeps_its_previous_look_through_an_outage(world, qapp):
     assert card.portrait_tier() == "previous"
     assert tooltip_words(card) == PREVIOUS_LOOK_TOOLTIP
     origin.recover()
-    pf.fire_probe_now()
+    clock.tick(pf)
     _drain(qapp, pf)
     assert pf.breaker_open is False
     assert store.current_dna("ttr", owner) == "7400000a"
@@ -158,6 +160,7 @@ def test_a_refused_pose_keeps_the_current_outfit_and_frames_the_pose_shown(world
 @pytest.mark.parametrize("status", [403, 408, 429, 503])
 def test_a_temporary_http_error_keeps_the_pose_selectable_until_repair(
         world, qapp, monkeypatch, status):
+    clock = RetryClock(monkeypatch)
     import urllib.error
     from utils.rendition_poses import download_pose
     from utils.widgets.toon_customization_sections import _PoseSection
@@ -174,6 +177,7 @@ def test_a_temporary_http_error_keeps_the_pose_selectable_until_repair(
     monkeypatch.setattr(pf, "_download", lambda d, p: download_pose(d, p, opener=busy))
     pf.sweep([("ttr", name, dna)])
     _drain(qapp, pf)
+    clock.until_open(pf, qapp)
     assert pf.breaker_open and pf.pending_count == 1
     assert store.missing_poses("ttr", name, dna) == ["portrait"]
     hit = facade.portrait_for("ttr", name, "portrait")
@@ -184,7 +188,7 @@ def test_a_temporary_http_error_keeps_the_pose_selectable_until_repair(
 
     origin.recover()
     monkeypatch.setattr(pf, "_download", origin)
-    pf.fire_probe_now()
+    clock.tick(pf)
     _drain(qapp, pf)
     assert not pf.breaker_open and origin.asked == [(dna, "portrait")]
     assert _pixel(portrait._pixmap) == QColor("#00ff00")
@@ -216,21 +220,22 @@ def test_a_repaired_substitute_replaces_the_silhouette_for_a_refused_pose(world,
     assert _pixel(card.portrait_pixmap()) == _pixel(slot.pixmap) == QColor("#00ff00")
 
 
-def test_a_never_seen_toon_shows_a_silhouette_then_completes_on_recovery(world, qapp):
+def test_a_never_seen_toon_shows_a_silhouette_then_completes_on_recovery(world, qapp, monkeypatch):
+    clock = RetryClock(monkeypatch)
     facade, store, pf, origin = world
     facade.discovered("ttr", "Blue Cat", "7400000b", account_id="blue cat")
     _drain(qapp, pf)
+    clock.until_open(pf, qapp)
     assert pf.breaker_open is True
     calls_before = origin.calls
     card = RosterCard()
     card.set_entry(_entry("Blue Cat", "7400000b"))
-    # The card's want is probed at once even though the breaker is open; the
-    # origin is still stalled, so that probe fails and the backoff grows.
+    # Mounting the card prioritises its pose without bypassing the pause.
     _drain(qapp, pf)
-    assert origin.calls == calls_before + 1
+    assert origin.calls == calls_before
     assert card.portrait_pixmap() is None                   # nothing ever rendered
     origin.recover()
-    pf.fire_probe_now()
+    clock.tick(pf)
     _drain(qapp, pf)
     assert card.portrait_pixmap() is not None
     assert card.portrait_tier() == "current"
@@ -251,13 +256,14 @@ def test_the_breaker_stops_the_hammering(world, qapp):
     assert len(pf._canaries) == 4
 
 
-def test_the_day_of_2026_09_21_a_partial_flat_cache_and_a_cold_origin(world, qapp, tmp_path):
+def test_the_day_of_2026_09_21_a_partial_flat_cache_and_a_cold_origin(world, qapp, tmp_path, monkeypatch):
     """The user's exact first run. The legacy flat cache holds only the poses
     the old surfaces ever asked for -- head and portrait -- for the toon's live
     outfit, and the origin answers nothing. import_once copies the two files;
     the set is a candidate (2 of 13). The card must paint the head that is on
     disk, not a silhouette, keep painting it through the outage, and swap to
     "current" once the origin recovers -- all without a restart."""
+    clock = RetryClock(monkeypatch)
     facade, store, pf, origin = world
     flat = tmp_path / "flat"
     for pose in ("head", "portrait"):
@@ -285,7 +291,7 @@ def test_the_day_of_2026_09_21_a_partial_flat_cache_and_a_cold_origin(world, qap
     assert card.portrait_tier() == "candidate"
 
     origin.recover()
-    pf.fire_probe_now()
+    clock.tick(pf)
     _drain(qapp, pf)
     assert pf.breaker_open is False
     assert store.current_dna("ttr", owner) == "7400000c"
