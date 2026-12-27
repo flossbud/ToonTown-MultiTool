@@ -128,7 +128,6 @@ def test_switching_the_feature_off_stops_the_loop_and_keeps_the_flags(make):
     rig = make(settings=KEEP_ALIVE_ON)
     rig.wm.set_windows(["a", "b"])
     rig.session.set_keep_alive("a", True)
-    rig.session._toons["b"].rapid_fire = True
     rig.session.set_keep_alive("b", True)
     rig.spy.events.clear()
 
@@ -136,7 +135,7 @@ def test_switching_the_feature_off_stops_the_loop_and_keeps_the_flags(make):
 
     assert rig.session._keep_alive_running is False
     assert [t.keep_alive for t in rig.session.toons()] == [True, True]
-    assert rig.session._slot_rapid_fire == [False, True, False, False]
+    assert rig.session._slot_keep_alive == [True, True, False, False]
     assert rig.spy.events == [("features",)]
 
 
@@ -166,15 +165,17 @@ def test_a_setting_written_with_the_same_availability_announces_nothing(make):
     assert rig.spy.events == []
 
 
-def test_turning_keep_alive_off_clears_rapid_fire(make):
-    rig = make(settings=KEEP_ALIVE_ON)
-    rig.wm.set_windows(["a"])
-    rig.session._toons["a"].rapid_fire = True
+def test_keep_alive_uses_one_configured_interval_for_all_toon_slots(make):
+    rig = make(settings={**KEEP_ALIVE_ON, "keep_alive_delay": "10 min"})
+    rig.wm.set_windows(["a", "b"])
     rig.session.set_keep_alive("a", True)
-    assert rig.session._slot_rapid_fire[0] is True
+    rig.session.set_keep_alive("b", True)
     rig.session.set_keep_alive("a", False)
+    assert rig.session._slot_keep_alive == [False, True, False, False]
     rig.session.set_keep_alive("a", True)
-    assert rig.session._slot_rapid_fire[0] is False
+    assert rig.session._slot_keep_alive == [True, True, False, False]
+    # No per-slot override left over from loading a profile.
+    assert not hasattr(rig.session, "_slot_rapid_fire")
 
 
 # ── Keep-alive: toggle all (the hotkey) ────────────────────────────────────

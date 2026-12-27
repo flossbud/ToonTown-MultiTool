@@ -202,7 +202,7 @@ class _Toon:
 
     __slots__ = (
         "window_id", "slot", "game", "name", "named_as", "species", "dna", "color",
-        "keep_alive", "rapid_fire", "click_sync",
+        "keep_alive", "click_sync",
         "instant_action", "keyset_id", "passthru", "keyset_chosen", "counters_locked",
         "counters_chosen", "chat", "chat_chosen",
         "beans", "bank", "tokens", "laff", "max_laff", "state", "name_wait_until",
@@ -218,7 +218,6 @@ class _Toon:
         self.dna = None
         self.color = None            # colour the game reports for the toon
         self.keep_alive = False
-        self.rapid_fire = False
         self.click_sync = False
         self.instant_action = False
         self.keyset_id = keyset_id
@@ -341,7 +340,6 @@ class ToonSession(QObject):
         self._slot_assignments = [0] * MAX_TOONS
         self._slot_modes = ["Default"] * MAX_TOONS
         self._slot_keep_alive = [False] * MAX_TOONS
-        self._slot_rapid_fire = [False] * MAX_TOONS
         self._slot_instant_action = [False] * MAX_TOONS
         self._slot_passthru = [False] * MAX_TOONS
         # Toons waiting for their names at a start: routed nothing from
@@ -385,7 +383,7 @@ class ToonSession(QObject):
         self._keep_alive_thread = None
         self._ka_cycle_start = 0.0
         self._ka_cycle_event = threading.Event()
-        self._ka_firing: tuple = ((), ())     # keep-alive and rapid-fire slots, last seen
+        self._ka_firing: tuple = ()     # keep-alive slots, last seen
         if sleep_inhibitor is None:
             from services.sleep_inhibitor import SleepInhibitor
             sleep_inhibitor = SleepInhibitor()
@@ -532,10 +530,6 @@ class ToonSession(QObject):
         toon.keep_alive = on
         if on:
             self._reset_ka_cycle()
-        else:
-            # Turning it off always clears rapid fire, so the next turn-on
-            # starts from the normal interval.
-            toon.rapid_fire = False
         self._publish()
 
     def set_instant_action(self, window_id: str, on: bool) -> None:
@@ -977,7 +971,6 @@ class ToonSession(QObject):
         assignments = [0] * MAX_TOONS
         modes = [self._keysets.name(GAME_TTR, self._keysets.lowest_visible(GAME_TTR))] * MAX_TOONS
         keep_alive = [False] * MAX_TOONS
-        rapid_fire = [False] * MAX_TOONS
         instant = [False] * MAX_TOONS
         passthru = [False] * MAX_TOONS
         waiting = [False] * MAX_TOONS
@@ -998,7 +991,6 @@ class ToonSession(QObject):
                 in_use.setdefault(toon.game, set()).add(assignments[slot])
             modes[slot] = self._keysets.name(toon.game, toon.keyset_id)
             keep_alive[slot] = toon.keep_alive
-            rapid_fire[slot] = toon.rapid_fire and toon.keep_alive
             instant[slot] = instant_on and toon.instant_action and toon.game == GAME_TTR
         in_use = {game: frozenset(sets) for game, sets in in_use.items()}
         # What the router reads of the toons to decide the focused window's
@@ -1015,7 +1007,6 @@ class ToonSession(QObject):
         self._slot_assignments = assignments
         self._slot_modes = modes
         self._slot_keep_alive = keep_alive
-        self._slot_rapid_fire = rapid_fire
         if passthru != self._slot_passthru:
             self._slot_passthru = passthru
             if self._activated:
@@ -1606,17 +1597,16 @@ class ToonSession(QObject):
         wanted = (self._running and not self._shut_down
                   and any(self._slot_keep_alive)
                   and self.keep_alive_available())
-        firing = (tuple(self._slot_keep_alive), tuple(self._slot_rapid_fire))
+        firing = tuple(self._slot_keep_alive)
         changed, self._ka_firing = firing != self._ka_firing, firing
         if wanted and not self._keep_alive_running:
             self._start_keep_alive()
         elif not wanted and self._keep_alive_running:
             self._stop_keep_alive()
         elif wanted and changed:
-            # Who fires, or how often, changed: let the loop re-read it now
-            # rather than after the interval it is sleeping. Only then: this
-            # runs on every publish, the toon poll publishes every few
-            # seconds, and a loop that has not fired yet fires on any wake.
+            # Wake only when the selected slots change. The toon poll
+            # publishes every few seconds and a loop that has not yet
+            # fired sends its first cycle on any wake.
             self._ka_cycle_event.set()
 
     def _reset_ka_cycle(self) -> None:
@@ -1647,16 +1637,9 @@ class ToonSession(QObject):
 
     def _run_keep_alive_loop(self) -> None:
         try:
-            last_normal_fire = 0.0
-            last_rapid_fire = 0.0
+            last_fire = 0.0
             while self._keep_alive_running:
-                # With a rapid-fire toon the loop wakes every second;
-                # otherwise it sleeps the configured delay.
-                if any(self._slot_rapid_fire):
-                    timeout = 1.0
-                else:
-                    timeout = keep_alive_delay_seconds(self._settings)
-                self._ka_cycle_event.wait(timeout=timeout)
+                self._ka_cycle_event.wait(timeout=keep_alive_delay_seconds(self._settings))
                 if self._ka_cycle_event.is_set():
                     self._ka_cycle_event.clear()
                 if not self._keep_alive_running:
@@ -1668,29 +1651,19 @@ class ToonSession(QObject):
                     continue
 
                 now = time.monotonic()
-                normal_delay = keep_alive_delay_seconds(self._settings)
-                keep_alive = self._slot_keep_alive
-                rapid_fire = self._slot_rapid_fire
-                fire = set()
-                if now - last_rapid_fire >= 1.0:
-                    rapid = [i for i, on in enumerate(rapid_fire) if on and keep_alive[i]]
-                    fire.update(rapid)
-                    if rapid:
-                        last_rapid_fire = now
-                if now - last_normal_fire >= normal_delay or last_normal_fire == 0.0:
-                    normal = [i for i, on in enumerate(keep_alive) if on and not rapid_fire[i]]
-                    fire.update(normal)
-                    if normal:
-                        last_normal_fire = now
-                        self._ka_cycle_start = now
+                if last_fire and now - last_fire < keep_alive_delay_seconds(self._settings):
+                    continue
+                fire = [i for i, on in enumerate(self._slot_keep_alive) if on]
                 if not fire:
                     continue
+                last_fire = now
+                self._ka_cycle_start = now
 
                 action = (self._settings.get("keep_alive_action", "jump")
                           if self._settings else "jump")
                 fired = dispatch_keep_alive_cycle(
                     action=action,
-                    fire_toons=sorted(fire),
+                    fire_toons=fire,
                     window_manager=self._window_manager,
                     keymap_manager=self._keymap_manager,
                     input_service=self._input_service,
