@@ -543,7 +543,9 @@ class _Poll:
             # port may have changed hands. Verify the owner on the next
             # tick without starting another round of discovery GETs.
             if self.empty_list and port in self.pairs and self.recheck_at is None:
-                self.recheck_at = started + 5
+                # Allow two consecutive 5 s ticks to drift 250 ms each
+                # in opposite directions. This does not add a timer.
+                self.recheck_at = started + 4.5
             if self.allow_order:
                 self.responsive.add(port)
             self.failures.pop(port, None)

@@ -408,7 +408,9 @@ def test_one_empty_listener_read_keeps_polling_the_known_window(rig, monkeypatch
     assert rig.connects == [(t, 1547) for t in range(0, 101, 5)]
 
 
-def test_recheck_an_answer_that_contradicts_the_empty_list_on_the_next_tick(rig, monkeypatch):
+@pytest.mark.parametrize("next_tick", [69.5, 69.75, 70, 70.25])
+def test_recheck_an_answer_that_contradicts_the_empty_list_on_the_next_tick(
+        rig, monkeypatch, next_tick):
     from utils import host_spawn
     scan = host_spawn.host_check_output
     rig.ports = {1547: 10}
@@ -423,9 +425,9 @@ def test_recheck_an_answer_that_contradicts_the_empty_list_on_the_next_tick(rig,
     monkeypatch.setattr(host_spawn, "host_check_output", empty_once)
     rig.ports = {1547: 20}
     rig.poll(65, "ab")
-    assert rig.poll(70, "ab") == [None, "20"]
-    assert rig.reads == [0, 5, 15, 35, 65, 70]
-    assert rig.connects == [(t, 1547) for t in range(0, 71, 5)]
+    assert rig.poll(next_tick, "ab") == [None, "20"]
+    assert rig.reads == [0, 5, 15, 35, 65, next_tick]
+    assert rig.connects == [(t, 1547) for t in (*range(0, 66, 5), next_tick)]
 
 
 def test_confirm_the_listener_even_when_every_window_already_has_a_pair(rig, monkeypatch):
