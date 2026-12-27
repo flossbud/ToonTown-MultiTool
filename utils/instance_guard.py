@@ -121,7 +121,9 @@ def server_name(config_dir: str, user: str, *, platform: str | None = None,
 def is_window_run(argv) -> bool:
     """False for the modes that never open a window."""
     from utils.win32_elevation import NO_WINDOW_FLAGS
-    return not any(tok.split("=", 1)[0] in NO_WINDOW_FLAGS for tok in argv)
+    # main.py dispatches only exact tokens. An unrecognized suffix must
+    # not let an ordinary second window skip the single-copy guard.
+    return not any(tok in NO_WINDOW_FLAGS for tok in argv)
 
 
 def handover_arg() -> str:

@@ -117,7 +117,7 @@ def test_no_request_no_prompt(request_trace, monkeypatch):
 
 def test_start_asks_after_qt_and_before_the_stamp():
     src = (Path(__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8")
-    assert (src.rindex("app = QApplication(sys.argv)") < src.index("_input_trace.confirm_on_start()")
+    assert (src.rindex("app = QApplication(sys.argv[:1])") < src.index("_input_trace.confirm_on_start()")
             < src.index("print(_input_trace.on_line())"))
 
 

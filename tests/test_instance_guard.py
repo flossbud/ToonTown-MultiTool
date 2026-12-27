@@ -260,6 +260,11 @@ class Elevate:
         return self
 
 
+def test_web_check_runs_independently_but_unknown_switches_still_use_the_lock():
+    assert not ig.is_window_run(["--self-check-web"])
+    assert ig.is_window_run(["--self-check-web=unknown", "--ghost-renderer=unknown"])
+
+
 @pytest.mark.parametrize("flag", sorted(win32_elevation.NO_WINDOW_FLAGS))
 def test_no_window_modes_never_take_or_check_the_lock(flag):
     made = []

@@ -1,45 +1,30 @@
-from utils.win32_elevation import build_relaunch_params, ELEVATION_RESTART_FLAG
+import pytest
+
+from utils.win32_elevation import ELEVATION_RESTART_FLAG, build_relaunch_params
 
 
-def test_filters_one_shot_modes_and_adds_flag():
-    argv = ["--self-check", "--apply-installer-config", "C:/x.json", "--debug"]
-    params = build_relaunch_params(argv)
-    assert "--self-check" not in params
-    assert "--apply-installer-config" not in params
-    assert "C:/x.json" not in params
-    assert "--debug" in params
-    assert ELEVATION_RESTART_FLAG in params
+@pytest.mark.parametrize("argv", [
+    ["--self-check", "--self-check-web", "--self-check-keyring", "--ghost-renderer"],
+    ["--apply-installer-config", "C:/x.json", "--debug"],
+    ["--apply-installer-config=C:/x.json", "--check-updates=1", "--keep-alive=0"],
+    ["--apply-installer-config", "--debug"],
+    ["-platformtheme", "private-value", "-platformpluginpath", "private-path"],
+    ["--webEngineArgs", "--remote-debugging-port=1234", "--no-sandbox"],
+    ["--handover-from=23", "--elevation-env=stale", "--unknown=private-value"],
+    ["--elevation-restart=other", ELEVATION_RESTART_FLAG + "x", "unrelated"],
+])
+def test_only_the_interactive_restart_is_requested(argv, capsys):
+    assert build_relaunch_params(argv) == [ELEVATION_RESTART_FLAG]
+    out, err = capsys.readouterr()
+    assert (out + err).splitlines() == [
+        "[Elevation] Dropped extra start arguments before administrator restart."
+    ]
 
 
-def test_idempotent_does_not_double_add_flag():
-    params = build_relaunch_params([ELEVATION_RESTART_FLAG])
-    assert params.count(ELEVATION_RESTART_FLAG) == 1
-
-
-def test_filters_self_check_keyring():
-    params = build_relaunch_params(["--self-check-keyring", "--debug"])
-    assert "--self-check-keyring" not in params
-    assert "--debug" in params
-
-
-def test_filters_equals_form_of_apply_installer_config():
-    params = build_relaunch_params(["--apply-installer-config=C:/x.json", "--debug"])
-    assert not any(p.startswith("--apply-installer-config") for p in params)
-    assert "--debug" in params
-
-
-def test_value_flag_followed_by_another_flag_keeps_the_flag():
-    # --apply-installer-config with NO value, immediately followed by another
-    # flag, must drop only the one-shot flag and keep the unrelated flag.
-    params = build_relaunch_params(["--apply-installer-config", "--debug"])
-    assert not any(p.startswith("--apply-installer-config") for p in params)
-    assert "--debug" in params
-
-
-def test_value_flag_drops_space_separated_path_value():
-    params = build_relaunch_params(["--apply-installer-config", "C:/x.json", "--debug"])
-    assert "C:/x.json" not in params
-    assert "--debug" in params
+@pytest.mark.parametrize("argv", [[], [ELEVATION_RESTART_FLAG], [ELEVATION_RESTART_FLAG] * 2])
+def test_clean_restart_has_one_marker_and_no_drop_warning(argv, capsys):
+    assert build_relaunch_params(argv) == [ELEVATION_RESTART_FLAG]
+    assert capsys.readouterr() == ("", "")
 
 
 from tests.test_protected_restart import machine  # noqa: F401
@@ -75,11 +60,18 @@ def test_relaunch_passes_filtered_params_with_flag(machine, monkeypatch):
         captured["params"] = params
         return True
     monkeypatch.setattr(win32_elevation, "_shell_execute_runas", fake)
-    win32_elevation.relaunch_elevated(argv=["--self-check", "--debug"],
-                                      on_success_shutdown=lambda: None)
-    assert "--self-check" not in captured["params"]
-    assert "--debug" in captured["params"]
-    assert win32_elevation.ELEVATION_RESTART_FLAG in captured["params"]
+    for key in win32_elevation.ENV_FORWARDED:
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("TTMT_UI_SCALE", "1.25")
+    win32_elevation.relaunch_elevated(
+        argv=["--self-check", "--debug", "--elevation-env=old", "--handover-from=999",
+              "-platform", "other", "--webEngineArgs", "--no-sandbox"],
+        on_success_shutdown=lambda: None)
+    assert captured["params"] == [
+        ELEVATION_RESTART_FLAG,
+        win32_elevation.env_forward_param({"TTMT_UI_SCALE": "1.25"}),
+        f"--handover-from={win32_elevation.os.getpid()}",
+    ]
 
 
 def test_relaunch_noop_off_windows(monkeypatch):
@@ -99,8 +91,6 @@ def test_flush_settings_called_before_spawn(machine, monkeypatch):
 
 
 # ── The level at startup: read, never asked for ─────────────────────────────
-
-import pytest
 
 MEDIUM, HIGH, LOW = 0x2000, 0x3000, 0x1000
 LIMITED, FULL, DEFAULT = 3, 2, 1
@@ -172,7 +162,7 @@ def test_other_platforms_read_nothing():
 
 
 @pytest.mark.parametrize("argv", [
-    ["--ghost-renderer"], ["--self-check"], ["--self-check-keyring"],
+    ["--ghost-renderer"], ["--self-check"], ["--self-check-keyring"], ["--self-check-web"],
     ["--apply-installer-config", "--check-updates=1"],
     ["--apply-installer-config=C:/x.json"],
 ])
@@ -289,7 +279,7 @@ def test_oversized_environment_is_not_forwarded():
 
 def test_stale_forwarded_env_is_not_passed_on_twice():
     params = build_relaunch_params(["--elevation-env=abc", "--debug"])
-    assert params == ["--debug", ELEVATION_RESTART_FLAG]
+    assert params == [ELEVATION_RESTART_FLAG]
 
 
 def test_the_restart_carries_the_environment(machine, monkeypatch):

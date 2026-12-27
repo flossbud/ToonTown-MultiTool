@@ -539,7 +539,7 @@ def run_ghost_renderer() -> int:
 
     from utils import gui_gc
 
-    app = QApplication(sys.argv)
+    app = QApplication(sys.argv[:1])
     gui_gc.install(app)
     app.setQuitOnLastWindowClosed(False)   # gloves hide/show constantly
     _set_accessory_policy()

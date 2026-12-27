@@ -184,7 +184,7 @@ class FakePage(QWidget):
 def _main() -> None:      # pragma: no cover - a look at it by hand
     import sys
     from utils.webpanels.sites import site
-    app = QApplication.instance() or QApplication(sys.argv)
+    app = QApplication.instance() or QApplication(sys.argv[:1])
     page = FakePage(site("toonhq"))
     page.resize(368, 500)
     page.show()

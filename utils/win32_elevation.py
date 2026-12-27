@@ -34,38 +34,17 @@ HANDOVER_FLAG = "--handover-from"
 _HANDOVER_EVENT = "Local\\ToonTownMultiTool-restart-checked-{pid}"
 _HANDOVER_WAIT_MS = 5000
 
-# One-shot/internal modes that must NOT be forwarded into the relaunched GUI.
-_ONE_SHOT_FLAGS = {"--self-check", "--self-check-keyring", "--apply-installer-config"}
-# Flags that consume a following value (so we drop the value too).
-_ONE_SHOT_WITH_VALUE = {"--apply-installer-config"}
-
 
 def build_relaunch_params(argv) -> list:
-    """Filter one-shot modes out of argv (argv = sys.argv[1:]) and append the
-    elevation-restart flag exactly once. Handles both space-separated
-    (`--apply-installer-config PATH`) and equals (`--flag=value`) forms. A
-    space-separated value is dropped ONLY when the following token looks like a
-    value (not another `-` flag), so an immediately-following unrelated flag is
-    never swallowed."""
-    out = []
-    i, n = 0, len(argv)
-    while i < n:
-        tok = argv[i]
-        base = tok.split("=", 1)[0]
-        if base in (ENV_FORWARD_FLAG, HANDOVER_FLAG):
-            i += 1              # a stale copy; the caller adds a fresh one
-            continue
-        if base in _ONE_SHOT_FLAGS:
-            if (base in _ONE_SHOT_WITH_VALUE and "=" not in tok
-                    and i + 1 < n and not argv[i + 1].startswith("-")):
-                i += 1          # also drop the space-separated value token
-            i += 1
-            continue
-        out.append(tok)
-        i += 1
-    if ELEVATION_RESTART_FLAG not in out:
-        out.append(ELEVATION_RESTART_FLAG)
-    return out
+    """An administrator restart always opens the ordinary interactive GUI.
+
+    It has no persistent command-line options. Construct the exact list here
+    so no Qt option, helper mode or stale handover can cross the boundary.
+    _relaunch_params supplies fresh UI settings and a new predecessor.
+    """
+    if any(arg != ELEVATION_RESTART_FLAG for arg in argv):
+        print("[Elevation] Dropped extra start arguments before administrator restart.")
+    return [ELEVATION_RESTART_FLAG]
 
 
 def env_forward_param(environ) -> str | None:
@@ -285,9 +264,10 @@ def _relaunch_params(user_argv, environ) -> list:
 # restart then, for that game (utils/elevation_offer.py).
 
 # Helper and one-shot modes: never the interactive app.
-_HELPER_FLAGS = _ONE_SHOT_FLAGS | {"--ghost-renderer"}
-# The same modes never open a window (the single-copy guard skips them too).
-NO_WINDOW_FLAGS = frozenset(_HELPER_FLAGS)
+NO_WINDOW_FLAGS = frozenset({
+    "--self-check", "--self-check-web", "--self-check-keyring",
+    "--apply-installer-config", "--ghost-renderer",
+})
 
 ELEVATED = "elevated"          # running as administrator
 NOT_ELEVATED = "not elevated"
@@ -328,7 +308,7 @@ def decide_startup_elevation(platform, argv, read_integrity,
     if platform != "win32":
         return StartupElevation(SKIPPED, "not Windows")
     for tok in argv:
-        if tok.split("=", 1)[0] in _HELPER_FLAGS:
+        if tok in NO_WINDOW_FLAGS or tok.startswith("--apply-installer-config="):
             return StartupElevation(SKIPPED, f"{tok.split('=', 1)[0]} mode")
     integrity = read_integrity()
     if integrity is None:

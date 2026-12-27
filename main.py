@@ -2183,7 +2183,7 @@ def _run_self_check() -> int:
             compile(sys._ttmt_mouse_sources[1], "<mouse delivery>", "exec")
         QApplication.setApplicationName(app_name())
         QApplication.setOrganizationName("flossbud")
-        app = QApplication(sys.argv)
+        app = QApplication(sys.argv[:1])
         gui_gc.install(app)
         settings = SettingsManager()
         apply_theme(app, resolve_theme(settings))
@@ -2262,7 +2262,7 @@ def _run_self_check_web() -> int:
     try:
         os.environ["TTMT_SELF_CHECK"] = "1"
         os.environ["TTMT_CONFIG_DIR"] = tmp
-        app = QApplication(sys.argv)
+        app = QApplication(sys.argv[:1])
         gui_gc.install(app)
         from PySide6.QtCore import QUrl
         from utils.webpanels import state as S
@@ -2753,7 +2753,9 @@ if __name__ == "__main__":
     desktop_file_name = _select_desktop_file_name()
     if desktop_file_name is not None:
         QGuiApplication.setDesktopFileName(desktop_file_name)
-    app = QApplication(sys.argv)
+    # Only MultiTool parses start options. Qt itself accepts plugin paths
+    # and browser options, including in a window running as administrator.
+    app = QApplication(sys.argv[:1])
     release_qt_env()
     # The game windows open at this start, read while the window is built:
     # with games open the launchpad comes up behind them (utils/quiet_start.py).
