@@ -308,8 +308,8 @@ def decide_startup_elevation(platform, argv, read_integrity,
     if platform != "win32":
         return StartupElevation(SKIPPED, "not Windows")
     for tok in argv:
-        if tok in NO_WINDOW_FLAGS or tok.startswith("--apply-installer-config="):
-            return StartupElevation(SKIPPED, f"{tok.split('=', 1)[0]} mode")
+        if tok in NO_WINDOW_FLAGS:
+            return StartupElevation(SKIPPED, f"{tok} mode")
     integrity = read_integrity()
     if integrity is None:
         return StartupElevation(UNKNOWN, UNREADABLE)

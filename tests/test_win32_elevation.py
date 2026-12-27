@@ -164,7 +164,6 @@ def test_other_platforms_read_nothing():
 @pytest.mark.parametrize("argv", [
     ["--ghost-renderer"], ["--self-check"], ["--self-check-keyring"], ["--self-check-web"],
     ["--apply-installer-config", "--check-updates=1"],
-    ["--apply-installer-config=C:/x.json"],
 ])
 def test_helper_and_one_shot_modes_read_nothing(argv):
     def boom():
@@ -172,6 +171,10 @@ def test_helper_and_one_shot_modes_read_nothing(argv):
     d = win32_elevation.decide_startup_elevation("win32", argv, boom, boom)
     assert d.state == win32_elevation.SKIPPED
     assert d.reason.endswith(" mode")
+
+
+def test_unknown_installer_option_stamps_the_normal_interactive_window():
+    assert _decide(["--apply-installer-config=C:/x.json"]).stamp() == _decide().stamp()
 
 
 def test_unreadable_or_sandboxed():
