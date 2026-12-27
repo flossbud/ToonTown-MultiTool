@@ -159,6 +159,7 @@ def real_engine(tmp_path, monkeypatch, request):
     yield create
     for ctl in controllers:
         ctl.shutdown()
+    engine.close_profiles()
     app.processEvents()
 
 
@@ -221,15 +222,98 @@ def test_profile_storage_survives_restart_and_disconnect_erases_only_one(real_en
     for parent in parents:
         view.setParent(parent)
         assert view.page() is page and js(page, 'window.reparentMarker') == 42
+    retired = Path(second.profile(TOONHQ).persistentStoragePath()).parent
+    assert retired.is_dir()
     second.disconnect_site(TOONHQ)
+    assert not retired.is_dir()
     assert second.page_widget(TOONHQ) is None
     assert not (tmp_path / 'web-panels' / TOONHQ).exists()
     blank = open_page(second, TOONHQ)
     assert js(blank, "localStorage.getItem('player') || ''") == ''
+    assert Path(second.profile(TOONHQ).persistentStoragePath()).parent != retired
     assert js(blank, "document.cookie") == ''
     assert js(page, "localStorage.getItem('player')") == TTRTRACKER
     view.setParent(None)
     second.shutdown()
+
+
+def test_controller_restart_keeps_the_live_store_until_application_exit(real_engine):
+    first = real_engine()
+    before = first.profile(TOONHQ)
+    first.shutdown()
+    second = real_engine()
+    assert second.profile(TOONHQ) is before
+    second.shutdown()
+    engine.close_profiles()
+    assert not engine.isValid(before)
+
+
+def test_disconnect_retires_the_whole_path_across_reconnect(real_engine, tmp_path):
+    ctl = real_engine()
+    old = Path(ctl.profile(TOONHQ).persistentStoragePath()).parent
+    assert old.is_dir()
+    ctl.disconnect_site(TOONHQ)
+    assert not old.is_dir()
+    assert (old.parent / (old.name + '.disconnect')).is_file()
+    ctl.shutdown()
+    reopened = real_engine()
+    current = Path(reopened.profile(TOONHQ).persistentStoragePath()).parent
+    assert current != old
+    for relative in ('cache/Cache/Cache_Data/index-dir', 'storage/Service Worker/ScriptCache',
+                     'storage/IndexedDB', 'storage/Local Storage', 'storage'):
+        with pytest.raises(OSError):
+            (old / relative).mkdir(parents=True, exist_ok=True)
+    assert current.is_dir()
+    assert not (tmp_path / 'web-panels' / TOONHQ).exists()
+
+
+_PROFILE_PROCESS = r"""
+import sys
+from PySide6.QtCore import QUrl, Qt
+from PySide6.QtWidgets import QApplication
+from utils.webpanels import engine_qt as engine, state as S
+from utils.webpanels.sites import TOONHQ
+from test_webpanels_engine_qt import Settings, wait_for, js
+
+QApplication.setAttribute(Qt.AA_ShareOpenGLContexts)
+app = QApplication(sys.argv[:1])
+ctl = engine.create_engine(Settings())
+if ctl is None:
+    sys.exit(3)
+ctl.profile(TOONHQ)
+page = ctl.page_widget(TOONHQ).page()
+page.load(QUrl(sys.argv[1]))
+wait_for(lambda: ctl.state(TOONHQ).load == S.READY)
+if sys.argv[2] == 'write':
+    js(page, "localStorage.setItem('player', 'scratch')")
+    js(page, "document.cookie='session=scratch'")
+    js(page, "document.cookie='login=scratch; max-age=3600'")
+elif sys.argv[2] == 'disconnect':
+    assert js(page, "localStorage.getItem('player')") == 'scratch'
+    assert set(js(page, "document.cookie").split('; ')) == {'session=scratch', 'login=scratch'}
+    ctl.disconnect_site(TOONHQ)
+else:
+    assert js(page, "localStorage.getItem('player') || ''") == ''
+    assert js(page, "document.cookie") == ''
+ctl.shutdown()
+engine.close_profiles()
+"""
+
+
+def test_real_process_exit_persists_the_login_and_a_disconnect_stays_signed_out(local_site, tmp_path):
+    if sys.platform.startswith('linux') and os.geteuid() == 0:
+        pytest.skip('the sandboxed Chromium renderer requires an unprivileged user')
+    tests = Path(__file__).resolve().parent
+    env = dict(os.environ, TTMT_CONFIG_DIR=str(tmp_path), QT_QPA_PLATFORM='offscreen',
+               TTMT_NO_VENV_REEXEC='1', PYTHONPATH=os.pathsep.join(
+                   [str(tests.parent), str(tests), os.environ.get('PYTHONPATH', '')]))
+    for step in ('write', 'disconnect', 'check'):
+        done = subprocess.run([sys.executable, '-c', _PROFILE_PROCESS, local_site, step],
+                              env=env, capture_output=True, text=True, timeout=90)
+        if done.returncode == 3:
+            pytest.skip('QtWebEngine is optional')
+        assert done.returncode == 0, (step, done.stderr[-2000:])
+    assert not list((tmp_path / 'web-panels').glob('*.disconnect'))
 
 
 def test_main_frame_error_and_retry(real_engine, local_site):
@@ -371,8 +455,9 @@ def test_a_sites_copies_are_tabs_of_one_browser(real_engine, local_site, tmp_pat
     # ...while each looks at its own thing.
     js(first, "window.mine = 'groups'; sessionStorage.setItem('toon', 'one')")
     assert js(second, "String(window.mine) + ' ' + String(sessionStorage.getItem('toon'))") == 'undefined null'
-    assert (tmp_path / 'web-panels' / TOONHQ / 'storage').is_dir()
-    assert not list((tmp_path / 'web-panels' / TOONHQ).glob('toon-*'))
+    home = Path(ctl.profile(one).persistentStoragePath()).parent
+    assert (home / 'storage').is_dir()
+    assert not list(home.glob('toon-*'))
 
     # Its game closed: only that page goes; the sign-in is still the site's.
     ctl._unload(two)
@@ -384,6 +469,7 @@ def test_a_sites_copies_are_tabs_of_one_browser(real_engine, local_site, tmp_pat
 
     # Disconnect: every toon's copy, and the sign-in.
     ctl._clear_session(TOONHQ)
+    assert not home.is_dir()
     assert ctl.page_widget(one) is None and ctl.page_widget(two) is None
     assert not (tmp_path / 'web-panels' / TOONHQ).exists()
     ctl._load(one)
@@ -406,7 +492,9 @@ def test_the_profiles_per_toon_go_back_to_one(real_engine, tmp_path):
     assert (home / 'storage' / 'kept').read_text() == 'sign-in' and (home / 'cache').is_dir()
     assert not list(home.glob('toon-*'))
     assert (untouched / 'storage' / 'kept').read_text() == 'older'
-    assert Path(ctl.profile(TTRTRACKER).persistentStoragePath()) == home / 'storage'
+    moved = Path(ctl.profile(TTRTRACKER).persistentStoragePath())
+    assert moved.name == 'storage' and moved.parent.name.startswith(TTRTRACKER + '.')
+    assert (moved / 'kept').read_text() == 'sign-in' and not home.exists()
 
 
 def test_a_toons_tracker_is_bound_to_that_toons_game(real_engine, local_site, monkeypatch):

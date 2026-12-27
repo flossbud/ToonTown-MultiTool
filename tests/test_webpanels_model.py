@@ -1108,7 +1108,8 @@ def test_big_brain_town_off_clears_all_pages_timers_and_refuses_opens(fake):
 
 @pytest.mark.parametrize("busy", [False, True])
 def test_big_brain_town_off_erases_only_its_folder_and_retries_before_reuse(qapp, tmp_path, monkeypatch, busy):
-    # Real storage and marker code. No web engine or navigation.
+    # A cold restart has no browser workers still targeting the old path.
+    from utils.webpanels.profile_folders import ProfileFolders
     from types import SimpleNamespace
     from utils.webpanels import engine_qt as engine
 
@@ -1128,11 +1129,12 @@ def test_big_brain_town_off_erases_only_its_folder_and_retries_before_reuse(qapp
             def refuse(*args, **kwargs):
                 raise PermissionError("busy")
             m.setattr(engine.shutil, "rmtree", refuse)
-            m.setattr(engine, "_ERASE_TRIES", 1)
+            m.setattr(engine.time, "sleep", lambda _: None)
         panels.set_show_on_strips(BBT, False)
-    assert marker.exists() == busy
+    assert marker.exists()
     assert (root / BBT).exists() == busy
     panels.shutdown()
+    monkeypatch.setattr(engine, "_FOLDERS", ProfileFolders())
     restarted = engine.QtWebPanels(settings, None, core, None, None)
     assert not (root / BBT).exists() and not marker.exists()
     assert (root / "toonhq" / "store").read_text() == "test"

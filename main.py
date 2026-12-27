@@ -2339,6 +2339,8 @@ def _run_self_check_web() -> int:
         try:
             if engine is not None:
                 engine.shutdown()
+                from utils.webpanels.engine_qt import close_profiles
+                close_profiles()
                 QApplication.processEvents()
             if server is not None:
                 server.shutdown()
@@ -2865,6 +2867,11 @@ if __name__ == "__main__":
 
     QTimer.singleShot(0, _boot_cc_pick)
     _exit_code = app.exec()
+    # aboutToQuit has closed all the pages. Flush the site's one browser
+    # profile before releasing the instance lock or destroying QApplication.
+    if "utils.webpanels.engine_qt" in sys.modules:
+        from utils.webpanels.engine_qt import close_profiles
+        close_profiles()
     if _guard is not None:
         _guard.release()
     sys.exit(_exit_code)

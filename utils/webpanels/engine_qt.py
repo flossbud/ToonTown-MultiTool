@@ -3,7 +3,7 @@
 create_engine imports the bindings on demand. Every toon has its own copy of a
 site: an instance, named by a key (utils/webpanels/sites.py: "toonhq@0"; a
 bare site id is the site's first instance). The copies of one site are tabs of
-one browser: they share the site's QWebEngineProfile (web-panels/<site>/), so
+one browser: they share the site's QWebEngineProfile (web-panels/<site>.<id>/), so
 one sign-in serves them all, and each has its own page and view, so two toons
 can look at different things side by side.
 
@@ -31,6 +31,7 @@ from pathlib import Path
 import shutil
 import sys
 import time
+from weakref import WeakValueDictionary
 
 from PySide6.QtCore import QCoreApplication, QEventLoop, Qt, QTimer, QUrl, qVersion
 from PySide6.QtGui import QDesktopServices
@@ -39,6 +40,7 @@ from shiboken6 import delete, isValid
 from utils.build_flavor import config_dir
 from utils.webpanels import local_access, state as S
 from utils.webpanels.panels import WebPanels
+from utils.webpanels.profile_folders import ProfileFolders
 from utils.webpanels.sites import (SITE_IDS, TTRTRACKER, instance_key, is_site, site,
                                    site_of, slot_of)
 from utils.open_url import through_desktop_shell
@@ -67,7 +69,23 @@ class _Tab:
     has_document: bool = False
 
 
-_ERASE_TRIES = 20      # 50 ms apart: a second at most
+# A controller owns the pages. The application owns persistent profiles.
+# Reopening one on the same path while its last SQLite commit is still
+# queued would give the new pages an empty cookie store until restart.
+_FOLDERS = ProfileFolders()
+_PROFILES = {}
+_CONTROLLERS = WeakValueDictionary()
+
+
+def close_profiles():
+    """At application exit, after every window has released its pages."""
+    while _PROFILES:
+        _, (profile, _) = _PROFILES.popitem()
+        if isValid(profile):
+            delete(profile)
+
+
+
 _HANG_UP_MS = 600      # how long a page going away waits for the game to hang up
 
 
@@ -105,26 +123,28 @@ class QtWebPanels(WebPanels):
         self._view_type = view_type
         self._page_type = page_type
         self._tabs = _ByInstance()   # instance -> _Tab
-        self._profiles = {}          # site id -> the profile its instances share
-        self._root = Path(config_dir()) / "web-panels"
-        self._pending_clear = set()
+        self._root = Path(config_dir()).resolve() / "web-panels"
+        if self._root in _CONTROLLERS:
+            raise RuntimeError("site pages already have a controller")
+        _CONTROLLERS[self._root] = self
         self.local_access = {}       # site id -> how its profile was prepared
         self._bound = _ByInstance()  # instance -> the game port its pages may reach
         self._start_loads = set()    # instances loading their site's start page
         for sid in SITE_IDS:
-            if self._marker(sid).exists():
-                self._clear_session(sid)
+            try:
+                active, cleared = _FOLDERS.sweep(self._root, sid)
+                if cleared and not active:
+                    self._update(sid, connected=False, account=None, load=S.UNLOADED)
+                if self._root / sid in active:
+                    self._one_profile_again(sid)
+            except OSError as exc:
                 self._update(sid, connected=False, account=None, load=S.UNLOADED)
-            else:
-                self._one_profile_again(sid)
+                print(f"[WebPanels] could not finish clearing {sid}: {exc}")
 
     def available(self):
         return not self._closed
 
-    # -- storage: web-panels/<site>/ ------------------------------------------
-
-    def _marker(self, sid):
-        return self._root / (sid + ".disconnect")
+    # -- storage: web-panels/<site>.<id>/ ------------------------------------------
 
     def _one_profile_again(self, sid):
         """For a short while every toon had a profile of its own, in
@@ -142,22 +162,6 @@ class QtWebPanels(WebPanels):
         except OSError as exc:
             print(f"[WebPanels] could not put the {sid} profile back in one place: {exc}")
 
-    def _erase(self, sid):
-        path = self._root / sid
-        # Chromium closes a profile's storage on its own threads and may
-        # still write a file while the folder is being emptied.
-        for attempt in range(_ERASE_TRIES):
-            try:
-                if path.exists():
-                    shutil.rmtree(path)
-                break
-            except OSError:
-                if attempt == _ERASE_TRIES - 1:
-                    raise         # the marker stays: tried again before reuse
-                time.sleep(0.05)
-        self._marker(sid).unlink(missing_ok=True)
-        self._pending_clear.discard(sid)
-
     # -- one page per instance -------------------------------------------------
 
     def _tab(self, key):
@@ -166,8 +170,6 @@ class QtWebPanels(WebPanels):
             return None
         if key in self._tabs:
             return self._tabs[key]
-        if sid in self._pending_clear or self._marker(sid).exists():
-            self._erase(sid)   # Never reopen a profile awaiting deletion.
         profile = self._site_profile(sid)
         view = self._view_type()
         try:
@@ -203,27 +205,29 @@ class QtWebPanels(WebPanels):
     def _site_profile(self, sid):
         """The one profile every instance of the site shares: the same
         cookies and storage, as tabs of one browser have."""
-        if sid in self._profiles:
-            return self._profiles[sid]
-        folder = self._root / sid
-        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        key = self._root, sid
+        if key in _PROFILES:
+            profile, self.local_access[sid] = _PROFILES[key]
+            return profile
+        folder = _FOLDERS.open(*key)
+        app = QCoreApplication.instance()
         cls = self._core.QWebEngineProfile
         # Qt 6.8 configures a named profile before attaching its first page.
         # Newer Qt can apply the same settings before opening Chromium storage.
         builder_type = getattr(self._core, "QWebEngineProfileBuilder", None)
-        config = builder_type() if builder_type else cls(sid, self)
+        config = builder_type() if builder_type else cls(sid, app)
         config.setPersistentStoragePath(str(folder / "storage"))
         config.setCachePath(str(folder / "cache"))
         config.setPersistentCookiesPolicy(cls.PersistentCookiesPolicy.ForcePersistentCookies)
         config.setPersistentPermissionsPolicy(cls.PersistentPermissionsPolicy.AskEveryTime)
-        profile = config.createProfile(sid, self) if builder_type else config
+        profile = config.createProfile(sid, app) if builder_type else config
         if profile is None:
             raise RuntimeError("profile storage is unavailable")
         profile.downloadRequested.connect(lambda download: download.cancel())
         # A site that reads the game from its own page (utils/webpanels/
         # local_access.py). The profile shows this one site and nothing else.
         self.local_access[sid] = local_access.install(profile, sid)
-        self._profiles[sid] = profile
+        _PROFILES[key] = profile, self.local_access[sid]
         return profile
 
     def _game_port(self, key):
@@ -408,12 +412,6 @@ class QtWebPanels(WebPanels):
             # The page is parented to the view: both go, on the GUI thread.
             delete(tab.view)
 
-    def _release_profile(self, sid):
-        """After the site's last page: the profile, so its files can go."""
-        profile = self._profiles.pop(sid, None)
-        if profile is not None and isValid(profile):
-            delete(profile)
-
     def _unload(self, key):
         """Free this instance's page and view. The site's sign-in is not
         its own to take: the other toons' copies share it."""
@@ -424,16 +422,15 @@ class QtWebPanels(WebPanels):
         """Disconnect: every toon's copy of the site goes, storage included."""
         if not is_site(site_id) or self._closed:
             return
-        self._pending_clear.add(site_id)
         keys = [k for k in self._tabs if site_of(k) == site_id]
         self._hang_up(keys)
         for key in keys:
             self._release(key, hung_up=True)
-        self._release_profile(site_id)
+        profile, _ = _PROFILES.pop((self._root, site_id), (None, None))
+        if profile is not None and isValid(profile):
+            delete(profile)
         try:
-            self._root.mkdir(mode=0o700, parents=True, exist_ok=True)
-            self._marker(site_id).touch()
-            self._erase(site_id)
+            _FOLDERS.disconnect(self._root, site_id)
         except OSError as exc:
             print(f"[WebPanels] could not finish clearing {site_id}: {exc}")
 
@@ -444,8 +441,7 @@ class QtWebPanels(WebPanels):
         super().shutdown()
         for key in list(self._tabs):
             self._release(key, hung_up=True)
-        for sid in list(self._profiles):
-            self._release_profile(sid)
+        _CONTROLLERS.pop(self._root, None)
 
 
 def refused_here(environ=None):
