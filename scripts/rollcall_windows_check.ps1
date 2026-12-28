@@ -470,10 +470,15 @@ function Test-AllUsers {
         $env:PUBLIC = $decoy
         $env:PROGRAMDATA = $decoy
         $probe = Join-Path $repo 'scripts\rollcall_shell_check.py'
-        python -I -B $probe $commonDesktop $fakeDesktop $commonPrograms $fakePrograms
+        $answers = @(python -I -B $probe $commonDesktop $fakeDesktop $commonPrograms $fakePrograms)
+        $answers | ForEach-Object { Write-Host "  shell   $_" }
         Check ($LASTEXITCODE -eq 0) 'compared the common folders in a fresh process'
+        if ($answers -cnotcontains 'PublicDesktop=decoy') {
+            Fail 'PublicDesktop did not follow the PUBLIC override on this runner. The decoy cannot test the uninstall.'
+        }
         $mark = Mark-Log
         $unins = Join-Path $dir 'unins000.exe'
+        Check (Test-Markers $markers) 'all four markers are intact immediately before uninstall'
         $null = Start-And-Wait $unins (Test-Switch) 120
         $log = Wait-Log $mark @('temp copy removed','temp copy still there','failed at step') 240
         Check ($log.Contains('uninstall finished') -and $log.Contains('temp copy removed')) 'uninstall and cleaner finished'

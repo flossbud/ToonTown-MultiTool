@@ -141,3 +141,77 @@ def test_elevated_repair_exercises_the_real_old_folder_sweep():
     assert P.ADMIN_ONLY_SDDL.removeprefix("O:BA") in script
     case = script.split("function Test-AllUsers", 1)[1]
     assert case.index("Repair used the machine record") < case.index("Test-OldFolders") < case.index("$env:PUBLIC = $decoy")
+
+
+def test_all_users_requires_a_live_decoy_and_every_marker_before_uninstall():
+    script = (ROOT / "scripts/rollcall_windows_check.ps1").read_text(encoding="utf-8")
+    case = script.split("function Test-AllUsers", 1)[1].split("$phaseMark =", 1)[0]
+    setup, cleanup = case.split("Start-And-Wait $unins", 1)
+    assert setup.index("$env:PUBLIC = $decoy") < setup.index("$answers =")
+    assert setup.index("if ($answers -cnotcontains 'PublicDesktop=decoy')") < setup.index(
+        "Fail 'PublicDesktop did not follow the PUBLIC override")
+    assert setup.index("rollcall_shell_check.py") < setup.index("Check (Test-Markers $markers)")
+    assert "Test-Markers $markers" in cleanup
+    step = TEST.split("Measure shell folder sources", 1)[1].split("- name:", 1)[0]
+    assert "continue-on-error: true" in step
+    assert "rollcall_shell_check.py --measure" in step
+
+
+def test_measurement_changes_only_one_variable_in_a_fresh_child(monkeypatch, tmp_path):
+    import os
+    from scripts import rollcall_shell_check as probe
+
+    cases = []
+    for name in ("PUBLIC", "PROGRAMDATA", "ALLUSERSPROFILE"):
+        monkeypatch.setenv(name, "original")
+    monkeypatch.setattr(probe, "known_folder", lambda guid: "original")
+    monkeypatch.setattr(probe.subprocess, "run",
+                        lambda cmd, **kw: cases.append((cmd, kw["env"])))
+    probe.measure_transient(tmp_path)
+    assert len(cases) == 3
+    for (cmd, env), expected in zip(cases, ["PUBLIC", "PROGRAMDATA", "ALLUSERSPROFILE"]):
+        assert cmd[1:3] == ["-I", "-B"]
+        assert {k: v for k, v in env.items() if v != os.environ.get(k)} == {
+            expected: str(tmp_path)}
+
+
+@pytest.mark.parametrize("outcome", ["wins", "loses", "error", "existing"])
+def test_saved_public_measurement_is_scoped_and_never_prints_values(outcome, capsys):
+    from scripts import rollcall_shell_check as probe
+
+    class Registry:
+        REG_SZ = 1
+        value = "already saved" if outcome == "existing" else None
+
+        def QueryValueEx(self, key, name):
+            assert name == "PUBLIC"
+            if self.value is None:
+                raise FileNotFoundError
+            return self.value, self.REG_SZ
+
+        def SetValueEx(self, key, name, reserved, kind, value):
+            assert name == "PUBLIC" and self.value is None
+            self.value = value
+
+        def DeleteValue(self, key, name):
+            assert name == "PUBLIC"
+            self.value = None
+
+    registry = Registry()
+
+    def snapshot():
+        assert registry.value == "decoy-folder"
+        if outcome == "error":
+            raise OSError("a private path")
+        return {"PUBLIC": "decoy-folder" if outcome == "wins" else "system-folder"}
+
+    if outcome == "error":
+        with pytest.raises(OSError):
+            probe.measure_saved(registry, object(), "decoy-folder", snapshot)
+    else:
+        probe.measure_saved(registry, object(), "decoy-folder", snapshot)
+    assert registry.value == ("already saved" if outcome == "existing" else None)
+    text = capsys.readouterr().out
+    if outcome in ("wins", "loses"):
+        assert f"saved PUBLIC wins={outcome == 'wins'}" in text
+    assert not any(value in text for value in ("decoy-folder", "system-folder", "already saved"))

@@ -341,6 +341,12 @@ jobs:
         shell: pwsh
         run: ./scripts/rollcall_windows_check.ps1 -Phase all-users -Setup $env:ROLLCALL_SETUP -Out $env:ROLLCALL_OUT
 
+      - name: Measure shell folder sources on the disposable runner
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        shell: pwsh
+        run: python -I -B scripts/rollcall_shell_check.py --measure
+
       - name: Prove the desktop builds opted into automation
         if: ${{ !cancelled() }}
         shell: pwsh
