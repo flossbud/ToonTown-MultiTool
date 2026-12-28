@@ -1137,3 +1137,17 @@ def test_big_brain_town_off_erases_only_its_folder_and_retries_before_reuse(qapp
     assert (root / "toonhq" / "store").read_text() == "test"
     assert not restarted.site_state(BBT).show_on_strips and not restarted._tabs
     restarted.shutdown()
+
+
+def test_tracker_browser_button_only_hands_out_home_even_in_setup(fake, monkeypatch):
+    from utils.webpanels import panels as panels_mod
+    handed = []
+    monkeypatch.setattr(panels_mod, "open_url", lambda t: handed.append(t) or True)
+    panels = fake(pins={"ttrtracker": "ready"})
+    for key in ("ttrtracker@0", "ttrtracker@1", panels_mod.setup_key("ttrtracker")):
+        for address in ("https://discord.com/login?redirect_to=private",
+                        "https://hjiywpgsjgjcbdssanko.supabase.co/auth/v1/callback?code=private",
+                        "https://ttrtracker.com/?signin=private#access_token=private"):
+            monkeypatch.setattr(panels, "page_url", lambda key: address)
+            assert panels.open_in_browser(key)
+            assert handed.pop() == "https://ttrtracker.com/"

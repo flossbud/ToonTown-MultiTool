@@ -250,6 +250,13 @@ def bind_game_port(page, site_id: str, port) -> bool:
     if not needs_local_access(site_id):
         return False
     guard_game_port(page, port)
+    prepare_game_script(page, site_id, port)
+    return True
+
+
+def prepare_game_script(page, site_id, port):
+    """Only Tracker's own origin sees this value on its next document.
+    Updating it does not grant the current document a network binding."""
     from PySide6.QtWebEngineCore import QWebEngineScript
     scripts = page.scripts()
     for old in scripts.find(GAME_PORT_SCRIPT):
@@ -261,7 +268,6 @@ def bind_game_port(page, site_id: str, port) -> bool:
     script.setRunsOnSubFrames(False)
     script.setSourceCode(game_port_script(origins_for(site_id), port))
     scripts.insert(script)
-    return True
 
 
 def set_game_port_source(port) -> str:

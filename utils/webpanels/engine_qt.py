@@ -57,8 +57,12 @@ def _open_external(url):
     return open_url(encoded)
 
 
+TRACKER_SIGN_IN_HINT = ". Use TTR Tracker in your normal browser to sign in."
+
+
 def _sign_in_hint(sid, url):
-    """Signing in with another site never works in ToonHQ's panel: name the way that does."""
+    if sid == TTRTRACKER and policy.tracker_login_link(url):
+        return TRACKER_SIGN_IN_HINT
     host = "." + url.host()
     other = sid == TOONHQ and host.endswith((".discord.com", ".discordapp.com", ".accounts.google.com"))
     return ". Use email to sign in here." if other else ""
@@ -172,7 +176,7 @@ class QtWebPanels(WebPanels):
             raise RuntimeError("site pages already have a controller")
         _CONTROLLERS[self._root] = self
         self.local_access = {}       # site id -> how its profile was prepared
-        self._bound = _ByInstance()  # instance -> the game port its pages may reach
+        self._bound = _ByInstance()  # port prepared for Tracker, suspended on sign-in pages
         self._start_loads = {}       # instance loading its start page -> visit time before it
         for sid in SITE_IDS:
             try:
@@ -287,8 +291,8 @@ class QtWebPanels(WebPanels):
         if profile is None:
             raise RuntimeError("profile storage is unavailable")
         profile.downloadRequested.connect(lambda download: download.cancel())
-        # A site that reads the game from its own page (utils/webpanels/
-        # local_access.py). The profile shows this one site and nothing else.
+        # Tracker shares its profile with its sign-in pages. Only its own
+        # origin gets the game scripts and permission checks.
         local_access.guard_profile(profile, policy.for_site(sid))
         self.local_access[sid] = local_access.install(profile, sid)
         _PROFILES[key] = profile, self.local_access[sid]
@@ -316,13 +320,13 @@ class QtWebPanels(WebPanels):
         tracker pages connected (utils/webpanels/local_access.py). Left to
         itself the engine says goodbye on its own schedule and does not
         wait; here the page closes each socket and nothing is torn down
-        until the game has answered or the wait is over. Every way a
-        tracker page can go passes through here first."""
+        until the game has answered or the wait is over. In-page sign-in
+        navigation starts the close in suspend_game without a nested wait."""
         pending = {}
         for key in keys:
             tab = self._tabs.get(key)
             if (tab is not None and tab.has_document and isValid(tab.page)
-                    and local_access.needs_local_access(site_of(key))):
+                    and local_access.needs_local_access(site_of(key)) and not tab.page.game_suspended):
                 local_access.guard_game_port(tab.page, None)
                 pending[key] = None                 # not answered yet
                 tab.page.runJavaScript(local_access.HANG_UP, 0,
@@ -360,11 +364,17 @@ class QtWebPanels(WebPanels):
         if not local_access.needs_local_access(site_of(key)):
             return
         # Do not authorise the next game while the old page is hanging up.
-        if tab.has_document:
+        if tab.has_document and not tab.page.game_suspended:
             self._hang_up([key])
             if self._tabs.get(key) is not tab:
                 return
             port = self._game_port(key)
+        if tab.page.game_suspended:
+            # A restart of the game must neither reload a sign-in form nor
+            # give it the new port. Prepare only the next Tracker document.
+            local_access.prepare_game_script(tab.page, site_of(key), port)
+            self._bound[key] = port
+            return
         local_access.bind_game_port(tab.page, site_of(key), port)
         self._bound[key] = port
         if tab.has_document:
@@ -408,6 +418,16 @@ class QtWebPanels(WebPanels):
     def _url_moved(self, key, *_):
         """The page moved or a load ended: Back and the address follow, a
         turn later, once the page's history has the new entry."""
+        tab = self._tabs.get(key)
+        if tab and site_of(key) == TTRTRACKER:
+            page = tab.page
+            if not page.site_guard.rules.owns(page.url()):
+                page.suspend_game()
+            elif page.game_suspended:
+                # Only restore after a real Tracker address, never on the
+                # strength of a requested callback that may redirect again.
+                self._bind(key, page)
+                page.game_suspended = False
         QTimer.singleShot(0, self, lambda k=key: self._tabs.get(k) and self._nav(k))
 
     def _loading(self, key, info):
@@ -423,7 +443,7 @@ class QtWebPanels(WebPanels):
         elif status == values.LoadSucceededStatus or (
                 status == values.LoadStoppedStatus and tab.page.refused
                 and key in self._start_loads and not tab.has_document
-                and tab.page.site_guard.rules.owns(tab.page.history().currentItem().url())
+                and tab.page.site_guard.rules.page_allowed(tab.page.history().currentItem().url())
                 and tab.page.history().currentItem().lastVisited() != self._start_loads[key]):
             # A start page can try to leave from an inline script. Chromium
             # stops loading but keeps that committed page. A server redirect
@@ -617,6 +637,16 @@ def create_engine(settings=None, parent=None):
         refused = False
         pressed = None
         mouse_down = False
+        game_suspended = False
+
+        def suspend_game(self):
+            if not self.game_suspended:
+                self.game_suspended = True
+                local_access.guard_game_port(self, None)
+                # Start closing the old document's sockets without pumping
+                # events inside Qt's navigation decision.
+                if self.site_guard.rules.owns(self.url()):
+                    self.runJavaScript(local_access.HANG_UP)
 
         def watch_input(self):
             # The web contents receive input on the view's focus proxy.
@@ -677,6 +707,14 @@ def create_engine(settings=None, parent=None):
             if not request.isUserInitiated() or not policy.external(url):
                 self.refuse(url)
                 return
+            rules = self.site_guard.rules
+            if rules.sid == TTRTRACKER:
+                if rules.page_allowed(url):
+                    self.load(url)
+                    return
+                if policy.tracker_login_link(url):
+                    self.refuse(url)
+                    return
             self.external_result(url, _new_window(request))
 
         def acceptNavigationRequest(self, url, navigation_type, is_main_frame):
@@ -684,11 +722,16 @@ def create_engine(settings=None, parent=None):
                 return super().acceptNavigationRequest(url, navigation_type, False)
             pressed, self.pressed = self.pressed, None
             rules = self.site_guard.rules
-            self.refused = not rules.owns(url)
+            self.refused = not rules.page_allowed(url)
             if not self.refused:
+                if rules.sid == TTRTRACKER and not rules.owns(url):
+                    self.suspend_game()
                 if self.notice:
                     self.clear_notice()
                 return super().acceptNavigationRequest(url, navigation_type, True)
+            if rules.sid == TTRTRACKER and policy.tracker_login_link(url):
+                self.refuse(url)
+                return False
             # LinkClicked alone also covers a script assigning location.href.
             if (self.isVisible() and rules.sid and policy.external(url)
                     and navigation_type == self.NavigationType.NavigationTypeLinkClicked

@@ -92,3 +92,42 @@ def test_a_link_from_the_appimage_opens_without_our_bundled_libraries(monkeypatc
     monkeypatch.setattr(open_url.subprocess, "Popen", lambda args, env, **_: ran.append((args[1:], env)))
     assert engine_qt._open_external(QUrl("https://example.org/a%20b"))
     assert ran[0][0] == ["https://example.org/a%20b"] and "LD_LIBRARY_PATH" not in ran[0][1]
+
+
+PROJECT = "hjiywpgsjgjcbdssanko.supabase.co"
+
+
+@pytest.mark.parametrize("url", [
+    "https://discord.com/login?redirect_to=x",
+    "https://discord.com:443/channels/@me",
+    f"https://{PROJECT}/auth/v1/authorize?provider=discord&redirect_to=x",
+    f"https://{PROJECT}/auth/v1/callback?code=fake&state=fake",
+])
+def test_only_tracker_can_show_the_sign_in_pages_without_giving_them_game_access(url):
+    from utils.webpanels import policy
+
+    for sid in (TTRTRACKER, TOONHQ, BIGBRAINTOWN):
+        rules = policy.for_site(sid)
+        assert rules.allows(request(url, "ResourceTypeMainFrame"), ()) == (sid == TTRTRACKER)
+        assert not rules.owns(QUrl(url))
+        for origin, top in [(TRACKER, url), (url, TRACKER), (url, url)]:
+            for dest, kind in [(MINE, "ResourceTypeXhr"),
+                               ("ws://localhost:1547/", "ResourceTypeWebSocket")]:
+                assert not rules.allows(request(dest, kind, top=top, origin=origin), (1547,))
+
+
+@pytest.mark.parametrize("url", [
+    "http://discord.com/", "https://discord.com:8443", "https://@discord.com/",
+    "https://user@discord.com/", "https://discord.com./", "https://m.discord.com/",
+    "https://discord.com.example.org/", "https://discordapp.com/",
+    "https://another.supabase.co/auth/v1/authorize", f"https://x.{PROJECT}/auth/v1/callback",
+    f"https://{PROJECT}/", f"https://{PROJECT}/auth/v1/authorize/",
+    f"https://{PROJECT}/auth/v1%2Fauthorize", f"https://{PROJECT}/auth/v1/callback/extra",
+    f"https://{PROJECT}:445/auth/v1/callback", f"http://{PROJECT}/auth/v1/callback",
+    f"https://x@{PROJECT}/auth/v1/callback",
+])
+def test_tracker_sign_in_is_exact_on_both_hosts_and_project_paths(url):
+    from utils.webpanels import policy
+
+    rules = policy.for_site(TTRTRACKER)
+    assert not rules.allows(request(url, "ResourceTypeMainFrame"), (1547,))

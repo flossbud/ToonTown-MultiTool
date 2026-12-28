@@ -19,6 +19,8 @@ from PySide6.QtCore import QUrl
 from utils.webpanels.sites import TTRTRACKER, site
 
 COMPANION_PORTS = range(1547, 1555)
+_TRACKER_PROJECT = "hjiywpgsjgjcbdssanko.supabase.co"
+_SIGN_IN_PATHS = ("/auth/v1/authorize", "/auth/v1/callback")
 _GAME_HOSTS = ("localhost", "127.0.0.1", "::1")
 _LOCAL = (".localhost", ".local", ".localdomain", ".home", ".lan", ".internal",
           ".intranet", ".corp", ".arpa", ".onion")
@@ -55,6 +57,17 @@ def external(url: QUrl) -> bool:
     return _web(url) and url.scheme() in ("http", "https") and public_host(url.host())
 
 
+def tracker_login_link(url: QUrl) -> bool:
+    """Never send a refused login hop or return to the desktop browser."""
+    if url.path() in _SIGN_IN_PATHS:
+        return True
+    for fields in (url.query(QUrl.FullyDecoded), url.fragment(QUrl.FullyDecoded)):
+        if re.search(r"(?:^|[?&#])(?:code|state|access_token|refresh_token|id_token|redirect_uri|redirect_to|response_type)=",
+                     fields, re.IGNORECASE):
+            return True
+    return False
+
+
 @dataclass(frozen=True)
 class Rules:
     sid: str
@@ -71,13 +84,23 @@ class Rules:
         return (url.scheme() == root.scheme() and url.host() == root.host()
                 and url.port(default) == root.port(default))
 
+    def page_allowed(self, url):
+        """Extra top pages in Tracker never count as the game's own origin."""
+        if self.owns(url):
+            return True
+        if (self.sid != TTRTRACKER or not _web(url) or url.scheme() != "https"
+                or url.port(443) != 443):
+            return False
+        return (url.host() == "discord.com"
+                or (url.host() == _TRACKER_PROJECT and url.path(QUrl.FullyEncoded) in _SIGN_IN_PATHS))
+
     def allows(self, info, ports):
         kind = info.resourceType().name
         if kind in _WORKERS:
             return False
         url = info.requestUrl()
         if kind == "ResourceTypeMainFrame":
-            return self.owns(url)
+            return self.page_allowed(url)
         if url.scheme() in ("data", "blob", "about"):
             return True
         if not _web(url) or url.scheme() not in ("http", "https", "ws", "wss"):

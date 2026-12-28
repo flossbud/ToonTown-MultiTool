@@ -170,6 +170,13 @@ def local_site(monkeypatch):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             body = b'<title>Local fixture</title><p>Panel document</p>'
+            if self.path == '/frame-probe':
+                body += ('<script>' + _KNOCK + '''
+                    const timer = setInterval(() => {
+                      if (window.__knocked === 16) {
+                        clearInterval(timer); parent.postMessage("done", "*");
+                      }
+                    }, 20);</script>''').encode()
             if self.path == '/leave':
                 body += b"<script>location.href='https://example.org/'</script>"
             if self.path == '/elsewhere':
@@ -797,7 +804,7 @@ def game(monkeypatch):
     stand_in.close()
 
 
-@pytest.mark.parametrize('how', ['unload', 'disconnect', 'game port changes', 'app quits'])
+@pytest.mark.parametrize('how', ['unload', 'disconnect', 'game port changes', 'app quits', 'sign in'])
 def test_a_tracker_page_says_goodbye_to_the_game_before_it_goes(real_engine, local_site, game,
                                                                monkeypatch, how):
     """Real games stopped accepting connections when MultiTool quit with
@@ -820,6 +827,13 @@ def test_a_tracker_page_says_goodbye_to_the_game_before_it_goes(real_engine, loc
         ctl._unload(key)
     elif how == 'disconnect':
         ctl._clear_session(TTRTRACKER)
+    elif how == 'sign in':
+        other = local_site.replace('127.0.0.1', 'localhost') + "/login"
+        original = engine.policy.Rules.page_allowed
+        monkeypatch.setattr(engine.policy.Rules, "page_allowed",
+                            lambda rules, url: url == QUrl(other) or original(rules, url))
+        page.load(QUrl(other))
+        wait_for(lambda: js(page, 'location.href') == other)
     elif how == 'game port changes':
         ports[key] = game.port + 1
         ctl._game_port_changed(key)
@@ -1203,10 +1217,161 @@ def test_the_refusal_names_email_when_toonhqs_own_address_leads_to_discord(real_
         kinds = page.NavigationType
         for url in ("https://discord.com/oauth2/authorize?state=x", "https://ptb.discord.com/login",
                     "https://accounts.google.com/o/oauth2/v2/auth?client_id=x"):
-            assert not page.acceptNavigationRequest(QUrl(url), kinds.NavigationTypeRedirect, True)
+            stays = sid == TTRTRACKER and QUrl(url).host() == "discord.com"
+            assert page.acceptNavigationRequest(QUrl(url), kinds.NavigationTypeRedirect, True) == stays
             assert ("Use email" in ctl.page_notice(sid)) == says
         page.open_window(SimpleNamespace(requestedUrl=lambda: QUrl("https://discord.com/"),
                                          isUserInitiated=lambda: False))
         assert ("Use email" in ctl.page_notice(sid)) == says
         assert not page.acceptNavigationRequest(QUrl("https://notdiscord.com/"), kinds.NavigationTypeRedirect, True)
         assert "Use email" not in ctl.page_notice(sid)
+
+
+def test_tracker_sign_in_navigation_and_browser_handoff(real_engine, monkeypatch):
+    ctl = real_engine()
+    ctl.profile(TTRTRACKER)
+    page = ctl.page_widget(TTRTRACKER).page()
+    monkeypatch.setattr(page, "isVisible", lambda: True)
+    external, same = [], []
+    monkeypatch.setattr(engine, 'open_url', lambda text: external.append(text) or True)
+    monkeypatch.setattr(page, "load", lambda url: same.append(url.toString()))
+    kind = page.NavigationType
+
+    def popup(address, gesture=True):
+        page.open_window(SimpleNamespace(requestedUrl=lambda: QUrl(address),
+                                         isUserInitiated=lambda: gesture))
+
+    for address in ("https://hjiywpgsjgjcbdssanko.supabase.co/auth/v1/authorize?provider=discord",
+                    "https://discord.com/api/oauth2/authorize?state=private",
+                    "https://discord.com/login", "https://discord.com/channels/@me",
+                    "https://hjiywpgsjgjcbdssanko.supabase.co/auth/v1/callback?code=private",
+                    "https://ttrtracker.com/?signin=private"):
+        assert page.acceptNavigationRequest(QUrl(address), kind.NavigationTypeRedirect, True)
+        popup(address, False)
+        assert not same and not external
+        popup(address)
+        assert same.pop() == address and not external
+
+    for target in ("https://another.supabase.co/auth/v1/authorize?provider=discord",
+                   "https://other.example/auth/v1/callback",
+                   "https://other.example/?%73tate=private", "https://other.example/#access_token=fake"):
+        page.pressed = time.monotonic()
+        assert not page.acceptNavigationRequest(QUrl(target), kind.NavigationTypeLinkClicked, True)
+        popup(target)
+        assert not same and not external
+        assert ctl.page_notice(TTRTRACKER) == (
+            "This page can’t open here. Use TTR Tracker in your normal browser to sign in.")
+    public = "https://example.org/article?id=1"
+    assert not page.acceptNavigationRequest(QUrl(public), kind.NavigationTypeLinkClicked, True)
+    assert not external
+    page.pressed = time.monotonic()
+    assert not page.acceptNavigationRequest(QUrl(public), kind.NavigationTypeLinkClicked, True)
+    assert external == [public]
+    # No suffix rule for an unrelated public article, even on a hosted project.
+    article = "https://another.supabase.co/article"
+    page.pressed = time.monotonic()
+    assert not page.acceptNavigationRequest(QUrl(article), kind.NavigationTypeLinkClicked, True)
+    assert external == [public, article]
+
+
+def test_tracker_suspends_only_the_visiting_tab_until_it_returns(
+        real_engine, local_site, game_ports, monkeypatch):
+    """Real WebEngine pages on loopback. The two sign-in origins have no
+    game port even when the game changes or a sibling remains connected."""
+    from PySide6.QtTest import QTest
+    from utils.webpanels import local_access
+
+    class SignIn(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(b"<title>Sign in</title>")
+
+        def log_message(self, *args):
+            pass
+
+    ctl = real_engine()
+    one, two = "ttrtracker@0", "ttrtracker@1"
+    bound = {one: 1547, two: 1548}
+    ctl.game_port = bound.get
+    profile = ctl.profile(one)
+    assert ctl.profile(two) is profile
+    page = ctl.page_widget(one).page()
+    guard = page.findChild(local_access._guard_type(), local_access.GAME_PORT_GUARD)
+    shared = page.site_guard
+    ended = []
+    page.loadFinished.connect(ended.append)
+
+    def load(url):
+        ended.clear()
+        page.load(QUrl(url))
+        wait_for(lambda: ended)
+        assert ended == [True]
+
+    def knock(port):
+        since = len(game_ports.hits)
+        assert js(page, _KNOCK) == 16
+        wait_for(lambda: js(page, "window.__knocked") == 16)
+        if port is None:
+            # Even a Tracker frame cannot borrow a sibling's active game.
+            js(page, f"""window.frameDone = false;
+                window.onmessage = e => {{ if (e.data === "done") window.frameDone = true; }};
+                var f = document.createElement("iframe");
+                f.src = "{local_site}/frame-probe"; document.body.appendChild(f); true""")
+            wait_for(lambda: js(page, "window.frameDone"))
+        QTest.qWait(100)
+        lines = game_ports.hits[since:]
+        if port is None:
+            assert not lines
+        else:
+            assert {(p, "ws" if line.startswith("GET / ") else "http") for p, line in lines
+                    if line} == {(port, "http"), (port, "ws")}
+
+    load(local_site)
+    knock(1547)
+    with ThreadingHTTPServer(("127.0.0.1", 0), SignIn) as server:
+        server.daemon_threads = True
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            # Use two distinct local origins for the login service and Discord.
+            signin = {f"http://127.0.0.1:{server.server_port}": "hjiywpgsjgjcbdssanko.supabase.co",
+                      f"http://localhost:{server.server_port}": "discord.com"}
+            original = engine.policy.Rules.page_allowed
+
+            def mapped(rules, url):
+                origin = f"{url.scheme()}://{url.authority()}"
+                if origin in signin:
+                    url = QUrl("https://" + signin[origin] + url.path())
+                return original(rules, url)
+
+            monkeypatch.setattr(engine.policy.Rules, "page_allowed", mapped)
+            for port, (origin, path) in enumerate(zip(signin, ("/auth/v1/authorize", "/login")), 1549):
+                load(origin + path)
+                assert not guard.ports and shared.ports == {1548}
+                assert js(page, "typeof window.__ttmtGamePort") == "undefined"
+                js(page, "localStorage.setItem('test', 'signed in')")
+                knock(None)
+                bound[one] = port
+                ctl._game_port_changed(one)
+                assert not guard.ports and shared.ports == {1548}
+                assert js(page, "typeof window.__ttmtGamePort") == "undefined"
+                assert ended == [True] and not page.isLoading()
+                knock(None)
+            load(local_site)
+            assert guard.ports == {1550} and shared.ports == {1548, 1550}
+            assert js(page, "window.__ttmtGamePort") == 1550
+            knock(1550)
+            old = Path(profile.persistentStoragePath()).parent
+            ctl.disconnect_site(TTRTRACKER)
+            assert not old.is_dir()
+            assert Path(ctl.profile(one).persistentStoragePath()).parent != old
+            page = ctl.page_widget(one).page()
+            page.loadFinished.connect(ended.append)
+            for origin, path in zip(signin, ("/auth/v1/callback", "/login")):
+                load(origin + path)
+                assert js(page, "localStorage.getItem('test') || ''") == ""
+        finally:
+            server.shutdown()
+            thread.join()

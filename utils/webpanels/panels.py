@@ -593,12 +593,13 @@ class WebPanels(QObject):
             self._start_load(key)
 
     def open_in_browser(self, key: str) -> bool:
-        """The page's current address in the system's default browser. The
-        window stays as it was."""
+        """Open Tracker home or the other sites' current address in the browser."""
         key = key_of(key) if is_instance(key) else key
         if not is_instance(key):
             return False
-        url = self.page_url(key) or site(site_of(key)).start_url
+        # Tracker's address can carry a sign-in code, state or token.
+        sid = site_of(key)
+        url = site(sid).start_url if sid == TTRTRACKER else self.page_url(key) or site(sid).start_url
         # The address line's form is decoded (%20 as a space); a link goes
         # out encoded, and only a web address goes out at all.
         url = QUrl(url).toString(QUrl.FullyEncoded)
