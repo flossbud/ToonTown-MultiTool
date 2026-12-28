@@ -1051,6 +1051,34 @@ def test_start_page_tries_to_leave_during_load(real_engine, local_site, monkeypa
     assert ctl._tabs[TOONHQ].has_document == ready
 
 
+@pytest.mark.parametrize("earlier", ["error page", "crash"])
+def test_a_page_from_an_earlier_try_never_counts_as_a_loaded_start_page(
+        real_engine, local_site, monkeypatch, earlier):
+    """After a failure the site moves away. What the last try left in the history is not this start page."""
+    import os
+    import signal
+    start = SimpleNamespace(start_url=local_site + ("/missing" if earlier == "error page" else ""))
+    monkeypatch.setattr(engine, "site", lambda _: start)
+    ctl = real_engine()
+    ctl.profile(TOONHQ)
+    view = ctl.page_widget(TOONHQ)
+    view.show()
+    page = view.page()
+    ended = []
+    page.loadFinished.connect(ended.append)
+    ctl._load(TOONHQ)
+    wait_for(lambda: ended and not page.isLoading())
+    if earlier == "crash":
+        os.kill(page.renderProcessPid(), signal.SIGKILL if hasattr(signal, "SIGKILL") else signal.SIGTERM)
+    wait_for(lambda: ctl.state(TOONHQ).load == S.ERROR)
+    start.start_url = local_site + "/elsewhere"
+    ended.clear()
+    ctl._load(TOONHQ)
+    wait_for(lambda: ended and not page.isLoading())
+    assert page.refused
+    assert ctl.state(TOONHQ).load == S.ERROR and not ctl._tabs[TOONHQ].has_document
+
+
 def test_a_long_click_on_an_external_link_opens_once(real_engine, local_site, monkeypatch):
     from PySide6.QtCore import QPoint
     from PySide6.QtTest import QTest

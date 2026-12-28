@@ -173,7 +173,7 @@ class QtWebPanels(WebPanels):
         _CONTROLLERS[self._root] = self
         self.local_access = {}       # site id -> how its profile was prepared
         self._bound = _ByInstance()  # instance -> the game port its pages may reach
-        self._start_loads = set()    # instances loading their site's start page
+        self._start_loads = {}       # instance loading its start page -> visit time before it
         for sid in SITE_IDS:
             try:
                 active, cleared = _FOLDERS.sweep(self._root, sid)
@@ -423,15 +423,17 @@ class QtWebPanels(WebPanels):
         elif status == values.LoadSucceededStatus or (
                 status == values.LoadStoppedStatus and tab.page.refused
                 and key in self._start_loads and not tab.has_document
-                and tab.page.site_guard.rules.owns(tab.page.history().currentItem().url())):
+                and tab.page.site_guard.rules.owns(tab.page.history().currentItem().url())
+                and tab.page.history().currentItem().lastVisited() != self._start_loads[key]):
             # A start page can try to leave from an inline script. Chromium
             # stops loading but keeps that committed page. A server redirect
-            # before the first document has no such history entry.
+            # before a document leaves the history as it was: empty, or at an
+            # error page or a crashed page from an earlier try.
             tab.has_document = True
             if key in self._start_loads:
                 # Where the start page ended (after any redirect) counts as
                 # the start for Back.
-                self._start_loads.discard(key)
+                self._start_loads.pop(key, None)
                 self._landed_at_start(key, tab.page.url().toString())
             self._update(key, load=S.READY)
         elif self._tabs[key].page.refused and self._tabs[key].has_document:
@@ -463,8 +465,13 @@ class QtWebPanels(WebPanels):
         self._game_port_changed(key)      # the game may have started since
         self._update(key, load=S.LOADING)
         if self._tabs.get(key) is tab:
-            self._start_loads.add(key)
-            tab.page.load(QUrl(site(sid).start_url))
+            self._open_start(key, tab)
+
+    def _open_start(self, key, tab):
+        # When the page now in the history was opened. A new time later means
+        # that this load brought a document of its own.
+        self._start_loads[key] = tab.page.history().currentItem().lastVisited()
+        tab.page.load(QUrl(site(site_of(key)).start_url))
 
     # -- Back: the page's own history, else the site's start page -------------
 
@@ -480,8 +487,7 @@ class QtWebPanels(WebPanels):
     def _load_start(self, key):
         tab = self._tabs.get(key)
         if tab and isValid(tab.page):
-            self._start_loads.add(key)
-            tab.page.load(QUrl(site(site_of(key)).start_url))
+            self._open_start(key, tab)
 
     def _release(self, key, hung_up=False):
         if not hung_up:
@@ -490,7 +496,7 @@ class QtWebPanels(WebPanels):
         if tab and key in self._bound and isValid(tab.page):
             local_access.guard_game_port(tab.page, None)
         self._bound.pop(key, None)
-        self._start_loads.discard(key)
+        self._start_loads.pop(key, None)
         if tab and isValid(tab.view):
             # The page is parented to the view: both go, on the GUI thread.
             delete(tab.view)
