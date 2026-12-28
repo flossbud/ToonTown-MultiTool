@@ -138,12 +138,6 @@ class FakeMachine(E.Machine):
         self.launched.append(exe)
         return True
 
-    def shortcut_paths(self, app_name, all_users):
-        return [f"desk\\{app_name}.lnk", f"group\\{app_name}.lnk", "group"]
-
-    def remove_file(self, path):
-        self.removed.append(path)
-
     def remove_dir_if_empty(self, path):
         self.removed.append(path)
 
@@ -823,7 +817,7 @@ def test_glowup_never_installs_fresh(make, qapp):
 
 # ── Uninstall ──────────────────────────────────────────────────────────────
 
-def test_an_uninstall_runs_the_uninstaller_then_sweeps_and_wipes(make, qapp, tmp_path):
+def test_uninstall_keeps_the_shortcut_step_before_wiping_settings(make, qapp, tmp_path):
     config = tmp_path / "config"
     config.mkdir()
     (config / "settings.json").write_text("{}")
@@ -843,7 +837,8 @@ def test_an_uninstall_runs_the_uninstaller_then_sweeps_and_wipes(make, qapp, tmp
     proc.code = 0
     tick(engine, qapp, 4)
     assert last(events, "finished")
-    assert "group" in machine.removed
+    assert steps(events)[-4:-1] == [(2, 0.0), (2, 1.0), (3, 0.0)]
+    assert machine.removed == [RECORD.directory]
     assert machine.deleted_keys == [("ToonTown MultiTool", False)]
     assert not config.exists()
     assert engine.config_dir_display() == str(config)    # TTMT_CONFIG_DIR is set here
@@ -910,20 +905,17 @@ def test_the_ci_cancel_hook_stops_a_fresh_install_mid_copy(make, qapp):
     assert os.path.exists(setup.arg("/RCPROGRESS=") + ".cancel")
 
 
-def test_the_sweep_after_an_uninstall_keeps_the_uninstallers_mode(make, qapp):
+def test_registry_cleanup_keeps_the_uninstallers_mode(make, qapp):
     import dataclasses
     record = dataclasses.replace(RECORD, all_users=True)
     engine, machine, events = make(mode="uninstall", record=record, app_dir=record.directory,
                                    uninstall_all_users=True)
-    seen = []
-    machine.shortcut_paths = lambda name, all_users: seen.append(all_users) or []
     engine.uninstall(False)
     tick(engine, qapp)
     machine.record = None                  # the uninstaller removed it
     machine.started[-1].code = 0
     tick(engine, qapp, 4)
     assert last(events, "finished")
-    assert seen == [True]
     assert machine.deleted_keys == [("ToonTown MultiTool", True)]
 
 

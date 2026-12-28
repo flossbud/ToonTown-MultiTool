@@ -12,8 +12,8 @@ its progress file (utils/rollcall/protocol.py), then run the installed app's
 Update: tell the app to quit (the ready file), wait for it, run Setup
 silently in the existing install's mode, reopen the app, finish once its
 window is on screen.
-Uninstall: run the uninstaller silently, sweep its shortcuts, remove the
-user data when asked.
+Uninstall: Inno removes the program and its recorded shortcuts silently.
+Remove the user data when asked.
 Glow-up (the updater window, glowup.py): as Update, but the window decides
 when (Update now), Cancel works for as long as Setup is still copying, and
 the window reopens the app itself. Its last line gives the copy's measured
@@ -172,10 +172,6 @@ class Machine:
             os.path.expanduser("~"), "AppData", "Local")
         return ntpath.join(base, "Programs")
 
-    def shortcut_paths(self, app_name: str, all_users: bool) -> list:
-        """The .lnk files an install makes, and the Start Menu folder last."""
-        return []
-
     def temp_dir(self) -> str:
         return tempfile.gettempdir()
 
@@ -250,9 +246,6 @@ class Machine:
             os.rmdir(path)
         except OSError:
             pass
-
-    def remove_file(self, path: str) -> None:
-        P.remove(path)
 
     def file_free(self, path: str) -> bool:
         """False while a running program holds ``path`` (its own exe)."""
@@ -1490,20 +1483,10 @@ class InnoEngine(Engine):
         self._set_phase("remove-shortcuts")
 
     def _follow_remove_shortcuts(self) -> None:
-        # A short dwell per step so each toon visibly leaves.
+        # Inno already removed the shortcuts at their recorded paths. The
+        # shell folders can now point elsewhere. Only animate this step.
         if time.monotonic() - self._phase_started < STEP_DWELL_S:
             return
-        all_users = self._uninstall_all_users
-        if self._elevated and not all_users:
-            # The player's shell folders can be redirected through HKCU.
-            # Inno already removed the shortcuts it installed.
-            self.log("skipping per-user shortcut cleanup while elevated")
-        else:
-            for path in self._m.shortcut_paths(self._flavor.app_name, all_users):
-                if path.lower().endswith(".lnk"):
-                    self._m.remove_file(path)
-                else:
-                    self._m.remove_dir_if_empty(path)
         self._emit(2, 1.0)
         self._emit(3, 0.0)
         self._set_phase("remove-cleanup")

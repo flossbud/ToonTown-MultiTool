@@ -415,16 +415,13 @@ def test_cardinal_handle_declarations_stay_in_an_x86_installer():
 
 
 @pytest.mark.parametrize("all_users", [False, True])
-def test_elevated_uninstall_never_asks_for_per_user_shortcuts(qapp, tmp_path, monkeypatch, all_users):
+def test_elevated_uninstall_never_sweeps_shortcuts(qapp, tmp_path, monkeypatch, all_users):
     monkeypatch.setattr(E, "STEP_DWELL_S", 0)
     machine = ElevatedMachine(tmp_path, record=RECORD)
-    scopes, removed, lines = [], [], []
+    scopes, removed = [], []
     machine.shortcut_paths = lambda name, common: scopes.append(common) or ["app.lnk", "group"]
     machine.remove_file = machine.remove_dir_if_empty = removed.append
     engine, _ = _elevated_engine(qapp, machine, "", uninstall_all_users=all_users)
-    engine.log = lines.append
     engine._follow_remove_shortcuts()
-    assert scopes == ([True] if all_users else [])
-    assert removed == (["app.lnk", "group"] if all_users else [])
-    assert lines == ([] if all_users else ["skipping per-user shortcut cleanup while elevated"])
+    assert not scopes and not removed
     assert engine._phase == "remove-cleanup"

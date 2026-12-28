@@ -6,7 +6,6 @@ import importlib.util
 import os
 from pathlib import Path
 from unittest.mock import MagicMock
-from uuid import UUID
 
 import pytest
 
@@ -28,31 +27,24 @@ def winplat(monkeypatch):
     return module
 
 
-@pytest.mark.parametrize("all_users, programs, desktop", [
-    (True, "0139d44e-6afe-49f2-8690-3dafcae6ffb8", "c4aa340d-f20f-4863-afef-f87ef2e6ba25"),
-    (False, "a77f5d77-2e2b-44c3-a6a2-aba601054a51", "b4bfcc3a-db2c-424c-b029-7fe99a87c641"),
-])
-def test_shortcuts_use_the_shell_folders(winplat, tmp_path, monkeypatch, all_users, programs, desktop):
-    for var in ("PROGRAMDATA", "PUBLIC", "APPDATA", "USERPROFILE", "HOME"):
-        monkeypatch.setenv(var, str(tmp_path / "ignored"))
-
-    def folder(guid, flags, token, output):
-        assert flags == 0 and token is None
-        output._obj.value = str(tmp_path / str(UUID(bytes_le=bytes(guid._obj))))
-        return 0
-
+@pytest.mark.parametrize("all_users", [True, False])
+@pytest.mark.parametrize("elevated", [True, False])
+def test_shortcut_progress_never_resolves_or_removes_links(winplat, monkeypatch, all_users, elevated):
+    # A fresh lookup can point outside the folders recorded during install.
+    # Exercise the Windows implementation, with all OS calls intercepted.
+    machine = winplat.WindowsMachine()
     shell = ctypes.WinDLL("shell32")
-    shell.SHGetKnownFolderPath.side_effect = folder
-    paths = winplat.WindowsMachine().shortcut_paths("App", all_users)
-    group = tmp_path / programs / "App"
-    assert paths == [str(tmp_path / desktop / "App.lnk"), str(group / "App.lnk"),
-                     str(group / "Uninstall App.lnk"), str(group)]
-    assert ctypes.WinDLL("ole32").CoTaskMemFree.call_count == 2
-
-
-def test_unavailable_shell_folders_skip_shortcut_cleanup(winplat):
-    ctypes.WinDLL("shell32").SHGetKnownFolderPath.return_value = 1
-    assert winplat.WindowsMachine().shortcut_paths("App", True) == []
+    shell.SHGetKnownFolderPath.return_value = 1
+    machine.remove_file = MagicMock()
+    machine.remove_dir_if_empty = MagicMock()
+    engine = MagicMock(_m=machine, _elevated=elevated, _uninstall_all_users=all_users,
+                       _phase_started=0)
+    monkeypatch.setattr(E, "STEP_DWELL_S", 0)
+    E.InnoEngine._follow_remove_shortcuts(engine)
+    shell.SHGetKnownFolderPath.assert_not_called()
+    machine.remove_file.assert_not_called()
+    machine.remove_dir_if_empty.assert_not_called()
+    engine._set_phase.assert_called_once_with("remove-cleanup")
 
 
 @pytest.mark.parametrize("all_users", [True, False])
@@ -63,8 +55,6 @@ def test_uninstaller_decides_scope_even_with_the_other_record_first(
     monkeypatch.setattr(E, "STEP_DWELL_S", 0)
     machine = FakeMachine(tmp_path, record=replace(RECORD, all_users=not all_users))
     machine.records = [machine.record, replace(RECORD, all_users=all_users)]
-    selected = []
-    machine.shortcut_paths = lambda name, common: selected.append(common) or []
     args = ["--app-dir", RECORD.directory, "--uninstaller", RECORD.uninstaller,
             "--log", str(tmp_path / "rollcall.log")]
     if all_users:
@@ -75,7 +65,6 @@ def test_uninstaller_decides_scope_even_with_the_other_record_first(
         tick(engine, qapp)
         machine.started[-1].code = 0
         tick(engine, qapp, 4)
-        assert selected == [all_users]
         assert machine.deleted_keys == [("ToonTown MultiTool", all_users)]
     finally:
         engine._timer.stop()

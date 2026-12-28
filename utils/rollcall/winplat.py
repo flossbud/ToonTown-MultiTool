@@ -305,22 +305,6 @@ class WindowsMachine(Machine):
             except OSError:
                 return
 
-    def shortcut_paths(self, app_name: str, all_users: bool) -> list:
-        try:
-            if all_users:
-                programs = _known_folder("0139d44e-6afe-49f2-8690-3dafcae6ffb8")  # CommonPrograms
-                desktop = _known_folder("c4aa340d-f20f-4863-afef-f87ef2e6ba25")   # PublicDesktop
-            else:
-                programs = _known_folder("a77f5d77-2e2b-44c3-a6a2-aba601054a51")  # Programs
-                desktop = _known_folder("b4bfcc3a-db2c-424c-b029-7fe99a87c641")   # Desktop
-        except OSError:
-            return []  # Inno already removed the shortcuts it installed.
-        group = os.path.join(programs, app_name)
-        return [os.path.join(desktop, f"{app_name}.lnk"),
-                os.path.join(group, f"{app_name}.lnk"),
-                os.path.join(group, f"Uninstall {app_name}.lnk"),
-                group]
-
     # ── Files ──────────────────────────────────────────────────────────────
 
     def file_free(self, path: str) -> bool:
