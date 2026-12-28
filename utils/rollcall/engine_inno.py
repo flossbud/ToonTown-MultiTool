@@ -13,6 +13,7 @@ Update: tell the app to quit (the ready file), wait for it, run Setup
 silently in the existing install's mode, reopen the app, finish once its
 window is on screen.
 Uninstall: Inno removes the program and its recorded shortcuts silently.
+A per-user one also takes the link from a Desktop that has moved since.
 Remove the user data when asked.
 Glow-up (the updater window, glowup.py): as Update, but the window decides
 when (Update now), Cancel works for as long as Setup is still copying, and
@@ -171,6 +172,10 @@ class Machine:
         base = os.environ.get("LOCALAPPDATA") or ntpath.join(
             os.path.expanduser("~"), "AppData", "Local")
         return ntpath.join(base, "Programs")
+
+    def remove_desktop_link(self, app_name: str) -> None:
+        """This user's shortcut on the Desktop as it is now. Never when
+        elevated."""
 
     def temp_dir(self) -> str:
         return tempfile.gettempdir()
@@ -1483,10 +1488,16 @@ class InnoEngine(Engine):
         self._set_phase("remove-shortcuts")
 
     def _follow_remove_shortcuts(self) -> None:
-        # Inno already removed the shortcuts at their recorded paths. The
-        # shell folders can now point elsewhere. Only animate this step.
+        # Inno already removed the shortcuts at their recorded paths. An
+        # elevated or all-users uninstall looks up no shell folder again: the
+        # answer can follow an environment another program chose.
         if time.monotonic() - self._phase_started < STEP_DWELL_S:
             return
+        if not self._elevated and not self._uninstall_all_users:
+            # The player's Desktop can have moved since the install and taken
+            # the link along (OneDrive's folder backup). Inno knows only the
+            # old path and would leave a dead shortcut.
+            self._m.remove_desktop_link(self._flavor.app_name)
         self._emit(2, 1.0)
         self._emit(3, 0.0)
         self._set_phase("remove-cleanup")

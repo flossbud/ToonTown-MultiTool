@@ -418,10 +418,9 @@ def test_cardinal_handle_declarations_stay_in_an_x86_installer():
 def test_elevated_uninstall_never_sweeps_shortcuts(qapp, tmp_path, monkeypatch, all_users):
     monkeypatch.setattr(E, "STEP_DWELL_S", 0)
     machine = ElevatedMachine(tmp_path, record=RECORD)
-    scopes, removed = [], []
-    machine.shortcut_paths = lambda name, common: scopes.append(common) or ["app.lnk", "group"]
-    machine.remove_file = machine.remove_dir_if_empty = removed.append
+    removed = []
+    machine.remove_desktop_link = machine.remove_dir_if_empty = removed.append
     engine, _ = _elevated_engine(qapp, machine, "", uninstall_all_users=all_users)
     engine._follow_remove_shortcuts()
-    assert not scopes and not removed
+    assert not removed
     assert engine._phase == "remove-cleanup"

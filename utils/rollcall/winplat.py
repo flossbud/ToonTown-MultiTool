@@ -144,7 +144,9 @@ def _owner_and_dacl(descriptor) -> str:
 
 
 def _known_folder(folder_id: str) -> str:
-    """Resolve a shell folder for this token, without an environment fallback."""
+    """The shell's answer for a folder. It is NOT independent of this process's
+    environment: Windows can expand %PUBLIC% or %ProgramData% in it. Never
+    write or delete there from an elevated process."""
     guid = (ctypes.c_ubyte * 16).from_buffer_copy(UUID(folder_id).bytes_le)
     path = ctypes.c_wchar_p()
     shell32 = ctypes.WinDLL("shell32")
@@ -279,8 +281,8 @@ class WindowsMachine(Machine):
         return running_elevated()
 
     def profile_dir(self) -> str:
-        """FOLDERID_Profile, from this process's token: not %USERPROFILE%,
-        which the environment can carry."""
+        """FOLDERID_Profile. Only for reading settings: that the answer never
+        follows %USERPROFILE% has not been measured on Windows."""
         return _known_folder("5e6c858f-0e22-4760-9afe-ea3317b67173")
 
     def start_as_player(self, argv, cwd: str = ""):
@@ -304,6 +306,15 @@ class WindowsMachine(Machine):
                 winreg.DeleteKeyEx(root, subkey, access, 0)
             except OSError:
                 return
+
+    def remove_desktop_link(self, app_name: str) -> None:
+        if self.elevated():
+            return
+        try:
+            desktop = _known_folder("b4bfcc3a-db2c-424c-b029-7fe99a87c641")
+        except OSError:
+            return
+        P.remove(os.path.join(desktop, f"{app_name}.lnk"))
 
     # ── Files ──────────────────────────────────────────────────────────────
 

@@ -6,6 +6,7 @@ import importlib.util
 import os
 from pathlib import Path
 from unittest.mock import MagicMock
+from uuid import UUID
 
 import pytest
 
@@ -29,22 +30,50 @@ def winplat(monkeypatch):
 
 @pytest.mark.parametrize("all_users", [True, False])
 @pytest.mark.parametrize("elevated", [True, False])
-def test_shortcut_progress_never_resolves_or_removes_links(winplat, monkeypatch, all_users, elevated):
+def test_only_a_players_own_uninstall_looks_at_the_desktop_again(
+        winplat, tmp_path, monkeypatch, all_users, elevated):
     # A fresh lookup can point outside the folders recorded during install.
-    # Exercise the Windows implementation, with all OS calls intercepted.
+    # At the player's own level that is wanted: OneDrive can have moved the
+    # Desktop with the link on it. Elevated, no lookup and no delete at all.
+    asked = []
+
+    def folder(guid, flags, token, output):
+        asked.append(str(UUID(bytes_le=bytes(guid._obj))))
+        output._obj.value = str(tmp_path)
+        return 0
+
+    ctypes.WinDLL("shell32").SHGetKnownFolderPath.side_effect = folder
+    ours, other = tmp_path / "App.lnk", tmp_path / "Uninstall App.lnk"
+    ours.write_text("x")
+    other.write_text("x")
     machine = winplat.WindowsMachine()
-    shell = ctypes.WinDLL("shell32")
-    shell.SHGetKnownFolderPath.return_value = 1
-    machine.remove_file = MagicMock()
+    monkeypatch.setattr(machine, "elevated", lambda: elevated, raising=False)
     machine.remove_dir_if_empty = MagicMock()
     engine = MagicMock(_m=machine, _elevated=elevated, _uninstall_all_users=all_users,
                        _phase_started=0)
+    engine._flavor.app_name = "App"
     monkeypatch.setattr(E, "STEP_DWELL_S", 0)
     E.InnoEngine._follow_remove_shortcuts(engine)
-    shell.SHGetKnownFolderPath.assert_not_called()
-    machine.remove_file.assert_not_called()
+    own = not elevated and not all_users
+    assert asked == (["b4bfcc3a-db2c-424c-b029-7fe99a87c641"] if own else [])
+    assert ours.exists() is not own
+    assert other.exists()
     machine.remove_dir_if_empty.assert_not_called()
     engine._set_phase.assert_called_once_with("remove-cleanup")
+
+
+def test_the_desktop_lookup_itself_refuses_when_elevated(winplat, monkeypatch):
+    machine = winplat.WindowsMachine()
+    monkeypatch.setattr(machine, "elevated", lambda: True, raising=False)
+    machine.remove_desktop_link("App")
+    ctypes.WinDLL("shell32").SHGetKnownFolderPath.assert_not_called()
+
+
+def test_an_unreadable_desktop_is_left_alone(winplat, monkeypatch):
+    ctypes.WinDLL("shell32").SHGetKnownFolderPath.return_value = 1
+    machine = winplat.WindowsMachine()
+    monkeypatch.setattr(machine, "elevated", lambda: False, raising=False)
+    machine.remove_desktop_link("App")
 
 
 @pytest.mark.parametrize("all_users", [True, False])
