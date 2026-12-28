@@ -1,9 +1,10 @@
 """Direct checks shared by every site profile and each Tracker page.
 
-Both Chromium 130 and 140 can send a subresource redirect before Qt asks
-again. Neither interceptor sees arbitrary DNS results, WebRTC, WebTransport
-or all requests from existing workers. Refuse shared and service worker
-scripts here. Previously installed service workers can still run from cache.
+Chromium 130 and 140 can follow any number of redirects before Qt asks
+again, including requests that carry data. Neither interceptor sees all
+DNS results, FedCM, WebRTC, WebTransport or existing worker activity.
+Refuse shared and service worker scripts here. Previously installed service
+workers can still run from cache.
 Chromium 140's separate address check stays off because Qt
 denies Tracker's HTTP permission unconditionally. Chromium 130 lacks it.
 """
@@ -87,6 +88,9 @@ class Rules:
             return False
         if public_host(url.host()):
             return True
+        # Qt reports the top page as every WebSocket's initiator. The
+        # port check holds, but a foreign frame inside Tracker can use
+        # that same port. The HTTP initiator distinguishes those frames.
         if (self.sid != TTRTRACKER or url.host() not in _GAME_HOSTS
                 or url.port() not in COMPANION_PORTS or url.port() not in ports
                 or not self.owns(info.firstPartyUrl()) or not self.owns(info.initiator())):

@@ -170,6 +170,13 @@ def local_site(monkeypatch):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             body = b'<title>Local fixture</title><p>Panel document</p>'
+            if self.path == '/leave':
+                body += b"<script>location.href='https://example.org/'</script>"
+            if self.path == '/elsewhere':
+                self.send_response(302)
+                self.send_header('Location', 'https://example.org/')
+                self.end_headers()
+                return
             self.send_response(404 if self.path == '/missing' else 200)
             self.send_header('Content-Type', 'text/html')
             self.send_header('Content-Length', str(len(body)))
@@ -1023,6 +1030,126 @@ def test_two_tracker_pages_never_borrow_the_other_binding(
         expected = {(both[key], transport) for transport, on in
                     (("http", http), ("ws", websocket)) if on}
         assert seen == expected
+
+
+@pytest.mark.parametrize("path,ready", [("/leave", True), ("/elsewhere", False), ("/missing", False)])
+def test_start_page_tries_to_leave_during_load(real_engine, local_site, monkeypatch, path, ready):
+    """An inline script runs in a committed document. A server redirect has no such document."""
+    monkeypatch.setattr(engine, "site", lambda _: SimpleNamespace(start_url=local_site + path))
+    ctl = real_engine()
+    ctl.profile(TOONHQ)
+    view = ctl.page_widget(TOONHQ)
+    view.show()
+    page = view.page()
+    ended = []
+    page.loadFinished.connect(ended.append)
+    ctl._load(TOONHQ)
+    wait_for(lambda: ended and not page.isLoading())
+    if ready:
+        assert page.refused and "Panel document" in js(page, "document.body.textContent")
+    assert ctl.state(TOONHQ).load == (S.READY if ready else S.ERROR)
+    assert ctl._tabs[TOONHQ].has_document == ready
+
+
+def test_a_long_click_on_an_external_link_opens_once(real_engine, local_site, monkeypatch):
+    from PySide6.QtCore import QPoint
+    from PySide6.QtTest import QTest
+    opened = []
+    monkeypatch.setattr(engine, "open_url", lambda text: opened.append(text) or True)
+    ctl = real_engine()
+    ctl.profile(TOONHQ)
+    view = ctl.page_widget(TOONHQ)
+    view.resize(450, 240)
+    view.show()
+    page = view.page()
+    page.load(QUrl(local_site))
+    wait_for(lambda: ctl.state(TOONHQ).load == S.READY and page.isVisible())
+    link = "https://example.org/"
+    js(page, f"""document.body.innerHTML='<a style="position:fixed;inset:0" href="{link}">Link</a>'; true""")
+    QTest.mousePress(view.focusProxy(), Qt.LeftButton, pos=QPoint(24, 24))
+    assert page.pressed is not None
+    QTest.qWait(1100)
+    QTest.mouseRelease(view.focusProxy(), Qt.LeftButton, pos=QPoint(24, 24))
+    wait_for(lambda: page.notice)
+    assert opened == [link]
+    page.acceptNavigationRequest(QUrl(link), page.NavigationType.NavigationTypeLinkClicked, True)
+    assert opened == [link]
+
+
+@pytest.mark.parametrize("case", ["hidden", "synthetic", "popup", "navigation", "hide while held"])
+def test_a_browser_gesture_is_visible_native_and_used_once(real_engine, monkeypatch, case):
+    from PySide6.QtCore import QEvent, QPointF
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtTest import QTest
+    opened = []
+    monkeypatch.setattr(engine, "open_url", lambda text: opened.append(text) or True)
+    ctl = real_engine()
+    ctl.profile(TOONHQ)
+    view = ctl.page_widget(TOONHQ)
+    page = view.page()
+    link = QUrl("https://example.org/")
+    clicked = page.NavigationType.NavigationTypeLinkClicked
+    if case != "hidden":
+        view.show()
+        wait_for(page.isVisible)
+    page.watch_input()
+    target = view.focusProxy() or view
+    if case == "synthetic":
+        event = QMouseEvent(QEvent.MouseButtonPress, QPointF(), QPointF(), Qt.LeftButton,
+                            Qt.LeftButton, Qt.NoModifier)
+        assert not event.spontaneous()
+        page.eventFilter(target, event)
+    else:
+        QTest.mousePress(target, Qt.LeftButton)
+        assert (page.pressed is not None) == (case != "hidden")
+        if case == "popup":
+            page.open_window(SimpleNamespace(requestedUrl=lambda: link, isUserInitiated=lambda: True))
+            assert opened == [link.toString()]
+        elif case == "navigation":
+            page.acceptNavigationRequest(link, clicked, True)
+            assert opened == [link.toString()]
+        elif case == "hide while held":
+            view.hide()
+            view.show()
+        QTest.mouseRelease(target, Qt.LeftButton)
+    if case == "hidden":
+        view.show()
+        wait_for(page.isVisible)
+    page.acceptNavigationRequest(link, clicked, True)
+    assert len(opened) == int(case in ("popup", "navigation"))
+
+
+def test_the_game_port_is_revoked_before_hang_up_begins(real_engine, monkeypatch):
+    from utils.webpanels import local_access
+    ctl = real_engine()
+    ctl.game_port = lambda _: 1547
+    ctl.profile(TTRTRACKER)
+    page = ctl.page_widget(TTRTRACKER).page()
+    guard = page.findChild(local_access._guard_type(), local_access.GAME_PORT_GUARD)
+    ctl._tabs[TTRTRACKER].has_document = True
+    assert guard.ports == page.site_guard.ports == {1547}
+    seen = []
+
+    def hang_up(source, world, done):
+        seen.append((source, guard.ports, page.site_guard.ports))
+        done(0)
+
+    monkeypatch.setattr(page, "runJavaScript", hang_up)
+    ctl._hang_up([TTRTRACKER])
+    assert seen == [(local_access.HANG_UP, set(), set())]
+
+
+def test_an_exception_in_the_interceptor_blocks_the_request(real_engine):
+    ctl = real_engine()
+    ctl.profile(TOONHQ)
+    guard = ctl.page_widget(TOONHQ).page().site_guard
+    blocked = []
+
+    def invalid_type():
+        raise RuntimeError("no request type")
+
+    guard.interceptRequest(SimpleNamespace(resourceType=invalid_type, block=blocked.append))
+    assert blocked == [True]
 
 
 def test_self_check_does_not_grant_a_site_access_to_its_server(real_engine):

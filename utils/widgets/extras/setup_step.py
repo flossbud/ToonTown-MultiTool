@@ -31,11 +31,12 @@ BACK_LEFT = 4                     # the key's left edge in the address row
 LOCK_LEFT = BACK_LEFT + BACK_SIZE + 6
 INNER_RADIUS = BOX_RADIUS - 1     # inside the 1 px border
 
+TRACKER_SIGN_IN = ("Sign in on the real site below and MultiTool remembers it. The "
+                   "game may also ask you to allow TTR Tracker when a toon starts.")
 BODIES = {
     C.TOONHQ: ("Sign in on the real site below. MultiTool remembers it, so the "
                "strip button opens straight to your groups."),
-    C.TTRTRACKER: ("Sign in on the real site below and MultiTool remembers it. The "
-                   "game may also ask you to allow TTR Tracker when a toon starts."),
+    C.TTRTRACKER: TRACKER_SIGN_IN,
 }
 ADDRESSES = {C.TOONHQ: "https://toonhq.org/groups/", C.TTRTRACKER: "https://ttrtracker.com"}
 EMBLEMS = {C.TOONHQ: "toonhq.png", C.TTRTRACKER: "ttrtracker.png"}

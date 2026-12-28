@@ -417,10 +417,16 @@ class QtWebPanels(WebPanels):
         values = self._core.QWebEngineLoadingInfo.LoadStatus
         if status != values.LoadStartedStatus:
             self._url_moved(key)
+        tab = self._tabs[key]
         if status == values.LoadStartedStatus:
             self._update(key, load=S.LOADING)
-        elif status == values.LoadSucceededStatus:
-            tab = self._tabs[key]
+        elif status == values.LoadSucceededStatus or (
+                status == values.LoadStoppedStatus and tab.page.refused
+                and key in self._start_loads and not tab.has_document
+                and tab.page.site_guard.rules.owns(tab.page.history().currentItem().url())):
+            # A start page can try to leave from an inline script. Chromium
+            # stops loading but keeps that committed page. A server redirect
+            # before the first document has no such history entry.
             tab.has_document = True
             if key in self._start_loads:
                 # Where the start page ended (after any redirect) counts as
@@ -604,6 +610,7 @@ def create_engine(settings=None, parent=None):
         notice = ""
         refused = False
         pressed = None
+        mouse_down = False
 
         def watch_input(self):
             # The web contents receive input on the view's focus proxy.
@@ -616,11 +623,20 @@ def create_engine(settings=None, parent=None):
             kind = event.type()
             if kind == QEvent.Hide:
                 self.pressed = None
-            elif event.spontaneous() and self.isVisible() and (
-                    (kind == QEvent.MouseButtonPress and event.button() == Qt.LeftButton)
-                    or (kind == QEvent.KeyPress and not event.isAutoRepeat()
-                        and event.key() in (Qt.Key_Return, Qt.Key_Enter))):
-                self.pressed = time.monotonic()
+            elif event.spontaneous() and self.isVisible():
+                if kind == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
+                    self.mouse_down = True
+                    self.pressed = time.monotonic()
+                elif kind == QEvent.MouseButtonRelease and event.button() == Qt.LeftButton:
+                    # A long click follows the link on release. Never revive
+                    # a press spent on a popup, navigation or hidden view.
+                    if self.mouse_down and self.pressed is not None:
+                        self.pressed = time.monotonic()
+                    self.mouse_down = False
+                elif (kind == QEvent.KeyPress and not event.isAutoRepeat()
+                      and event.key() in (Qt.Key_Return, Qt.Key_Enter)):
+                    self.mouse_down = False
+                    self.pressed = time.monotonic()
             return super().eventFilter(watched, event)
 
         def tell(self, message):

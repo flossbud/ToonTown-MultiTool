@@ -19,7 +19,7 @@ MINE = "http://localhost:1547/all.json"
     "https://192.168.8.1", "http://169.254.1.2/", "http://224.0.0.1",
     "http://[::1]", "http://[::]", "http://[fc00::1]", "http://[fe80::1]",
     "http://[::ffff:127.0.0.1]", "http://[::127.0.0.1]", "http://[64:ff9b::7f00:1]",
-    "http://[ff02::1]", "file:///tmp/pic", "mailto:x@example.org", "xyz://example.org/",
+    "http://[2002:7f00:1::]", "http://[ff02::1]", "file:///tmp/pic", "mailto:x@example.org", "xyz://example.org/",
     "https://user@external.example/", "https://example.org@localhost/",
 ])
 def test_external_handoff_refuses_local_and_non_web_targets(monkeypatch, target):
