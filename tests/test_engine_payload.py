@@ -1,4 +1,6 @@
 """The frozen launcher chooses a single engine before it imports Qt."""
+import json
+from pathlib import Path
 import sys
 from types import SimpleNamespace
 
@@ -147,8 +149,6 @@ def test_check_renderer_reads_actual_executable(monkeypatch, tmp_path, capsys):
 
 
 def test_packaged_checks_use_the_real_versions_and_renderer():
-    from pathlib import Path
-
     main = (Path(__file__).resolve().parents[1] / "main.py").read_text()
     for name in ("_run_self_check", "_run_self_check_web"):
         code = main.split(f"def {name}(", 1)[1].split("\ndef ", 1)[0]
@@ -212,19 +212,70 @@ def test_verification_refuses_a_mixed_payload(monkeypatch, tmp_path, breakage):
         payload.verify("current", root)
 
 
-@pytest.mark.parametrize("damage", ["shorter", "longer", "directory"])
-def test_damaged_library_is_caught_before_import(monkeypatch, tmp_path, damage):
-    from pathlib import Path
+_WEB = Path("PySide6/Qt/lib/QtWebEngineCore.framework/Versions/A/Resources")
+_REQUIRED = {"icudtl.dat", "qtwebengine_resources.pak", "qtwebengine_resources_100p.pak",
+             "qtwebengine_resources_200p.pak", "qtwebengine_locales/en-US.pak",
+             "v8_context_snapshot.arm64.bin", "v8_context_snapshot.x86_64.bin"}
+_UNUSED = {"qtwebengine_devtools_resources.pak", "qtwebengine_devtools_resources.debug.pak",
+           "qtwebengine_locales/fr.pak", "qtwebengine_locales/en-GB.pak",
+           "qtwebengine_resources.debug.pak", "v8_context_snapshot.debug.bin"}
+
+
+@pytest.fixture
+def mac_wheels(monkeypatch, tmp_path):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "packaging/macos"))
     import engine_files
 
     source = tmp_path / "wheels"
-    app = tmp_path / "Contents"
     for name in ("PySide6/__init__.py", "shiboken6/__init__.py", "PySide6/support/deprecated.py",
-                 "PySide6/Qt/translations/en.pak", "PySide6/QtCore.abi3.so", payload._HELPER):
+                 "PySide6/Qt/translations/qt_fr.qm", "PySide6/QtCore.abi3.so", payload._HELPER,
+                 *(_WEB / file for file in _REQUIRED | _UNUSED)):
         path = source / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"complete")
+    return engine_files, source
+
+
+@pytest.mark.parametrize("name", ["legacy", "current"])
+def test_browser_data_trim_and_both_inventories_match_the_spec(mac_wheels, tmp_path, name):
+    engine_files, source = mac_wheels
+    app = tmp_path / "Contents"
+    spec = (Path(__file__).resolve().parents[1] / "ToonTownMultiTool.spec").read_text()
+    ns = {}
+    exec(spec[spec.index("import re as _re"):spec.index("_HOST_GRAPHICS =")], ns)
+    for file in _REQUIRED | _UNUSED:
+        assert bool(ns["_WEB_UNUSED"].search(str(_WEB / file))) == (file in _UNUSED)
+    for engine in ("current", "legacy"):
+        engine_files.copy_payload(source, app, engine, (payload._HELPER,))
+    root = app / "Frameworks/Engines" / name
+
+    def check():
+        files = json.loads((root / "payload.files").read_text())
+        assert {p.relative_to(root / _WEB).as_posix() for p in (root / _WEB).rglob("*")
+                if p.is_file()} == _REQUIRED
+        assert {key for key in files if key.startswith(_WEB.as_posix() + "/")} == {
+            (_WEB / item).as_posix() for item in _REQUIRED}
+        assert "PySide6/Qt/translations/qt_fr.qm" in files
+        assert all((root / key).stat().st_size == size for key, size in files.items())
+
+    check()
+    (root / payload._HELPER).write_bytes(b"signed")
+    engine_files.signed_sizes(app)
+    check()
+
+
+@pytest.mark.parametrize("missing", sorted(_REQUIRED))
+def test_missing_browser_data_stops_the_mac_build(mac_wheels, tmp_path, missing):
+    engine_files, source = mac_wheels
+    (source / _WEB / missing).unlink()
+    with pytest.raises(ValueError, match="WebEngine"):
+        engine_files.copy_payload(source, tmp_path / "Contents", "legacy", (payload._HELPER,))
+
+
+@pytest.mark.parametrize("damage", ["shorter", "longer", "directory"])
+def test_damaged_library_is_caught_before_import(monkeypatch, tmp_path, damage, mac_wheels):
+    engine_files, source = mac_wheels
+    app = tmp_path / "Contents"
     for name in ("current", "legacy"):
         engine_files.copy_payload(source, app, name, ("PySide6/QtCore.abi3.so", payload._HELPER))
     library = app / "Frameworks/Engines/current/PySide6/QtCore.abi3.so"

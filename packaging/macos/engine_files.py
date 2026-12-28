@@ -15,8 +15,28 @@ MODULES = ("Core Gui Widgets Network Svg PrintSupport WebEngineCore WebEngineWid
            "WebChannel Positioning Qml Quick QuickWidgets OpenGL DBus").split()
 PLUGINS = ("platforms", "styles", "imageformats", "iconengines", "platforminputcontexts",
            "networkinformation", "tls")
-HELPER = ("PySide6/Qt/lib/QtWebEngineCore.framework/Versions/A/Helpers/"
-          "QtWebEngineProcess.app/Contents/MacOS/QtWebEngineProcess")
+WEB_CORE = "PySide6/Qt/lib/QtWebEngineCore.framework/Versions/A"
+HELPER = WEB_CORE + "/Helpers/QtWebEngineProcess.app/Contents/MacOS/QtWebEngineProcess"
+
+
+def _omit_data(directory, names):
+    # These files are copied after the PyInstaller spec runs. Apply its
+    # browser data exclusions here too. Qt's own .qm files stay per engine.
+    if Path(directory).name == "qtwebengine_locales":
+        return set(names) - {"en-US.pak"}
+    return {n for n in names if n in {"_CodeSignature", "qtwebengine_devtools_resources.pak"}
+            or n.endswith((".debug.pak", ".debug.bin"))}
+
+
+def _check_browser_data(code):
+    resources = code / WEB_CORE / "Resources"
+    expected = {"icudtl.dat", "qtwebengine_resources.pak", "qtwebengine_resources_100p.pak",
+                "qtwebengine_resources_200p.pak", "qtwebengine_locales/en-US.pak",
+                "v8_context_snapshot.arm64.bin", "v8_context_snapshot.x86_64.bin"}
+    kept = {p.relative_to(resources).as_posix() for p in resources.rglob("*")
+            if p.suffix in {".dat", ".pak", ".bin"} and p.is_file()}
+    if kept != expected:
+        raise ValueError(f"Unexpected WebEngine resources in {code.name}: {sorted(kept ^ expected)}")
 
 
 def select(files):
@@ -57,7 +77,8 @@ def copy_payload(source, contents, name, selected):
         shutil.copy2(py, target)
     if not (data / "PySide6/support/deprecated.py").is_file():
         raise ValueError("missing PySide enum support")
-    shutil.copytree(source / "PySide6/Qt/translations", data / "PySide6/Qt/translations")
+    shutil.copytree(source / "PySide6/Qt/translations", data / "PySide6/Qt/translations",
+                    ignore=_omit_data)
     for path in sorted(data.rglob("*")):
         if path.is_file():
             link = code / path.relative_to(data)
@@ -76,12 +97,12 @@ def copy_payload(source, contents, name, selected):
         # and top-level links rather than shipping two browser helpers.
         root = code / framework
         version = root / "Versions/A"
-        shutil.copytree(source / framework / "Versions/A", version,
-                        ignore=shutil.ignore_patterns("_CodeSignature"))
+        shutil.copytree(source / framework / "Versions/A", version, ignore=_omit_data)
         (root / "Versions/Current").symlink_to("A")
         for entry in version.iterdir():
             (root / entry.name).symlink_to("Versions/Current/" + entry.name)
     (code / HELPER).chmod(0o755)
+    _check_browser_data(code)
     paths = sorted(p.relative_to(code).as_posix() for p in code.rglob("*")
                    if p.is_file() or p.is_symlink() and not p.is_dir())
     (code / "payload.files").symlink_to(os.path.relpath(data / "payload.files", code))
