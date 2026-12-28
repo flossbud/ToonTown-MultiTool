@@ -14,7 +14,7 @@ REQUIRED = {"bootloader", "libpython3.12.so.1.0", "libQt6Core.so.6",
 
 
 def readelf(path):
-    return subprocess.check_output(["readelf", "-W", "-h", "-n", "-V", "-d", path],
+    return subprocess.check_output(["readelf", "-W", "-h", "-n", "-V", "-d", "-S", path],
                                    env=dict(os.environ, LC_ALL="C"), text=True, errors="replace")
 
 
@@ -34,6 +34,9 @@ def reports(binary, archive):
 def inspect_elf(name, text):
     if not (re.search(r"Class:\s+ELF64\b", text) and re.search(r"Machine:.*X86-64\b", text)):
         raise ValueError(f"{name} is not an x86-64 ELF")
+    if (Path(name).name == "libpython3.12.so.1.0"
+            and re.search(r"\]\s+\.(?:rela?\.)?z?debug_", text)):
+        raise ValueError(f"{name} still contains debug sections")
     versions = {}
     imports = text.partition("Version needs section")[2]
     for abi, number in re.findall(r"Name: (GLIBCXX|GLIBC|CXXABI)_([^\s]+)", imports):

@@ -70,6 +70,7 @@ jobs:
       - name: Build PyInstaller binary in a venv
         run: |
           . /tmp/build-venv/bin/activate
+          python scripts/strip_linux_python.py /tmp/python/lib/libpython3.12.so.1.0
           # The standalone Python names clang, which this image does not have.
           # evdev has no wheel and is compiled here.
           export CC=gcc

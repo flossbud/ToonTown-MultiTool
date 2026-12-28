@@ -22,6 +22,8 @@ def test_linux_builder_uses_the_pinned_interpreter_and_the_flatpak_wheels():
     assert "x86_64-unknown-linux-gnu-install_only.tar.gz" in commands
     assert re.search(r"[0-9a-f]{64}  python.tar.gz", commands)
     assert commands.index("sha256sum -c") < commands.index("tar -x") < commands.index("python3.12 -m venv")
+    strip = commands.index("scripts/strip_linux_python.py /tmp/python/lib/libpython3.12.so.1.0")
+    assert commands.index("tar -x") < strip < commands.index("pyinstaller --noconfirm")
     assert "--require-hashes --only-binary=:all: -r packaging/qt-linux.txt" in commands
     assert "pip check" in commands
     # The start-up program inside the AppImage is a checked file too.
@@ -96,6 +98,52 @@ def test_abi_or_cpu_over_the_floor_fails(old, new):
 
     with pytest.raises(ValueError, match="example.so"):
         inspect_elf("example.so", SAMPLE.replace(old, new))
+
+
+@pytest.mark.parametrize("field", ["dynsym", "SONAME", "NEEDED", "Build ID", None])
+def test_only_debug_data_may_change_in_libpython(tmp_path, monkeypatch, field):
+    from scripts.strip_linux_python import strip_debug
+
+    library = tmp_path / "libpython3.12.so.1.0"
+    library.write_bytes(b"input")
+    metadata = {"dynsym": "Symbol table '.dynsym' contains 2 entries:\nPy_Initialize",
+                "SONAME": "(SONAME) Library soname: [libpython3.12.so.1.0]",
+                "NEEDED": "(NEEDED) Shared library: [libc.so.6]",
+                "Build ID": "Build ID: 1234"}
+
+    def readelf(command, **kwargs):
+        assert command[0] == "readelf"
+        assert {"--dyn-syms", "--dynamic", "--notes", "--wide"} <= set(command)
+        changed = Path(command[-1]).read_bytes() == b"output"
+        return "\n".join(value + ("!" if changed and key == field else "")
+                         for key, value in metadata.items()).encode()
+
+    def objcopy(command, **kwargs):
+        assert command[:2] == ["objcopy", "--strip-debug"]
+        assert Path(command[2]) == library and kwargs["check"]
+        Path(command[3]).write_bytes(b"output")
+
+    monkeypatch.setattr(subprocess, "check_output", readelf)
+    monkeypatch.setattr(subprocess, "run", objcopy)
+    if field:
+        with pytest.raises(ValueError, match="changed"):
+            strip_debug(library)
+        assert library.read_bytes() == b"input"
+    else:
+        strip_debug(library)
+        assert library.read_bytes() == b"output"
+
+
+def test_shipped_libpython_cannot_still_contain_debug_sections(monkeypatch):
+    from scripts.check_linux_bundle import inspect_elf, readelf
+
+    def sections(command, **kwargs):
+        assert "-S" in command
+        return SAMPLE + "\n  [39] .debug_info PROGBITS 0000000000000000"
+
+    monkeypatch.setattr(subprocess, "check_output", sections)
+    with pytest.raises(ValueError, match="debug"):
+        inspect_elf("subdir/libpython3.12.so.1.0", readelf("extracted-file"))
 
 
 def test_bundle_verifies_every_elf_including_data_and_only_declares_external_libraries():
