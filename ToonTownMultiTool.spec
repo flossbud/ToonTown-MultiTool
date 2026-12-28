@@ -93,7 +93,7 @@ _WEB_UNUSED = _re.compile(
             | Location | Multimedia\w* | PdfQuick | PositioningQuick | QmlCore
             | QmlLocalStorage | QmlNetwork | QmlXmlListModel | Quick3D\w*
             | QuickControls2\w* | QuickDialogs2\w* | QuickEffects | QuickLayouts
-            | QuickParticles | QuickShapes | QuickTemplates2 | QuickTest
+            | QuickParticles | QuickShapes\w* | QuickTemplates2 | QuickTest
             | QuickTimeline\w* | QuickVectorImage\w* | RemoteObjects\w*
             | Scxml\w* | Sensors\w* | SerialPort | ShaderTools | SpatialAudio
             | StateMachine\w* | Test | TextToSpeech
@@ -102,6 +102,7 @@ _WEB_UNUSED = _re.compile(
           )(?=[./\\]|$)
         | qml[/\\]
         | plugins[/\\]qmltooling[/\\]
+        | plugins[/\\]position[/\\]\w*nmea   # wants SerialPort
         | qtwebengine_locales[/\\](?!en-US\.pak$)[^/\\]+$
         | qtwebengine_devtools_resources(?:\.debug)?\.pak$
         | [^/\\]*\.debug\.(?:pak|bin)$
@@ -150,11 +151,16 @@ if sys.platform == "linux":
     # AlmaLinux 9 libraries can require a newer CPU than the bootloader.
     # Use the host stack, including its NSS plugins and graphics drivers.
     # Qt, ICU and libpython come from the venv and standalone Python.
-    a.exclude_system_libraries()
+    # The xcb helpers stay bundled, as in every AppImage so far: without
+    # libxcb-cursor Qt opens no window at all, and stock Ubuntu 22.04 and
+    # 24.04 desktops do not have it.
+    XCB_HELPERS = [f"libxcb-{name}.so*" for name in ("cursor", "icccm", "image", "keysyms", "render-util", "util")]
+    a.exclude_system_libraries(XCB_HELPERS)
     # PyInstaller's exclusion also has exceptions, and misses /opt/rh.
     python_roots = (Path(sys.prefix).resolve(), Path(sys.base_prefix).resolve())
     for dest, src, kind in a.binaries:
-        if kind != "SYMLINK" and not any(Path(src).resolve().is_relative_to(root) for root in python_roots):
+        if (kind != "SYMLINK" and not any(Path(dest).match(name) for name in XCB_HELPERS)
+                and not any(Path(src).resolve().is_relative_to(root) for root in python_roots)):
             raise ValueError(f"Unexpected native library outside Python installations: {dest}")
 
 

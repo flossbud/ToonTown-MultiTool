@@ -9,7 +9,8 @@ from tempfile import TemporaryDirectory
 
 LIMITS = {"GLIBC": (2, 34), "GLIBCXX": (3, 4, 29), "CXXABI": (1, 3, 13)}
 REQUIRED = {"bootloader", "libpython3.12.so.1.0", "libQt6Core.so.6",
-            "libQt6WebEngineCore.so.6", "QtWebEngineProcess", "libqxcb.so"}
+            "libQt6WebEngineCore.so.6", "QtWebEngineProcess", "libqxcb.so",
+            "libxcb-cursor.so.0"}  # not on a stock Ubuntu desktop
 
 
 def readelf(path):

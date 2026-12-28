@@ -40,13 +40,16 @@ for sz in 48 64 128 256 512; do
         "$STAGE/usr/share/icons/hicolor/${sz}x${sz}/apps/io.github.flossbud.ToonTownMultiTool.png"
 done
 
+# glibc is a Pre-Depends: the app's own update runs `dpkg -i`, which replaces
+# the installed files before it looks at Depends. On an older system it must
+# refuse while the working version is still there.
 read -r -a host_packages < "$(dirname "$BINARY")/linux-libraries.txt"
-depends='libc6 (>= 2.34)'
+depends=''
 for package in "${host_packages[@]}"; do
     [[ "$package" =~ ^[a-z0-9][a-z0-9.+-]+$ ]] || exit 1
     # Ubuntu 24.04 renamed ALSA and has more than one provider of the old name.
     if [ "$package" = libasound2 ]; then package='libasound2t64 | libasound2'; fi
-    depends+=", $package"
+    depends+="${depends:+, }$package"
 done
 
 mkdir -p "$STAGE/DEBIAN"
@@ -57,6 +60,7 @@ Architecture: amd64
 Maintainer: flossbud <flossbud27@gmail.com>
 Section: games
 Priority: optional
+Pre-Depends: libc6 (>= 2.34)
 Depends: $depends
 Description: Multitoon controller for Toontown Rewritten and Corporate Clash
  Multiboxing input control: launch and drive multiple Toontown clients,

@@ -70,6 +70,9 @@ jobs:
       - name: Build PyInstaller binary in a venv
         run: |
           . /tmp/build-venv/bin/activate
+          # The standalone Python names clang, which this image does not have.
+          # evdev has no wheel and is compiled here.
+          export CC=gcc
           # The source requirements still support older distributions.
           sed '/^PySide6/d' requirements.txt > /tmp/other-deps.txt
           python -m pip install --require-hashes --only-binary=:all: -r packaging/qt-linux.txt
@@ -114,12 +117,16 @@ jobs:
           wget -q https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           echo "e8c1169c4af66c3184d7ee110713d4be04befe671fa358e2c1591ee840553b03  appimagetool-x86_64.AppImage" | sha256sum -c -
           chmod +x appimagetool-x86_64.AppImage
+          # The program every AppImage starts with. Without --runtime-file
+          # appimagetool downloads its rolling build unchecked.
+          wget -q https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+          echo "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d  runtime-x86_64" | sha256sum -c -
 
       - name: Build AppImage
         env:
           VERSION_LABEL: ${{ inputs.version_label }}
         run: |
-          ARCH=x86_64 ./appimagetool-x86_64.AppImage --appimage-extract-and-run AppDir \
+          ARCH=x86_64 ./appimagetool-x86_64.AppImage --appimage-extract-and-run --runtime-file runtime-x86_64 AppDir \
             "ToonTownMultiTool-$VERSION_LABEL.AppImage"
           /tmp/build-venv/bin/python scripts/check_linux_bundle.py --runtime "ToonTownMultiTool-$VERSION_LABEL.AppImage"
           "./ToonTownMultiTool-$VERSION_LABEL.AppImage" --appimage-extract

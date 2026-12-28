@@ -24,6 +24,10 @@ def test_linux_builder_uses_the_pinned_interpreter_and_the_flatpak_wheels():
     assert commands.index("sha256sum -c") < commands.index("tar -x") < commands.index("python3.12 -m venv")
     assert "--require-hashes --only-binary=:all: -r packaging/qt-linux.txt" in commands
     assert "pip check" in commands
+    # The start-up program inside the AppImage is a checked file too.
+    assert "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d  runtime-x86_64" in commands
+    assert "--runtime-file runtime-x86_64 AppDir" in commands
+    assert commands.index("export CC=gcc") < commands.index("/tmp/other-deps.txt\npython -m pip check")
     assert "check_linux_bundle.py --runtime" in commands
     assert commands.index("check_linux_bundle.py") < commands.index("--appimage-extract-and-run")
     assert "cmp dist/ToonTownMultiTool squashfs-root/" in commands
@@ -79,7 +83,7 @@ def test_bundle_verifies_every_elf_including_data_and_only_declares_external_lib
     from scripts.check_linux_bundle import audit
 
     layers = {"libpython3.12.so.1.0", "libQt6Core.so.6", "libQt6WebEngineCore.so.6",
-              "libqxcb.so", "QtWebEngineProcess"}
+              "libqxcb.so", "QtWebEngineProcess", "libxcb-cursor.so.0"}
     images = {f"dir/{name}": SAMPLE for name in layers}
     images["bootloader"] = SAMPLE
     assert audit(images.items()) == {"libxcb1"}
@@ -131,4 +135,6 @@ def test_deb_control_declares_only_the_audited_dependencies(tmp_path):
     (tmp_path / "linux-libraries.txt").write_text("libasound2 libstdc++6 libx11-6 libxcb1\n")
     result = subprocess.run(args, cwd=ROOT, env=env, check=True, capture_output=True, text=True)
     depends, = [line for line in result.stdout.splitlines() if line.startswith("Depends: ")]
-    assert depends == "Depends: libc6 (>= 2.34), libasound2t64 | libasound2, libstdc++6, libx11-6, libxcb1"
+    assert depends == "Depends: libasound2t64 | libasound2, libstdc++6, libx11-6, libxcb1"
+    # `dpkg -i` checks only this one before it replaces a working version.
+    assert "Pre-Depends: libc6 (>= 2.34)" in result.stdout.splitlines()

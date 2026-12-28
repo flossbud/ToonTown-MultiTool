@@ -34,6 +34,7 @@ def test_frozen_stop_shows_and_prints_the_same_message_before_qt(monkeypatch, ca
     monkeypatch.setattr(linux_cpu, "_notice", notices.append)
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "argv", ["ToonTownMultiTool"])
     with pytest.raises(SystemExit) as stop:
         runpy.run_path(str(ROOT / "packaging/rthook_startup_environment.py"))
     assert stop.value.code != 0
@@ -61,6 +62,33 @@ def test_unknown_cpu_logs_once_and_continues_without_a_dialog(monkeypatch, capsy
     assert len(lines) == 1 and "/proc/cpuinfo" in lines[0]
 
 
+@pytest.mark.parametrize("text, stops", [("glibc 2.33", True), ("glibc 2.4", True), ("glibc 2.34", False),
+                                         ("glibc 3.0", False), ("", False), ("musl", False), (None, False)])
+def test_an_old_glibc_stops_with_a_message_before_qt(monkeypatch, capsys, text, stops):
+    from utils import linux_cpu
+
+    notices = []
+    monkeypatch.setattr(linux_cpu, "_cpuinfo", lambda: "flags : " + " ".join(V2))
+    monkeypatch.setattr(linux_cpu, "_notice", notices.append)
+    monkeypatch.setattr(linux_cpu.os, "confstr", lambda _name: text, raising=False)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "argv", ["ToonTownMultiTool"])
+    hook = str(ROOT / "packaging/rthook_startup_environment.py")
+    if not stops:
+        runpy.run_path(hook)
+        assert not notices
+        return
+    with pytest.raises(SystemExit) as stop:
+        runpy.run_path(hook)
+    assert stop.value.code == 1 and len(notices) == 1 and "glibc 2.34" in notices[0]
+    assert notices[0] in capsys.readouterr().err
+    sys.argv.append("--self-check")  # no window in a check
+    with pytest.raises(SystemExit):
+        runpy.run_path(hook)
+    assert len(notices) == 1
+
+
 def test_linux_download_requirements():
     expected = ("The AppImage, .deb and Flatpak need a processor with x86-64-v2 support "
                 "(first available with Intel Nehalem in 2008 and AMD Bulldozer in 2011). "
@@ -74,6 +102,7 @@ def test_only_frozen_linux_and_the_flatpak_launcher_check_the_cpu(monkeypatch):
 
     calls = []
     monkeypatch.setattr(linux_cpu, "require_v2", lambda: calls.append(True))
+    monkeypatch.setattr(linux_cpu, "require_libc", lambda: None)
     monkeypatch.setattr(sys, "platform", "linux")
     for frozen in (False, True):
         monkeypatch.setattr(sys, "frozen", frozen, raising=False)

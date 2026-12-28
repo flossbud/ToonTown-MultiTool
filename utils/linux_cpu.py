@@ -1,8 +1,10 @@
 """Check before the first Qt import. QtCore itself aborts on older CPUs."""
 
+import os
 import sys
 
 CPU_MESSAGE = "MultiTool can't start on this computer. Its processor lacks features this version needs (x86-64-v2, such as SSE4.2 and POPCNT)."
+LIBC_MESSAGE = "MultiTool can't start on this computer. This version needs glibc 2.34 or later (Ubuntu 22.04, Debian 12, Mint 21 or newer)."
 _REQUIRED = {"cx16", "lahf_lm", "popcnt", "ssse3", "sse4_1", "sse4_2"}
 
 
@@ -77,9 +79,31 @@ def require_v2():
         # A sandbox may hide procfs. Leave detection to Qt in that case.
         print("[CPU] No flags available from /proc/cpuinfo, continuing.", file=sys.stderr, flush=True)
         return
-    print(CPU_MESSAGE, file=sys.stderr, flush=True)
+    _stop(CPU_MESSAGE)
+
+
+def _libc():
+    return tuple(map(int, os.confstr("CS_GNU_LIBC_VERSION").split()[1].split(".")[:2]))
+
+
+def require_libc():
+    """The AppImage and the .deb use the system's glibc. The bootloader and
+    Python start on much older ones, so the first Qt import would fail with a
+    traceback that only a terminal shows."""
     try:
-        _notice(CPU_MESSAGE)
+        old = _libc() < (2, 34)
+    except (AttributeError, IndexError, OSError, ValueError):
+        return
+    if old:
+        _stop(LIBC_MESSAGE)
+
+
+def _stop(message):
+    print(message, file=sys.stderr, flush=True)
+    if sys.argv[1:2] in (["--self-check"], ["--self-check-web"]):
+        raise SystemExit(1)  # nobody is there to press OK
+    try:
+        _notice(message)
     except Exception:
         # A headless or unreachable X server still gets stderr and a failed exit.
         pass
