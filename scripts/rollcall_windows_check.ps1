@@ -363,6 +363,34 @@ function Test-OldFolders($before, [string] $dir) {
     }
 }
 
+function Test-Markers($markers) {
+    $ok = $true
+    foreach ($label in $markers.Keys) {
+        $intact = $false
+        try { $intact = [IO.File]::ReadAllText($markers[$label]) -ceq 'unchanged' } catch {}
+        Write-Host "  marker  $label intact=$intact"
+        if (-not $intact) { $ok = $false }
+    }
+    return $ok
+}
+
+function Save-WatcherEvents($subscriptions, $player, $outFile) {
+    $bad = $false
+    $events = @(Get-Event | Where-Object { $_.SourceIdentifier -in $subscriptions })
+    "events=$($events.Count)" | Set-Content -LiteralPath $outFile
+    foreach ($item in $events) {
+        $change = $item.SourceEventArgs
+        $area = if ($item.Sender.Path -eq $player) { 'player' } else { 'loader' }
+        $errorEvent = $change -is [IO.ErrorEventArgs]
+        $kind = if ($errorEvent) { 'Error' } else { $change.ChangeType }
+        $unexpected = $errorEvent -or $area -eq 'player' -or
+            $change.Name -like 'ttmt-*' -or $change.OldName -like 'ttmt-*'
+        if ($unexpected) { $bad = $true }
+        "$area $kind unexpected=$unexpected" | Add-Content -LiteralPath $outFile
+    }
+    return (-not $bad)
+}
+
 function Test-AllUsers {
     if (-not $elevated) {
         Write-Host '::warning title=Roll Call all-users::Requires an administrator session. Run this phase separately on the Windows test machine.'
@@ -372,9 +400,11 @@ function Test-AllUsers {
     # changing the environment, then require the real common links.
     $key = $uninstallKey.Replace('HKCU:', 'HKLM:')
     $dir = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) $AppName
-    $group = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) $AppName
+    $commonPrograms = [Environment]::GetFolderPath('CommonPrograms')
+    $commonDesktop = [Environment]::GetFolderPath('CommonDesktopDirectory')
+    $group = Join-Path $commonPrograms $AppName
     $links = @(
-        (Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) "$AppName.lnk")
+        (Join-Path $commonDesktop "$AppName.lnk")
         (Join-Path $group "$AppName.lnk")
         (Join-Path $group "Uninstall $AppName.lnk")
     )
@@ -386,15 +416,17 @@ function Test-AllUsers {
     $player = Join-Path $scratch 'player'
     $loader = Join-Path $scratch 'loader'
     $decoy = Join-Path $scratch 'redirect'
-    $fakeGroup = Join-Path $decoy "Microsoft\Windows\Start Menu\Programs\$AppName"
-    $markers = @(
-        (Join-Path $decoy "Desktop\$AppName.lnk")
-        (Join-Path $fakeGroup "$AppName.lnk")
-        (Join-Path $fakeGroup "Uninstall $AppName.lnk")
-        (Join-Path $player 'ttmt-rollcall.log')
-    )
-    New-Item -ItemType Directory -Force -Path $player,$loader,$fakeGroup,(Join-Path $decoy Desktop) | Out-Null
-    foreach ($file in $markers) { Set-Content -LiteralPath $file -Value 'unchanged' -NoNewline }
+    $fakeDesktop = Join-Path $decoy 'Desktop'
+    $fakePrograms = Join-Path $decoy 'Microsoft\Windows\Start Menu\Programs'
+    $fakeGroup = Join-Path $fakePrograms $AppName
+    $markers = [ordered]@{
+        Desktop = Join-Path $fakeDesktop "$AppName.lnk"
+        StartMenu = Join-Path $fakeGroup "$AppName.lnk"
+        Uninstall = Join-Path $fakeGroup "Uninstall $AppName.lnk"
+        PlayerLog = Join-Path $player 'ttmt-rollcall.log'
+    }
+    New-Item -ItemType Directory -Force -Path $player,$loader,$fakeGroup,$fakeDesktop | Out-Null
+    foreach ($file in $markers.Values) { Set-Content -LiteralPath $file -Value 'unchanged' -NoNewline }
 
     # GetTempPath uses TMP before TEMP. Keep Inno's protected is-*.tmp
     # bootstrap traffic separate. Detect even transient Roll Call writes.
@@ -433,10 +465,13 @@ function Test-AllUsers {
         Check (Test-Path (Join-Path $dir 'ToonTownMultiTool.exe')) 'repaired program present'
         foreach ($link in $links) { Check (Test-Path -LiteralPath $link) "common link present: $link" }
         Test-OldFolders $mark $dir
-        # Only the uninstall sees these overrides. It must use the shell
-        # folders, even with convincing names in both environment paths.
+        # Even a known-folder lookup can now give a different answer.
+        # Uninstall must remove only the shortcuts recorded during install.
         $env:PUBLIC = $decoy
         $env:PROGRAMDATA = $decoy
+        $probe = Join-Path $repo 'scripts\rollcall_shell_check.py'
+        python -I -B $probe $commonDesktop $fakeDesktop $commonPrograms $fakePrograms
+        Check ($LASTEXITCODE -eq 0) 'compared the common folders in a fresh process'
         $mark = Mark-Log
         $unins = Join-Path $dir 'unins000.exe'
         $null = Start-And-Wait $unins (Test-Switch) 120
@@ -446,26 +481,28 @@ function Test-AllUsers {
         foreach ($path in @($key, $dir, $group) + $links) {
             Check (-not (Test-Path -LiteralPath $path)) "machine uninstall removed $path"
         }
-        foreach ($file in $markers) {
-            Check ((Get-Content -LiteralPath $file -Raw) -ceq 'unchanged') "untouched: $file"
-        }
-        Start-Sleep -Milliseconds 500
-        foreach ($item in (Get-Event | Where-Object { $_.SourceIdentifier -in $subscriptions })) {
-            $change = $item.SourceEventArgs
-            if ($change -is [IO.ErrorEventArgs]) { throw $change.GetException() }
-            if ($item.Sender.Path -eq $player -or $change.Name -like 'ttmt-*' -or $change.OldName -like 'ttmt-*') {
-                Fail "unexpected player temp activity: $($change.ChangeType) $($change.FullPath)"
+    } finally {
+        try {
+            Start-Sleep -Milliseconds 500
+            foreach ($watch in $watchers) { $watch.EnableRaisingEvents = $false }
+            $markersOk = Test-Markers $markers
+            $watchersOk = Save-WatcherEvents $subscriptions $player (Join-Path $Out 'all-users-watchers.log')
+        } finally {
+            foreach ($watch in $watchers) { $watch.Dispose() }
+            foreach ($source in $subscriptions) {
+                Unregister-Event -SourceIdentifier $source
+                Remove-Event -SourceIdentifier $source -ErrorAction SilentlyContinue
+            }
+            foreach ($name in $saved.Keys) {
+                # Passing $null to the string overload can leave an empty variable.
+                if ($null -eq $saved[$name]) { [Environment]::SetEnvironmentVariable($name, [NullString]::Value) }
+                else { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
             }
         }
-        Write-Host '  ok    no player TEMP activity and no Roll Call files in the loader TMP'
-    } finally {
-        foreach ($watch in $watchers) { $watch.Dispose() }
-        foreach ($source in $subscriptions) {
-            Unregister-Event -SourceIdentifier $source
-            Remove-Event -SourceIdentifier $source -ErrorAction SilentlyContinue
-        }
-        foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
     }
+    Check $markersOk 'all four markers are intact'
+    if (-not $watchersOk) { Fail 'unexpected player temp activity or watcher error (see all-users-watchers.log)' }
+    Write-Host '  ok    no player TEMP activity and no Roll Call files in the loader TMP'
 }
 
 $mark = Mark-Log

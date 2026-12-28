@@ -99,9 +99,34 @@ def test_all_users_check_observes_the_real_and_decoy_folders():
     case = script.split("function Test-AllUsers", 1)[1].split("$phaseMark =", 1)[0]
     for required in ("HKLM:", "CommonPrograms", "CommonDesktopDirectory", "/ALLUSERS",
                      "state: maint", "temp copy removed", "$env:PUBLIC = $decoy",
-                     "$env:PROGRAMDATA = $decoy", "-ceq 'unchanged'", "[IO.FileSystemWatcher]",
+                     "$env:PROGRAMDATA = $decoy", "[IO.FileSystemWatcher]",
                      "unexpected player temp activity"):
         assert required in case
+
+
+def test_all_users_check_keeps_evidence_if_a_marker_disappears():
+    script = (ROOT / "scripts/rollcall_windows_check.ps1").read_text(encoding="utf-8")
+    body = script.split("function Test-AllUsers", 1)[1].split("$phaseMark =", 1)[0]
+    probe = body.index("rollcall_shell_check.py")
+    assert body.index("$env:PROGRAMDATA = $decoy") < probe < body.index("Start-And-Wait $unins")
+    assert "-ceq 'unchanged'" in script.split("function Test-Markers", 1)[1].split("function Save-WatcherEvents", 1)[0]
+    cleanup = body.split("} finally {", 1)[1]
+    assert cleanup.index("Save-WatcherEvents") < cleanup.index("Unregister-Event")
+    assert cleanup.index("Test-Markers") < cleanup.index("Check $markersOk")
+    assert "all-users-watchers" in script
+
+
+def test_probe_reports_both_known_folders_without_paths(capsys, monkeypatch):
+    from scripts import rollcall_shell_check as probe
+
+    for actual, expected in [(("real-desktop", "fake-group"), ("original", "decoy")),
+                             (("fake-desktop", "real-group"), ("decoy", "original")),
+                             (("", "some-other-path"), ("unavailable", "other"))]:
+        answers = iter(actual)
+        monkeypatch.setattr(probe, "known_folder", lambda folder: next(answers))
+        probe.report("real-desktop", "fake-desktop", "real-group", "fake-group")
+        assert capsys.readouterr().out.splitlines() == [
+            f"PublicDesktop={expected[0]}", f"CommonPrograms={expected[1]}"]
 
 
 def test_elevated_repair_exercises_the_real_old_folder_sweep():
