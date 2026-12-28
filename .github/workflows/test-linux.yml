@@ -169,6 +169,18 @@ jobs:
             nss nspr alsa-lib cups-libs krb5-libs libXcomposite libXdamage libXfixes \
             libXrandr libXtst libxkbfile libbrotli gtk3 libxcrypt-compat
 
+      - name: Require the AppImage to supply XCB cursor on Ubuntu
+        if: ${{ startsWith(matrix.image, 'ubuntu') }}
+        run: |
+          # A host copy masks a missing library in the AppImage. Check after
+          # installing the dependencies, before either self-check starts.
+          cache=$(ldconfig -p)
+          if printf '%s\n' "$cache" | grep -Fq 'libxcb-cursor.so.0'; then
+            echo "::error::The host supplies libxcb-cursor.so.0 and would mask a packaging error"
+            exit 1
+          fi
+          echo "Running both AppImage checks without a host libxcb-cursor.so.0"
+
       - name: Run self-check via AppImage (extract-and-run)
         run: |
           chmod +x ToonTownMultiTool-*.AppImage

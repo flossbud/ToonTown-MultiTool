@@ -54,6 +54,24 @@ def test_older_python_remains_a_source_lane_only():
             assert "xvfb ./ToonTownMultiTool-*.deb" in runs and "$QT_LIBS" not in runs
 
 
+def test_appimage_runs_on_an_ubuntu_host_without_xcb_cursor(tmp_path):
+    yaml = pytest.importorskip("yaml")
+    job = yaml.safe_load((WORKFLOWS / "test-linux.yml").read_text())["jobs"]["test-appimage"]
+    steps = job["steps"]
+    apt = next(i for i, step in enumerate(steps) if "xargs apt-get install" in step.get("run", ""))
+    probe = next(step for step in steps if "ldconfig -p" in step.get("run", ""))
+    checks = [i for i, step in enumerate(steps) if "--self-check" in step.get("run", "")]
+    assert "libxcb-cursor0" not in steps[apt]["run"]
+    assert "ubuntu" in probe["if"] and apt < steps.index(probe) < min(checks)
+    shell = shutil.which("sh")
+    if not shell:
+        pytest.skip("the workflow uses a Linux shell")
+    for cache, expected in (("libxcb.so.1", 0), ("libxcb-cursor.so.0", 1)):
+        script = 'ldconfig() { echo "$CACHE"; }\n' + probe["run"]
+        result = subprocess.run([shell, "-ec", script], cwd=tmp_path, env=dict(os.environ, CACHE=cache))
+        assert result.returncode == expected
+
+
 SAMPLE = """  Class:                             ELF64
   Machine:                           Advanced Micro Devices X86-64
   0x0000000000000001 (NEEDED)             Shared library: [libxcb.so.1]

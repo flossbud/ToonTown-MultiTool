@@ -133,7 +133,7 @@ Pass `-Yes` to skip prompts.
 
 ### Linux
 
-The AppImage, .deb and Flatpak need a processor with x86-64-v2 support (first available with Intel Nehalem in 2008 and AMD Bulldozer in 2011). The AppImage and .deb also need glibc 2.34 or later (Ubuntu 22.04, Debian 12, Mint 21 or newer).
+The AppImage, .deb and Flatpak need a processor with x86-64-v2 support (first available with Intel Nehalem in 2008 and AMD Bulldozer in 2011). The AppImage and .deb also need glibc 2.34 or later (Ubuntu 22.04, Debian 12, Mint 21 or newer). If you run MultiTool from source with Python 3.13 or later, pip normally installs the latest Qt, which also requires x86-64-v2.
 
 #### Arch Linux (AUR)
 

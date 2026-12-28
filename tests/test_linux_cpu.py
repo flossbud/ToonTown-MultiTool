@@ -112,3 +112,18 @@ def test_only_frozen_linux_and_the_flatpak_launcher_check_the_cpu(monkeypatch):
     assert launcher.index("utils/linux_cpu.py") < launcher.index("main.py")
     assert "|| exit" in launcher
     assert "linux_cpu" not in (ROOT / "main.py").read_text()
+
+
+def test_glibc_notice_uses_approved_wording(monkeypatch, capsys):
+    from utils import linux_cpu
+
+    notices = []
+    monkeypatch.setattr(linux_cpu, "_notice", notices.append)
+    monkeypatch.setattr(linux_cpu.os, "confstr", lambda _: "glibc 2.31", raising=False)
+    monkeypatch.setattr(sys, "argv", ["ToonTownMultiTool"])
+    with pytest.raises(SystemExit):
+        linux_cpu.require_libc()
+    expected = ("MultiTool can't start on this computer. This version needs glibc 2.34 "
+                "or later (Ubuntu 22.04, Debian 12, Mint 21 or newer).")
+    assert notices == [expected]
+    assert capsys.readouterr().err == expected + "\n"
