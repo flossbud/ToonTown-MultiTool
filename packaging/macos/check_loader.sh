@@ -74,11 +74,15 @@ while IFS= read -r -d '' binary; do
         *Mach-O*executable*) ;;
         *Mach-O*)
             for cpu in arm64 x86_64; do
-                if ! codesign -d --entitlements - --xml -a "$cpu" "$binary" >"$probe/library" 2>"$probe/info"; then
+                if ! codesign -d --verbose=4 --entitlements - --xml -a "$cpu" "$binary" >"$probe/library" 2>"$probe/info"; then
                     echo "::error::Cannot read library signature on $binary"
                     bad_signature=1
                 elif [ -s "$probe/library" ]; then
                     echo "::error::Library carries entitlements on $binary"
+                    bad_signature=1
+                elif ! grep -Eq 'flags=0x[[:xdigit:]]+\(([^,)]*,)*runtime[,)]' "$probe/info"; then
+                    # The wheels sign only their arm64 half, without this flag.
+                    echo "::error::Library was not signed by sign.sh: $binary"
                     bad_signature=1
                 fi
             done

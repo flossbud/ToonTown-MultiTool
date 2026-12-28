@@ -41,7 +41,12 @@ def bundle(tmp_path):
 echo "$*" >> "$RUNNER_TEMP/calls"
 [[ $1 == -d ]] || exit 0
 binary=${!#}
-if [[ $binary == */library && $FAULT != library ]]; then exit 0; fi
+if [[ $binary == */library ]]; then
+    if [[ $FAULT == wheel ]]; then echo 'flags=0x20002(adhoc,linker-signed)' >&2
+    else echo 'flags=0x10002(adhoc,runtime)' >&2; fi
+    if [[ $FAULT == library ]]; then cat "$RUNNER_TEMP/entitlements.plist"; fi
+    exit 0
+fi
 plist=entitlements.plist
 case "$binary" in */QtWebEngineProcess) plist=webengine-entitlements.plist;; esac
 if [[ $* == *"-a x86_64"* && $binary == */QtWebEngineProcess ]]; then
@@ -91,7 +96,22 @@ def test_only_the_app_and_browser_receive_entitlements(bundle):
         assert sizes == {helper.relative_to(root).as_posix(): helper.stat().st_size}
 
 
-@pytest.mark.parametrize("fault", ["", "xml", "runtime", "extra", "integer", "unexpected", "library"])
+def test_every_loose_library_is_signed_by_its_own_path(bundle):
+    app, main, helpers = bundle
+    loose = [main.parent / "library", app / "Contents/Frameworks/libpython3.12.dylib"]
+    for engine in ("legacy", "current"):
+        root = app / "Contents/Frameworks/Engines" / engine / "PySide6"
+        loose += [root / "QtCore.abi3.so", root / "Qt/plugins/platforms/libqcocoa.dylib"]
+    for lib in loose:
+        lib.parent.mkdir(parents=True, exist_ok=True)
+        lib.write_text("Mach-O 64-bit dynamically linked shared library")
+    run, calls = _run(bundle, "sign")
+    assert run.returncode == 0, run.stderr
+    signed = [c.split("--sign - ", 1)[1] for c in calls if "--sign - " in c and "--entitlements" not in c]
+    assert sorted(t for t in signed if not t.endswith(".framework")) == sorted(map(str, loose))
+
+
+@pytest.mark.parametrize("fault", ["", "xml", "runtime", "extra", "integer", "unexpected", "library", "wheel"])
 def test_inventory_checks_every_executable_and_both_slices(bundle, fault):
     _, main, helpers = bundle
     unknown = helpers[0].parent / "unreviewed"
@@ -108,6 +128,8 @@ def test_inventory_checks_every_executable_and_both_slices(bundle, fault):
         assert any("--entitlements" in c and "-a " + arch in c and c.endswith("/library") for c in calls)
     if fault == "library":
         assert "Library carries entitlements" in run.stdout
+    if fault == "wheel":
+        assert "Library was not signed by sign.sh" in run.stdout
     if fault == "unexpected":
         assert str(unknown) in run.stdout + run.stderr
 

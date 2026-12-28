@@ -212,7 +212,8 @@ def test_verification_refuses_a_mixed_payload(monkeypatch, tmp_path, breakage):
         payload.verify("current", root)
 
 
-def test_cut_short_library_is_caught_before_import(monkeypatch, tmp_path):
+@pytest.mark.parametrize("damage", ["shorter", "longer", "directory"])
+def test_damaged_library_is_caught_before_import(monkeypatch, tmp_path, damage):
     from pathlib import Path
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "packaging/macos"))
     import engine_files
@@ -239,7 +240,15 @@ def test_cut_short_library_is_caught_before_import(monkeypatch, tmp_path):
     payload.activate([], app / "Frameworks")
     assert imports == ["current"]
     imports.clear()
-    library.write_bytes(library.read_bytes()[:-1])
+    if damage == "directory":
+        library.unlink()
+        library.mkdir()
+        # Keep the recorded byte count correct to isolate the file type check.
+        engine_files.signed_sizes(app)
+    elif damage == "longer":
+        library.write_bytes(library.read_bytes() + b"x")
+    else:
+        library.write_bytes(library.read_bytes()[:-1])
     with pytest.raises(SystemExit) as stopped:
         payload.activate([], app / "Frameworks")
     assert stopped.value.code == 1 and alerts == [payload._INCOMPLETE] and imports == []

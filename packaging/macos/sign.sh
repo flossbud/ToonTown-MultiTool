@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # sign.sh <app>  — ad-hoc by default; Developer-ID-ready.
 #
-# Signs the .app INSIDE-OUT (nested Mach-O deepest-first, then framework bundles,
+# Signs the .app INSIDE-OUT (loose nested Mach-O, then framework bundles,
 # then the bundle itself), with the hardened runtime ON even for ad-hoc so any
 # hardened-runtime loading problem surfaces now (proven by the --self-check RUN,
 # not by `codesign --verify`). Run AFTER every bundle mutation (lipo merge,
@@ -27,15 +27,15 @@ sign_one() {
   codesign --force --options runtime "$TS" --sign "$ID" "$1"
 }
 
-# 1) Loose nested Mach-O (deepest first via reverse-depth sort), skipping files
-#    inside .framework bundles (those are signed as bundles in step 3).
+# 1) Loose nested Mach-O, in any order: none of them contains another. Skip
+#    .framework bundles (step 3) and the main executable, because codesign
+#    signs the whole app through that path. awk and sort do not keep
+#    NUL-separated names apart: with them this step signed nothing on macOS.
 find "$APP" -type f -print0 \
   | while IFS= read -r -d '' f; do
-      case "$f" in *.framework/*) continue ;; esac
-      if file -b "$f" | grep -q 'Mach-O'; then printf '%s\0' "$f"; fi
-    done \
-  | awk 'BEGIN{RS="\0";ORS="\0"} {print length($0)"\t"$0}' | sort -rn | cut -f2- \
-  | while IFS= read -r -d '' f; do sign_one "$f"; done
+      case "$f" in *.framework/*|"$APP/Contents/MacOS/ToonTownMultiTool") continue ;; esac
+      case "$(file -b "$f")" in *Mach-O*) sign_one "$f" ;; esac
+    done
 
 # 2) WebEngine is a separate process inside QtWebEngineCore. Sign its app
 #    explicitly before sealing the enclosing framework.
