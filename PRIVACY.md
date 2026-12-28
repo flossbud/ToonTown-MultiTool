@@ -131,7 +131,7 @@ The app can show three Toontown community websites in a built-in browser, in a s
 
 **Turning a site off.** **Disconnect** under Settings, Sites closes the site's pages and deletes the site's folder, which signs you out. It leaves up to two empty files with the folder's name, so the closing browser cannot make the folder again; they are removed at a later start of the app. If the folder cannot be removed right away, the app removes it at its next start or before the site opens again, whichever comes first. Connecting again makes a new folder with a new id. Switching off Big Brain Town's button closes its pages and deletes its stored data in the same way.
 
-**The browser's age.** The built-in browser is Qt WebEngine 6.8, which is built on Chromium 122, a browser engine from early 2024, and it no longer receives security fixes. Use it for these three sites, and sign in to anything else in your normal browser.
+**The browser's age.** The built-in browser is Qt WebEngine. On Windows, Linux and macOS 14.4 or later it is version 6.12, built on Chromium 140, with Qt's security fixes up to the level of Chrome 157. On macOS 12.1 to 14.3 it is version 6.9, built on Chromium 130, with security fixes up to September 2025; that version no longer receives security fixes. Use it for these three sites, and sign in to anything else in your normal browser.
 
 ## macOS permissions
 
