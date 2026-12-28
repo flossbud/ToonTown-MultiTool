@@ -62,6 +62,7 @@ def test_appimage_runs_on_an_ubuntu_host_without_xcb_cursor(tmp_path):
     probe = next(step for step in steps if "ldconfig -p" in step.get("run", ""))
     checks = [i for i, step in enumerate(steps) if "--self-check" in step.get("run", "")]
     assert "libxcb-cursor0" not in steps[apt]["run"]
+    assert len({image for image in job["strategy"]["matrix"]["image"] if image.startswith("ubuntu")}) >= 2
     assert "ubuntu" in probe["if"] and apt < steps.index(probe) < min(checks)
     shell = shutil.which("sh")
     if not shell:
