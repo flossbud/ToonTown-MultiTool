@@ -296,7 +296,7 @@ class ExtrasFlow(QObject):
                 else step.next_button
             keep.setFocus(Qt.OtherFocusReason)
         self._hook_page(page)
-        step.set_address(panels.page_url(key))
+        step.set_address(self._step_address())
         step.set_back(panels.can_go_back(key))
 
     def _hook_page(self, page) -> None:
@@ -320,10 +320,16 @@ class ExtrasFlow(QObject):
             except Exception:  # noqa: BLE001
                 pass
 
+    def _step_address(self) -> str:
+        """What the address row says: why a link did not open here, else the
+        page's address without its query (a sign-in can put a code there)."""
+        panels, key = self._web_panels, self._step_key
+        return panels.page_notice(key) or panels.page_url(key).split("?", 1)[0].split("#", 1)[0]
+
     def _page_url_changed(self, *_args) -> None:
         """The page moved: its address, and where Back would take it."""
         if self.step is not None and self._step_key is not None:
-            self.step.set_address(self._web_panels.page_url(self._step_key))
+            self.step.set_address(self._step_address())
             self.step.set_back(self._web_panels.can_go_back(self._step_key))
 
     def _release_step_page(self) -> None:

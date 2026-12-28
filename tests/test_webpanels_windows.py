@@ -824,8 +824,7 @@ def test_an_unloaded_site_has_no_page_in_its_window(world):
 
 def test_cant_load_tries_again_or_opens_the_browser(world, monkeypatch):
     opened = []
-    monkeypatch.setattr("PySide6.QtGui.QDesktopServices.openUrl",
-                        lambda url: opened.append(url.toString()) or True)
+    monkeypatch.setattr("utils.webpanels.panels.open_url", lambda url: opened.append(url) or True)
     w = world(pins={"toonhq": "error"})
     d = open_docked(w)
     card = d.card.host.card(S.V_ERROR)
@@ -839,8 +838,7 @@ def test_cant_load_tries_again_or_opens_the_browser(world, monkeypatch):
 
 def test_the_header_buttons(world, monkeypatch):
     opened = []
-    monkeypatch.setattr("PySide6.QtGui.QDesktopServices.openUrl",
-                        lambda url: opened.append(url.toString()) or True)
+    monkeypatch.setattr("utils.webpanels.panels.open_url", lambda url: opened.append(url) or True)
     w = world()
     d = open_docked(w)
     w.web.page_widget(HQ1).set_path("/invasions/")

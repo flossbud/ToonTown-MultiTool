@@ -36,7 +36,6 @@ import time
 from weakref import WeakValueDictionary
 
 from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, Qt, QTimer, QUrl, qVersion
-from PySide6.QtGui import QDesktopServices
 from shiboken6 import delete, isValid
 
 from utils.build_flavor import config_dir
@@ -45,7 +44,7 @@ from utils.webpanels.panels import WebPanels
 from utils.webpanels.profile_folders import ProfileFolders
 from utils.webpanels.sites import (SITE_IDS, TOONHQ, TTRTRACKER, instance_key, is_site, site,
                                    site_of, slot_of)
-from utils.open_url import through_desktop_shell, web_link
+from utils.open_url import open_url, web_link
 
 
 def _open_external(url):
@@ -53,8 +52,16 @@ def _open_external(url):
     encoded = url.toString(QUrl.FullyEncoded)
     if not policy.external(url) or not web_link(encoded):
         return False
-    handed = through_desktop_shell(encoded)
-    return bool(QDesktopServices.openUrl(url)) if handed is None else handed
+    # Not QDesktopServices: from the AppImage its xdg-open inherits our bundled
+    # libraries and opens nothing, while Qt reports success.
+    return open_url(encoded)
+
+
+def _sign_in_hint(sid, url):
+    """Signing in with another site never works in ToonHQ's panel: name the way that does."""
+    host = "." + url.host()
+    other = sid == TOONHQ and host.endswith((".discord.com", ".discordapp.com", ".accounts.google.com"))
+    return ". Use email to sign in here." if other else ""
 
 
 def _new_window(request):
@@ -634,9 +641,11 @@ def create_engine(settings=None, parent=None):
         def external_result(self, url, opened):
             host = url.host()
             message = f"Opened {host} in your browser" if opened else f"Couldn’t open {host}"
-            if self.site_guard.rules.sid == TOONHQ and host in ("discord.com", "discordapp.com"):
-                message += ". Use email to sign in here."
-            self.tell(message)
+            self.tell(message + _sign_in_hint(self.site_guard.rules.sid, url))
+
+        def refuse(self, url):
+            # Also when the site's own address redirects there (its Discord button may).
+            self.tell("This page can’t open here" + _sign_in_hint(self.site_guard.rules.sid, url))
 
         def open_window(self, request):
             self.pressed = None
@@ -644,7 +653,7 @@ def create_engine(settings=None, parent=None):
             if not self.isVisible() or not self.site_guard.rules.sid:
                 return
             if not request.isUserInitiated() or not policy.external(url):
-                self.tell("This page can’t open here")
+                self.refuse(url)
                 return
             self.external_result(url, _new_window(request))
 
@@ -664,7 +673,7 @@ def create_engine(settings=None, parent=None):
                     and pressed is not None and time.monotonic() - pressed <= 1):
                 self.external_result(url, _open_external(url))
             else:
-                self.tell("This page can’t open here")
+                self.refuse(url)
             return False
 
         # Hidden pages cannot open a modal dialog while the player is in-game.

@@ -61,7 +61,7 @@ from utils import settings_keys as sk
 from utils.webpanels import policy, state as S
 from utils.webpanels.sites import (SITES, SITE_IDS, TTRTRACKER, instance_key,
                                    is_site, site, site_of, slot_of)
-from utils.open_url import through_desktop_shell, web_link
+from utils.open_url import open_url, web_link
 
 ENGINE_ENV = "TTMT_WEB_PANELS"          # 0: no web panels at all
 FAKE_ENV = "TTMT_WEB_PANELS_FAKE"
@@ -605,15 +605,7 @@ class WebPanels(QObject):
         if not web_link(url) or not policy.external(QUrl(url)):
             print("[WebPanels] not opened in the browser: not a web address")
             return False
-        handed = through_desktop_shell(url)
-        if handed is not None:
-            return handed
-        try:
-            from PySide6.QtGui import QDesktopServices
-            return bool(QDesktopServices.openUrl(QUrl(url)))
-        except Exception as exc:  # noqa: BLE001
-            print(f"[WebPanels] could not open the page: {type(exc).__name__}")
-            return False
+        return open_url(url)
 
     def set_window_geometry(self, key: str, geometry) -> None:
         """A popped-out window moved or was resized: (x, y, w, h)."""

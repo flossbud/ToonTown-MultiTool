@@ -102,7 +102,7 @@ def test_native_permission_is_scoped_to_tracker_and_loopback(sid, top, origin, p
                                                 ('file:///tmp/local', True, False)])
 def test_external_window(monkeypatch, url, gesture, opened):
     urls = []
-    monkeypatch.setattr(engine.QDesktopServices, 'openUrl', urls.append)
+    monkeypatch.setattr(engine, 'open_url', lambda text: urls.append(QUrl(text)) or True)
     engine._new_window(SimpleNamespace(requestedUrl=lambda: QUrl(url), isUserInitiated=lambda: gesture))
     assert urls == ([QUrl(url)] if opened else [])
 
@@ -112,8 +112,10 @@ def test_a_link_goes_to_the_desktop_shell_encoded(monkeypatch):
     decoded form would turn %20 into a space, which a browser registered
     with a bare %1 reads as more arguments (security audit, S1 check, P3)."""
     handed = []
-    monkeypatch.setattr(engine, "through_desktop_shell", lambda t: handed.append(t) or True)
-    monkeypatch.setattr(engine.QDesktopServices, "openUrl",
+    from utils import open_url
+    monkeypatch.setattr(open_url.sys, "platform", "win32")
+    monkeypatch.setattr(open_url, "through_desktop_shell", lambda t: handed.append(t) or True)
+    monkeypatch.setattr("PySide6.QtGui.QDesktopServices.openUrl",
                         lambda u: pytest.fail("opened with MultiTool's own rights"))
     raw = "https://example.org/a%22%20--flag%20b"
     engine._new_window(SimpleNamespace(requestedUrl=lambda: QUrl(raw), isUserInitiated=lambda: True))
@@ -925,7 +927,7 @@ def test_external_links_need_a_real_visible_click_on_that_view(real_engine, loca
     from PySide6.QtTest import QTest
     from PySide6.QtCore import QPoint
     opened = []
-    monkeypatch.setattr(engine, "through_desktop_shell", lambda text: opened.append(text) or True)
+    monkeypatch.setattr(engine, "open_url", lambda text: opened.append(text) or True)
     ctl = real_engine()
     ctl.profile(TOONHQ)
     view = ctl.page_widget(TOONHQ)
@@ -1034,3 +1036,22 @@ def test_self_check_does_not_grant_a_site_access_to_its_server(real_engine):
     ctl._unload(TOONHQ)
     assert not ctl.profile(TOONHQ).isOffTheRecord()
     assert not ctl.page_widget(TOONHQ).page().site_guard.rules.owns(QUrl(local_site))
+
+
+def test_the_refusal_names_email_when_toonhqs_own_address_leads_to_discord(real_engine, monkeypatch):
+    """Its Discord button may be a toonhq.org address that redirects."""
+    ctl = real_engine()
+    for sid, says in ((TOONHQ, True), (TTRTRACKER, False)):
+        ctl.profile(sid)
+        page = ctl.page_widget(sid).page()
+        monkeypatch.setattr(page, "isVisible", lambda: True)
+        kinds = page.NavigationType
+        for url in ("https://discord.com/oauth2/authorize?state=x", "https://ptb.discord.com/login",
+                    "https://accounts.google.com/o/oauth2/v2/auth?client_id=x"):
+            assert not page.acceptNavigationRequest(QUrl(url), kinds.NavigationTypeRedirect, True)
+            assert ("Use email" in ctl.page_notice(sid)) == says
+        page.open_window(SimpleNamespace(requestedUrl=lambda: QUrl("https://discord.com/"),
+                                         isUserInitiated=lambda: False))
+        assert ("Use email" in ctl.page_notice(sid)) == says
+        assert not page.acceptNavigationRequest(QUrl("https://notdiscord.com/"), kinds.NavigationTypeRedirect, True)
+        assert "Use email" not in ctl.page_notice(sid)

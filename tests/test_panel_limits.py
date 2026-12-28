@@ -25,7 +25,7 @@ MINE = "http://localhost:1547/all.json"
 def test_external_handoff_refuses_local_and_non_web_targets(monkeypatch, target):
     from utils.webpanels import engine_qt
     opened = []
-    monkeypatch.setattr(engine_qt, "through_desktop_shell", lambda s: opened.append(s) or True)
+    monkeypatch.setattr(engine_qt, "open_url", lambda s: opened.append(s) or True)
     engine_qt._new_window(SimpleNamespace(requestedUrl=lambda: QUrl(target), isUserInitiated=lambda: True))
     assert opened == []
 
@@ -76,3 +76,19 @@ def test_both_tracker_routes_require_own_port_and_exact_origins(http, ws):
         assert not rules.allows(denied, (1547, 1555))
     assert not rules.allows(request(MINE), (1548,))
     assert not rules.allows(request(MINE), ())
+
+
+def test_a_link_from_the_appimage_opens_without_our_bundled_libraries(monkeypatch):
+    """Qt's own openUrl hands xdg-open our library folder: nothing opens and Qt says it did."""
+    import sys
+    from utils import open_url
+    from utils.webpanels import engine_qt
+    ran = []
+    monkeypatch.setattr(open_url.sys, "platform", "linux")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/tmp/_MEIxxx")
+    monkeypatch.delenv("LD_LIBRARY_PATH_ORIG", raising=False)
+    monkeypatch.setattr(open_url, "in_flatpak", lambda: False)
+    monkeypatch.setattr(open_url.subprocess, "Popen", lambda args, env, **_: ran.append((args[1:], env)))
+    assert engine_qt._open_external(QUrl("https://example.org/a%20b"))
+    assert ran[0][0] == ["https://example.org/a%20b"] and "LD_LIBRARY_PATH" not in ran[0][1]

@@ -366,6 +366,19 @@ def test_the_step_follows_the_engines_word_that_the_page_moved(qapp, made, monke
     assert flow.step.back_button.isEnabled()
 
 
+def test_the_step_says_why_a_link_did_not_open_and_hides_a_sign_in_code(qapp, made, monkeypatch):
+    flow, panels = _steps(made, sites=("toonhq",))
+    page = _step_page(qapp, flow)
+    say = "This page can’t open here. Use email to sign in here."
+    monkeypatch.setattr(panels, "page_notice", lambda key: say if key == flow._step_key else "")
+    panels.nav_changed.emit(flow._step_key)
+    assert flow.step.address.address() == say
+    monkeypatch.setattr(panels, "page_notice", lambda key: "")
+    page.navigate("https://toonhq.org/confirm?code=secret#x")
+    panels.nav_changed.emit(flow._step_key)
+    assert flow.step.address.address() == "https://toonhq.org/confirm"
+
+
 def test_a_dry_step_has_no_page_and_no_back(qapp, made):
     flow, panels = _steps(made, sites=("toonhq",), force="dry")
     assert flow.step.host.page() is None
