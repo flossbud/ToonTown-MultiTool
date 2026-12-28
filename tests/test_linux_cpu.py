@@ -26,25 +26,47 @@ def test_accept_linux_names_for_sse3(sse3):
     assert not supports_v2("model name : New processor\n")
 
 
-@pytest.mark.parametrize("value", ["flags : sse2", "", None])
-def test_frozen_stop_shows_and_prints_the_same_message_before_qt(monkeypatch, capsys, value):
+def test_frozen_stop_shows_and_prints_the_same_message_before_qt(monkeypatch, capsys):
     from utils import linux_cpu
 
-    def cpuinfo():
-        if value is None:
-            raise OSError
-        return value
-
     notices = []
-    monkeypatch.setattr(linux_cpu, "_cpuinfo", cpuinfo)
+    monkeypatch.setattr(linux_cpu, "_cpuinfo", lambda: "flags : sse2")
     monkeypatch.setattr(linux_cpu, "_notice", notices.append)
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     with pytest.raises(SystemExit) as stop:
         runpy.run_path(str(ROOT / "packaging/rthook_startup_environment.py"))
     assert stop.value.code != 0
-    assert len(notices) == 1 and "x86-64-v2" in notices[0]
-    assert notices[0] in capsys.readouterr().err
+    expected = ("MultiTool can't start on this computer. Its processor lacks features "
+                "this version needs (x86-64-v2, such as SSE4.2 and POPCNT).")
+    assert notices == [expected]
+    assert expected in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("value", ["", "model name : Unknown", "flags : ", None])
+def test_unknown_cpu_logs_once_and_continues_without_a_dialog(monkeypatch, capsys, value):
+    from utils import linux_cpu
+
+    def cpuinfo():
+        if value is None:
+            raise PermissionError
+        return value
+
+    notices = []
+    monkeypatch.setattr(linux_cpu, "_cpuinfo", cpuinfo)
+    monkeypatch.setattr(linux_cpu, "_notice", notices.append)
+    linux_cpu.require_v2()
+    assert not notices
+    lines = capsys.readouterr().err.splitlines()
+    assert len(lines) == 1 and "/proc/cpuinfo" in lines[0]
+
+
+def test_linux_download_requirements():
+    expected = ("The AppImage, .deb and Flatpak need a processor with x86-64-v2 support "
+                "(first available with Intel Nehalem in 2008 and AMD Bulldozer in 2011). "
+                "The AppImage and .deb also need glibc 2.34 or later "
+                "(Ubuntu 22.04, Debian 12, Mint 21 or newer).")
+    assert expected in (ROOT / "README.md").read_text(encoding="utf-8")
 
 
 def test_only_frozen_linux_and_the_flatpak_launcher_check_the_cpu(monkeypatch):

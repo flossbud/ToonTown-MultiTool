@@ -3,7 +3,6 @@
 import sys
 
 CPU_MESSAGE = "MultiTool can't start on this computer. Its processor lacks features this version needs (x86-64-v2, such as SSE4.2 and POPCNT)."
-_UNVERIFIED = "MultiTool can't check whether this processor supports x86-64-v2. Allow access to /proc/cpuinfo and try again."
 _REQUIRED = {"cx16", "lahf_lm", "popcnt", "ssse3", "sse4_1", "sse4_2"}
 
 
@@ -15,7 +14,7 @@ def _cpuinfo():
 def _flags(info):
     for line in info.splitlines():
         key, _, value = line.partition(":")
-        if key.strip() == "flags":
+        if key.strip() == "flags" and value.strip():
             yield set(value.split())
 
 
@@ -74,10 +73,13 @@ def require_v2():
         info = ""
     if supports_v2(info):
         return
-    message = CPU_MESSAGE if any(_flags(info)) else _UNVERIFIED
-    print(message, file=sys.stderr, flush=True)
+    if not any(_flags(info)):
+        # A sandbox may hide procfs. Leave detection to Qt in that case.
+        print("[CPU] No flags available from /proc/cpuinfo, continuing.", file=sys.stderr, flush=True)
+        return
+    print(CPU_MESSAGE, file=sys.stderr, flush=True)
     try:
-        _notice(message)
+        _notice(CPU_MESSAGE)
     except Exception:
         # A headless or unreachable X server still gets stderr and a failed exit.
         pass
