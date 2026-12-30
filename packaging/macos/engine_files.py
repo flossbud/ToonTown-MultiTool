@@ -30,11 +30,13 @@ def _omit_data(directory, names):
 
 def _check_browser_data(code):
     resources = code / WEB_CORE / "Resources"
-    expected = {"icudtl.dat", "qtwebengine_resources.pak", "qtwebengine_resources_100p.pak",
-                "qtwebengine_resources_200p.pak", "qtwebengine_locales/en-US.pak",
+    # Compare every file. On Linux --self-check-web still passes without
+    # en-US.pak or either scaled pack, so nothing later would notice.
+    expected = {"Info.plist", "PrivacyInfo.xcprivacy", "icudtl.dat", "qtwebengine_resources.pak",
+                "qtwebengine_resources_100p.pak", "qtwebengine_resources_200p.pak",
+                "qtwebengine_locales/en-US.pak",
                 "v8_context_snapshot.arm64.bin", "v8_context_snapshot.x86_64.bin"}
-    kept = {p.relative_to(resources).as_posix() for p in resources.rglob("*")
-            if p.suffix in {".dat", ".pak", ".bin"} and p.is_file()}
+    kept = {p.relative_to(resources).as_posix() for p in resources.rglob("*") if p.is_file()}
     if kept != expected:
         raise ValueError(f"Unexpected WebEngine resources in {code.name}: {sorted(kept ^ expected)}")
 

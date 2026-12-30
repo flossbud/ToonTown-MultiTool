@@ -213,7 +213,8 @@ def test_verification_refuses_a_mixed_payload(monkeypatch, tmp_path, breakage):
 
 
 _WEB = Path("PySide6/Qt/lib/QtWebEngineCore.framework/Versions/A/Resources")
-_REQUIRED = {"icudtl.dat", "qtwebengine_resources.pak", "qtwebengine_resources_100p.pak",
+_REQUIRED = {"Info.plist", "PrivacyInfo.xcprivacy", "icudtl.dat",
+             "qtwebengine_resources.pak", "qtwebengine_resources_100p.pak",
              "qtwebengine_resources_200p.pak", "qtwebengine_locales/en-US.pak",
              "v8_context_snapshot.arm64.bin", "v8_context_snapshot.x86_64.bin"}
 _UNUSED = {"qtwebengine_devtools_resources.pak", "qtwebengine_devtools_resources.debug.pak",
@@ -270,6 +271,15 @@ def test_missing_browser_data_stops_the_mac_build(mac_wheels, tmp_path, missing)
     (source / _WEB / missing).unlink()
     with pytest.raises(ValueError, match="WebEngine"):
         engine_files.copy_payload(source, tmp_path / "Contents", "legacy", (payload._HELPER,))
+
+
+@pytest.mark.parametrize("extra", ["qtwebengine_extra.pak", "model.tflite", "more/icudtl.dat"])
+def test_unexpected_browser_data_stops_the_mac_build(mac_wheels, tmp_path, extra):
+    engine_files, source = mac_wheels
+    (source / _WEB / extra).parent.mkdir(exist_ok=True)
+    (source / _WEB / extra).write_bytes(b"new")
+    with pytest.raises(ValueError, match="WebEngine"):
+        engine_files.copy_payload(source, tmp_path / "Contents", "current", (payload._HELPER,))
 
 
 @pytest.mark.parametrize("damage", ["shorter", "longer", "directory"])

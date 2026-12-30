@@ -134,6 +134,19 @@ def test_only_debug_data_may_change_in_libpython(tmp_path, monkeypatch, field):
         assert library.read_bytes() == b"output"
 
 
+def test_an_empty_report_about_libpython_is_no_proof(tmp_path, monkeypatch):
+    from scripts.strip_linux_python import strip_debug
+
+    library = tmp_path / "libpython3.12.so.1.0"
+    library.write_bytes(b"input")
+    monkeypatch.setattr(subprocess, "check_output", lambda *args, **kwargs: b"")
+    monkeypatch.setattr(subprocess, "run",
+                        lambda command, **kwargs: Path(command[-1]).write_bytes(b"output"))
+    with pytest.raises(ValueError, match="Incomplete"):
+        strip_debug(library)
+    assert library.read_bytes() == b"input"
+
+
 def test_shipped_libpython_cannot_still_contain_debug_sections(monkeypatch):
     from scripts.check_linux_bundle import inspect_elf, readelf
 
