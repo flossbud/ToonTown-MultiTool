@@ -344,6 +344,7 @@ jobs:
       - name: Measure shell folder sources on the disposable runner
         if: ${{ !cancelled() }}
         continue-on-error: true
+        timeout-minutes: 3     # a hang must not use up the job's own limit
         shell: pwsh
         run: python -I -B scripts/rollcall_shell_check.py --measure
 

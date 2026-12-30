@@ -93,6 +93,8 @@ def measure():
     import winreg
 
     with tempfile.TemporaryDirectory() as temp:
+        # TEMP can be a short name (RUNNER~1) that the shell may answer in full.
+        temp = str(Path(temp).resolve())
         measure_transient(Path(temp))
         access = winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment", 0, access) as key:

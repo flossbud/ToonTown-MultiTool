@@ -215,3 +215,17 @@ def test_saved_public_measurement_is_scoped_and_never_prints_values(outcome, cap
     if outcome in ("wins", "loses"):
         assert f"saved PUBLIC wins={outcome == 'wins'}" in text
     assert not any(value in text for value in ("decoy-folder", "system-folder", "already saved"))
+
+
+@pytest.mark.parametrize("runner", [None, "self-hosted"])
+def test_the_measurement_touches_nothing_on_a_players_computer(runner, monkeypatch, capsys):
+    from scripts import rollcall_shell_check as probe
+
+    monkeypatch.delenv("RUNNER_ENVIRONMENT", raising=False)
+    if runner:
+        monkeypatch.setenv("RUNNER_ENVIRONMENT", runner)
+    monkeypatch.setitem(__import__("sys").modules, "winreg", None)      # importing it fails
+    for name in ("measure_transient", "measure_saved", "runner_environment"):
+        monkeypatch.setattr(probe, name, lambda *a: pytest.fail("measured"))
+    probe.measure()
+    assert "disposable hosted runner" in capsys.readouterr().out
