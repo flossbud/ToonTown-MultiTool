@@ -5,6 +5,7 @@ import json
 import os
 import time
 import threading
+from types import SimpleNamespace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -43,7 +44,10 @@ def test_the_script_names_its_hosts_and_the_one_question():
 
 def test_a_qt_with_the_permission_gets_no_script(monkeypatch):
     monkeypatch.setattr(la, "real_permission", lambda: "LoopbackNetworkAccess")
-    assert la.install(object(), TTRTRACKER) == "qt-permission"
+    put = []
+    monkeypatch.setattr(la, "_put_script", lambda scripts, name, source: put.append(name))
+    assert la.install(SimpleNamespace(scripts=list), TTRTRACKER) == "qt-permission"
+    assert put == [la.GAME_SOCKETS_SCRIPT]      # no answer to the permission question
 
 
 # -- real pages ---------------------------------------------------------------
@@ -129,6 +133,7 @@ def test_a_site_that_does_not_read_the_game_gets_no_script(qapp):
     profile = QWebEngineProfile()
     assert la.install(profile, TOONHQ) == "none"
     assert profile.scripts().find(la.SCRIPT_NAME) == []
+    assert profile.scripts().find(la.GAME_SOCKETS_SCRIPT) == []
     _delete_now(qapp, profile)
 
 
@@ -160,6 +165,7 @@ def test_a_bound_page_reaches_its_own_game_and_no_other(qapp, server, monkeypatc
     guard = la.guard_profile(profile, rules)
     page = QWebEnginePage(profile)
     page.site_guard = guard
+    la.install(profile, TTRTRACKER)
     assert la.bind_game_port(page, TTRTRACKER, mine) is True
     done = []
     page.loadFinished.connect(done.append)

@@ -428,6 +428,9 @@ class QtWebPanels(WebPanels):
                 # strength of a requested callback that may redirect again.
                 self._bind(key, page)
                 page.game_suspended = False
+                # Neither a page that never left after all nor, on Qt 6.12, one
+                # that came back by itself was given the current port.
+                page.runJavaScript(local_access.set_game_port_source(self._bound.get(key)))
         QTimer.singleShot(0, self, lambda k=key: self._tabs.get(k) and self._nav(k))
 
     def _loading(self, key, info):
@@ -740,6 +743,10 @@ def create_engine(settings=None, parent=None):
             else:
                 self.refuse(url)
             return False
+
+        def javaScriptConsoleMessage(self, *_):
+            """Qt prints these, on Linux into the system's journal. Chromium's
+            own messages quote the page's address, a sign-in code included."""
 
         # Hidden pages cannot open a modal dialog while the player is in-game.
         def javaScriptAlert(self, origin, text):

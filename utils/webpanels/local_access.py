@@ -93,25 +93,39 @@ def script_source(origins: Iterable[str]) -> str:
 
 
 GAME_PORT_SCRIPT = "ttmt-game-port"
+GAME_SOCKETS_SCRIPT = "ttmt-game-sockets"
 GAME_PORT_VARIABLE = "__ttmtGamePort"
 GAME_PORT_GUARD = "ttmt-game-port-guard"
 PROFILE_GUARD = "ttmt-site-requests"
 
 # Run in a page: hang up on the game (returns how many sockets were open), and
-# how many are still open. See game_port_script().
+# how many are still open. See game_sockets_script().
 HANG_UP = "(window.__ttmtHangUp ? window.__ttmtHangUp() : 0)"
 STILL_OPEN = "(window.__ttmtGameSockets ? window.__ttmtGameSockets() : 0)"
 
 
 def game_port_script(origins: Iterable[str], port) -> str:
-    """JavaScript for document creation, main world: on the site's own pages
-    a WebSocket to this computer goes through only for ``port``; one to any
-    other port fails the way a closed port does.
+    """JavaScript for document creation, main world: tell the site's own
+    page which game is its toon's. A script of the page, as every toon's
+    copy has another port. Qt 6.12 leaves a page's scripts (never the
+    profile's) out of a document that the page itself brings back from
+    another site, as a sign-in's return does; there the app says the port
+    once the page has arrived."""
+    return "if (%s.includes(location.origin)) window.%s = %s;" % (
+        json.dumps(list(origins)), GAME_PORT_VARIABLE, _port_literal(port))
+
+
+def game_sockets_script(origins: Iterable[str]) -> str:
+    """JavaScript for document creation, main world, the same for every page
+    of the profile: on the site's own pages a WebSocket to this computer goes
+    through only for the page's port; one to any other port fails the way a
+    closed port does. A page that has not been told its port yet leaves the
+    answer to the network guard, which holds either way.
 
     The tracker's page opens every port from 1547 to 1554 at once and keeps
     whatever answers, so each toon's copy of the page would track every
     game. Bound like this, a toon's copy tracks that toon's game and
-    nothing else. ``port`` None binds the page to no game. The app changes
+    nothing else. The port null binds the page to no game. The app changes
     the port of a live page through window.__ttmtGamePort.
 
     The script also keeps count of the page's sockets to the game, so the app
@@ -123,7 +137,6 @@ def game_port_script(origins: Iterable[str], port) -> str:
     return """(() => {
   const origins = %s;
   if (!origins.includes(location.origin)) return;
-  window.%s = %s;
   const Real = window.WebSocket;
   if (typeof Real !== 'function') return;
   const localPort = (url) => {
@@ -161,7 +174,7 @@ def game_port_script(origins: Iterable[str], port) -> str:
     const port = localPort(url);
     if (port === null) return protocols === undefined ? new Real(url) : new Real(url, protocols);
     const bound = window.%s;
-    if (port !== bound) return new Refused(url);
+    if (bound !== undefined && port !== bound) return new Refused(url);
     const socket = protocols === undefined ? new Real(url) : new Real(url, protocols);
     open.add(socket);
     socket.addEventListener('close', () => open.delete(socket));
@@ -173,7 +186,7 @@ def game_port_script(origins: Iterable[str], port) -> str:
   }
   window.WebSocket = Bound;
 })();
-""" % (json.dumps(list(origins)), GAME_PORT_VARIABLE, _port_literal(port), GAME_PORT_VARIABLE)
+""" % (json.dumps(list(origins)), GAME_PORT_VARIABLE)
 
 
 def _port_literal(port) -> str:
@@ -257,16 +270,19 @@ def bind_game_port(page, site_id: str, port) -> bool:
 def prepare_game_script(page, site_id, port):
     """Only Tracker's own origin sees this value on its next document.
     Updating it does not grant the current document a network binding."""
+    _put_script(page.scripts(), GAME_PORT_SCRIPT, game_port_script(origins_for(site_id), port))
+
+
+def _put_script(scripts, name, source):
     from PySide6.QtWebEngineCore import QWebEngineScript
-    scripts = page.scripts()
-    for old in scripts.find(GAME_PORT_SCRIPT):
+    for old in scripts.find(name):
         scripts.remove(old)
     script = QWebEngineScript()
-    script.setName(GAME_PORT_SCRIPT)
+    script.setName(name)
     script.setInjectionPoint(QWebEngineScript.DocumentCreation)
     script.setWorldId(QWebEngineScript.MainWorld)
     script.setRunsOnSubFrames(False)
-    script.setSourceCode(game_port_script(origins_for(site_id), port))
+    script.setSourceCode(source)
     scripts.insert(script)
 
 
@@ -297,17 +313,9 @@ def install(profile, site_id: str) -> str:
     it) or "page-answer" (the script is installed). Safe to call again."""
     if not needs_local_access(site_id):
         return "none"
+    scripts = profile.scripts()
+    _put_script(scripts, GAME_SOCKETS_SCRIPT, game_sockets_script(origins_for(site_id)))
     if real_permission() is not None:
         return "qt-permission"
-    from PySide6.QtWebEngineCore import QWebEngineScript
-    scripts = profile.scripts()
-    for old in scripts.find(SCRIPT_NAME):
-        scripts.remove(old)
-    script = QWebEngineScript()
-    script.setName(SCRIPT_NAME)
-    script.setInjectionPoint(QWebEngineScript.DocumentCreation)
-    script.setWorldId(QWebEngineScript.MainWorld)
-    script.setRunsOnSubFrames(False)
-    script.setSourceCode(script_source(origins_for(site_id)))
-    scripts.insert(script)
+    _put_script(scripts, SCRIPT_NAME, script_source(origins_for(site_id)))
     return "page-answer"

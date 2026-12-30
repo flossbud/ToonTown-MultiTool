@@ -843,6 +843,57 @@ def test_a_tracker_page_says_goodbye_to_the_game_before_it_goes(real_engine, loc
     assert game.events == ['open', 'goodbye']
 
 
+@pytest.mark.parametrize('moved', [False, True])
+def test_a_page_back_from_signing_in_still_says_goodbye_to_its_own_game(real_engine, local_site, game,
+                                                                       monkeypatch, moved):
+    """The page itself goes and comes back, as in a sign-in: Qt 6.12 then
+    leaves the page's own scripts out of the new document."""
+    from utils.webpanels import local_access
+    from utils.webpanels.sites import instance_key
+    other = local_site.replace('127.0.0.1', 'localhost') + "/login"
+    original = engine.policy.Rules.page_allowed
+    monkeypatch.setattr(engine.policy.Rules, "page_allowed",
+                        lambda rules, url: url == QUrl(other) or original(rules, url))
+    monkeypatch.setattr(engine.policy, "COMPANION_PORTS", (game.port, game.port + 1))
+    key = instance_key(TTRTRACKER, 0)
+    ports = {key: game.port + 1 if moved else game.port}
+    ctl = real_engine()
+    ctl.game_port = ports.get
+    ctl.profile(key)
+    page = ctl.page_widget(key).page()
+    page.load(QUrl(local_site + "/"))
+    arrived = lambda address: page.url() == QUrl(address) and not page.isLoading()
+    wait_for(lambda: arrived(local_site + "/"))
+    for turn in range(3):       # the first return can still find a page script
+        page.runJavaScript("location.href = %r" % other)
+        wait_for(lambda: arrived(other))
+        ports[key] = game.port
+        ctl._game_port_changed(key)
+        page.runJavaScript("location.href = %r" % (local_site + "/"))
+        wait_for(lambda: arrived(local_site + "/"))
+        wait_for(lambda: js(page, "window.__ttmtGamePort || 0") == game.port)
+        assert js(page, "typeof window.__ttmtHangUp") == "function"
+        game.events.clear()
+        js(page, "window.toGame = new WebSocket('ws://127.0.0.1:%d'); true" % game.port)
+        wait_for(lambda: game.events == ['open'])
+        assert js(page, local_access.STILL_OPEN) == 1
+        ctl._hang_up([key])
+        assert game.events == ['open', 'goodbye']
+        local_access.guard_game_port(page, game.port)
+
+
+def test_what_a_page_writes_to_its_console_is_not_printed(real_engine, local_site, monkeypatch, capfd):
+    ctl = real_engine()
+    monkeypatch.setattr(engine.policy.Rules, "page_allowed", lambda rules, url: True)
+    ctl.profile(TTRTRACKER)
+    page = ctl.page_widget(TTRTRACKER).page()
+    page.load(QUrl(local_site + "/?code=private"))
+    wait_for(lambda: page.url().hasQuery() and not page.isLoading())
+    js(page, "console.error('at ' + location.href); true")
+    js(page, "true")
+    assert "private" not in "".join(capfd.readouterr())
+
+
 _QUIT_SCRIPT = r"""
 import os, sys, time
 from types import SimpleNamespace
